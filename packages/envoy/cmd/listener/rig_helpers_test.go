@@ -25,11 +25,10 @@ import (
 // connectPublisher opens a bus client of the test's own, apart from the listener's: a publish
 // through it reaches NATS as one from any session holding its own connection does, core NATS for a
 // topic the stream does not store and JetStream for one it does (bus.Client.Publish). Its JetStream
-// requests wait to the shared give-up (answeredRequests). options apply after these, so a row can
-// add its own (its clocks).
-func connectPublisher(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
+// requests wait to the shared give-up (answeredRequests).
+func connectPublisher(t *testing.T, uri string) *bus.Client {
 	t.Helper()
-	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithName("listener-test-publisher"), answeredRequests(t)}, options...)...)
+	client, err := bus.Connect([]string{uri}, bus.WithName("listener-test-publisher"), answeredRequests(t))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -90,11 +89,18 @@ func awaitDurableState(t *testing.T, client *bus.Client, durable string, pending
 // session sent: the wait sees only the state the server already holds.
 func awaitSessionConsumerStored(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	t.Helper()
+	testnats.AwaitConsumerStored(t, conn, bus.Stream, fixedConsumerName(t, sessionID))
+}
+
+// fixedConsumerName is sessionID's consumer name in the fixed consumer naming mode, which these
+// rigs run in unless they say otherwise: s-<session id> (bus.SessionConsumerName).
+func fixedConsumerName(t *testing.T, sessionID string) string {
+	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
 		t.Fatalf("%s names no session consumer", sessionID)
 	}
-	testnats.AwaitConsumerStored(t, conn, bus.Stream, name)
+	return name
 }
 
 // awaitSessionMachine waits for listener's GET /v1/sessions to list sessionID as registered

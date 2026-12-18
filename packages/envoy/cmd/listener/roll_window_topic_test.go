@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -217,17 +218,15 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 		t.Fatalf("connect the admin: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	registry, err := store.Open(t.Context(), admin.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), bustest.Fixture(admin.Conn), store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), admin.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(admin.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	t.Cleanup(sessions.StopWatch)
 
 	t.Setenv("NATS_NKEY_SEED", seed)
 	refused, err := bus.Connect([]string{granted.URL()})

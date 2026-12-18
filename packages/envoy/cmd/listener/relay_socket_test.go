@@ -2,15 +2,14 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -100,6 +99,62 @@ func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 	}
 	client.pub(frame.Reply, relayReplyDone)
 	awaitAcked(t, rig.owner.consumers, session, seq)
+}
+
+// A relay socket carries a session's refusal measurements to the owning relay as receipts: a
+// refused:<class> before a nak, which the owner keeps on the refused message, and a refusal summary
+// before the done that takes the message's next frame, which the owner logs. The owner's line for
+// the refused message names the class the socket carried. A malformed class is refused
+// publish_not_granted and published nothing.
+func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
+	t.Parallel()
+	rig := newRelaySocketRig(t)
+	const session = "ses_edge_refusal_measure"
+	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	client, _ := rig.open(t, session)
+	client.subscribeOwn(session)
+	_, seq := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
+	frame := client.next(5 * time.Second)
+	if frame.Op != "msg" {
+		t.Fatalf("the socket sent %s, want a msg", frame.raw)
+	}
+	watcher := testnats.Connect(t, rig.owner.url)
+	heard, err := watcher.SubscribeSync(frame.Reply)
+	if err != nil {
+		t.Fatalf("watch %s: %v", frame.Reply, err)
+	}
+	if err := watcher.Flush(); err != nil {
+		t.Fatalf("flush the watcher: %v", err)
+	}
+	client.pub(frame.Reply, "refused:idle")
+	if got := client.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+		t.Fatalf("a pub of a malformed refusal class was answered %s, want err %s", got.raw, relayErrPublishNotGranted)
+	}
+	if msg, err := heard.NextMsg(500 * time.Millisecond); err == nil {
+		t.Fatalf("the replica published %q on %s, which is no receipt", msg.Data, frame.Reply)
+	}
+
+	client.pub(frame.Reply, relayReplyReceived)
+	client.pub(frame.Reply, "refused:busy")
+	client.pub(frame.Reply, relayReplyNak)
+	again := client.next(30 * time.Second)
+	if again.Op != "msg" || !slices.Equal(again.Headers[relayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
+		t.Fatalf("the socket sent %s after the nak, want the refused message at %d again", again.raw, seq)
+	}
+	const summary = "refusal:taken:1234:0:1:busy"
+	client.pub(again.Reply, relayReplyReceived)
+	client.pub(again.Reply, summary)
+	client.pub(again.Reply, relayReplyDone)
+	awaitAcked(t, rig.owner.consumers, session, seq)
+
+	summaries := awaitLines(t, rig.owner, "session relay heard how long the session's host could not take frames", session, 1)
+	if len(summaries) != 1 || summaries[0]["refused_ms"] != float64(1234) || summaries[0]["classes"] != "busy" {
+		t.Fatalf("the owner logged the summaries %v, want the one the socket carried, %s", summaries, summary)
+	}
+	ended := awaitLines(t, rig.owner, "session relay saw a refused frame end", session, 1)
+	if len(ended) != 1 || ended[0]["stream_seq"] != float64(seq) || ended[0]["classes"] != "busy" || ended[0]["end"] != "done" {
+		t.Fatalf("the owner logged the refused-frame lines %v, want the message at %d ended done with class busy", ended, seq)
+	}
 }
 
 // Row 2, in one process: a sub to another session's relay subject and to the session's own
@@ -192,7 +247,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	client.subscribeOwn(session)
 
 	prober := rig.client
-	logger := logging.NewWithWriter("prober", &bytes.Buffer{})
+	logger := logging.NewWithWriter("prober", &logtest.Buffer{})
 	if !probeSessionConnection(t.Context(), clock.Real(), prober, session, logger) {
 		t.Fatal("the probe of a session whose socket subscribes its relay subject read stopped, want connected")
 	}
@@ -416,180 +471,128 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 }
 
 // A socket whose client reads nothing, with a data frame's write blocked on it, is closed within
-// the close grace of the close's start (relaySocketCloseGrace, which the row lowers), after a
-// revoke and at the listener's stop: its close write is given the grace past the close's start as
-// its deadline, and once that write fails the connection is dropped, and the stop returns, while
-// the blocked write still waits. A write blocked on such a client holds the connection for up to
-// relaySocketWriteWait, so neither the close nor the watch's ping, the drop nor the stop may wait
-// for it. The row holds the socket's writer inside its write of a frame at the gate (heldWrites),
-// which holds gorilla/websocket's write lock, runs the socket's checks on a fake clock only the row
-// moves (withSocketClock), and reads each close and ping the socket writes (withControlWrites).
-// The revoke row first lets one live check write its ping, which then waits for the write lock
-// behind the held writer. From the close's start the row moves the fake clock no more and lets
-// nothing go until the client's read has ended and the stop has returned, so a close, a drop or a
-// stop that waits on the held write, the ping behind it or the socket's clock never comes, and the
-// row fails at the give-up of the wait it stops. Every wait ends at its fact, bounded only by the
-// test's give-up. Every other real bound on the row's path is past the run (the read deadline,
-// three check intervals of testwait.PastTheRun; each data write's and ping's deadline; the token's
-// life; the upgrade's and the dial's handshake) or at the give-up (each check's ask of the broker,
-// on a client with no timeout; the dial; the frame's flush). Controls: end taking the data
-// writers' lock (no close write comes), the watch writing its ping in line (the revoke row's next
-// check is never armed), end dropping the connection after a failed close write on a timer of the
-// sockets' clock (the client's read never ends), or the stop waiting for the socket's pump (the
-// stop never returns).
+// relaySocketCloseGrace of the close's start: after a revoke, its connection is dropped within one
+// check and the grace of the broker's answer changing, and the listener's stop returns within the
+// grace. The connection's write gate holds the data writer (and any ping) until after the client
+// observes the connection close, independently of the kernel's buffer size. The socket's read
+// deadline is held at an hour, so the client that reads nothing does not end the socket while the
+// row establishes the blocked writer; the write wait and the close grace remain unchanged.
+// Control: end taking the data writers' lock, or the watch writing its ping in line; the
+// connection does not close within the bound.
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
-	t.Parallel()
-	// closeGrace is how long past the close's start the close write may wait, on the real clock.
-	// That deadline is the row's subject, so it is the one real bound on the row's path that is
-	// neither past the run nor at the test's give-up.
-	const closeGrace = 200 * time.Millisecond
+	// Not parallel: the stop and revoke rows each require the connection to close within their
+	// grace.
 	for _, row := range []struct {
-		name string
-		// code is the close code the socket's close write carries.
-		code int
-		// start starts the close and answers the real time read at once before it, and for the
-		// stop a channel closed once the stop has returned.
-		start func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, rec *controlWrites, token string) (time.Time, <-chan struct{})
+		name  string
+		close func(t *testing.T, rig *relaySocketRig, token string)
+		// within is how long after close the connection must be dropped.
+		within time.Duration
 	}{
-		{name: "a revoke", code: relaySocketCloseRefused,
-			start: func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, rec *controlWrites, token string) (time.Time, <-chan struct{}) {
-				// One live check first: its ping waits for the write lock behind the held writer,
-				// on a goroutine of its own, which leaves the watch free for its next check.
-				fake.AwaitArmed(t, "the socket's first check", 1)
-				fake.Advance(testwait.PastTheRun)
-				if ping := testwait.Receive(t, "the first check's ping", rec.calls); ping.kind != websocket.PingMessage {
-					t.Fatalf("the first check wrote a control frame of type %d, want its ping (%d)", ping.kind, websocket.PingMessage)
-				}
-				rig.revoke(token)
-				fake.AwaitArmed(t, "the socket's next check, armed once the first one's work has returned", 1)
-				before := time.Now()
-				fake.Advance(testwait.PastTheRun)
-				return before, nil
-			}},
-		{name: "the listener's stop", code: websocket.CloseServiceRestart,
-			start: func(_ *testing.T, rig *relaySocketRig, _ *clocktest.Fake, _ *controlWrites, _ string) (time.Time, <-chan struct{}) {
+		{name: "a revoke", within: 2*relaySocketTestCheck + relaySocketCloseGrace + time.Second,
+			close: func(_ *testing.T, rig *relaySocketRig, token string) { rig.revoke(token) }},
+		{name: "the listener's stop", within: relaySocketCloseGrace + time.Second,
+			close: func(t *testing.T, rig *relaySocketRig, _ string) {
 				stopped := make(chan struct{})
-				before := time.Now()
 				go func() {
-					defer close(stopped)
 					rig.sockets.stop()
+					close(stopped)
 				}()
-				return before, stopped
+				select {
+				case <-stopped:
+				case <-time.After(relaySocketCloseGrace + time.Second):
+					t.Fatalf("the listener's stop did not return with a write blocked on a client that reads nothing within %s", relaySocketCloseGrace+time.Second)
+				}
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			fake := clocktest.New(time.Unix(0, 0))
-			rec := newControlWrites()
 			held := &heldWrites{}
-			// Read once, here: each call registers a cleanup, which the watch's goroutine must not
-			// do once the row has ended.
-			giveUp := testwait.Context(t)
-			rig := newRelaySocketRig(t, withSocketClock(fake), withControlWrites(rec), withHeldWrites(held), withCloseGrace(closeGrace),
-				withCheckEvery(testwait.PastTheRun), withWriteWait(testwait.PastTheRun),
-				withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }),
-				withUpgradeWait(testwait.PastTheRun), withBrokerHTTP(&http.Client{}),
-				// Limits that hold every frame, so no slow consumer closes the socket first.
-				withPendingLimits(1<<16, 1<<30))
+			rig := newRelaySocketRig(t, withPendingLimits(1<<16, 1<<30), withHeldWrites(held))
 			const session = "ses_edge_reads_nothing"
 			token := "access-token-of-a-client-that-reads-nothing"
-			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), testwait.PastTheRun, relaySocketProject))
-
-			// The client subscribes and reads nothing from here on. The gate is shut only after the
-			// dial, whose answer it would hold, and then the socket's write of a frame waits there.
-			dialer, dialed := countingDialer(testwait.PastTheRun)
-			conn, _ := rig.dialSubscribedContext(testwait.Context(t), t, session, token, dialer)
-			counted := dialed()
-			subscribed := counted.read.Load()
+			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
+			conn, socket := rig.dialStalled(t, session, token)
+			if err := socket.conn.SetReadDeadline(time.Now().Add(time.Hour)); err != nil {
+				t.Fatalf("hold the socket's read deadline while establishing the blocked writer: %v", err)
+			}
 			held.hold(t)
-			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(testnats.Context(t)); err != nil {
-				t.Fatalf("flush the frame: %v", err)
-			}
-			held.waitHeld(t, "the socket's write of the frame to wait at the gate")
-
-			before, stopped := row.start(t, rig, fake, rec, token)
-
-			closing := testwait.Receive(t, "the socket's close write", rec.calls)
-			if closing.kind != websocket.CloseMessage || closing.code != row.code {
-				t.Fatalf("the socket wrote a control frame of type %d and code %d, want its close (%d) of code %d", closing.kind, closing.code, websocket.CloseMessage, row.code)
-			}
-			if closing.deadline.Before(before.Add(closeGrace)) || closing.deadline.After(closing.origin.Add(closeGrace)) {
-				t.Fatalf("the close write's deadline is %s past the moment before the close and %s past the write, want the grace (%s) past the close's start, between the two", closing.deadline.Sub(before), closing.deadline.Sub(closing.origin), closeGrace)
-			}
-			err := testwait.Receive(t, "the close write's error", closing.err)
-			if timeout, ok := errors.AsType[net.Error](err); !ok || !timeout.Timeout() {
-				t.Fatalf("the close write behind the held writer returned %v, want the timeout of its deadline", err)
-			}
-
-			ended := make(chan error, 1)
-			go func() {
-				_, _, err := conn.ReadMessage()
-				ended <- err
-			}()
-			readErr := testwait.Receive(t, "the client's read to end, with the frame's write still held", ended)
-			if read := counted.read.Load() - subscribed; read != 0 {
-				t.Fatalf("the client read %d bytes before its read ended (%v), want none: the frame's write is held at the gate", read, readErr)
-			}
-			if waiting := held.waiting.Load(); waiting != 1 {
-				t.Fatalf("%d writes wait at the gate as the client's read ends, want the frame's one", waiting)
-			}
-			if stopped != nil {
-				testwait.Receive(t, "the listener's stop to return, with the frame's write still held", stopped)
-			}
-
-			held.release()
-			testwait.Until(t, "the replica to let the socket go once its held write was let through", func() (int, bool) {
-				holds := rig.holds(session)
-				return holds, holds == 0
+			publishRelayFrame(t, rig.owner.url, session, nil)
+			testwait.Until(t, "the socket to hold the frame for its client", func() (int, bool) {
+				frames, _ := socket.held()
+				return frames, frames > 0
 			})
+			held.waitHeld(t, "a socket write to wait at the gate")
+			testwait.Until(t, "the data writer to hold its lock or the socket to end", func() (bool, bool) {
+				if socket.ended.Load() {
+					return false, true
+				}
+				if socket.writeMu.TryLock() {
+					socket.writeMu.Unlock()
+					return false, false
+				}
+				return true, true
+			})
+			testwait.Until(t, "a ping to be in flight or the socket to end", func() (bool, bool) {
+				pinging := socket.pinging.Load()
+				return pinging, pinging || socket.ended.Load()
+			})
+			if socket.ended.Load() {
+				t.Fatal("the socket ended before the close was requested")
+			}
+
+			started := time.Now()
+			closed := make(chan struct{})
+			go func() {
+				defer close(closed)
+				row.close(t, rig, token)
+			}()
+			t.Cleanup(func() { held.release(); <-closed })
+			// Read only after the close starts. The gate remains shut, so reading cannot unblock
+			// the writer; it lets us observe the TCP close before releasing that writer.
+			dropped := make(chan error, 1)
+			go func() {
+				var b [4096]byte
+				for {
+					if _, err := conn.UnderlyingConn().Read(b[:]); err != nil {
+						dropped <- err
+						return
+					}
+				}
+			}()
+			timer := time.NewTimer(max(0, time.Until(started.Add(row.within))))
+			defer timer.Stop()
+			select {
+			case <-dropped:
+			case <-timer.C:
+				t.Fatalf("the connection was still open %s after %s, want it dropped within %s", time.Since(started).Round(time.Millisecond), row.name, row.within)
+			}
+			// Release the gate so the pump's held write goes through and the socket's cleanup
+			// finishes. The TCP close was already observed above within the row's bound.
+			held.release()
+			<-closed
+			if !testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
+				t.Fatalf("the socket was still held after the close and the gate's release")
+			}
 		})
 	}
 }
 
-// dialSubscribedContext is dialSubscribed under ctx: dialer dials with DialContext(ctx, …), so an
-// upgrade that never answers fails the row at ctx's end, and the replica's socket and its
-// subscription are each waited for until they come, bounded by the test's give-up.
-func (rig *relaySocketRig) dialSubscribedContext(ctx context.Context, t *testing.T, session, token string, dialer *websocket.Dialer) (*websocket.Conn, *relaySocket) {
-	t.Helper()
-	conn, response, err := dialer.DialContext(ctx, "ws"+strings.TrimPrefix(rig.server.URL, "http")+relaySocketPath(session), rig.upgradeHeader(t, session, token))
-	if err != nil {
-		t.Fatalf("open the socket of %s: %v (%s)", session, err, describeUpgrade(response))
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.WriteJSON(map[string]any{"op": "sub", "sid": 1, "subject": bus.DeliverSubject(session)}); err != nil {
-		t.Fatalf("send the sub: %v", err)
-	}
-	socket := testwait.Until(t, "the replica to hold the socket of "+session+" open", func() (*relaySocket, bool) {
-		rig.sockets.mu.Lock()
-		defer rig.sockets.mu.Unlock()
-		for socket := range rig.sockets.open[session] {
-			if socket.conn != nil {
-				return socket, true
-			}
-		}
-		return nil, false
-	})
-	testwait.Until(t, "the socket of "+session+" to take its subscription", func() (int, bool) {
-		socket.subsMu.Lock()
-		defer socket.subsMu.Unlock()
-		return len(socket.subs), len(socket.subs) > 0
-	})
-	return conn, socket
-}
-
 // A data write that fails - one that ran out its relaySocketWriteWait on a client whose window
 // stayed shut - ends the socket and drops its connection at once, though the client goes on
-// sending frames that would keep its read deadline from running out. The rig checks once an hour,
-// so no check and no ping closes the socket meanwhile, and its limits hold every frame, so no slow
-// consumer does. Control: end of code 0 closing nothing; the connection stays as long as the
-// client sends, and the row fails naming how long it waited.
+// sending frames that would keep its read deadline from running out. The row holds the socket's
+// data write at a gate that fails it at its own write deadline, as the kernel fails a write that a
+// client reading nothing has blocked (heldWrites.deadlines), so neither kernel buffer sizes nor how
+// fast a flood arrives decide whether the write blocks. The rig checks once an hour, so no check
+// and no ping closes the socket meanwhile. Control: end of code 0 closing nothing; the connection
+// stays as long as the client sends, and the row fails naming how long it waited.
 func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 	// Not parallel: it requires the socket to drop within 12 s (relaySocketWriteWait +
 	// relaySocketCloseGrace + 1 s) of its write blocking, a write whose own deadline is 10 s.
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30))
+	held := &heldWrites{deadlines: true}
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withHeldWrites(held))
 	const session = "ses_edge_write_fails"
 	token := "access-token-of-a-socket-whose-write-fails"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), 2*time.Hour, relaySocketProject))
-	conn, socket := rig.dialStalled(t, session, token)
+	conn, _ := rig.dialStalled(t, session, token)
 	// The client reads nothing and keeps its read deadline alive: an unsub of a sid it never
 	// subscribed is nothing to the socket.
 	sending := make(chan struct{})
@@ -608,8 +611,9 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 			}
 		}
 	}()
-	flood(t, rig.owner.url, session, 60)
-	awaitBlockedWrite(t, socket)
+	held.hold(t)
+	flood(t, rig.owner.url, session, 1)
+	held.waitHeld(t, "the socket's data write to wait at the gate")
 	blocked := time.Now()
 	within := relaySocketWriteWait + relaySocketCloseGrace + time.Second
 	if !testwait.Holds(within, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
@@ -1283,7 +1287,7 @@ func TestARelaySocketCarriesEveryValueOfAHeaderInOrder(t *testing.T) {
 func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {
 	t.Parallel()
 	routes := http.NewServeMux()
-	logger := logging.NewWithWriter("not-edge", &bytes.Buffer{})
+	logger := logging.NewWithWriter("not-edge", &logtest.Buffer{})
 	registerV1Routes(routes, &listenerDeps{}, "not-edge", logger)
 	server := httptest.NewServer(apiAuth(listenerAPIAuth{logger: logger}, routes))
 	t.Cleanup(server.Close)

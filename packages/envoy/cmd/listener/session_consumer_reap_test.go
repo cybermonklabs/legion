@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -44,12 +45,12 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	now := streamCreatedClock(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
@@ -78,7 +79,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	}
 	t.Cleanup(consumers.Close)
 	mux := http.NewServeMux()
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery})
 	registerV1Routes(mux, deps, "test-machine", logger)
 	return &sessionConsumerReapRig{sessions: sessions, delivery: delivery, deps: deps, consumers: consumers, mux: mux, now: now}
 }

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { roleTopic } from "@legion/contracts";
@@ -13,6 +13,7 @@ import {
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder";
 import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
 import {
+  type Block,
   type Cleanup,
   call,
   deleteRelayCapturingStreams,
@@ -37,14 +38,17 @@ import {
   TIMER_RECORD_ROOTS,
   type TimerStep,
 } from "@legion/test-fixtures/timer-record";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
+import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
 
 // The phase-stall follow-up on the real Oh My Pi (src/phase-stall.ts): only the real binary
 // shows when the host fires `session_stop`, how it turns the returned follow-up into the next turn,
 // what the model is sent, and that the transcript keeps the state a resumed worker restores.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which
-// CI's pi-envoy job installs; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL
+// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which ci.yaml's
+// test-x86_64 leg installs; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL
 // names the NATS server each pane runs against: a session's only inbound is the consumer the
 // listener builds for it, relayed on its own relay subject, so a pane with no NATS server
 // registers nothing and claims nothing (INFRA-771). A run without both skips, except on GitHub
@@ -76,18 +80,15 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   readonly owedAnswers: () => LegionOwed[];
   /** How many times the pane read STALL-2's record (`GET /legion/v1/issues/STALL-2/record`). */
   readonly recordReads: () => number;
+  /** What each open-ask read the pane made was for, in the order it made them
+   *  (`askReadKinds`). */
+  readonly askReads: () => AskReadKind[];
   /** `LegionPane.resume`, with this file's steps (`StallStep`) among the prompts. */
   readonly resume: (
     replies: readonly Reply[],
     prompt: string | readonly (string | StallStep)[]
   ) => Promise<void>;
 }
-
-/** `POST /legion/v1/claims/activity`, the session's own report of what it is doing
- * (packages/pi-shared/src/session-activity.ts): the plugin sends it after each turn and whenever
- * the report's content changes, so how many a case sees is the host's timing and no case here is
- * about it. What those reports hold is asserted in extensions/legion-session-activity-omp.test.ts. */
-const ACTIVITY_ROUTE = "/legion/v1/claims/activity";
 
 /** Every daemon route the pane called, in order, the activity heartbeat left out. */
 function daemonRoutes(pane: Pick<LegionPane, "requests">): string[] {
@@ -105,6 +106,47 @@ const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
 /** What the reminder asks before it is sent: what the claim owes now. */
 const OWED_ROUTE = "/legion/v1/claims/owed";
 const ASKS_ROUTE = "/api/v1/asks/open";
+
+/**
+ * What one open-ask read (`ASKS_ROUTE`) of a pane given one prompt was for, told apart by its
+ * `since` query and by whether a turn of the conversation came before it:
+ * - `arming`: the read a typed prompt's `before_agent_start` makes to arm the run-end ask check's
+ *   period (`armAskAwarenessForPersonInput` in packages/pi-envoy/extensions/envoy.ts), with no
+ *   `since`, before the run's first Messages request;
+ * - `turn-end`: the turn-end stale-ask check's read at a settled turn's `session_stop`
+ *   (packages/pi-envoy/src/stale-asks-stop.ts), with no `since`, after that turn's Messages
+ *   request;
+ * - `self-check`: the run-end self-check's read (`checkAtSettle` in envoy.ts), whose `since` is
+ *   the period's baseline, right before the hidden side turn.
+ */
+type AskReadKind = "arming" | "turn-end" | "self-check";
+
+/**
+ * The kind of each open-ask read among `requests`, in order. The harness records a request's path
+ * and body, so the query of each read is the stand-in's record of it (`queries`), kept in the
+ * order the reads arrived, which is the order `requests` holds them in. `turns` are the requests
+ * that were turns of the conversation (`LegionPane.turns`).
+ */
+function askReadKinds(
+  requests: readonly Request[],
+  turns: readonly Request[],
+  queries: readonly URLSearchParams[]
+): AskReadKind[] {
+  const conversation = new Set(turns);
+  let turnsBefore = 0;
+  const kinds: AskReadKind[] = [];
+  for (const request of requests) {
+    if (conversation.has(request)) turnsBefore += 1;
+    if (request.path !== ASKS_ROUTE) continue;
+    const query = queries[kinds.length];
+    if (query === undefined) {
+      throw new Error(`the stand-in kept no query of open-ask read ${kinds.length + 1}`);
+    }
+    if (query.has("since")) kinds.push("self-check");
+    else kinds.push(turnsBefore === 0 ? "arming" : "turn-end");
+  }
+  return kinds;
+}
 
 /**
  * The reminder count each phase-stall entry recorded, with a repeat of the value before it
@@ -128,23 +170,6 @@ function entryField(data: unknown, field: "state" | "count"): unknown {
   return typeof data === "object" && data !== null && field in data
     ? (data as Record<string, unknown>)[field]
     : undefined;
-}
-
-/** What each activity report the pane sent after its `turn`th turn's model request says of the
- *  reminder wake, in order: how far ahead of itself the report put the wake it named, in ms (its
- *  `phase.nextReminderAt` less its own `at`, both on the pane's clock), or null for a report that
- *  names no live wake. */
-function wakeReportsAfter(pane: LegionPaneProgress, turn: number): (number | null)[] {
-  const request = pane.turns()[turn - 1];
-  const from = request === undefined ? -1 : pane.requests.indexOf(request);
-  if (from < 0) return [];
-  return pane.requests.slice(from + 1).flatMap((later) => {
-    if (later.path !== ACTIVITY_ROUTE) return [];
-    const { at, phase } = LegionActivityRequest.parse(later.body).activity;
-    return [
-      phase.nextReminderAt === null ? null : Date.parse(phase.nextReminderAt) - Date.parse(at),
-    ];
-  });
 }
 
 /** The live wakes of `wakeReportsAfter`: a report that names no live wake is left out. */
@@ -207,45 +232,29 @@ const PANE_IDENTITY = { JJ_USER: "Legion Test", JJ_EMAIL: "legion-test@example.i
 
 /** The handoff the worker wrote to the stand-in Dispatch with `dispatch handoff-write` before
  * completing: version 1 of the record of the phase its role works (`ROLE_PHASE`), the newest
- * record its `handoff_complete` reads and names. Its body names the head the round pushed, which
- * the workspace this file builds decides, so the body is written once that push has happened. */
+ * record of that phase its own session wrote, which its `handoff_complete` reads and names. Its
+ * body names the head the round pushed, which the workspace this file builds decides, so the body
+ * is written once that push has happened; its author is the pane's session, which the stand-in
+ * learns once the pane registers with the listener (`stallPane`). */
 const STALL_RECORD = {
   id: "0c9e7d2a-41b6-4f58-9a3e-6d1b2c8f5e70",
   issue_key: "STALL-2",
   phase: "implement",
   version: 1,
-  author: { kind: "agent", session_id: "ses_stall" },
   created_at: "2026-10-09T08:00:00Z",
 };
 
 /** One handoff record of STALL-2 as the stand-in Dispatch holds it: `phase` is the phase's word,
- * and `body` the text the writer sent. */
+ * `author` the actor that wrote it, undefined for `STALL_RECORD`, which the pane's own session
+ * wrote, and `body` the text the writer sent. */
 interface HandoffRecord {
   readonly id: string;
   readonly issue_key: string;
   readonly phase: string;
   readonly version: number;
-  readonly author: unknown;
+  readonly author?: unknown;
   readonly created_at: string;
   readonly body: string;
-}
-
-/** Runs `argv` in `cwd` as the pane's identity, failing loudly on a non-zero exit, and answers
- * its stdout. */
-async function runAsPane(argv: readonly string[], cwd: string): Promise<string> {
-  const child = Bun.spawn([...argv], {
-    cwd,
-    env: { ...process.env, ...PANE_IDENTITY },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0) throw new Error(`${argv.join(" ")} exited ${code}:\n${stderr}`);
-  return stdout.trim();
 }
 
 /** What the stand-in daemon calls the work it answers the implementer owes
@@ -322,6 +331,9 @@ const NEXT_PHASE: Partial<Record<LegionPhase, LegionPhase>> = {
 interface StallRecord {
   /** The phase STALL-2 stands in. */
   phase: LegionPhase;
+  /** The phase of the claim's current or latest run, the completion phase the daemon names for
+   * the claim: a run keeps its phase when the issue moves on. */
+  completionPhase: LegionPhase;
 }
 
 /**
@@ -356,13 +368,21 @@ function refuseNotCurrentPhase(record: StallRecord): Response {
 }
 
 /**
- * How long the stand-in takes to answer STALL-2's record (`GET /legion/v1/issues/STALL-2/record`):
- * past the owed read's bound, as INFRA's daemon answered the whole state the `legion` tool read
- * before dispatch://INFRA-2694 in 9.2 s to 9.6 s (the measurement under `OWED_READ_BOUND_MS` in
- * packages/pi-shared/src/phase-reminder.ts). Only the `legion` tool's own calls read it
- * (`recordReadingCalls`), and the both-sides rows assert that nothing else did: a reminder that
- * read the daemon's record of the issue, the whole state then, is what reminded every finished
- * role on INFRA (D6 of dispatch://INFRA-2746/artifact/plan-md).
+ * How long the stand-in takes to answer a read of STALL-2's record
+ * (`GET /legion/v1/issues/STALL-2/record`) that the pane's own `legion` calls do not explain
+ * (`stallPane`): past the owed read's bound, as INFRA's daemon answered the whole state the
+ * `legion` tool read before dispatch://INFRA-2694 in 9.2 s to 9.6 s (the measurement under
+ * `OWED_READ_BOUND_MS` in packages/pi-shared/src/phase-reminder.ts). Only the `legion` tool's own
+ * calls read it (`recordReadingCalls`), and the both-sides rows assert that nothing else did: a
+ * reminder that read the daemon's record of the issue, the whole state then, is what reminded
+ * every finished role on INFRA (D6 of dispatch://INFRA-2746/artifact/plan-md). A read those calls
+ * explain is answered at once: only the row that shows `handoff_complete` completing on a record
+ * answered past that bound needs its own read answered late, and that row asks for it
+ * (`PaneOptions.slowRecord`).
+ *
+ * A late answer takes `main`'s full second past the bound, not less: the row that asks for one
+ * shows that `handoff_complete` survives a record read that long, so a bound the completion's read
+ * gained anywhere up to that second fails it, and no row gains time from a shorter hold.
  */
 const RECORD_ANSWER_MS = OWED_READ_BOUND_MS + 1_000;
 
@@ -448,11 +468,15 @@ function legionToolDescription(request: Request): string {
 }
 
 /** How one pane differs from the implementer pane the phase-stall cases run: the runner's
- * `legion`, `settledWhen`, `selfCheck` and environment, what the stand-in answers ahead of this
- * file's own routes, the stand-in's open-ask snapshot, the claim's role, the stand-in daemon's
- * record and completion answer, and the prompts and steps of the pane's first life. */
+ * `legion`, `settledWhen`, `selfCheck`, `onFrame` and environment, what the stand-in answers ahead
+ * of this file's own routes, the stand-in's open-ask snapshot, the claim's role, the stand-in
+ * daemon's record, its completion answer and its pace on the pane's own record reads, and the
+ * prompts and steps of the pane's first life. */
 interface PaneOptions
-  extends Pick<LegionPaneOptions, "legion" | "settledWhen" | "selfCheck" | "env" | "answer"> {
+  extends Pick<
+    LegionPaneOptions,
+    "legion" | "settledWhen" | "selfCheck" | "onFrame" | "env" | "answer"
+  > {
   /** The count the stand-in Dispatch's open-ask snapshot answers with. */
   readonly openAsks?: number;
   /** The held ask questions the stand-in returns in the session's open-ask snapshot. */
@@ -468,6 +492,10 @@ interface PaneOptions
   /** What the stand-in answers a completion (`POST /legion/v1/handoff/complete`), given its
    * record; `takeCompletion` by default. */
   readonly complete?: (record: StallRecord) => Response;
+  /** Whether the stand-in answers the pane's own reads of STALL-2's record after
+   * `RECORD_ANSWER_MS` too, as it answers every read those calls do not explain: for a case that
+   * shows a `legion` call reads the record with no bound as short as the owed read's. */
+  readonly slowRecord?: boolean;
   /** The daemon's prompts and the case's steps of the pane's first life, in order
    * (`LegionPaneOptions.prompt`); the implementer's assignment by default. */
   readonly prompt?: string | readonly (string | StallStep)[];
@@ -510,8 +538,12 @@ const ARM_TIMER_LINE = (() => {
  * the implementer while the issue stands in implementing, and nothing once a completion has
  * moved it on, as the daemon's own record does once the workflow takes a completion (`owedBy` in
  * `packages/daemon/internal/api/owed.go`); a case that answers `claims/owed` itself decides
- * otherwise. Its record route for STALL-2 answers after `RECORD_ANSWER_MS`. A
- * `request_backward_move` moves the record to the phase it names.
+ * otherwise. Its record route for STALL-2 answers at once a read the pane's own `legion` calls
+ * explain: one that brings the reads so far to no more than the `RECORD_READING_OPS` calls in the
+ * replies the gateway has served so far, `resume`'s among them, each counted as it is served
+ * (`recordReadsOf`). Every other read, and every read of a pane given
+ * `slowRecord`, is answered after `RECORD_ANSWER_MS`. A `request_backward_move` moves the record
+ * to the phase it names.
  *
  * The pane's workspace is a jj repository whose change is committed and pushed to a bare
  * origin's `legion/STALL-2`, and the stand-in Dispatch holds the record of the role's phase
@@ -525,13 +557,35 @@ async function stallPane(
   options: PaneOptions = {}
 ): Promise<StallPane> {
   const role = options.role ?? "implementer";
-  const record: StallRecord = options.record ?? { phase: ROLE_PHASE[role].phase };
+  const record: StallRecord = options.record ?? {
+    phase: ROLE_PHASE[role].phase,
+    completionPhase: ROLE_PHASE[role].phase,
+  };
   const complete = options.complete ?? takeCompletion;
   let pushedTip = "";
   let origin = "";
   /** The stand-in Dispatch's handoff records of STALL-2, oldest first. */
   const records: HandoffRecord[] = [];
+  /** The session the pane last registered with the listener, the author of `STALL_RECORD`. */
+  let paneSession = "";
   const owedAnswers: LegionOwed[] = [];
+  /** The query of each open-ask read the pane made, in order (`askReadKinds`). */
+  const askQueries: URLSearchParams[] = [];
+  /** How many reads of STALL-2's record the `legion` calls in the replies the gateway has served
+   * so far explain (`recordReadsOf`): the first life's, then each `resume`'s. */
+  let explained = 0;
+  /** How many times the pane has read STALL-2's record so far. */
+  let reads = 0;
+  /** `reply` as the gateway serves it, which counts the record reads its `legion` calls explain
+   * the moment it is served: before the host runs any of those calls, and whatever a reply given
+   * as a function turns out to call. */
+  const counted =
+    (reply: Reply): Reply =>
+    (request) => {
+      const blocks = typeof reply === "function" ? reply(request) : reply;
+      explained += recordReadsOf(blocks);
+      return blocks;
+    };
   /** The connection the case's role messages are relayed on, opened by the first of them. */
   let connection: RelayConnection | undefined;
   /** The stream sequence of the last frame relayed: one stream for the whole case. */
@@ -576,7 +630,7 @@ async function stallPane(
         );
   const pane = await runLegionPane(
     run.binary,
-    replies,
+    replies.map(counted),
     {
       name: "stall",
       nats: run.nats,
@@ -588,6 +642,7 @@ async function stallPane(
       legion: options.legion,
       settledWhen: options.settledWhen,
       selfCheck: options.selfCheck,
+      onFrame: options.onFrame,
       // The record's module first, so it holds every timer the plugins arm.
       extensions:
         options.timerRecord === undefined
@@ -607,18 +662,25 @@ async function stallPane(
         ...options.env,
       },
       prepare: async ({ workspace, bin }) => {
-        // The pane's PATH is the harness's fixed one plus `bin`: the jj this test process finds is
-        // linked into `bin`, so the pane's `handoff_complete` runs the one that made its workspace.
-        const jj = Bun.which("jj");
-        if (jj === null) throw new Error("jj is not on PATH");
+        // The pane's PATH is the harness's fixed one plus `bin`: the jj and git binaries this test
+        // process's `jj` and `git` run (`jjBinary`, `gitBinary`) are linked into `bin`, so the
+        // pane's `handoff_complete` runs the ones that made its workspace. The fixtures below run
+        // them too, with `bin` first on their PATH, so the git `jj git push` runs is that git.
+        const scratch = path.dirname(workspace);
+        const jj = await jjBinary(scratch);
+        const git = await gitBinary(scratch);
         await symlink(jj, path.join(bin, "jj"));
-        origin = path.join(path.dirname(workspace), "origin.git");
-        if ((await Bun.spawn(["git", "init", "--bare", "--quiet", origin]).exited) !== 0) {
-          throw new Error(`git init --bare ${origin} failed`);
-        }
-        await runAsPane([jj, "git", "init", workspace], path.dirname(workspace));
+        await symlink(git, path.join(bin, "git"));
+        const env = {
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          ...versionControlEnvironment(path.join(scratch, "fixture-home")),
+          ...PANE_IDENTITY,
+        };
+        origin = path.join(scratch, "origin.git");
+        await runTool(git, scratch, env, ["init", "--bare", "--quiet", origin]);
+        await runTool(jj, scratch, env, ["git", "init", workspace]);
         // From here on, every command runs in the workspace, as the pane's own shell does.
-        const jjIn = (...args: string[]) => runAsPane([jj, ...args], workspace);
+        const jjIn = (...args: string[]) => runTool(jj, workspace, env, args);
         await jjIn("git", "remote", "add", "origin", origin);
         await writeFile(path.join(workspace, "main.py"), 'print("stall")\n');
         await jjIn("describe", "-m", "implement: the change");
@@ -641,13 +703,25 @@ async function stallPane(
         });
       },
       answer: (url, body) => {
+        if (url.pathname === "/v1/interests/subscribe" && typeof body.session_id === "string") {
+          paneSession = body.session_id;
+        }
+        // Kept ahead of the case's own answer, so every open-ask read has its query here,
+        // whoever answers it.
+        if (url.pathname === ASKS_ROUTE) askQueries.push(url.searchParams);
         const own = options.answer?.(url, body);
         if (own !== undefined) return own;
-        // `handoff_complete` and `read_record` read one issue's record (dispatch://INFRA-2694), here
-        // STALL-2's as the stand-in's record holds it now; nothing of this pane asks for the whole
-        // project body.
+        // These ops read the claim's issue record for its completion or delivered task, never the
+        // whole project body (`RECORD_READING_OPS`).
         if (url.pathname === "/legion/v1/issues/STALL-2/record") {
-          const issue = { ...STALL_STATE.issues["STALL-2"], phase: record.phase };
+          reads += 1;
+          const issue = {
+            ...STALL_STATE.issues["STALL-2"],
+            phase: record.phase,
+            completionPhase: record.completionPhase,
+            completionRetroReport: false,
+          };
+          if (options.slowRecord !== true && reads <= explained) return Response.json(issue);
           // A real clock, deliberately: the reader is a real Oh My Pi process, whose own clock
           // decides whether an answer this late is inside any bound it reads with.
           return Bun.sleep(RECORD_ANSWER_MS).then(() => Response.json(issue));
@@ -673,35 +747,46 @@ async function stallPane(
         if (url.pathname === "/legion/v1/claims/ready-for-update") {
           return new Response(null, { status: 204 });
         }
-        const handoff = /^\/api\/v1\/issues\/STALL-2\/handoffs\/([a-z]+)(\/latest)?$/.exec(
-          url.pathname
-        );
-        if (handoff !== null) {
-          const word = handoff[1] ?? "";
-          const ofWord = records.filter((written) => written.phase === word);
-          if (handoff[2] === undefined) {
-            // A `dispatch handoff-write`: the next version of the phase it names, written by the
-            // actor it names.
-            const written = {
-              id: randomUUID(),
-              issue_key: "STALL-2",
-              phase: word,
-              version: ofWord.length + 1,
-              author: body.actor,
-              created_at: new Date().toISOString(),
-              body: String(body.body),
-            };
-            records.push(written);
-            const { body: _, ...summary } = written;
-            return Response.json(summary, { status: 201 });
-          }
-          const newest = ofWord.at(-1);
-          return newest === undefined
+        // Every handoff of STALL-2, newest first and without bodies, and one with its body by id.
+        const withAuthor = (written: HandoffRecord): HandoffRecord => ({
+          ...written,
+          author: written.author ?? { kind: "session", id: paneSession },
+        });
+        if (url.pathname === "/api/v1/issues/STALL-2/handoffs") {
+          return Response.json(
+            [...records].reverse().map((written) => {
+              const { body: _, ...summary } = withAuthor(written);
+              return summary;
+            })
+          );
+        }
+        const byId = /^\/api\/v1\/handoffs\/([^/]+)$/.exec(url.pathname);
+        if (byId !== null) {
+          const found = records.find((written) => written.id === byId[1]);
+          return found === undefined
             ? Response.json(
-                { error: `no ${word} handoff on STALL-2`, code: "HANDOFF_NOT_FOUND" },
+                { error: `handoff ${byId[1]} not found`, code: "HANDOFF_NOT_FOUND" },
                 { status: 404 }
               )
-            : Response.json(newest);
+            : Response.json(withAuthor(found));
+        }
+        // A `dispatch handoff-write`: the next version of the phase it names, written by the actor
+        // it names.
+        const write = /^\/api\/v1\/issues\/STALL-2\/handoffs\/([a-z]+)$/.exec(url.pathname);
+        if (write !== null) {
+          const word = write[1] ?? "";
+          const written = {
+            id: randomUUID(),
+            issue_key: "STALL-2",
+            phase: word,
+            version: records.filter((one) => one.phase === word).length + 1,
+            author: body.actor,
+            created_at: new Date().toISOString(),
+            body: String(body.body),
+          };
+          records.push(written);
+          const { body: _, ...summary } = written;
+          return Response.json(summary, { status: 201 });
         }
         // The Envoy listener takes the architect notice unless a case refuses it.
         if (url.pathname === "/v1/messages/publish") return published(body);
@@ -747,17 +832,26 @@ async function stallPane(
     phaseRecords: () => pane.transcriptRecords(PHASE_STALL_ENTRY),
     pushedTip,
     owedAnswers: () => [...owedAnswers],
+    askReads: () => askReadKinds(pane.requests, pane.turns(), askQueries),
     recordReads: () =>
       pane.requests.filter((request) => request.path === "/legion/v1/issues/STALL-2/record").length,
-    resume: (more, prompt) => pane.resume(more, stepsOf(prompt)),
+    resume: (more, prompt) => pane.resume(more.map(counted), stepsOf(prompt)),
   };
 }
 
+/** The `legion` ops that read the issue's record, once each (`executePhaseOp`,
+ * packages/pi-shared/src/legion-phase-ops.ts): nothing else a pane runs reads it.
+ * `ready_for_update` reads it for the delivered step's task (`stepCopy`), whose branch head at
+ * origin it reports. */
+const RECORD_READING_OPS: readonly unknown[] = [
+  "handoff_complete",
+  "read_record",
+  "ready_for_update",
+];
+
 /**
- * How many `legion` calls the pane's conversation holds that read the issue's record:
- * `handoff_complete` and `read_record` read it once each (`executePhaseOp`,
- * packages/pi-shared/src/legion-phase-ops.ts), and nothing else a pane runs reads it. A pane that
- * read it more often than this read it for something else.
+ * How many `legion` calls the pane's conversation holds that read the issue's record
+ * (`RECORD_READING_OPS`). A pane that read it more often than this read it for something else.
  */
 function recordReadingCalls(pane: StallPane): number {
   // Every turn carries the whole conversation so far, the lives before a resume included, so a
@@ -774,11 +868,22 @@ function recordReadingCalls(pane: StallPane): number {
         if (!("name" in block) || block.name !== "legion" || !("id" in block)) continue;
         const input = "input" in block ? block.input : undefined;
         const op = typeof input === "object" && input !== null && "op" in input ? input.op : "";
-        if (op === "handoff_complete" || op === "read_record") calls.add(String(block.id));
+        if (RECORD_READING_OPS.includes(op)) calls.add(String(block.id));
       }
     }
   }
   return calls.size;
+}
+
+/** How many reads of the issue's record the `legion` calls among the blocks of one served reply
+ * explain (`RECORD_READING_OPS`). */
+function recordReadsOf(blocks: readonly Block[]): number {
+  return blocks.filter(
+    (block) =>
+      block.type === "tool_use" &&
+      block.name === "legion" &&
+      RECORD_READING_OPS.includes(block.input.op)
+  ).length;
 }
 
 /**
@@ -804,27 +909,35 @@ test.skipIf(skip)(
   "a turn that ends on a legion tool call written as text is reminded that it did not run, and the next turn's real legion tool call posts the completion",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await stallPane(setup(), [
+    const pane = await stallPane(
+      setup(),
       [
-        {
-          type: "text",
-          text: 'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Stall proof done.</parameter>\n</invoke>',
-        },
+        [
+          {
+            type: "text",
+            text: 'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Stall proof done.</parameter>\n</invoke>',
+          },
+        ],
+        [
+          {
+            type: "tool_use",
+            name: "legion",
+            input: { op: "handoff_complete", summary: "Stall proof done." },
+          },
+        ],
+        [{ type: "text", text: "Reported." }],
       ],
-      [
-        {
-          type: "tool_use",
-          name: "legion",
-          input: { op: "handoff_complete", summary: "Stall proof done." },
-        },
-      ],
-      [{ type: "text", text: "Reported." }],
-    ]);
+      // The stand-in answers this pane's own read of the record late too, past the owed read's
+      // bound (`RECORD_ANSWER_MS`), so the completion below shows that `handoff_complete` reads
+      // the record with no bound that short.
+      { slowRecord: true }
+    );
 
     // The worker registered through the daemon's routes; the reminder asked the daemon what the
-    // claim owes before it was sent, and the handoff_complete read the issue's record, read the
-    // newest implement record from the pane's Dispatch, held the head that record names to the
-    // commit the pane's workspace stands on, pushed to legion/STALL-2@origin, with the pane's jj,
+    // claim owes before it was sent, and the handoff_complete read the issue's record, listed the
+    // issue's handoffs in the pane's Dispatch and read the newest implement record its own session
+    // wrote, held the head that record names to the commit the pane's workspace stands on, pushed
+    // to legion/STALL-2@origin, with the pane's jj,
     // minted a grant in-process and posted the completion at that head with the record: no grant
     // file, no `legion` command, and no handoff file. Each of the two runs the host settled also
     // reported the turn it ended to the daemon (`src/turn-outcome.ts`); the turn that ended on the
@@ -842,9 +955,13 @@ test.skipIf(skip)(
     expect(pane.pushedTip).toMatch(/^[0-9a-f]{40}$/);
     expect(
       pane.requests
-        .filter((request) => request.path.startsWith("/api/v1/issues/STALL-2/handoffs/"))
         .map((request) => request.path)
-    ).toEqual(["/api/v1/issues/STALL-2/handoffs/implement/latest"]);
+        .filter(
+          (path) =>
+            path.startsWith("/api/v1/issues/STALL-2/handoffs") ||
+            path.startsWith("/api/v1/handoffs/")
+        )
+    ).toEqual(["/api/v1/issues/STALL-2/handoffs", `/api/v1/handoffs/${STALL_RECORD.id}`]);
     expect(pane.completions()).toEqual([
       {
         grantId: "stall-grant-1",
@@ -863,8 +980,8 @@ test.skipIf(skip)(
     // A Legion pane, both entries loaded: the host offers the model the `legion` tool.
     expect(toolNames(turns[0] as Request)).toContain("legion");
     // The tool text the model is offered names the report's `verdict` and its two values. The
-    // tester, the role the daemon takes it from, is not held: the text names the tester in other
-    // sentences too, so a check of it could not fail.
+    // roles the daemon takes it from, the tester and a role of the deployment, are not held: the
+    // text names them in other sentences too, so a check of them could not fail.
     const offered = legionToolDescription(turns[0] as Request);
     expect(namesMissing(offered, ["`verdict`", "pass|fail"])).toEqual([]);
     expect(userText(turns[0] as Request)).not.toContain("handoff_complete");
@@ -960,9 +1077,13 @@ test.skipIf(skip)(
     // Every request the stand-in served, in the order it served them: the proposition is that
     // nothing reached the session until the wait was over, which the pane's own record of the
     // reminder it armed and the order of what it did then show.
-    const seen: { readonly path: string; readonly body: Record<string, unknown> }[] = [];
+    const seen: {
+      readonly path: string;
+      readonly body: Record<string, unknown>;
+      readonly query: URLSearchParams;
+    }[] = [];
     // The quiet wait a WAITING line buys.
-    const waitMs = 1_500;
+    const waitMs = 500;
     const timerRecord = path.join(timerRecordDirectory(), "timer-record.jsonl");
     const pane = await stallPane(
       run,
@@ -988,7 +1109,7 @@ test.skipIf(skip)(
           done: (progress) => calls(progress, COMPLETE_ROUTE) >= 1 && progress.turns().length >= 3,
         },
         answer: (url, body) => {
-          seen.push({ path: url.pathname, body });
+          seen.push({ path: url.pathname, body, query: url.searchParams });
           return undefined;
         },
       }
@@ -1035,13 +1156,21 @@ test.skipIf(skip)(
     // for the reminder's own question of what the claim owes, the outcome of the turn that bought
     // the wait and the activity report its settle sends, and to the listener for its session
     // registration. The stand-in also serves as Dispatch, which holds the handoff record, so the
-    // session reads its people's answers before every model request (pi-envoy's answers line),
-    // the reminder's included. That read belongs to the reminder's turn, so it comes only once the
-    // timer fired.
+    // session makes one open-ask read (with no `since`) at the WAITING turn's own `session_stop`
+    // for pi-envoy's turn-end stale-ask check — before the wait timer fires — and reads its
+    // people's answers before every model request (pi-envoy's answers line), the reminder's
+    // included. That answers read belongs to the reminder's turn, so it comes only once the timer
+    // fired.
     const answersRead = /^\/api\/v1\/agents\/[^/]+\/answers$/;
     for (const [index, request] of between.entries()) {
       if (answersRead.test(request.path)) expect(index).toBeGreaterThan(fired);
     }
+    const askReads = between.flatMap((request, index) =>
+      request.path === ASKS_ROUTE ? [{ index, hasSince: request.query.has("since") }] : []
+    );
+    expect(askReads).toHaveLength(1);
+    expect(askReads[0]?.hasSince).toBe(false);
+    expect(askReads[0]?.index).toBeLessThan(fired);
     expect(
       between
         .map((request) => request.path)
@@ -1051,6 +1180,7 @@ test.skipIf(skip)(
             path !== "/legion/v1/claims/turn-outcome" &&
             path !== ACTIVITY_ROUTE &&
             path !== "/v1/interests/subscribe" &&
+            path !== ASKS_ROUTE &&
             !answersRead.test(path)
         )
     ).toEqual([]);
@@ -1389,8 +1519,9 @@ test.skipIf(skip)(
 // which INFRA's finished roles were reminded at every turn end, while the control above, a role
 // whose phase is current and whose work is undone, is still reminded. In every row the stand-in
 // daemon answers what the claim owes from its record (`owedOf`), which the row sets and moves as
-// the daemon would, and it answers the issue's record late (`RECORD_ANSWER_MS`), so a reminder that
-// read the record would show as a record read that the pane's own calls do not explain.
+// the daemon would, and it answers late a read of the issue's record that the pane's own calls do
+// not explain (`RECORD_ANSWER_MS`), so a reminder that read the record would show as such a read,
+// answered past the owed read's bound as INFRA's daemon answered it.
 
 /** The limits the both-sides rows run on: the reminder after a reminder and the wait a WAITING
  * reply buys each last half a second, and the architect is told at the second reminder of a run,
@@ -1440,14 +1571,13 @@ const UPDATE_ASK = [
   "",
   "If every role answers, the round can end before that moment. The round then ends when no role is in a turn. If a role does not answer, the round still ends at 2026-11-19T20:30:00Z. A turn in progress does not delay that moment.",
   "",
-  "This message can arrive while you are in a turn. Do these four steps now:",
+  "This message can arrive while you are in a turn. Do these three steps now:",
   "",
   "1. Push every commit that you want to keep to this issue's branch.",
-  "2. If you need a scratch file as evidence, put it on Dispatch.",
-  `3. Call the \`legion\` tool with op: "ready_for_update" and round: "${UPDATE_ROUND}".`,
-  "4. End your turn.",
+  `2. Call the \`legion\` tool with op: "ready_for_update" and round: "${UPDATE_ROUND}".`,
+  "3. End your turn.",
   "",
-  'If your `legion` tool has no "ready_for_update" operation, do step 1 and step 2 now. Then end your turn. The round ends at 2026-11-19T20:30:00Z whatever you do.',
+  'If your `legion` tool has no "ready_for_update" operation, do step 1 now. Then end your turn. The round ends at 2026-11-19T20:30:00Z whatever you do.',
   "",
   "These things go with the pod when the round ends:",
   "",
@@ -1478,23 +1608,39 @@ const ROLE_MESSAGE_WAKE =
  * identity. Answers the commit it pushed.
  */
 async function pushAsAnotherRole(origin: string): Promise<string> {
-  const clone = path.join(path.dirname(origin), "another-role");
-  await runAsPane(
-    ["git", "clone", "--quiet", "--branch", "legion/STALL-2", origin, clone],
-    path.dirname(origin)
-  );
+  const scratch = path.dirname(origin);
+  const clone = path.join(scratch, "another-role");
+  const binary = await gitBinary(scratch);
+  const env = {
+    PATH: process.env.PATH ?? "",
+    ...versionControlEnvironment(path.join(scratch, "fixture-home")),
+    ...PANE_IDENTITY,
+  };
+  await runTool(binary, scratch, env, [
+    "clone",
+    "--quiet",
+    "--branch",
+    "legion/STALL-2",
+    origin,
+    clone,
+  ]);
   await writeFile(path.join(clone, "test_main.py"), "import main\n");
-  const git = [
-    "git",
+  const gitArgs = [
     "-c",
     `user.name=${PANE_IDENTITY.JJ_USER}`,
     "-c",
     `user.email=${PANE_IDENTITY.JJ_EMAIL}`,
   ];
-  await runAsPane([...git, "add", "test_main.py"], clone);
-  await runAsPane([...git, "commit", "--quiet", "-m", "test: the stall"], clone);
-  await runAsPane([...git, "push", "--quiet", "origin", "HEAD:legion/STALL-2"], clone);
-  return runAsPane(["git", "rev-parse", "HEAD"], clone);
+  await runTool(binary, clone, env, [...gitArgs, "add", "test_main.py"]);
+  await runTool(binary, clone, env, [...gitArgs, "commit", "--quiet", "-m", "test: the stall"]);
+  await runTool(binary, clone, env, [
+    ...gitArgs,
+    "push",
+    "--quiet",
+    "origin",
+    "HEAD:legion/STALL-2",
+  ]);
+  return runTool(binary, clone, env, ["rev-parse", "HEAD"]);
 }
 
 /** The `dispatch` command's own source, which a pane runs with bun: the plugin's `bin/dispatch`
@@ -1524,7 +1670,7 @@ test.skipIf(skip)(
         NEVER,
       ],
       {
-        record: { phase: "testing" },
+        record: { phase: "testing", completionPhase: "implementing" },
         complete: refuseNotCurrentPhase,
         env: QUICK_LIMITS,
         settledWhen: SETTLED_WITH_NO_WAKE,
@@ -1591,10 +1737,12 @@ test.skipIf(skip)(
     // commit, and not the one the completion named.
     expect(pushed).not.toBe(pane.pushedTip);
     expect(
-      await runAsPane(
-        ["git", "--git-dir", origin, "rev-parse", "refs/heads/legion/STALL-2"],
-        origin
-      )
+      await runTool(await gitBinary(path.dirname(origin)), origin, undefined, [
+        "--git-dir",
+        origin,
+        "rev-parse",
+        "refs/heads/legion/STALL-2",
+      ])
     ).toBe(pushed);
     // Both runs ended with the daemon asked what the claim owes, and both times it answered
     // nothing: the completion had moved STALL-2 on to testing.
@@ -1612,7 +1760,7 @@ test.skipIf(skip)(
   "a tester the daemon moves out of its phase while in a turn is reminded of nothing at its next turn end, with no handoff_complete call",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const record: StallRecord = { phase: "testing" };
+    const record: StallRecord = { phase: "testing", completionPhase: "testing" };
     const pane = await stallPane(
       setup(),
       [
@@ -1664,7 +1812,7 @@ test.skipIf(skip)(
   "a reviewer whose own request_backward_move moved the issue back is reminded of nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const record: StallRecord = { phase: "reviewing" };
+    const record: StallRecord = { phase: "reviewing", completionPhase: "reviewing" };
     const pane = await stallPane(
       setup(),
       [
@@ -1722,7 +1870,7 @@ test.skipIf(skip)(
   "a finished role relaunched over its transcript is reminded of nothing",
   async () => {
     useRowGuard(TWO_LIFE_GUARD_MS);
-    const record: StallRecord = { phase: "planning" };
+    const record: StallRecord = { phase: "planning", completionPhase: "planning" };
     const pane = await stallPane(
       setup(),
       [COMPLETE, [{ type: "text", text: "Planned STALL-2." }]],
@@ -1919,7 +2067,7 @@ test.skipIf(skip)(
       ],
       {
         role: "planner",
-        record: { phase: "implementing" },
+        record: { phase: "implementing", completionPhase: "planning" },
         env: QUICK_LIMITS,
         settledWhen: SETTLED_WITH_NO_WAKE,
         prompt: [
@@ -2014,7 +2162,7 @@ test.skipIf(skip)(
       setup(),
       [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
       {
-        record: { phase: "testing" },
+        record: { phase: "testing", completionPhase: "implementing" },
         env: FRESH_LIMITS,
         settledWhen: SETTLED_WITH_NO_WAKE,
         answer: boot.answer,
@@ -2054,7 +2202,7 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const boot = bootReminder();
     const owed = { owes: true, work: STALL_WORK };
-    const record: StallRecord = { phase: "implementing" };
+    const record: StallRecord = { phase: "implementing", completionPhase: "implementing" };
     const pane = await stallPane(
       setup(),
       [
@@ -2117,10 +2265,10 @@ test.skipIf(skip)(
         openAsks: 0,
         selfCheck: "PROCEEDING",
         settledWhen: {
-          what: "the run-end self-check and both open-ask reads, after the prompt's turn",
+          what: "the run-end self-check and all three open-ask reads, after the prompt's turn",
           done: (progress) =>
             progress.selfChecks().length >= 1 &&
-            calls(progress, ASKS_ROUTE) >= 2 &&
+            calls(progress, ASKS_ROUTE) >= 3 &&
             progress.turns().length >= 1,
           quiet: {
             ms: 8_000,
@@ -2144,8 +2292,10 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain("WAITING or PROCEEDING");
-    const asks = pane.requests.filter((request) => request.path === "/api/v1/asks/open");
-    expect(asks).toHaveLength(2);
+    // Three open-ask reads: before_agent_start's arming read (no since, before the first turn),
+    // the turn-end stale-ask check's read at session_stop (no since, after the turn), and the
+    // run-end self-check's read (carrying since) right before the hidden side turn.
+    expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check"]);
   },
   COLD_PANE_GUARD_MS
 );
@@ -2164,10 +2314,10 @@ test.skipIf(skip)(
         openAskQuestions: [heldQuestion],
         selfCheck: "WAITING",
         settledWhen: {
-          what: "the self-check, both open-ask reads and the one nudge continuation",
+          what: "the self-check, all four open-ask reads and the one nudge continuation",
           done: (progress) =>
             progress.selfChecks().length >= 1 &&
-            calls(progress, ASKS_ROUTE) >= 2 &&
+            calls(progress, ASKS_ROUTE) >= 4 &&
             progress.turns().length >= 2,
           quiet: {
             ms: 8_000,
@@ -2190,13 +2340,28 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain(heldQuestion);
-    // The continuation's own stop found the period already fired, so it ran no second
-    // self-check and read no third open-ask snapshot: one nudge per period, and no loop.
-    const asks = pane.requests.filter((request) => request.path === "/api/v1/asks/open");
-    expect(asks).toHaveLength(2);
+    // Four open-ask reads: the arming read before the user's turn, the turn-end stale-ask check
+    // after it, the self-check's read (carrying since), and one stale-ask read at the
+    // continuation's own session_stop (a new run, so stop_hook_active is false). The continuation's
+    // own stop found the period already fired, so it ran no second self-check and made no second
+    // self-check read: one nudge per period, and no loop.
+    expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check", "turn-end"]);
   },
   COLD_PANE_GUARD_MS
 );
+
+/** Where a case keeps the file whose existence ends its pane's background job. */
+const releaseDirectory = temporaryDirectories("legion-phase-stall-release");
+
+/**
+ * How long the session waits parked on its own background job before the case ends it: 4 s, the
+ * wait `main`'s `sleep 4` job gave the row (4,047 ms from the parked `agent_end` to the job's wake
+ * in one measured run). A reminder the host lets through while it waits on the job, at any point
+ * up to then, reaches the worker inside the row: a host whose `session_stop` deferral gave up
+ * after 1 s fails it. No event can stand for the wait, since what the row proves is that nothing
+ * comes during it; a real clock is the only way to give the host the time a reminder would take.
+ */
+const PARKED_ON_JOB_MS = 4_000;
 
 // Background work is on for every role, so a worker can end its turn with a job of its own
 // still running. The pinned Oh My Pi holds `session_stop` back until its agent-owned async jobs
@@ -2204,22 +2369,57 @@ test.skipIf(skip)(
 // so the phase reminder — which rides that hook — never fires into such a wait, and the job's own
 // result wakes the session into the next turn. Nothing in the plugin decides this, which is
 // exactly why only the real binary can say it: a pin that stopped deferring would remind a
-// working worker that it has done nothing, with every unit test still green.
+// working worker that it has done nothing, with every unit test still green. The job here ends
+// only once the case makes a file, which it does `PARKED_ON_JOB_MS` after the end the host parks
+// on the job, so the job is still running at that end however long the host takes to reach it,
+// and the session waits on it for that long.
 test.skipIf(skip)(
   "a turn that ends while the session waits on its own background job gets no reminder, and the job's result wakes it",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
+    /** The file whose existence ends the background job. The job also ends once its directory
+     * is gone, which the row's `afterEach` removes, so a row that fails before the release
+     * leaves no job polling after it. */
+    const releaseDir = releaseDirectory();
+    const release = path.join(releaseDir, "release");
+    let released = false;
     const pane = await stallPane(
       run,
       [
-        [call("bash", { command: "sleep 4; echo background-done", async: true })],
+        [
+          call("bash", {
+            command: `until [ -e '${release}' ] || [ ! -d '${releaseDir}' ]; do sleep 0.2; done; echo background-done`,
+            async: true,
+          }),
+        ],
         [{ type: "text", text: "I started the build; I will be woken when it is done." }],
         [{ type: "text", text: "WAITING: nothing more." }],
       ],
       // The job's end wakes the third turn after the second run has settled: the run ends on
       // that turn, whose WAITING line arms the next reminder the default fifteen minutes ahead.
       {
+        // The second run ends with the job still running, and the host publishes that end as an
+        // `agent_end` that is not terminal and waits on the job (`awaitingAsyncWork`), with no
+        // `session_stop` pass. The row's proposition is that no reminder comes while the session
+        // waits there, and a reminder that never comes leaves no signal, so the session must wait
+        // parked for as long as `main`'s `sleep 4` job held it: the case releases the job
+        // `PARKED_ON_JOB_MS` after the first such end, never before it, so the wait is that long
+        // on every run and its result can only wake the next run; a non-terminal end without the
+        // mark starts nothing. A row that fails sooner removes the job's directory, which ends
+        // the job and makes the release write nothing.
+        onFrame: (frame) => {
+          const parked =
+            "type" in frame &&
+            frame.type === "agent_end" &&
+            "awaitingAsyncWork" in frame &&
+            frame.awaitingAsyncWork === true;
+          if (!parked || released) return;
+          released = true;
+          setTimeout(() => {
+            if (existsSync(releaseDir)) writeFileSync(release, "");
+          }, PARKED_ON_JOB_MS);
+        },
         settledWhen: {
           what: "the turn the background job's result wakes",
           done: (progress) =>
@@ -2251,6 +2451,104 @@ test.skipIf(skip)(
       expect(wake).toBeGreaterThan(300_000);
       expect(wake).toBeLessThanOrEqual(900_000);
     }
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a real declaration stays quiet across a daemon prompt until real Envoy news ends the wait",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const delay = 300;
+    let wait: LegionOwed["wait"];
+    const news: Record<string, unknown>[] = [];
+    const pane = await stallPane(
+      setup(),
+      [
+        [
+          call("legion", {
+            op: "declare_wait",
+            waiting_on: "the check result",
+            wake_at: "2030-01-01T13:00:00Z",
+          }),
+        ],
+        [{ type: "text", text: "The check has not finished." }],
+        () => {
+          expect(news).toEqual([]);
+          return [{ type: "text", text: "The daemon prompt changes no work." }];
+        },
+        [{ type: "text", text: "The check result arrived." }],
+        COMPLETE,
+        [{ type: "text", text: "The work is complete." }],
+        NEVER,
+      ],
+      {
+        env: {
+          LEGION_STALL_REMINDER_MS: String(delay),
+          LEGION_STALL_RESUME_MS: String(delay),
+        },
+        settledWhen: {
+          ...SETTLED_WITH_NO_WAKE,
+          quiet: {
+            ms: 3 * delay,
+            why: "the declaration must stay quiet beyond the real child process's reminder delay",
+          },
+        },
+        answer: (url, body) => {
+          if (url.pathname === "/legion/v1/claims/wait") {
+            expect(body.waitingOn).toBe("the check result");
+            const declared = new Date();
+            wait = {
+              id: "real-host-wait",
+              issue: "STALL-2",
+              generation: 1,
+              task: "default",
+              kind: "step",
+              position: 2,
+              attempt: 1,
+              claim: String(body.claimToken),
+              waitingOn: String(body.waitingOn),
+              declaredAt: declared.toISOString(),
+              wakeAt: new Date(declared.getTime() + 3_600_000).toISOString(),
+              takenEntry: 1,
+            };
+            return Response.json({ wait });
+          }
+          if (url.pathname === OWED_ROUTE && wait !== undefined) {
+            return Response.json({ owes: true, work: STALL_WORK, wait });
+          }
+          if (url.pathname === "/legion/v1/claims/wait-news") {
+            news.push(body);
+            expect(body.waitId).toBe("real-host-wait");
+            wait = undefined;
+            return Response.json({ ended: true });
+          }
+          return undefined;
+        },
+        prompt: [
+          "Implement STALL-2.",
+          "Daemon status prompt: continue only the work already given.",
+          async (scene) => {
+            // This quiet-interval proof must span the child's real reminder delay.
+            await Bun.sleep(3 * delay);
+            expect(news).toEqual([]);
+            await scene.roleMessage("The check result is ready.");
+          },
+        ],
+      }
+    );
+    const quietTurns = pane
+      .turns()
+      .filter((turn) => !userText(turn).includes("The check result is ready."));
+    // The real declaration's tool result and the daemon prompt cause three model requests.
+    // An ordinary reminder during either quiet interval adds another and fails this assertion.
+    expect(quietTurns).toHaveLength(3);
+    expect(news).toHaveLength(1);
+    expect(typeof news[0]?.deliveryKey).toBe("string");
+    expect(
+      pane.turns().some((turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`))
+    ).toBe(true);
+    expect(pane.completions()).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS
 );

@@ -8,6 +8,7 @@ import {
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -21,7 +22,7 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, createApiClient } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { DeliveryLiveBody, DeliveryLiveView } from "../../api/types";
 import {
@@ -247,7 +248,7 @@ test.each([true, false])(
       liveFrame(socket, PLANNER, notice);
       expect(socket.subscribes()).toHaveLength(2);
 
-      // The new reply can time out while live turns continue. The gap still starts after t2.
+      // Live turns can arrive before the new subscription's replay. The gap still starts after t2.
       responder(socket, PLANNER, false);
       liveFrame(socket, PLANNER, turn("t6", 6, 104));
       expect(result.current.history.gaps).toEqual([{ beforeMessageId: "t6", kind: "waiting" }]);
@@ -379,7 +380,7 @@ test("a publisher's first watch asks a mounted view to recover turns missed acro
 });
 
 test.each([true, false])(
-  "a bounded retry leaves a gap after the first replay times out (watermark: %s)",
+  "a live turn before the first replay leaves a loadable gap between them (watermark: %s)",
   async (hasWatermark) => {
     const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
       frames: [turn("t1", 1, 1), turn("t2", 2, 1), turn("t3", 3, 1), turn("t4", 4, 1)],
@@ -391,7 +392,10 @@ test.each([true, false])(
       const { result } = renderStream(PLANNER);
       const socket = sockets.latest();
       act(() => socket.open());
-      // The timeout and successful retry have the same verdict, so the relay reports it only once.
+      // No relay of this build sends a live turn between the responder verdict and the replay. A
+      // Dispatch process of an older build, which retries the replay asynchronously but does not
+      // hold the session's frames for it, can send one while a release rolls, when two builds
+      // serve at once. So the page's fallback for a live turn before the replay still runs.
       responder(socket, PLANNER, true);
       liveFrame(socket, PLANNER, turn("t3", 3, 103));
       expect(result.current.replays).toBe(0);
@@ -898,6 +902,110 @@ test("a settled replay can probe history without treating a relay failure as an 
   }
 });
 
+// The probe goes through the real client: it sends the probe header and names only `before`, so an
+// older Dispatch serves it too. The hook reads each answer a Dispatch of either build can give: a
+// page with no `supported` (a session that serves history), the newer build's unsupported answer
+// and the older build's 409.
+test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with no supported"])(
+  "a history support probe sends its header and reads %s",
+  async (answer) => {
+    const requested: [string, string | null][] = [];
+    const errors: unknown[] = [];
+    const client = createApiClient(async (input, init) => {
+      requested.push([
+        input.toString(),
+        new Headers(init?.headers).get(DISPATCH_AGENT_HISTORY_PROBE_HEADER),
+      ]);
+      if (answer === "an older Dispatch's refusal") {
+        return Response.json({ code: "AGENT_HISTORY_NO_ANSWER" }, { status: 409 });
+      }
+      return Response.json({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        v: 1,
+        ...(answer === "an unsupported answer" && { supported: false }),
+      });
+    });
+    const read = spyOn(api, "getAgentStreamHistory").mockImplementation((...args) =>
+      client.getAgentStreamHistory(...args).catch((error: unknown) => {
+        errors.push(error);
+        throw error;
+      })
+    );
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
+      expect(requested).toEqual([
+        [`/api/v1/agents/${PLANNER}/stream/history?before=probe`, "true"],
+      ]);
+      expect(result.current.history).toEqual({
+        // A page with no `supported` is a session that serves history: with a held turn and no
+        // cursor yet, the control waits for one.
+        control:
+          answer === "a page with no supported"
+            ? { disabled: true, kind: "waiting" }
+            : { kind: "unavailable" },
+        gaps: [],
+        pages: 0,
+      });
+      expect(result.current.status).toBe("live");
+      expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["kept"]);
+      // The older Dispatch's 409 reaches the hook as the refusal it is; the client hides nothing.
+      if (answer === "an older Dispatch's refusal") {
+        expect(errors).toHaveLength(1);
+        expect(errors[0]).toMatchObject({ code: "AGENT_HISTORY_NO_ANSWER", status: 409 });
+      } else {
+        expect(errors).toEqual([]);
+      }
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
+test.each([undefined, true])(
+  "a history probe page restores support after an unsupported answer (supported: %s)",
+  async (supported) => {
+    const read = spyOn(api, "getAgentStreamHistory")
+      .mockResolvedValueOnce({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        supported: false,
+        v: 1,
+      })
+      .mockResolvedValueOnce({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        ...(supported === undefined ? {} : { supported }),
+        v: 1,
+      });
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
+      expect(result.current.history.control).toEqual({ kind: "unavailable" });
+      await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
+      expect(read).toHaveBeenCalledTimes(2);
+      // Supported again: the control leaves `unavailable`, and with a held turn and no cursor yet
+      // it waits for one, as for any session that serves history.
+      expect(result.current.history).toEqual({
+        control: { disabled: true, kind: "waiting" },
+        gaps: [],
+        pages: 0,
+      });
+      expect(result.current.status).toBe("live");
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
 test("an expired history cursor falls back to the newer replay on the next press", async () => {
   const read = spyOn(api, "getAgentStreamHistory")
     .mockResolvedValueOnce({
@@ -1074,10 +1182,10 @@ test("a turn received before the missing first replay stays on the older side of
   }
 });
 
-// R1 makes no exception for a view that does not know yet whether its first turn is the session's
-// first: while the session holds an older turn, the top says so and has a control that reaches it
-// (dispatch://LINUX-2507/comment/0fc4a260-afb3-4075-9d09-1ea73dfde2e3). Here the first replay
-// never arrived, t3 came live, and the reconnect replay starts at t5: t1 and t2 are older than t3.
+// While the session holds an older turn, the top says so and has a control that reaches it, also
+// in a view that does not know yet whether its first turn is the session's first. Here the first
+// replay never arrived, t3 came live, and the reconnect replay starts at t5: t1 and t2 are older
+// than t3.
 test("a view whose first replay never arrived shows the top line while older turns exist", async () => {
   const pages = new Map<string, { earlier?: string; frames: AgentStreamFrame[] }>([
     ["before t5", { earlier: "before t3", frames: [turn("t3", 3, 1), turn("t4", 4, 1)] }],
@@ -1139,7 +1247,7 @@ test("a view whose first replay never arrived shows the top line while older tur
 
 // A press reads on past a page the session answered with an older cursor and no turn, such as a
 // page of tool results, and keeps the reader's place until a page adds a turn. Only a read that
-// fails shows the error (dispatch://LINUX-2507/comment/4df06745-b65a-4f87-bd33-e1382fa378a8).
+// fails shows the error.
 test("a top press reads on past a page with no turn and shows an error only for a failed read", async () => {
   type Page = Awaited<ReturnType<typeof api.getAgentStreamHistory>>;
   const page = (earlier: string, frames: AgentStreamFrame[]): Page => ({
@@ -1406,12 +1514,11 @@ test("a failed native restore leaves a pageable gap before the first new live tu
       "t5",
       "t6",
     ]);
-    // The held turn keeps the live snapshot and the sequence it was first seen at: neither the
-    // replayed snapshot nor the page's transcript copy moves it (`firstSequence`).
-    expect(result.current.conversation.messages.find(({ id }) => id === "t5")).toEqual({
-      ...snapshot.message,
-      firstSequence: snapshot.seq,
-    });
+    // The held turn keeps the live snapshot: neither the replayed snapshot nor the page's
+    // transcript copy replaces it.
+    expect(result.current.conversation.messages.find(({ id }) => id === "t5")).toEqual(
+      snapshot.message
+    );
   } finally {
     read.mockRestore();
   }
@@ -1569,12 +1676,12 @@ test.each([true, false])("a duplicate page needs coverage to clear a gap (%s)", 
 });
 
 // t2 and its result r1 arrive live, a restarted session replays only its tail cursor, a press
-// reads it, and t3 arrives live before the answer [r1]. The press reads on (round 11, rule 2) at
-// the line before t3 to the session's first record, but no page proves which record precedes t3,
-// so the line keeps its error. A retry reads the same page again and can prove no more there, so
-// it asks for a fresh replay, whose cursor's page proves that r1 precedes t3. That replay starts a
-// new connection, which drops the proof that t2 precedes r1 (rule 1), so the next automatic read
-// proves it again and closes the line.
+// reads it, and t3 arrives live before the answer [r1]. The press reads on at the line before t3
+// to the session's first record, but no page proves which record precedes t3, so the line keeps
+// its error. A retry reads the same page again and can prove no more there, so it asks for a
+// fresh replay, whose cursor's page proves that r1 precedes t3. That replay starts a new
+// connection, which drops every proof, the proof that t2 precedes r1 among them, so the next
+// automatic read proves it again and closes the line.
 test("a retry of a gap whose read reached the first record asks for a replay that closes it", async () => {
   type Page = Awaited<ReturnType<typeof api.getAgentStreamHistory>>;
   const page = (earlier: string | undefined, frames: AgentStreamFrame[]): Page => ({
@@ -1648,8 +1755,8 @@ test("a retry of a gap whose read reached the first record asks for a replay tha
     responder(socket, PLANNER, true);
     replay(socket, PLANNER, { earlier: "before t3", frames: [turn("t3", 4, 4)] });
     await settleReads();
-    // Rule 1 of round 11 changes this assertion: the proof that t2 precedes r1 came from a page of
-    // the subscription the retry ended, so a page of the new one, before r1, proves it again.
+    // An end drops every proof. The proof that t2 precedes r1 came from a page of the subscription
+    // the retry ended, so a page of the new one, before r1, proves it again.
     expect(read.mock.calls.map((call) => call[1])).toEqual([
       "tail",
       "before r1",
@@ -1754,9 +1861,8 @@ function toolResults(first: number, last: number): AgentStreamFrame[] {
   });
 }
 
-// Case 1a of review thread PRRT_kwDORFy7ds7AKJ8o through the hook. The host's order once U is
-// published: u10, a20, U at 20005, r1–r60, a100. A relay `ended` is an end of the view's
-// connection to the session (round 11, rule 1): it stops the read in flight, and the view drops
+// The host's order once U is published: u10, a20, U at 20005, r1–r60, a100. A relay `ended` is an
+// end of the view's connection to the session: it stops the read in flight, and the view drops
 // what the replay before it proved, so the line before a100 stays until a page delivers U.
 test("a relay ended frame stops the read and drops what the connection proved", async () => {
   const u10 = turn("u10", 10_000, 10_000);
@@ -1824,9 +1930,9 @@ test("a relay ended frame stops the read and drops what the connection proved", 
   }
 });
 
-// Review thread PRRT_kwDORFy7ds7AKJ9w (round 11, rule 2): every press of the top control reads on,
-// whatever cursor it reads. a20 arrives live before the first replay, and the replay holds only
-// tool results, so the top control reads the pending line's cursor before:r40.
+// Every press of the top control reads on, whatever cursor it reads. a20 arrives live before the
+// first replay, and the replay holds only tool results, so the top control reads the pending
+// line's cursor before:r40.
 test("a press of a pending top control reads on through pages of tool results to a turn, with no error", async () => {
   const u10 = turn("u10", 10_000, AGENT_STREAM_TRANSCRIPT_SEQ);
   const a20 = turn("a20", 20_000, 20_000);
@@ -1890,8 +1996,8 @@ function spyOnCursorsGoingRound(first: string) {
   });
 }
 
-// Round 11, rule 3: within one press, and within one line's automatic reads, the reads stop when
-// the session gives back a cursor that run has read, and that place shows its error.
+// Within one press, and within one line's automatic reads, the reads stop when the session gives
+// back a cursor that run has read, and that place shows its error.
 test("a press whose pages go round two cursors stops at the repeat with an error", async () => {
   const read = spyOnCursorsGoingRound("before t3");
   try {

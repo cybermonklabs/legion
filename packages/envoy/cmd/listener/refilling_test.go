@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -229,6 +230,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
 	openOptions := []store.OpenOption{store.WithReplicas(1)}
@@ -241,15 +243,10 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
-	// Each store's watchers are stopped when the test ends, registered right after its open so a
-	// wait below that fails leaves none running; StopWatch stops the watcher replaceWatcher put in
-	// the store's field by then.
-	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session store: %v", err)
 	}
-	t.Cleanup(sessions.StopWatch)
 	rig := &listRig{
 		server: server,
 		relay:  relay,
@@ -280,7 +277,11 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		}
 		replaceWatcher(t, owner, "watcher", watcherName, wrap, watcherOptions...)
 	}
-	rig.caches = listenerCaches(registry, sessions, nil)
+	t.Cleanup(func() {
+		registry.StopWatch()
+		sessions.StopWatch()
+	})
+	rig.caches = listenerCaches(registry, sessions, nil, nil)
 	hookCaches := rig.caches
 	if options.hookCaches != nil {
 		hookCaches = options.hookCaches(rig.caches)

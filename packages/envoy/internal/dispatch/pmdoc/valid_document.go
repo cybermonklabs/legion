@@ -3,17 +3,18 @@ package pmdoc
 import "fmt"
 
 // ValidDocument is a document tree that has been validated once (Validate), so that several reads
-// of it pay for one validation rather than one each. ValidateDocument and ReadUnshared make one,
-// after the validation passes. The contract is the holder's: nothing changes the tree after it was
-// validated, and every method reads the tree without validating it again.
+// of it pay for one validation rather than one each. ValidateDocument, ReadUnshared and
+// ValidateReadDocument make one after the validation passes. The contract is the holder's:
+// nothing changes the tree after it was validated, and every method reads the tree without
+// validating it again.
 //
 // Most of what this type answers has no other form: a caller holding a plain tree validates it
 // first (ValidateDocument) and reads it through the value that gives. Where an exported function
 // still takes a plain tree beside a twin here (BlockPathsAndTableRows, TableRows,
 // TableDescendantIDs, RenderWithBlockOffsets, EncodeTokenJSON, DeleteBlock, MoveBlock,
 // FindHeading, DeleteTableRow, DeleteTableColumn, TableRowMarks, TableColumnMarks, FindQuote and
-// NewQuoteFinder, and Update, whose twin UpdateDocument takes this value rather than being a
-// method on it), it is that validation in front of the same core, so the two answer alike;
+// NewQuoteFinder, and UpdateHolding, whose twin UpdateDocument takes this value rather than being
+// a method on it), it is that validation in front of the same core, so the two answer alike;
 // FindHeading's validates the tree rather than the document, as it always did. An exported
 // function with no twin here (TableIndexErrorFor) validates the tree for itself.
 //

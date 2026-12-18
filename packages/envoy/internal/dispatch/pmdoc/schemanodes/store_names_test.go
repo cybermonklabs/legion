@@ -19,7 +19,7 @@ import (
 // held here with no change to this test.
 func TestNoAttributeNodeStoresItsValuesUnderABaseAttribute(t *testing.T) {
 	database := storetest.Open(t)
-	nodes, err := graphstore.NodesOfKind(context.Background(), database.Pool, KindAttribute)
+	nodes, err := graphstore.NodesOfKind[AttributeAttributes](context.Background(), database.Pool, KindAttribute)
 	if err != nil {
 		t.Fatalf("read the attribute nodes: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestNoAttributeNodeStoresItsValuesUnderABaseAttribute(t *testing.T) {
 			continue
 		}
 		checked++
-		stored, _ := node.Attributes["store_name"].(string)
+		stored := node.Attributes.(AttributeAttributes).StoreName
 		switch {
 		case stored == "":
 			t.Errorf("attribute node %s carries no store name, want the name its values are stored under (StoreName)", node.ID)

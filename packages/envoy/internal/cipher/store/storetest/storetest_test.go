@@ -1,12 +1,12 @@
 package storetest
 
-//ci:builds packages/envoy/internal/cipher/store/storetest . TestStoretestLinksNoContainerRuntime go list -deps .
-
 import (
 	"errors"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // containerModule is the import prefix every testcontainers package shares.
@@ -22,6 +22,7 @@ const containerModule = "github.com/testcontainers/testcontainers-go"
 // Control: import internal/testpg here again (or in testdb) and this fails, naming the path.
 func TestStoretestLinksNoContainerRuntime(t *testing.T) {
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
+	list.Dir = testcheckout.Dir(t)
 	out, err := list.Output()
 	if err != nil {
 		var exit *exec.ExitError

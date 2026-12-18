@@ -17,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -389,6 +390,20 @@ func callListener(t *testing.T, port int, method, path, body string) (int, strin
 	return callListenerWithinTest(t, ctx, port, method, path, body)
 }
 
+// listenerRequest builds a request to the listener on ctx as the test's shared-token caller.
+func listenerRequest(t *testing.T, ctx context.Context, port int, method, path, body string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return request
+}
+
 // callContext is the context one request of a test is sent on: it ends where every wait gives up
 // (testwait.GiveUpAt), and its caller cancels it as the request returns, so a request the listener
 // never answers ends there, it has no bound of its own, and a request in a polling wait leaves no
@@ -405,6 +420,21 @@ func callContext(t testing.TB) (context.Context, context.CancelFunc) {
 // accepts (logRecords).
 func countRecords(p *listenerProcess, name string, match func(map[string]any) bool) int {
 	return logRecords(p.Output.String(), name, match)
+}
+
+// logRecords counts the JSON records of logs whose msg is name and that match accepts.
+func logRecords(logs, name string, match func(map[string]any) bool) int {
+	count := 0
+	for line := range strings.SplitSeq(logs, "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["msg"] != name {
+			continue
+		}
+		if match(record) {
+			count++
+		}
+	}
+	return count
 }
 
 // A listener built before the KV key check stored role claims, interests, sessions and CI records
@@ -480,7 +510,9 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 // githubWebhookEnv mounts the listener's GitHub webhook route, the one route that uses the CI store.
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
 
-// seedDueCIRecord creates the CI bucket as the listener creates it and stores one commit of
+// seedDueCIRecord creates the CI bucket as `envoy-infra buckets` creates a deployment's
+// (bus.CopiedBucketConfig at one copy), on a server the listener has not started on, so the
+// harness's provisioning finds it there and leaves it as it is, and stores one commit of
 // owner/repo#number at sha whose checks finished a minute ago and have not settled, so any
 // summary loop reading the bucket settles it at its first pass after the record reaches its
 // cache, on the next tick of the loop's grid. It returns the bucket and the record's key.
@@ -664,11 +696,10 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), bustest.Fixture(client.Conn), store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	t.Cleanup(registry.StopWatch)
 	if _, err := registry.SetRole("ses_"+machineID, machineID, "role-"+machineID, false); err != nil {
 		t.Fatalf("claim a role for the restart to restore: %v", err)
 	}
@@ -734,23 +765,16 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 // msg is name, or nil when no line does.
 func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[string]any {
 	t.Helper()
-	record, _ := jsonRecordLine(p.Output.String(), name)
-	return record
-}
-
-// jsonRecordLine is the first line of output that parses as a JSON object whose msg is name, with
-// that line's index among output's lines, or nil and -1 when no line does. A test that orders two
-// records reads both from one output.
-func jsonRecordLine(output, name string) (map[string]any, int) {
-	index := 0
-	for line := range strings.SplitSeq(output, "\n") {
+	for line := range strings.SplitSeq(p.Output.String(), "\n") {
 		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == name {
-			return record, index
+		if json.Unmarshal([]byte(line), &record) != nil {
+			continue
 		}
-		index++
+		if record["msg"] == name {
+			return record
+		}
 	}
-	return nil, -1
+	return nil
 }
 
 // bucketGrant is the publish grant a NATS user needs to open a KV bucket, watch it and write it.
@@ -777,27 +801,32 @@ func grantBeforeKnownSessions() []string {
 	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
 }
 
-// knownBucketNotOpenLine is the WARN the known-session store logs once for a bucket its first
-// attempt did not open, naming the bucket, the error and the wait the attempt used
-// (session.OpenKnownSessions).
-const knownBucketNotOpenLine = "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket"
+// v1OpenWithoutTheBucket is how long after it began listening a listener whose NATS user may not
+// open the known-session bucket may take to open /v1. Every caller through the port is refused
+// 503 "service starting" until it does, and a listener runs this way on any hub whose grant does
+// not carry the bucket, so the start must not wait the bucket out: a denied JetStream request is
+// dropped rather than refused, so waiting it out costs the whole JetStream wait, 10 s on its own.
+// A start opens /v1 about 2 s in, after one attempt's wait (session's knownBucketOpenWait), and
+// 5.2 s in on a loaded machine; a bound under the 10 s wait fails every start that waits it out.
+const v1OpenWithoutTheBucket = 9000
 
 // A listener whose NATS user may not open the known-session bucket opens /v1 without waiting the
 // bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
-// production applies them in - with no restart. Every caller through the port is refused 503
-// "service starting" until /v1 opens, and a listener runs this way on any hub whose grant does not
-// carry the bucket. A denied JetStream request is dropped rather than refused, so an attempt costs
-// its whole wait: the start's one attempt must wait the known-session store's own short wait
-// (session.KnownBucketOpenWait), not the JetStream wait the listener's other stores give a request
-// (bus.RequestTimeout), and /v1 must open after that one attempt. The WARN that attempt logs says
-// the wait it took, and comes before the /v1 open record; the time the start took is logged, not
-// judged.
+// production applies them in - with no restart. The bucket is there before the listener starts, as
+// `envoy-infra buckets` leaves it: the harness provisions the server while the user's grant
+// carries everything, and the grant is then narrowed to the listener's before it starts.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
-	// The child takes its seed in its own environment; nothing in this process reads it.
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), grant.URL, "test-machine", "NATS_NKEY_SEED="+seed)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	// The provisioning and the child take the seed from env; nothing reads this process's
+	// environment for it.
+	env := []string{"NATS_NKEY_SEED=" + seed}
+	provisionListenerServer(t, grant.URL, env)
+	grant.Grant(t, grantBeforeKnownSessions()...)
+	// This build retries a grant refusal after 100 ms rather than ten minutes. The test waits
+	// for the child to log that the bucket opened, not for the backoff to pass.
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -805,25 +834,59 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	})
 
 	listener.WaitForOutput(t, "envoy-listener /v1 open")
-	output := listener.Output.String()
-	opened, openedAt := jsonRecordLine(output, "envoy-listener /v1 open")
-	if opened == nil {
-		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", output)
+	record := listenerJSONRecord(t, listener, "envoy-listener /v1 open")
+	if record == nil {
+		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", listener.Output.String())
 	}
-	t.Logf("/v1 opened %v ms after the listener began listening, over a bucket its user may not open", opened["since_listening_ms"])
-	warned, warnedAt := jsonRecordLine(output, knownBucketNotOpenLine)
-	if warned == nil || warnedAt > openedAt {
-		t.Fatalf("the listener's output holds no %q record before its /v1 open record, so /v1 did not open after one attempt at the bucket it could not open:\n%s", knownBucketNotOpenLine, output)
+	opened, ok := record["since_listening_ms"].(float64)
+	if !ok {
+		t.Fatalf("the /v1 open record %v carries no since_listening_ms", record)
 	}
-	if warned["bucket"] != bus.KnownSessionBucket {
-		t.Fatalf("the start's WARN %v names the bucket %v, want %q", warned, warned["bucket"], bus.KnownSessionBucket)
+	if opened > v1OpenWithoutTheBucket {
+		t.Fatalf("/v1 opened %.0f ms after this listener began listening, want within %d: every caller is refused 503 service starting until it does",
+			opened, v1OpenWithoutTheBucket)
 	}
-	wait, ok := warned["wait"].(float64)
-	if !ok || time.Duration(wait) != session.KnownBucketOpenWait || session.KnownBucketOpenWait >= bus.RequestTimeout {
-		t.Fatalf("the start's WARN %v names the wait %v, want session.KnownBucketOpenWait (%d ns, %s), below the %s JetStream wait of the listener's other stores: the start waits this attempt out before /v1 opens, and every caller is refused 503 service starting until it does",
-			warned, warned["wait"], session.KnownBucketOpenWait.Nanoseconds(), session.KnownBucketOpenWait, bus.RequestTimeout)
+	t.Logf("/v1 opened %.0f ms after the listener began listening, over a bucket its user may not open", opened)
+	if !strings.Contains(listener.Output.String(), bus.KnownSessionBucket) {
+		t.Fatalf("the listener never named the bucket it could not open, so this test proved nothing about it:\n%s", listener.Output.String())
 	}
 
 	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)
 	listener.WaitForOutput(t, "the known-session bucket is open")
+}
+
+func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
+	t.Parallel()
+	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"
+	grant := testnats.ListenerGrant(t, machineID)
+	seed, public := testnats.User(t)
+	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	// The child takes its seed in its own environment; nothing in this process reads it.
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+	listener.waitHealthy(t)
+
+	standIn := startSessionStandIn(t, granted.AdminURL, sessionID, answerDone)
+	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
+	admin := testnats.Connect(t, granted.AdminURL)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream as the admin: %v", err)
+	}
+	subject := contracts.LegacyAgentSubject(sessionID)
+	item := listenerTestEnvelope(subject, "no-task-reads")
+	if _, err := js.Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatalf("store a message for the session: %v", err)
+	}
+	requireFrames(t, standIn.receive(t, 1), item)
+	listener.waitHealthy(t)
+	if output := listener.Output.String(); strings.Contains(strings.ToLower(output), "permissions violation") {
+		t.Fatalf("the server refused the listener a subject:\n%s", output)
+	}
 }

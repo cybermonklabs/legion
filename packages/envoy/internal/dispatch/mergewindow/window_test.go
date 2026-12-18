@@ -20,12 +20,13 @@ import (
 func headOf(n int) string { return fmt.Sprintf("h%d", n) }
 
 // pull is open pull request #n at rank r: head h<n> on branch b<n>, based on main in no stack,
-// approved at its head, its facts and its checks read there with nothing failed; change edits it.
+// approved at its head, its facts and its checks read there with ci-ok, the check window's
+// snapshots require, passed and nothing failed; change edits it.
 func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
 	p := mergewindow.PullRequest{
 		Number: n, Head: headOf(n), FactsHead: headOf(n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n)}}, ChecksHead: headOf(n),
-		StackKnown: true, Rank: r,
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n), Proof: mergewindow.Readiness{Ready: true}}}, ChecksHead: headOf(n),
+		PassedChecks: []string{"ci-ok"}, StackKnown: true, Rank: r,
 	}
 	for _, c := range change {
 		c(&p)
@@ -170,6 +171,37 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		s := window(pull(1, noIssue), pull(2, issueRank(0, "ACME", "A")), pull(3, issueRank(1, "OTHER", "A")))
 		verdicts := mergewindow.Evaluate(s, answer(s)).Heads
 		requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
+	})
+	// In a repository whose rules require the deployment's approval check (check mode), approval
+	// is a passing run of that check, not a review: a pull request with one at its head and no
+	// review is ready, gets its own verdict and holds a lower one, and one whose approval check was
+	// not read, with no review, may be ready, so the lower one it may hold is not judged.
+	checkMode := func(s mergewindow.Snapshot) mergewindow.Snapshot {
+		s.RequiredChecks = append(s.RequiredChecks, "dispatch-approval")
+		s.ApprovalCheck = mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 7}
+		return s
+	}
+	checked := func(p *mergewindow.PullRequest) {
+		p.Approvals = nil
+		p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: 7, ID: 1, Conclusion: "success"}
+	}
+	t.Run("in check mode a passing approval check with no review gets its own verdict", func(t *testing.T) {
+		s := checkMode(window(pull(1, issueRank(2, "ACME", "M"), checked), pull(2, issueRank(1, "ACME", "Z"), checked)))
+		verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
+		requireKind(t, verdicts, 2, mergewindow.Free, freeTitle(2))
+		if _, v := verdictOf(t, verdicts, 2); !strings.Contains(v.Line, "; approval check dispatch-approval passed at h2)") {
+			t.Fatalf("#2's line does not name its approval check: %s", v.Line)
+		}
+		requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
+	})
+	t.Run("in check mode an unread approval check with no review is unread", func(t *testing.T) {
+		unread := func(p *mergewindow.PullRequest) {
+			p.Approvals, p.Unread = nil, []string{mergewindow.UnreadApprovalCheck}
+		}
+		s := checkMode(window(pull(1, issueRank(2, "ACME", "M"), checked), pull(2, issueRank(1, "ACME", "Z"), unread)))
+		verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
+		requireKind(t, verdicts, 1, mergewindow.NotJudged, "Not judged: the state of #2")
+		requireKind(t, verdicts, 2, mergewindow.NotJudged, "Not judged: the approval check of #2 at h2")
 	})
 }
 
@@ -668,14 +700,14 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.CI.Failed(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "a record with nothing failed", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+			x.w.require(t, "a record with nothing failed", retitle(x.p, "Held by #2"), create(x.q, "success", freeTitle(2)))
 			x.h.CI.Absent(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "the record expired", create(x.p, "failure", notJudged), create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "the record expired", retitle(x.p, notJudged), create(x.q, "failure", notJudgedChecks(x.q)))
 			x.h.Settle(2, x.q)
 			x.h.Pass()
-			x.w.require(t, "a settlement", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+			x.w.require(t, "a settlement", retitle(x.p, "Held by #2"), create(x.q, "success", freeTitle(2)))
 		})
 		t.Run("no record yet", func(t *testing.T) {
 			x := reconciled(t, "s.txt")
@@ -888,7 +920,8 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		x.h.Clock.Set(next)
 		x.h.Pass()
 		since := gaveWayPrefix + "GitHub not read since " + read.Format(time.RFC3339)
-		x.w.require(t, "the pass at the moment the last one answered", create(x.p, "success", since), create(x.q, "success", since))
+		// Q's run already passes, so its give-way is a patch of that run's title.
+		x.w.require(t, "the pass at the moment the last one answered", create(x.p, "success", since), retitle(x.q, since))
 	})
 	t.Run("before any complete read", func(t *testing.T) {
 		t.Parallel()

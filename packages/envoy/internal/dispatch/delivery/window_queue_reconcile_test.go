@@ -21,7 +21,7 @@ import (
 func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	t.Helper()
 	facts := windowFactsOf(t, r, n).Facts
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"})
+	ready := mergewindow.Ready(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 	return fmt.Sprintf("queued=%t unread=%t basis=%q", facts.Queued, slices.Contains(facts.Unread, mergewindow.UnreadQueue), ready.Basis)
 }
 
@@ -76,7 +76,7 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 				}
 				wrote, err := r.writePull(t.Context(), repo, windowGitHubPull{
 					Number: 7, Head: "head-7", BaseRef: base, StackUnread: stackUnread,
-				}, true, started)
+				}, true, started, nil, false)
 				if err != nil || !wrote {
 					t.Fatalf("record the pull at base %q: wrote=%t, %v", base, wrote, err)
 				}
@@ -119,7 +119,7 @@ func TestAQueueEntryWithNoPullRequestMarksTheQueuedRowsUnread(t *testing.T) {
 		t.Fatalf("after a partial queue: repository %+v, groups %v, %v; want the read recorded and group-9", read.Repository, read.MergeGroups, err)
 	}
 	facts := windowFactsOf(t, r, 8).Facts
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"})
+	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 	if !facts.Queued || !slices.Contains(facts.Unread, mergewindow.UnreadQueue) || ready.Ready || ready.Unread == "" {
 		t.Fatalf("#8 after a partial queue read = %+v, Ready %+v; want prior membership unread and not ready", facts, ready)
 	}
@@ -375,15 +375,18 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 		}
 		waits = append(waits, spans...)
 	}
+	if armed := pace.clock.Armed(); len(armed) != 0 {
+		t.Fatalf("armed on the reconcile's clock after both refreshes = %v, want nothing", armed)
+	}
 	var waiting int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_window_facts where queue_request is not null`).Scan(&waiting); err != nil || waiting != 0 {
 		t.Fatalf("%d rows still wait for a queue read (%v), want none", waiting, err)
 	}
 	fake.mu.Lock()
-	reads := fake.queueReads
+	reads, direct, reviews := fake.queueReads, fake.directReads, fake.reviewPages
 	fake.mu.Unlock()
-	if reads != 1 || !slices.Equal(waits, []time.Duration{2 * took}) {
-		t.Fatalf("two refreshes after three moves read the queue %d times with waits %v, want one read and a wait of %s", reads, waits, 2*took)
+	if reads != 1 || direct != 0 || reviews != 0 || !slices.Equal(waits, []time.Duration{2 * took}) {
+		t.Fatalf("two refreshes after three moves read the queue %d times, %d direct pages and %d review pages, with waits %v; want one read of the queue, no other pages and a wait of %s", reads, direct, reviews, waits, 2*took)
 	}
 }
 
@@ -433,7 +436,7 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	fake.mu.Unlock()
 	snapshot := func(step string) mergewindow.Snapshot {
 		t.Helper()
-		s, err := LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
+		s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
@@ -523,7 +526,7 @@ func TestAnEntryTheLastReadHeldKeepsItsHeldMarkBesideANewEntryAtItsHead(t *testi
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
-		s, err := LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
+		s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 		if err != nil || s.QueueUnread != "" {
 			t.Fatalf("%s: the queue %+v, unread %q, %v; want it read", step, s.Queue, s.QueueUnread, err)
 		}
@@ -634,14 +637,14 @@ func TestLoadWindowSnapshotReadsTheFactsAndTheQueueAsOneSnapshot(t *testing.T) {
 		k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
 		return k >= 0 && s.PullRequests[k].Queued
 	}
-	s, err := LoadWindowSnapshot(t.Context(), db, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
+	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), db, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.QueueUnread != "" || !queued(s) || len(s.Queue) != 1 {
 		t.Fatalf("a queue read that committed between the snapshot's reads left QueueUnread %q, #7 queued %t, queue %+v; want the queue as it was, whole and read", s.QueueUnread, queued(s), s.Queue)
 	}
-	if s, err = LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool)); err != nil || s.QueueUnread != "" || queued(s) || len(s.Queue) != 0 {
+	if s, err = windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool)); err != nil || s.QueueUnread != "" || queued(s) || len(s.Queue) != 0 {
 		t.Fatalf("the next snapshot = QueueUnread %q, #7 queued %t, queue %+v, %v; want the queue as that read left it", s.QueueUnread, queued(s), s.Queue, err)
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // NATS takes a message only whole, and two limits decide what whole can be: nats.go refuses a
@@ -87,205 +87,225 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 	}
 }
 
-// sizeRig is a client owning the stream on a server of the package's shared ones, and that
-// server's max payload, which the size tests below share.
-type sizeRig struct {
-	client     *Client
-	url        string
-	maxPayload int
-}
-
-func newSizeRig(t *testing.T) sizeRig {
-	t.Helper()
-	url := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{url})
+// TooLargeToPublish measures an envelope as a publish encodes it and refuses it past the server's
+// max payload in the words of the publish's own refusal, sending nothing. The bound is exact: an
+// envelope whose JSON is the max payload to the byte is not refused, and one byte more is. The
+// JSON is what counts, not the payload's length: a payload of '<', which the encoding writes as
+// six bytes each (\u003c), is refused though the payload alone is a quarter of the bound. An
+// envelope stored under a Nats-Msg-Id (envelopeMsgID) is measured with that header, so the rows
+// that weigh the JSON alone carry neither an event id nor a dedupe key naming their event. A client
+// that has not connected yet knows no max payload and refuses nothing, leaving the publish to
+// answer for itself. A cached limit left below the server's refuses nothing by itself: an envelope
+// within the server's limit is let through, and one past it is refused naming the server's limit,
+// under an ended ctx too, since a free lock answers the read of that limit within readWithin's
+// floor.
+func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return sizeRig{client: client, url: url, maxPayload: int(client.Conn.MaxPayload())}
-}
-
-// smallMaxPayload is the max payload of the server startSmallMaxPayloadServer starts, which the
-// size rows and the lock rows send to: far under the 1 MiB default, so a message one byte past it
-// is about 64 KiB. It is kvchunktest.MaxPayload's value, written out because that package imports
-// this one.
-const smallMaxPayload = 64 << 10
-
-// startSmallMaxPayloadServer starts a server of the test's own, with JetStream, whose max payload
-// is smallMaxPayload, and returns it and its URL.
-func startSmallMaxPayloadServer(t *testing.T) (*testnats.Server, string) {
-	t.Helper()
-	return testnats.StartConfig(t, "max_payload: "+strconv.Itoa(smallMaxPayload)+"\njetstream {}\n", []string{"-js"}, true)
-}
-
-// sizeDedupeKey is the dedupe key of every envelope the size tests measure (sizeEnvelope), and of
-// the message ids they store those envelopes under.
-const sizeDedupeKey = "dispatch-size"
-
-// sizeEnvelope is an envelope on topic carrying payload, of source dispatch, so its publish stores
-// it under a message id (storedMsgID) whose Nats-Msg-Id header counts against the max payload.
-// Every other field has a fixed width, so its encoding grows by one byte for each byte of a payload
-// of 'p'.
-func sizeEnvelope(topic, payload string) contracts.Envelope {
-	return contracts.Envelope{
-		EventID:        "event",
-		Source:         "dispatch",
-		SourceEventID:  "source-event",
-		Topic:          topic,
-		DedupeKey:      sizeDedupeKey,
-		IssuedAt:       1_800_000_000_000,
-		PayloadSummary: "a message measured against the max payload",
-		Payload:        payload,
-		TraceID:        "trace",
+	ctx := testwait.Context(t)
+	maxPayload := int(client.Conn.MaxPayload())
+	envelope := func(payload string) contracts.Envelope {
+		return contracts.Envelope{
+			EventID:        "",
+			Source:         "agent",
+			SourceEventID:  "source-event",
+			Topic:          "notifications.team.too-large",
+			DedupeKey:      "publish.too-large",
+			IssuedAt:       contracts.NowMillis(),
+			PayloadSummary: "a message measured against the max payload",
+			Payload:        payload,
+			TraceID:        "trace",
+		}
 	}
-}
-
-// encodedSize is the size of item as a publish encodes it.
-func encodedSize(t *testing.T, item contracts.Envelope) int {
-	t.Helper()
-	encoded, err := json.Marshal(item)
-	if err != nil {
-		t.Fatalf("encode the envelope: %v", err)
+	encodedSize := func(item contracts.Envelope) int {
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			t.Fatalf("encode the envelope: %v", err)
+		}
+		return len(encoded)
 	}
-	return len(encoded)
-}
-
-// sizedPayload is the payload of 'p' that makes sizeEnvelope(topic, payload) encode to exactly
-// size bytes.
-func sizedPayload(t *testing.T, topic string, size int) string {
-	t.Helper()
-	fixed := encodedSize(t, sizeEnvelope(topic, "p")) - 1
-	if size <= fixed {
-		t.Fatalf("UNKNOWN: an envelope of %d bytes is smaller than its fixed fields, %d bytes", size, fixed)
+	// Each byte of a payload of 'p' encodes as one, so the payload that brings the envelope to the
+	// max payload exactly is the bound less what the rest of the envelope weighs.
+	fill := maxPayload - (encodedSize(envelope("p")) - 1)
+	atBound, pastBound := envelope(strings.Repeat("p", fill)), envelope(strings.Repeat("p", fill+1))
+	if size := encodedSize(atBound); size != maxPayload {
+		t.Fatalf("UNKNOWN: the envelope at the bound encodes to %d bytes, want the max payload, %d", size, maxPayload)
 	}
-	payload := strings.Repeat("p", size-fixed)
-	if got := encodedSize(t, sizeEnvelope(topic, payload)); got != size {
-		t.Fatalf("UNKNOWN: the payload makes an envelope of %d bytes, want %d", got, size)
-	}
-	return payload
-}
+	escaped := envelope(strings.Repeat("<", maxPayload/4))
 
-// sizeText is the text every size refusal of a message of size bytes, headers included, against
-// maxPayload carries.
-func sizeText(size, maxPayload int) string {
-	return fmt.Sprintf("a message of %d bytes, its headers included, against the server's max payload of %d bytes", size, maxPayload)
-}
-
-// TooLargeToPublish measures a message as its publish on its own topic sends it - the envelope as
-// encoded and the Nats-Msg-Id header it is stored under - and refuses it past the server's max
-// payload in the words of the publish's own refusal, sending nothing. The bound is exact: a
-// message of the max payload to the byte, its header included, is not refused, and the publish
-// stores it, so the count is no stricter than the server's; one byte more is refused, and so is
-// its publish, in the same words. The encoding is what counts, not the payload's length: a payload
-// of '<', which the encoding writes as six bytes each (\u003c), is refused though the payload
-// alone is a quarter of the bound. A client that knows no max payload is
-// TestAClientThatHasNotConnectedRefusesNoMessageForItsSize's.
-func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.T) {
-	t.Parallel()
-	rig := newSizeRig(t)
-	const topic = "notifications.team.too-large"
-	header := messageBytes(&nats.Msg{Header: msgIDHeader(storedMsgID(sizeEnvelope(topic, "")))})
-	if header == 0 {
-		t.Fatal("UNKNOWN: the envelope earns no message id, so its publish carries no header to count")
-	}
-	atBound := sizeEnvelope(topic, sizedPayload(t, topic, rig.maxPayload-header))
-	pastBound := sizeEnvelope(topic, sizedPayload(t, topic, rig.maxPayload-header+1))
-	escaped := sizeEnvelope(topic, strings.Repeat("<", rig.maxPayload/4))
-
-	sentBefore := rig.client.Conn.Stats().OutMsgs
-	if err := rig.client.TooLargeToPublish(atBound); err != nil {
-		t.Fatalf("a message of exactly the max payload, %d bytes with its header, was refused: %v", rig.maxPayload, err)
+	sentBefore := client.Conn.Stats().OutMsgs
+	if err := client.TooLargeToPublish(ctx, atBound); err != nil {
+		t.Fatalf("an envelope of exactly the max payload, %d bytes, was refused: %v", maxPayload, err)
 	}
 	for _, refused := range []struct {
 		name string
 		item contracts.Envelope
 	}{
-		{"a message one byte past the max payload with its header", pastBound},
+		{"an envelope one byte past the max payload", pastBound},
 		{"a payload a quarter of the bound that encodes past it", escaped},
 	} {
-		err := rig.client.TooLargeToPublish(refused.item)
+		err := client.TooLargeToPublish(ctx, refused.item)
 		if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 			t.Fatalf("%s: %v, want an ErrRefused naming ErrTooLarge", refused.name, err)
 		}
-		if says := sizeText(encodedSize(t, refused.item)+header, rig.maxPayload); !strings.Contains(err.Error(), says) {
+		says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", encodedSize(refused.item), maxPayload)
+		if !strings.Contains(err.Error(), says) {
 			t.Fatalf("%s: %q, want it to say %q", refused.name, err, says)
 		}
 	}
-	if sent := rig.client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
+	if sent := client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
 		t.Fatalf("the size checks sent %d messages, want none", sent)
 	}
 
-	if err := rig.client.Publish(atBound); err != nil {
-		t.Fatalf("the publish of a message of exactly the max payload with its header: %v, want it stored", err)
+	// The publish's own refusal of the same envelope, which nats.go makes, says the same.
+	checked := client.TooLargeToPublish(ctx, pastBound)
+	if published := client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
+		t.Fatalf("the publish of the envelope one byte past the bound answered %v, want the check's own refusal %q", published, checked)
 	}
-	checked := rig.client.TooLargeToPublish(pastBound)
-	if published := rig.client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
-		t.Fatalf("the publish of a message one byte past the bound answered %v, want the check's own refusal %q", published, checked)
+
+	// An envelope stored under a Nats-Msg-Id (envelopeMsgID: its dedupe key and topic where the key
+	// names its event, else its event id and topic) carries that header, and the send weighs it with
+	// the data (checkEnvelopePayload), so the check counts it too: the bound is still exact with the
+	// header, and an envelope whose JSON alone fits is refused when the header takes it past, in the
+	// same words as its publish's refusal.
+	for _, stored := range []struct {
+		name string
+		// mint is the row's envelope around payload, earns reports whether it takes the row's
+		// id, and id is the Nats-Msg-Id the row expects it stored under.
+		mint  func(payload string) contracts.Envelope
+		earns func(contracts.Envelope) bool
+		id    func(contracts.Envelope) string
+	}{
+		{"an envelope whose dedupe key names its event", func(payload string) contracts.Envelope {
+			item := envelope(payload)
+			item.DedupeKey = "publish." + strings.Repeat("0123456789abcdef", 2)
+			return item
+		}, contracts.DedupeKeyNamesTheUpstreamEvent, func(item contracts.Envelope) string { return ForwardMsgID(item.DedupeKey, item.Topic) }},
+		{"an envelope with an event id under a key its caller chose", func(payload string) contracts.Envelope {
+			item := envelope(payload)
+			item.EventID = "event"
+			return item
+		}, func(item contracts.Envelope) bool { return !contracts.DedupeKeyNamesTheUpstreamEvent(item) }, func(item contracts.Envelope) string { return ForwardMsgID(item.EventID, item.Topic) }},
+	} {
+		t.Run(stored.name+", stored under a Nats-Msg-Id", func(t *testing.T) {
+			minted := stored.mint
+			if !stored.earns(minted("p")) {
+				t.Fatalf("UNKNOWN: the envelope %+v does not take the row's Nats-Msg-Id", minted("p"))
+			}
+			header := envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{stored.id(minted("p"))}}})
+			fill := maxPayload - header - (encodedSize(minted("p")) - 1)
+			atBound, pastBound := minted(strings.Repeat("p", fill)), minted(strings.Repeat("p", fill+1))
+			if size := encodedSize(pastBound); size > maxPayload {
+				t.Fatalf("UNKNOWN: the envelope one byte past the bound with its header encodes alone to %d bytes, past the max payload, %d", size, maxPayload)
+			}
+			sentBefore := client.Conn.Stats().OutMsgs
+			if err := client.TooLargeToPublish(ctx, atBound); err != nil {
+				t.Fatalf("an envelope of exactly the max payload with its Nats-Msg-Id header was refused: %v", err)
+			}
+			checked := client.TooLargeToPublish(ctx, pastBound)
+			says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", maxPayload+1, maxPayload)
+			if !errors.Is(checked, ErrTooLarge) || !strings.Contains(fmt.Sprint(checked), says) {
+				t.Fatalf("an envelope past the max payload only with its Nats-Msg-Id header: %v, want an ErrTooLarge saying %q", checked, says)
+			}
+			if sent := client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
+				t.Fatalf("the size checks sent %d messages, want none", sent)
+			}
+			if published := client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
+				t.Fatalf("the publish of the envelope past the bound with its header answered %v, want the check's own refusal %q", published, checked)
+			}
+		})
 	}
+
+	t.Run("a client that has not connected", func(t *testing.T) {
+		unconnected, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
+		if err != nil {
+			t.Fatalf("connect in the background: %v", err)
+		}
+		t.Cleanup(unconnected.Close)
+		if err := unconnected.TooLargeToPublish(ctx, pastBound); err != nil {
+			t.Fatalf("a client that knows no max payload refused an envelope of %d bytes: %v", maxPayload+1, err)
+		}
+	})
+
+	// The cached limit lags a reconnect or an INFO update, so a limit left at half the server's
+	// stands for one the client missed. connFlagMu is held through the row, so no connection
+	// callback moves the cache back while the row reads it.
+	t.Run("a cached limit below the server's", func(t *testing.T) {
+		client.connFlagMu.Lock()
+		defer client.connFlagMu.Unlock()
+		cached := client.maxPayload.Load()
+		if cached != int64(maxPayload) {
+			t.Fatalf("UNKNOWN: the cached limit is %d before the row, want the server's, %d", cached, maxPayload)
+		}
+		stale := cached / 2
+		client.maxPayload.Store(stale)
+		defer client.maxPayload.Store(cached)
+		sentBefore := client.Conn.Stats().OutMsgs
+		if err := client.TooLargeToPublish(ctx, atBound); err != nil {
+			t.Fatalf("an envelope of the server's max payload, %d bytes, past a cached limit of %d, was refused: %v", maxPayload, stale, err)
+		}
+		says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", maxPayload+1, maxPayload)
+		ended, cancel := context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
+		defer cancel()
+		for _, under := range []struct {
+			name string
+			ctx  context.Context
+		}{{"a live ctx", ctx}, {"a ctx that had ended", ended}} {
+			err := client.TooLargeToPublish(under.ctx, pastBound)
+			if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || !strings.Contains(fmt.Sprint(err), says) {
+				t.Fatalf("an envelope one byte past the server's max payload under %s, with a cached limit of %d: %v, want an ErrRefused naming ErrTooLarge saying %q", under.name, stale, err, says)
+			}
+		}
+		if sent := client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
+			t.Fatalf("the size checks sent %d messages, want none", sent)
+		}
+	})
 }
 
-// A send whose own size check let it through meets nats.go's own refusal of the message, which
-// refused names the same ErrTooLarge in the same words, its headers included: the size of the
-// message nats.go measured, its data and header together. The client here is one built around a
-// connection of its own, which keeps no max payload of that connection's server, as a client
-// reconnected to a server that takes less keeps none of that server's for the moment before the
-// connection's connect event reads it (noteConnection). refused reads no state of nats.go's
-// (Client.maxPayload), so it names the bound only where the client keeps one the message is past,
-// and here it names none. The row is a forward within the bound that its Nats-Msg-Id header takes
-// one byte past it. The client that has read the max payload refuses the same forward before it
-// sends it, in the same words with the bound.
-func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
-	t.Parallel()
-	rig := newSizeRig(t)
-	const topic = contracts.RoleTopicPrefix + "unread"
-	holder := contracts.LegacyAgentSubject("ses_size_unread")
-	msgID := ForwardMsgID(sizeDedupeKey, holder)
-	header := messageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
-	item := sizeEnvelope(topic, sizedPayload(t, topic, rig.maxPayload+1-header))
-	unbound := fmt.Sprintf("a message of %d bytes, its headers included, exceeds the server's max payload", rig.maxPayload+1)
-	says := sizeText(rig.maxPayload+1, rig.maxPayload)
-
-	unread := &Client{Conn: rig.client.Conn}
-	if known := unread.maxPayload.Load(); known != 0 {
-		t.Fatalf("UNKNOWN: a client built around a connection reads a max payload of %d, want none, so its own check lets the forward through", known)
+// A cached limit an envelope is past refuses it only once a read of the connection's advertised
+// limit answers. While a write holds nats.go's connection lock, that read under an ended ctx gives
+// up at its floor (readWithin), and TooLargeToPublish refuses nothing, leaving the refusal to the
+// check before each send. The control: once the lock is free, the same envelope under the same
+// ended ctx is refused, naming the server's max payload.
+func TestTooLargeToPublishRefusesNothingWithoutAnAnsweredLimitRead(t *testing.T) {
+	// Not parallel: the control's read under an ended ctx has a wall-clock bound, ConnLockWait.
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	if client.ConnectedConn() != conn {
+		t.Fatal("UNKNOWN: the client reads no connected connection, or another than its own")
 	}
-	if _, err := unread.StartRequestStoredTo(holder, item, msgID, 5*time.Second); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), unbound) {
-		t.Fatalf("nats.go's refusal of a forward one byte past the bound with its header, on a client that keeps no bound = %v, want ErrTooLarge saying %q", err, unbound)
+	maxPayload := conn.MaxPayload()
+	if cached := client.maxPayload.Load(); cached != maxPayload {
+		t.Fatalf("UNKNOWN: the cached limit is %d, want the server's, %d", cached, maxPayload)
 	}
-	if _, err := rig.client.StartRequestStoredTo(holder, item, msgID, 5*time.Second); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
-		t.Fatalf("the size check's refusal of the same forward = %v, want ErrTooLarge saying %q", err, says)
+	item := contracts.Envelope{
+		EventID:        "event",
+		Source:         "agent",
+		SourceEventID:  "source-event",
+		Topic:          "notifications.team.too-large",
+		DedupeKey:      "publish.too-large",
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "a message past the max payload",
+		Payload:        strings.Repeat("p", int(maxPayload)),
+		TraceID:        "trace",
 	}
-}
-
-// A client whose first connection has not connected keeps no max payload, as nats.go itself keeps
-// none until the server's INFO arrives, and sends an unconnected connection's message without
-// measuring it (!nc.initc). So the size checks refuse nothing on it, whatever the message's size:
-// a publish of a body twice any server's default bound is answered by the wait for that
-// connection, here a deadline already past, and never as too large. A max payload of 0 refuses
-// nothing at any size, so 2 MiB proves the row.
-func TestAClientThatHasNotConnectedRefusesNoMessageForItsSize(t *testing.T) {
-	t.Parallel()
-	client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
-	if err != nil {
-		t.Fatalf("connect in the background: %v", err)
-	}
-	t.Cleanup(client.Close)
-	if known := client.Connection().MaxPayload(); known != 0 {
-		t.Fatalf("UNKNOWN: a connection that has not connected reports a max payload of %d, want none, so this row checks nothing", known)
-	}
-	const topic = "notifications.team.unconnected"
-	payload := strings.Repeat("p", 2<<20)
-	big := sizeEnvelope(topic, payload)
-	if err := client.TooLargeToPublish(big); err != nil {
-		t.Errorf("TooLargeToPublish on a client that knows no max payload = %v, want nil", err)
-	}
-	if err := client.checkSend(&nats.Msg{Subject: topic, Data: []byte(payload)}); err != nil {
-		t.Errorf("checkSend on a client that knows no max payload = %v, want nil", err)
-	}
-	spent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	past, cancel := context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
 	defer cancel()
-	if _, err := client.PublishAckWithin(spent, big); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTooLarge) {
-		t.Errorf("a stored publish of a 2 MiB message under a deadline already past = %v, want the wait's own context.DeadlineExceeded", err)
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	held := testnats.Answers(t, "the early size check under a held lock", func() error {
+		return client.TooLargeToPublish(past, item)
+	})[0]
+	testnats.RequireLockHeld(t, conn)
+	release()
+	if held != nil {
+		t.Fatalf("the early size check without an answered limit read = %v, want no refusal", held)
+	}
+	says := fmt.Sprintf("against the server's max payload of %d bytes", maxPayload)
+	if err := client.TooLargeToPublish(past, item); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || !strings.Contains(fmt.Sprint(err), says) {
+		t.Fatalf("control: the early size check once the lock is free = %v, want an ErrRefused naming ErrTooLarge saying %q", err, says)
 	}
 }

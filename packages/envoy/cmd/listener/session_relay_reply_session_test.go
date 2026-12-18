@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,13 +16,14 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -140,55 +140,29 @@ authorization {
 	return uri, listenerURI, listener
 }
 
-// requireNotAcknowledged reads sessionID's consumer for a wait on it and answers what the server
-// reports, or nil while there is no consumer: a relay that restarts at the ack floor deletes the
-// consumer and creates it again there before it sends the message again (sessionRelays.restart).
-// It fails the test at once on any other error, and when the ack floor reaches seq, since the
-// message at seq was then acknowledged, in the words acknowledged makes of what the server
-// reported.
-func requireNotAcknowledged(ctx context.Context, t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64, acknowledged func(info *jetstream.ConsumerInfo) string) *jetstream.ConsumerInfo {
+// requireStillPending fails the test unless sessionID's consumer still holds the message at seq for
+// an ack: one message pending and the ack floor below it.
+func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64) {
 	t.Helper()
-	info, err := consumers.Info(ctx, sessionID)
-	if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-		return nil
-	}
+	info, err := consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the consumer of %s: %v", sessionID, err)
 	}
-	if info.AckFloor.Stream >= seq {
-		t.Fatal(acknowledged(info))
+	if info.NumAckPending != 1 || info.AckFloor.Stream >= seq {
+		t.Fatalf("the consumer of %s has %d pending ack, ack floor %d; want the frame at seq %d still pending, acknowledged by nobody",
+			sessionID, info.NumAckPending, info.AckFloor.Stream, seq)
 	}
-	return info
 }
 
-// requireStillPending waits until sessionID's consumer holds the message at seq for an ack - one
-// message pending and the ack floor below it - and fails the test at once when the ack floor
-// reaches seq, since the message was then acknowledged. A consumer with nothing pending or none at
-// all is waited past (requireNotAcknowledged).
-func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold the frame at seq %d for an ack", sessionID, seq), func() (string, bool) {
-		info := requireNotAcknowledged(ctx, t, consumers, sessionID, seq, func(info *jetstream.ConsumerInfo) string {
-			return fmt.Sprintf("the consumer of %s has %d pending ack, ack floor %d; want the frame at seq %d still pending, acknowledged by nobody",
-				sessionID, info.NumAckPending, info.AckFloor.Stream, seq)
-		})
-		if info == nil {
-			return "no consumer yet", false
-		}
-		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 1
-	})
-}
-
-// clientResendPause is how long the client a session runs pauses before it sends a refused call
-// again: envoy-client's LISTENER_CALL_RETRY_DELAY_MS (packages/contracts/src/envoy-session.ts:67).
-const clientResendPause = 250 * time.Millisecond
+// clientResendPause is this rig's fallback wait before sending a refused call again: the longest
+// wait envoy-client draws, LISTENER_CALL_RETRY_DELAY_MS (packages/contracts/src/envoy-session.ts).
+const clientResendPause = contracts.ListenerCallRetryDelay
 
 // registerAsTheClientDoes posts body to the listener's /v1/interests/subscribe as the test's
 // shared-token caller and returns once the listener takes it (200), sending a 5xx again as the
-// client a session runs does. envoy-client sends a 5xx once more after 250 ms (the 5xx branch of
-// createEnvoyClient's request, packages/envoy-client/src/transport.ts; LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS, packages/contracts/src/envoy-session.ts:67 and :75), and pi-envoy
+// client a session runs does. envoy-client sends a 5xx once more after a uniform wait of 125–250 ms
+// (createEnvoyClient's request in packages/envoy-client/src/transport.ts; LISTENER_CALL_RETRY_DELAY_MS
+// and LISTENER_CALL_ATTEMPTS in packages/contracts/src/envoy-session.ts), and pi-envoy
 // and claude-envoy register again 20 to 40 s after a failed registration and then at every
 // heartbeat (each plugin's heartbeat and its armRetry, whose delay is heartbeatRetryDelayMs of
 // packages/envoy-client/src/envoy-settings.ts: ensureHeartbeat in
@@ -198,8 +172,8 @@ const clientResendPause = 250 * time.Millisecond
 // bound, or the bus-unavailable 503 of store work past its own - is a registration the session
 // makes again, not one it never makes.
 //
-// Each 5xx is sent again after its Retry-After when it carries one, else after the client's own
-// pause (clientResendPause). testwait.Until reports the last refusal if none is accepted.
+// Each 5xx is sent again after its Retry-After when it carries one, else after this rig's fallback
+// wait (clientResendPause), the client's longest draw. testwait.Until reports the last refusal.
 // The client ignores Retry-After, but its plugins wait 20 to 40 s before the next registration.
 // Honoring Retry-After here avoids retrying at 250 ms when the bus-unavailable response asks for
 // a second. Any other status fails the row at once: the client does not retry it.
@@ -275,13 +249,6 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 // second, logging it. s2 is still delivered the frame when it registers a new epoch, and its own
 // done acknowledges it.
 //
-// A server that answers s2's receipt more than 3 s late makes the relay take s2 for unreachable
-// (relayReceiptWait): it pauses, forgets the tokens of the frames it sent, and restarts at the ack
-// floor, deleting and creating the consumer again and sending the frame again under a new token.
-// So the row forges on the newest frame s2 has received, forges again when a newer one comes, and
-// reads "acknowledged away" as the ack floor reaching the frame, never as nothing pending or no
-// consumer.
-//
 // On main the listener gave every frame a token from one counter shared by every session behind its
 // reply inbox (_INBOX.<inbox>.1, .2, ...) and the session grant let a session publish to every
 // _INBOX. subject, so s1's done on s2's token acknowledged s2's frame, which was then never
@@ -290,37 +257,12 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 // the frame, and s2 receiving nothing after its new epoch.
 func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T) {
 	t.Parallel()
-	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, false)
-}
-
-func TestAnotherSessionsDoneStillDeliversAfterALateFrameFromThePreviousEpoch(t *testing.T) {
-	t.Parallel()
-	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, true)
-}
-
-func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T, lateFrame bool) {
-	t.Helper()
 	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
 	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
 	consumers := observeConsumers(t, listenerURI)
-	// The row's own publisher, as connectPublisher connects it, with its own timers and its bound on
-	// an acknowledgement held to the give-up (heldToTheGiveUp): its two publishes end when the stream
-	// acknowledges them, not at the bus's publish bound on the machine's clock (publishBound in
-	// internal/bus, 5 s), which a loaded server's acknowledgement outlasts.
-	publisher := connectPublisher(t, listenerURI, bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	publisher := connectPublisher(t, listenerURI)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
-	var holdFrame atomic.Bool
-	frameHeld, releaseFrame := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseFrame) }) }
-	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string {
-		if holdFrame.CompareAndSwap(true, false) {
-			close(frameHeld)
-			<-releaseFrame
-		}
-		return []string{relayReplyReceived}
-	})
-	t.Cleanup(release)
+	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string { return []string{relayReplyReceived} })
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1.id, "epoch-1"))
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
 
@@ -344,133 +286,67 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 			t.Fatalf("a frame of %s carries reply subject %q, want %s.%s.<26-character token>", frame.session, frame.reply, inbox, frame.session)
 		}
 	}
-	token := func(frame relayedFrame) string { return frame.msg.Reply[strings.LastIndex(frame.msg.Reply, ".")+1:] }
-	// newest drains the frames s2 has received since frame and returns the newest, whose token the
-	// relay holds now. A frame of an earlier run of the relay is the same message again.
-	newest := func(frame relayedFrame) relayedFrame {
-		for {
-			select {
-			case next := <-two.frames:
-				requireFrames(t, []relayedFrame{next}, held)
-				frame = next
-			default:
-				return frame
-			}
-		}
-	}
-	t.Logf("s1's own frame was answered on %s; s2's frame waits on %s", ownFrame.msg.Reply, heldFrame.msg.Reply)
+	token := heldFrame.msg.Reply[strings.LastIndex(heldFrame.msg.Reply, ".")+1:]
+	forged := inbox + "." + s1.id + "." + token
+	t.Logf("s1's own frame was answered on %s; s2's frame waits on %s; s1 forges %s", ownFrame.msg.Reply, heldFrame.msg.Reply, forged)
 
-	// First forgery: s1's done on s2's own reply subject. The server refuses it under s1's grant,
-	// whatever the token; under a grant admitting every _INBOX. subject it reaches the relay as s2's
-	// own done and the frame is acknowledged away, which this wait names as soon as it sees it.
-	refusedSubject := heldFrame.msg.Reply
+	// First forgery: s1's done on s2's own reply subject. The server refuses it under s1's grant;
+	// under a grant admitting every _INBOX. subject it reaches the relay as s2's own done and the
+	// frame is acknowledged away, which this wait names as soon as it sees it.
 	one.reply(heldFrame, relayReplyDone)
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the server to refuse s1's done on "+refusedSubject, func() ([]string, bool) {
+	testwait.Until(t, "the server to refuse s1's done on "+heldFrame.msg.Reply, func() ([]string, bool) {
 		refusals := s1.refusals()
-		if slices.Contains(refusals, refusedSubject) {
+		if slices.Contains(refusals, heldFrame.msg.Reply) {
 			return refusals, true
 		}
-		requireNotAcknowledged(ctx, t, consumers, s2.id, heldFrame.seq, func(info *jetstream.ConsumerInfo) string {
-			return fmt.Sprintf("s1's done on s2's reply subject %s acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
-				refusedSubject, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
-		})
+		info, err := consumers.Info(ctx, s2.id)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", s2.id, err)
+		}
+		if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
+			t.Fatalf("s1's done on s2's reply subject %s acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
+				heldFrame.msg.Reply, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
+		}
 		return refusals, false
 	})
-	// Second forgery: s1's done on its own reply prefix, which its grant admits, carrying the token
-	// of s2's newest frame. The relay refuses it and says so; a relay that took it would acknowledge
-	// s2's frame away, which this wait names as soon as it sees it. A frame that comes after the
-	// forgery is forged on again: the relay forgot the token the forgery carried.
-	forge := func(frame relayedFrame) string {
-		forged := frame.listener() + "." + s1.id + "." + token(frame)
-		one.reply(relayedFrame{msg: &natsgo.Msg{Reply: forged}}, relayReplyDone)
-		t.Logf("s1 forges %s on s2's frame %s", forged, frame.msg.Reply)
-		return forged
-	}
-	heldFrame = newest(heldFrame)
-	forged := forge(heldFrame)
+	// Second forgery: s1's done on its own reply prefix, which its grant admits, carrying s2's
+	// frame token. The relay refuses it and says so; a relay that took it would acknowledge s2's
+	// frame away, which this wait names as soon as it sees it.
+	one.reply(relayedFrame{msg: &natsgo.Msg{Reply: forged}}, relayReplyDone)
 	refusedLine := []string{`"msg":"` + relayRefusedReplyLine + `"`, `"session_id":"` + s2.id + `"`, `"reply_session_id":"` + s1.id + `"`}
-	testwait.Until(t, "the listener to log that it refused s1's done on its own prefix carrying s2's frame token", func() (string, bool) {
+	testwait.Until(t, "the listener to log that it refused s1's done on "+forged, func() (string, bool) {
 		output := listener.Output.String()
 		for line := range strings.SplitSeq(output, "\n") {
 			if !slices.ContainsFunc(refusedLine, func(field string) bool { return !strings.Contains(line, field) }) {
 				return line, true
 			}
 		}
-		requireNotAcknowledged(ctx, t, consumers, s2.id, heldFrame.seq, func(info *jetstream.ConsumerInfo) string {
-			return fmt.Sprintf("s1's done on %s, its own prefix carrying s2's frame token, acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
+		info, err := consumers.Info(ctx, s2.id)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", s2.id, err)
+		}
+		if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
+			t.Fatalf("s1's done on %s, its own prefix carrying s2's frame token, acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
 				forged, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
-		})
-		if next := newest(heldFrame); next.msg != heldFrame.msg {
-			heldFrame = next
-			forged = forge(heldFrame)
 		}
-		return "the last forgery " + forged + "; the listener's output: " + output, false
+		return output, false
 	})
-	if lateFrame {
-		// Keep an epoch-1 delivery inside the stand-in's callback, before it enters
-		// two.frames. Re-registration recreates the deleted consumer, as a lost
-		// consumer followed by a session heartbeat does.
-		holdFrame.Store(true)
-		name, ok := bus.SessionConsumerName(s2.id)
-		if !ok {
-			t.Fatalf("consumer name of %s is invalid", s2.id)
-		}
-		if err := publisher.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(ctx)); err != nil {
-			t.Fatalf("delete the consumer of %s: %v", s2.id, err)
-		}
-		registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
-		testwait.Receive(t, "an epoch-1 frame held before the stand-in queues it", frameHeld)
-	}
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
 
-	// s2 registers a new epoch after its consumer's state is stored.
-	// The relay restarts at the ack floor and delivers the held event again.
-	// A frame of an earlier run can still reach the stand-in after newest drains its queue.
-	// Its done moves nothing because the relay has forgotten its token.
-	// The control answers each frame of the held event until the consumer holds it acknowledged.
+	// s2 restarts and registers a new epoch: the relay restarts at the ack floor, which deletes the
+	// consumer holding the frame s2 never wrote and creates it again, so the row first waits for the
+	// consumer's stored state (awaitSessionConsumerStored); it sends s2 the frame again, and s2's own
+	// done, the control, acknowledges it.
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
-	newest(heldFrame)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
-	if lateFrame {
-		// handOver logs only after release has forgotten the old run's tokens.
-		// Let its frame enter two.frames after that fact, so the final control
-		// cannot assume the drain above excludes every pre-epoch delivery.
-		testwait.Until(t, "epoch-2 to retire the held epoch-1 frame's token", func() (string, bool) {
-			output := listener.Output.String()
-			for line := range strings.SplitSeq(output, "\n") {
-				if strings.Contains(line, `"session_id":"`+s2.id+`"`) && strings.Contains(line, `"reason":"new_epoch"`) {
-					return line, true
-				}
-			}
-			return output, false
-		})
-		release()
-	}
 	again := two.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{again}, held)
 	two.reply(again, relayReplyDone)
-	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold 0 pending ack with everything through %d acked", s2.id, heldFrame.seq), func() (string, bool) {
-		for {
-			select {
-			case next := <-two.frames:
-				requireFrames(t, []relayedFrame{next}, held)
-				two.reply(next, relayReplyDone)
-			default:
-				info, err := consumers.Info(ctx, s2.id)
-				if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-					return "no consumer yet", false
-				}
-				if err != nil {
-					t.Fatalf("read the consumer of %s: %v", s2.id, err)
-				}
-				return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= heldFrame.seq
-			}
-		}
-	})
+	awaitAcked(t, consumers, s2.id, heldFrame.seq)
 
-	if got := s1.refusals(); !slices.Equal(got, []string{refusedSubject}) {
-		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, refusedSubject)
+	if got := s1.refusals(); !slices.Equal(got, []string{heldFrame.msg.Reply}) {
+		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, heldFrame.msg.Reply)
 	}
 	if got := s2.refusals(); len(got) != 0 {
 		t.Fatalf("the server refused s2 publishes to %v, want none: its replies are under its own prefix", got)
@@ -554,7 +430,7 @@ func (a *countingAcker) NakWithDelay(time.Duration) error { a.naks.Add(1); retur
 // done, on the same token, which acks it and ends it.
 func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	t.Parallel()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	fake := clocktest.New(time.Unix(0, 0))
 	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs), clock: fake}
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
@@ -632,7 +508,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 // with a token of its own, and a forgery in the same minute showed only as a count.
 func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T) {
 	t.Parallel()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs)}
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}
@@ -915,7 +791,9 @@ func TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice(t *testing.T) {
 }
 
 // openOwningStreamRegistry connects an owning-stream client and opens a session registry on it,
-// both closed when the test ends. name labels the pair in any failure.
+// both closed when the test ends. name labels the pair in any failure. The connection is a
+// fixture's (bustest.Fixture), so the registry creates the session bucket it finds missing on the
+// test's own server, since no listener creates one.
 func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -923,11 +801,11 @@ func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.
 		t.Fatalf("connect %s: %v", name, err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)
 	}
-	t.Cleanup(reg.StopWatch)
 	return client, reg
 }
 

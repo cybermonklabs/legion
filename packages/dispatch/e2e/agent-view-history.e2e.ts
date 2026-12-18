@@ -94,7 +94,7 @@ function offsetInThread(turn: Locator): Promise<number> {
 }
 
 // The phone case exercises the same prepend and scroll limit in a 390 px viewport.
-// SLOW(>=2s): two page reads and two smaller replays, with a pixel check of the kept turns after each.
+// SLOW(>=2s): two page reads, each with a pixel check of the kept turns, and two smaller replays.
 test("earlier turns load one page at a time and stay on screen after a smaller replay @phone", async ({
   browser,
 }, testInfo) => {
@@ -338,7 +338,7 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
 });
 
 // At 390 px the top button must fit in the thread viewport when scrolled to the top.
-// SLOW(>=2s): a held first page, a reconnect replay and the six history reads that follow it.
+// SLOW(>=2s): a first turn live before any replay, a reconnect replay, a refused gap read and two page loads.
 test("earlier turns load after reconnect when the view saw its first live turn before any replay @phone", async ({
   browser,
 }, testInfo) => {
@@ -524,7 +524,7 @@ test("a live branch notice replaces the transcript and its cursor without losing
   }
 });
 
-// SLOW(>=2s): the refused history probe, then a real Send read back from the stored messages.
+// SLOW(>=2s): the refused history probe, then a real Send read back from what the fake listener received.
 test("a session without earlier turns support still accepts Send @phone", async ({
   browser,
 }, testInfo) => {

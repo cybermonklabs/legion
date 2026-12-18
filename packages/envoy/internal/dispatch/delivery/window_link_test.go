@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -54,11 +53,10 @@ func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	}
 }
 
-// windowAttributor is the Attributor of a process whose merge window runs for acme/widgets alone,
-// with no rename pairs: what marks a link as the API of such a process does
-// (Attributor.WithMergeWindow).
+// windowAttributor is the Attributor of a process whose merge window runs for acme/widgets alone:
+// what marks a link as the API of such a process does (Attributor.WithMergeWindow).
 func windowAttributor() *Attributor {
-	return NewAttributor(refs.Renames{}).WithMergeWindow([]string{"acme/widgets"})
+	return NewAttributor().WithMergeWindow([]string{"acme/widgets"})
 }
 
 // linkPull makes issue the one issue that links url, as an issue write stores its links
@@ -604,7 +602,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	})
 
 	// The results route can finish its GitHub read before the newer link is written.
-	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, repo, "head-20", time.Now())
+	pulls, err := r.attributor.ReadCommitPulls(ctx, pool, r.github, nil, repo, "head-20", time.Now())
 	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete ||
 		pulls.Heads[0].IssueKey == nil || *pulls.Heads[0].IssueKey != "LINK-3" {
 		t.Fatalf("the earlier read-through = %+v, %v; want #20 at its head attributed to LINK-3", pulls, err)
@@ -739,7 +737,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 		mustEncode(t, w, []any{})
 	})
 	client := fake.newTestClient()
-	attributor := unrenamed()
+	attributor := NewAttributor()
 	linkPull(t, ctx, pool, "LINK-2", url)
 
 	tracer := &pauseAfterQuery{sql: attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
@@ -748,7 +746,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	traced := storetest.Traced(t, pool, tracer, nil)
 	done := make(chan error, 1)
 	go func() {
-		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, "acme/widgets", 40, time.Now())
+		done <- attributor.RefreshPullRequestHead(ctx, traced, client, nil, nil, "acme/widgets", 40, time.Now())
 	}()
 	testwait.Receive(t, "the read's attribution of #40", tracer.paused)
 	linkPull(t, ctx, pool, "LINK-3", url)
@@ -759,7 +757,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-2, unread" {
 		t.Fatalf("#40 after a read LINK-3's link overtook = %s, want LINK-2, unread: the next read applies LINK-3", got)
 	}
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, "acme/widgets", 40, time.Now()); err != nil {
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 40, time.Now()); err != nil {
 		t.Fatalf("the next read of #40: %v", err)
 	}
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 40)); got != "LINK-3, read" {
@@ -803,14 +801,15 @@ func setIssuePriority(t *testing.T, ctx context.Context, pool *store.Pool, key s
 
 // seedReadyPull writes acme/widgets#number as a ready pull request of the window: open at
 // head-<number> on main, read and credited to issue by its title, alice's approval at that head as
-// a writers-only read returns one, and a clean settlement of its checks there.
+// a writers-only read returns one, and a settlement of its checks there in which each check the
+// window's repository requires passed (recordGreenSettlement).
 func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("head-%d", number)
 	seedReadHead(t, ctx, pool, "acme/widgets", number, "open", issue)
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number), "head_sha": head, "base_ref": "main", "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": strconv.Itoa(number), "sha": head})
+	recordGreenSettlement(t, ctx, pool, number, head)
 }
 
 // windowSnapshotNow is the moment a test hands LoadWindowSnapshot: the database's clock, which
@@ -828,13 +827,28 @@ func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time
 }
 
 // windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
-// the evaluator loads (LoadWindowSnapshot) at the database's clock (windowSnapshotNow), with every
-// conflict question answered a conflict: its conclusion and its title.
+// the evaluator loads (Attributor.LoadWindowSnapshot) through the process's Attributor, at the
+// database's clock (windowSnapshotNow), with every conflict question answered a conflict: its
+// conclusion and its title.
 func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
-	s, err := LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
+	return windowVerdictsBy(t, ctx, pool, windowAttributor())
+}
+
+// windowVerdictsBy is windowVerdicts from the snapshot a loads.
+func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor) map[string]string {
+	t.Helper()
+	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
+	}
+	// These attribution fixtures have no Git graph. Supply their independent head proofs
+	// explicitly; the evaluator/real-worker approval tests establish those proofs in production.
+	for i := range s.PullRequests {
+		for j := range s.PullRequests[i].Approvals {
+			approval := &s.PullRequests[i].Approvals[j]
+			approval.Proof = mergewindow.Readiness{Ready: approval.Commit == s.PullRequests[i].Head}
+		}
 	}
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {
@@ -1180,7 +1194,7 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 		number     int
 	}{
 		{"a repository the window no longer runs for", windowAttributor(), "acme/gadgets", 22},
-		{"a process whose window is off", unrenamed(), "acme/widgets", 20},
+		{"a process whose window is off", NewAttributor(), "acme/widgets", 20},
 	} {
 		markLinks(t, ctx, pool, row.attributor, fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number))
 		if linkReadOwed(t, ctx, pool, row.repo, row.number) {
@@ -1312,7 +1326,7 @@ func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	if got := windowVerdicts(t, ctx, r.pool)["head-30"]; got != want {
 		t.Fatalf("before any read of #20: %q, want %q", got, want)
 	}
-	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, "acme/widgets", 20, time.Now()); err != nil {
+	if err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.broker, nil, "acme/widgets", 20, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#20"]; got != 1 {

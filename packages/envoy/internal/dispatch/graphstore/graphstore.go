@@ -12,11 +12,8 @@
 package graphstore
 
 import (
-	"context"
 	"slices"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -92,7 +89,7 @@ type Node struct {
 	Kind, ID, Supertag, Visibility, State string
 	Project                               string
 	Parties                               []string
-	Attributes                            map[string]any
+	Attributes                            Attributes
 	MadeAt                                time.Time
 	MadeBy                                model.Actor
 	SourceEvent                           int64
@@ -155,11 +152,4 @@ type Tuple struct {
 	// retracts or moves - so a write made for a run names that node as changed by it, as
 	// Node.Changed names a node the write itself writes. No read answers it.
 	Changes bool
-}
-
-// Queryer is the query surface shared by a pool and a transaction, as internal/dispatch/refs has
-// it.
-type Queryer interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-	Query(context.Context, string, ...any) (pgx.Rows, error)
 }

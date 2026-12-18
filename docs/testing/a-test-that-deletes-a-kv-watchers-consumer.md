@@ -22,7 +22,7 @@ To have nats.go make the replacement at once, rather than at a heartbeat check 1
 it reports one delivery past the last the consumer made, which nats.go reads as a gap and answers with the same reset its heartbeat check makes (`js.go` `checkForSequenceMismatch`, `tryResetOrderedConsumer`);
 the bucket must take no write between the read and the send.
 `TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch` does; without the heartbeat it passes in 20 s through the heartbeat check.
-Either way, read what the code says it did (`kvwatch.Watcher.End` logs `<name> watcher ended` once every stop it made has returned, whatever it found).
+Either way, read what the code says it did (`kvwatch.Watcher.End` logs `<name> watcher ended` once every stop it made has returned, whatever it found, and no watch was left starting and no read of the bucket's stream was left in flight).
 A NATS that falls silent for a few seconds loses the client's connection, and the code then meets none of the consumers the test arranged:
 a drain finds the connection reconnecting, or a reconnect makes every watcher again first.
 Read which from a record independent of the code under test:
@@ -32,4 +32,6 @@ A disconnect with no error is a close, which leaves a lost connection lost:
 nats.go reports one whenever the connection has a socket, and a reconnect to a frozen server has one, since the kernel still accepts the dial.
 Made again before the drain, require what any run requires, the end of each watcher and the buckets empty, and drop only the outcomes of the arrangement the reconnect replaced:
 a test that reads any earlier disconnect as "lost" lets a real leak after a reconnect pass.
-A count of what is left reads a listing that reports its own failure (jetstream's `ListConsumers` or `ConsumerNames` and their `Err`), never nats.go's older listing, whose channel closes on a failed request as on an empty stream.
+A count of what is left reads `bus.ListConsumers` (`packages/envoy/internal/bus/consumer_list.go`), which answers each consumer once and every consumer the stream held all through its read, reads the list again when its pages do not show that, and fails after three reads.
+jetstream's `ListConsumers` moves its offset by a page's records alone (nats.go v1.55.0 `jetstream/stream.go:812-837`), and nats-server v2.15.1 counts in a page's total a consumer that is closing but names it nowhere (`server/jetstream_api.go:5514-5543`), so it answers another consumer twice when one closes while the server reads the page, as the interest marker collector's scan does at its end: `TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain` once found the cache watcher's consumer twice that way.
+nats.go's older listing is worse still: its channel closes on a failed request as on an empty stream.

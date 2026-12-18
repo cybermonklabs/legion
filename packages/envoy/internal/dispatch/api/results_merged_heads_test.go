@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -110,7 +111,7 @@ func jobRecorded(t *testing.T, what string, response *httptest.ResponseRecorder)
 }
 
 // passStandsFrom fails the test unless the check's pass_stands is answer, from roles.
-func passStandsFrom(t *testing.T, check model.CheckBlock, what, answer string, roles ...string) {
+func passStandsFrom(t *testing.T, check displaymodel.CheckBlock, what, answer string, roles ...string) {
 	t.Helper()
 	if check.PassStands.Answer != answer || !slices.Equal(check.PassStands.Roles, roles) {
 		t.Fatalf("%s: %s answers pass_stands %+v, want %s from %v", what, check.BlockID, check.PassStands, answer, roles)

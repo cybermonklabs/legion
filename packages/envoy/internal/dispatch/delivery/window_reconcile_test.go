@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowTestCI is a fake of the listener's CI record: every head answers the same.
+// windowTestCI is a fake of the listener's CI record: every head answers the same, state where a
+// test gives one, and otherwise windowGreenRecord, so a head the window reads from the record
+// alone has each check its repository requires passed there.
 type windowTestCI struct {
 	mu      sync.Mutex
 	state   cistore.State
@@ -43,6 +44,9 @@ type windowTestCI struct {
 func (c *windowTestCI) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.state.Checks == nil {
+		return windowGreenRecord, c.present, c.err
+	}
 	return c.state, c.present, c.err
 }
 
@@ -50,6 +54,29 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state, c.present, c.err = state, present, err
+}
+
+// windowGreenRecord is a CI record in which each check the window's repository requires passed:
+// ci-ok, which seedWindowRepository and windowTestGitHub's rules require, run 1, and CodeQL, the
+// code scanning tool those rules require too, run 2, at generation 1.
+var windowGreenRecord = cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+	"CodeQL": {Name: "CodeQL", CheckRunID: 2, Status: "completed", Conclusion: "success"},
+	"ci-ok":  {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
+
+// recordGreenSettlement records the settlement of acme/widgets#number at head that
+// windowGreenRecord renders (cistore.SummaryOf), so each required check passed there and a later
+// read of that record is the same observation again.
+func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
+	t.Helper()
+	s := cistore.SummaryOf(windowGreenRecord)
+	s.Repo, s.Number, s.SHA = "acme/widgets", strconv.Itoa(number), head
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(raw)); err != nil {
+		t.Fatalf("record the settlement %s: %v", raw, err)
+	}
 }
 
 // windowTestGitHub is a fake of the reads the window reconcile makes of GitHub: the merge queue,
@@ -77,9 +104,10 @@ type windowTestGitHub struct {
 	readers       map[string]bool
 	nextReviews   map[int][]any
 	spelling      string
-	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused  bool   // The list refuses its first node's stack fields.
-	directRefused bool   // GitHub refuses every direct read as a whole
+	failListOf    string       // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused  bool         // The list refuses its first node's stack fields.
+	directRefused bool         // GitHub refuses every direct read as a whole
+	omitDirect    map[int]bool // omit the alias entirely, without a GraphQL error
 	beforeQuery   func()
 	beforeQueue   func()
 	beforeDirect  func() // called before the fake answers a direct read, outside its lock
@@ -161,7 +189,7 @@ var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 // wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake. Its
 // GitHub client is built through newAppClient, on a spec that counts each request the fake answers
 // (windowTestGitHub.requests), with the window's rate limits and each call's end at the test's
-// give-up (githubapptest.RequestDeadlineAtTheGiveUp), the deadline newHoldingClient adds: a row's
+// give-up (githubtest.RequestDeadlineAtTheGiveUp), the deadline newHoldingClient adds: a row's
 // fake may hold a call while the row takes its next step (beforeQuery, beforeQueue, beforeDirect,
 // beforeREST), which on a loaded machine can come more than 20 s after the hold, and at the
 // client's own bound (githubapp.RequestTimeout) the held call would end by itself, which the
@@ -278,6 +306,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			repository := map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables)}
 			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
+				if state.omitDirect[n] {
+					continue
+				}
 				if pull, found := state.direct[n]; found {
 					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
 					continue
@@ -365,7 +396,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	client := newAppClient(t, githubtest.Spec{
 		Handle: fake.mux.ServeHTTP,
 		Record: func(*http.Request) { state.requests.Add(1) },
-	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r, state
@@ -373,7 +404,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 
 // callPastPageRetries runs call, a Pass or a Refresh of r, on a goroutine of its own, and moves
 // r's fake clock (newWindowTestReconcile) past each wait a page read of the call makes before it
-// asks GitHub again (waitBeforeRetry), in order: spans are those waits, each githubPageRetryWait
+// asks GitHub again (githubPageBackoff), in order: spans are those waits, each githubPageRetryWait
 // times the try it follows. It moves the fake past a wait only once the read has armed it, and
 // returns what call returned; with no spans it only waits for call. A read that arms no such wait,
 // or a call that never returns, fails the row at the shared wait's give-up, naming what it waited
@@ -388,7 +419,7 @@ func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, sp
 	go func() { done <- call() }()
 	for i, span := range spans {
 		at := waits.Now().Add(span)
-		waits.AwaitArmedAt(t, fmt.Sprintf("the page read's wait %d of %d, %s, before it asks GitHub again (waitBeforeRetry)", i+1, len(spans), span), at)
+		waits.AwaitArmedAt(t, fmt.Sprintf("the page read's wait %d of %d, %s, before it asks GitHub again", i+1, len(spans), span), at)
 		waits.Set(at)
 	}
 	return testwait.Receive(t, "the call past its page reads' waits", done)
@@ -508,8 +539,8 @@ func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 			}
 			p := windowFactsOf(t, r, 7)
 			ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: p.Head.HeadSHA, FactsHead: p.Facts.HeadSHA,
-				Approvals:    []mergewindow.Approval{{Reviewer: "alice", Commit: "head-7"}},
-				FailedChecks: p.Facts.FailedChecks, ChecksHead: p.Facts.ChecksHead, Unread: p.Facts.Unread}, []string{"ci-ok"})
+				Approvals:    []mergewindow.Approval{{Reviewer: "alice", Commit: "head-7", Proof: mergewindow.Readiness{Ready: true}}},
+				FailedChecks: p.Facts.FailedChecks, ChecksHead: p.Facts.ChecksHead, Unread: p.Facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 			if ready.Ready || (mode == "present") != (ready.Unread == "") {
 				t.Fatalf("Ready(#7) = %+v; want not ready, with something unread unless the record was read", ready)
 			}
@@ -701,7 +732,7 @@ func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T)
 			}
 			snapshot := func(repo string) mergewindow.Snapshot {
 				t.Helper()
-				s, err := LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
+				s, err := r.attributor.LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
 				if err != nil {
 					t.Fatalf("load %s's snapshot: %v", repo, err)
 				}
@@ -971,7 +1002,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	for i, want := range want {
 		before := fake.requests.Load()
 		// The first pass reads #11's head over REST, which GitHub answers 502 once (restRetry), so
-		// the read asks again githubPageRetryWait later on the reconcile's clock (waitBeforeRetry).
+		// the read asks again githubPageRetryWait later on the reconcile's clock.
 		var retries []time.Duration
 		if i == 0 {
 			retries = []time.Duration{githubPageRetryWait}
@@ -1047,13 +1078,13 @@ func TestWindowReconcilePreservesCheckFacts(t *testing.T) {
 	}{
 		{"a readable record that leaves out the red check", red,
 			cistore.State{Generation: 4, Checks: map[string]cistore.Check{"lint": {Name: "lint", CheckRunID: 950, Status: "completed", Conclusion: "success"}}},
-			"checks=head-7 failed=[ci-ok] unread=false"},
+			"checks=head-7 failed=[ci-ok] passed=[lint] running=[] unread=false"},
 		{"a record of the same run at an older generation", windowSettlement("head-7", 5, []windowSettledRun{{"ci-ok", 900, "failure"}}),
 			cistore.State{Generation: 4, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 900, Status: "in_progress"}}},
-			"checks=head-7 failed=[ci-ok] unread=false"},
+			"checks=head-7 failed=[ci-ok] passed=[] running=[] unread=false"},
 		{"a later green run of the red check", red,
 			cistore.State{Generation: 6, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 901, Status: "completed", Conclusion: "success"}}},
-			"checks=head-7 failed=[] unread=false"},
+			"checks=head-7 failed=[] passed=[ci-ok] running=[] unread=false"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1410,7 +1441,17 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		case strings.Contains(body.Query, "mergeQueue"):
 			_, _ = w.Write(queue)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
-			mustEncode(t, w, lastPage)
+			// Project only the fields the query requests from the captured answer.
+			data := maps.Clone(lastPage["data"].(map[string]any))
+			repository := maps.Clone(data["repository"].(map[string]any))
+			list := maps.Clone(repository["pullRequests"].(map[string]any))
+			source := list["nodes"].([]any)
+			nodes := make([]any, len(source))
+			for i, node := range source {
+				nodes[i] = windowWritersPull(body.Query, node.(map[string]any), nil)
+			}
+			list["nodes"], repository["pullRequests"], data["repository"] = nodes, list, repository
+			mustEncode(t, w, map[string]any{"data": data})
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
 			// The captured merged pull request where the batch asks for it; a queued pull request
 			// beyond the captured list page, which no capture answers, null as a refusal.
@@ -1534,8 +1575,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	const rule = `{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci-ok"}]}}`
 	const tool = `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"CodeQL"}]}}]`
 	type page struct {
-		sent, reply, link, body string
-		status                  int
+		sent, reply, body string
+		status, nextPage  int
 	}
 	var mu sync.Mutex
 	var pages []page
@@ -1554,7 +1595,9 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 			t.Errorf("%s sent validator %q, want %q", req.URL, sent, p.sent)
 		}
 		w.Header().Set("ETag", p.reply)
-		w.Header().Set("Link", p.link)
+		if p.nextPage != 0 {
+			githubtest.LinkNextPage(w, req, p.nextPage)
+		}
 		w.WriteHeader(p.status)
 		_, _ = w.Write([]byte(p.body))
 	}
@@ -1579,8 +1622,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	check("main", nil, false, page{sent: `"old"`, reply: `"removed"`, body: `[]`, status: 200})
 	check("trunk", []string{"ci-ok"}, false, page{reply: `"other"`, body: `[` + rule + `]`, status: 200})
 	check("trunk", []string{"CodeQL", "ci-ok"}, false,
-		page{sent: `"other"`, link: `<https://api.github.com/page/2>; rel="next"`, status: 304},
-		page{reply: `"grew"`, link: `<https://api.github.com/page/2>; rel="next"`, body: `[` + rule + `]`, status: 200},
+		page{sent: `"other"`, nextPage: 7, status: 304},
+		page{reply: `"grew"`, nextPage: 7, body: `[` + rule + `]`, status: 200},
 		page{body: tool, status: 200})
 	check("trunk", nil, false, page{body: `[]`, status: 200})
 	check("trunk", nil, true, page{status: 304})
@@ -1595,4 +1638,47 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	other.handle(rulePath, serveRules)
 	r.github = other.newTestClient()
 	check("trunk", []string{"CodeQL"}, false, page{reply: `"second-installation"`, body: tool, status: 200})
+}
+
+func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	for _, number := range []int{7, 8, 9} {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, "main")
+		if _, err := r.pool.Exec(t.Context(), `
+			insert into pull_request_window_facts (repo, number, head_sha, unread)
+			values ('acme/widgets', $1, $2, '{}')
+			on conflict (repo, number) do update set unread = '{}'`, number, fmt.Sprintf("head-%d", number)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	for _, number := range []int{7, 8, 9} {
+		fake.direct[number] = windowTestPull(number, "main")
+	}
+	fake.omitDirect = map[int]bool{8: true}
+	fake.mu.Unlock()
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cost windowPassCost
+	if err := r.readDirect(t.Context(), repo, []int{7, 8, 9}, &cost); err != nil {
+		t.Fatal(err)
+	}
+	var unread []string
+	if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = 8`).Scan(&unread); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(unread, []string{"reviews", "state"}) {
+		t.Fatalf("missing direct alias left facts readable: unread=%v, want [reviews state]", unread)
+	}
+	for _, number := range []int{7, 9} {
+		if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = $1`, number).Scan(&unread); err != nil {
+			t.Fatal(err)
+		}
+		if len(unread) != 0 {
+			t.Fatalf("answered pull #%d marked unread: %v", number, unread)
+		}
+	}
 }

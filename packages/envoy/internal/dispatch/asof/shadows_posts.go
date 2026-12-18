@@ -131,8 +131,7 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStateEvents)
 
 // commentStateEvents is the read of the state events of the comment whose id the expression id
-// gives (postEvents), for the anchors of a comment at a cut (anchorsAroundTheCut) and for the two
-// tests of CommentCreatedAndUnchanged.
+// gives (postEvents), for the anchors of a comment at a cut (anchorsAroundTheCut).
 func commentStateEvents(id string) string { return postEvents(id, commentStateList) }
 
 // anchorsAroundTheCut is the two lateral reads of an item's anchor that the statements of an
@@ -251,46 +250,6 @@ func commentsShadow(cut string) string {
 	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
 }
 
-// CommentCreatedAndUnchanged is the select of one row of two booleans, the tests at the cut cut (a
-// timestamptz literal) of the events of the comment whose present row the alias comment names. A
-// reader that takes a comment's present row at the cut joins it laterally beside that row (api's
-// searchAsOfMeaningBody), where the comments shadow reads the comment's events for each comment
-// it holds:
-//
-//   - created: an event that creates the comment (commentCreatedTypes) began at or before the
-//     cut, the shadow's own test of a comment at the cut (commentsShadow's created). It is false
-//     for a comment with no such event.
-//   - unchanged: nothing the shadow reads from the comment's events changed after the cut: every
-//     state event of the comment (commentStateTypes) began at or before the cut, and one of them
-//     creates it, which the shadow requires of a comment at the cut. It is false for a comment
-//     with no state event, which the shadow holds at no cut. Where it holds, created holds too.
-//
-// Those are all the inputs the shadow reads of one comment beside its row. With no state event
-// after the cut, the newest state event at the cut (p) is the comment's newest of all, so each
-// column the shadow takes from a payload is that event's; no edit or delete is after the cut (f,
-// commentRewriteTypes being state types), so the body at the cut is the row's (postBodyAtCut) and
-// neither post_body_history, the history's start in schema_migrations nor the count of earlier
-// edits is read; and every other column is the row's own. That newest payload is not the whole
-// present row: two writes change a comment's anchor with no event
-// (CommentAnchorsOrphanedNotGivenStatement, CommentAnchorBlocksNotGivenStatement). So a reader
-// that takes a column of the present row in place of the shadow's where unchanged holds says why
-// that column is the newest payload's (api's searchAsOfMeaningCommentEditedAt).
-//
-// It reads the comment's state events through commentStateEvents, one probe of
-// events_comment_state by the comment's id, which answers both booleans, where the shadow reads
-// that index three times, and once more for the body that an edit after the cut replaced. It tests
-// each event's time outside that read (ownEvents says why), inside the aggregate, with bool_or and
-// bool_and, never as max(created_at) against the cut: PostgreSQL answers a max alone from
-// events_created_at, read from the newest event of the whole log down until one of the post's,
-// which for the asks of TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's corpus read 327
-// blocks for each ask. An aggregate with no group by answers one row, of no event as of many, so a
-// lateral join of it keeps each comment, and the reader tests created.
-func CommentCreatedAndUnchanged(comment, cut string) string {
-	return `select coalesce(bool_or(r.type in ` + commentCreatedList + ` and r.created_at <= ` + cut + `), false) as created,
-                         coalesce(bool_and(r.created_at <= ` + cut + `) and bool_or(r.type in ` + commentCreatedList + `), false) as unchanged
-                    from (` + commentStateEvents(comment+".id") + `) r`
-}
-
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
 // message.answered for a reply) began at or before the cut. A message's created_at is the
 // creating transaction's now(), read before its insert (api/messages.go, message_delivery.go) or
@@ -394,6 +353,8 @@ func commentDeliveriesShadow(cut string) string {
 //   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
 //     writes accepted_at as its transaction's now(), the time its message.accepted takes
 //     (acceptDelivery, api/message_delivery.go).
+//   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
+//     the terminal reply or failed receipt is at or before the cut, including a follow-up.
 //   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
 //   - urgency and connected_only: the row's, which the attempt's insert writes.
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
@@ -420,7 +381,9 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
 		d.urgency as urgency,
 		d.connected_only as connected_only,
-		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at
+		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

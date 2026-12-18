@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -55,11 +56,11 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	t.Cleanup(registry.StopWatch)
 	options := []session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t))}
 	if liveWindow > 0 {
 		options = append(options, session.WithSessionLiveWindow(liveWindow), session.WithSessionGoneHorizon(time.Hour))
@@ -68,7 +69,6 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	t.Cleanup(sessions.StopWatch)
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
@@ -80,7 +80,7 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	logger := logging.NewWithWriter("handoff-test", logs)
 	wrapped := newLegionAgentRegistry(agents)
 	handoff := &legionHandoff{client: client, registry: registry, sessions: sessions, agents: wrapped, logger: logger}
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "handoff-test", logger)
 	return &handoffRig{
@@ -249,22 +249,26 @@ func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 // under one key to a finished Legion role, are each one hand-off on the stream, and the repeat is
 // answered 200 with duplicate set, from the hand-off the stream holds (answerHandedOff), as a
 // repeat of a message the stream stored for a session is answered from its stored copy
-// (TestSendHandler_ReportsAJetStreamDuplicate). The send is Dispatch's and names no Envoy-Reads
-// header: the hand-off it repeats names no session, so it is whole only to its own request, and
-// the repeat is answered the envelope it minted (requestSender.answer). The role publish is the
-// same session's both times, so its repeat is answered the first hand-off's envelope
+// (TestSendHandler_ReportsAJetStreamDuplicate). The send is Dispatch's, from its own verified
+// principal, and names no Envoy-Reads header: the hand-off it repeats names no session, so it is
+// whole only to its own request, and the repeat is answered the envelope it minted
+// (requestSender.answer). The role publish is the same session's both times, so its repeat is
+// answered the first hand-off's envelope
 // (TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds holds each answer to its rule). The
 // controls are the first of each and a send under another key, which are hand-offs of their own
 // and answer no duplicate.
 func TestARepeatedHandOffIsAnsweredDuplicate(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, 0)
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
 	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 	rig.beat(t, true, time.Now())
 	send := func(key string) listenerwire.SendResponse {
 		t.Helper()
-		recorder := rig.do(t, http.MethodPost, "/v1/messages/send",
-			fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"can you answer this?","idempotency_key":%q}`, handoffAgent, key))
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/send",
+			strings.NewReader(fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"can you answer this?","idempotency_key":%q}`, handoffAgent, key)))
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 		var answer listenerwire.SendResponse
 		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil || answer.Recipient != handoffAgent {
 			t.Fatalf("a send to the stopped agent %s under %s = %d %s, want 200 handed off to it", handoffAgent, key, recorder.Code, recorder.Body.String())
@@ -802,13 +806,11 @@ func answeredSessionStores(t *testing.T) (*store.Registry, *session.SessionRegis
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	return registry, sessions
 }
@@ -820,7 +822,9 @@ func answeredKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
 	registry, sessions := answeredSessionStores(t)
-	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client
 }
 
 // subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that
