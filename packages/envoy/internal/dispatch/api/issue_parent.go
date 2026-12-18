@@ -661,7 +661,7 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 				owners = append(owners, strings.TrimSpace(*neighbour))
 			}
 		}
-		owners = append(owners, rankOwners...)
+		_ = rankOwners
 	}
 	if call.step != nil && call.step.fence != nil {
 		owners = append(owners, call.step.named)
