@@ -2060,7 +2060,9 @@ test("an Inbox open whose bound is armed a fraction of a millisecond after its p
       expect(screen.mark).toHaveBeenCalledTimes(1);
       const context = screen.mark.mock.calls[0]?.[1];
       expect(context).toMatchObject({ over_bound_ms: 15_000 });
-      expect(Number(context?.press_to_mark_ms)).toBeGreaterThanOrEqual(15_000);
+      const pressToMark =
+        context !== undefined && "press_to_mark_ms" in context ? context.press_to_mark_ms : 0;
+      expect(pressToMark).toBeGreaterThanOrEqual(15_000);
     },
     undefined,
     100.3
