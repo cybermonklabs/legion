@@ -2760,28 +2760,6 @@ export class Case {
     }
   }
 
-  /** Reads the attempt's settled line on a receipts connection of its own, acknowledges it as
-   * the plugin does, and waits for the ack to be durable. */
-  async settledLine(label: string): Promise<Rec> {
-    const before = this.acks();
-    const wire = await Wire.open(this.inbox, { kind: "receipts", id: label });
-    let line: Rec;
-    try {
-      line = await wire.read();
-      this.event("receipt", { line });
-      require(isDeepStrictEqual(line, {
-        kind: "settled",
-        id: this.frame.id,
-        uuid: this.uuid,
-      }), `wrong exact ownership receipt: ${repr(line)}`);
-      await wire.send({ kind: "ack", id: this.frame.id, uuid: this.uuid, of: "settled" });
-      await waitFor(() => this.acks() > before, "durable receipt ack");
-    } finally {
-      wire.close();
-    }
-    return line;
-  }
-
   /** The claim of a restart that takes the attempt from a row the restored transcript holds:
    * one settled line of the exact attempt, a redelivery answered taken, and once its ack is
    * durable no line again, no hand-over and no turn. The take rests on the row; whether a sync

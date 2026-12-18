@@ -160,7 +160,7 @@ export async function unread(c: Case): Promise<void> {
     types,
     message_ids: messageIds,
   });
-  const durable = await c.crash();
+  const durable = beforeRowTake(c, await c.crash());
   coveragePreconditions(c, durable);
   const shim = readFileSync(join(c.d, "g0.stdout"));
   require(!messageIds.some((m) =>
@@ -182,6 +182,7 @@ export async function unread(c: Case): Promise<void> {
   const authentic = c.snapshots("authentic-own");
   require(c.own(authentic), "authentic native transcript has no own row");
   c.restoreProjects(c.baseline);
+  c.restoreJournal(durable);
   await c.start();
   const pending = await c.assertPending();
   const afterPending = await c.crash();
@@ -190,21 +191,18 @@ export async function unread(c: Case): Promise<void> {
   const settled = await takenFromTranscript(c);
   await c.crash();
   await c.start();
-  // The acknowledged settled line is not owed again; a redelivery is answered from the journal's
-  // take, and its own settled line follows, since the client that sends it again may not be the
-  // one that acknowledged the first.
+  // The journal holds the client's durable ack of the settled line, so a redelivery is answered
+  // taken from the journal's take and owes no second line, which would settle the Send twice.
   await c.quietReceipts("after-restart");
   const again = await c.answer(await c.send());
-  require(taken(again), `acked exact ownership did not survive restart: ${repr(again)}`);
-  const resettled = await c.settledLine("after-restart-receipts");
+  require(again.ok === true, `acked exact ownership did not survive restart: ${repr(again)}`);
+  await c.quietReceipts("after-redelivery");
   require(c.appendedHandovers().length === 0, "acked ownership replayed after another restart");
   require(await c.idle(), "the restart after the take started a native turn");
-  await c.quietReceipts("after-restart-ack");
   c.fact({
     absent_context_answer: pending,
     settled,
     after_restart_answer: again,
-    after_restart_receipt: resettled,
   });
   await c.crash();
 
@@ -653,12 +651,13 @@ export async function fold(c: Case): Promise<void> {
   );
   require(!c.own(), "native wrote an own row instead of folding target into running turn");
   c.event("authentic_native_fold", { fold: found });
-  const durable = await c.crash();
+  const durable = beforeRowTake(c, await c.crash());
   coveragePreconditions(c, durable);
   const authentic = c.snapshots("authentic-fold");
   require(c.foldOf(authentic) &&
     !c.own(authentic), "fold snapshot lost the fold or holds an own row");
   c.restoreProjects(beforeTarget);
+  c.restoreJournal(durable);
   await c.start();
   const pending = await c.assertPending();
   const afterPending = await c.crash();
@@ -1945,8 +1944,8 @@ export async function replayCrash(c: Case): Promise<void> {
 }
 
 /**
- * Hands the frame over with the bridge's reader held and lets its turn end, so none of its
- * lines is read and the journal holds no take or output of it; answers the turn's result line.
+ * Hands the frame over with the bridge's reader held and lets its turn end, so the bridge acts on
+ * none of its lines; answers the turn's result line.
  */
 export async function unreadTurn(c: Case): Promise<Rec> {
   await c.prepare();
@@ -1974,12 +1973,35 @@ export function withoutAnswers(durable: Buffer, h: Rec): Buffer {
 }
 
 /**
+ * The committed image as a kill before the append of the batch that holds the target's take from
+ * its transcript row leaves it, or durable itself where no such take was committed. The held
+ * reader keeps the bridge from acting on Claude Code's stdout, but not from reading the transcript
+ * for a started frame's row while its step is open, which takes the frame, so that take can commit
+ * before the kill; a kill between the row's write and that append leaves the store without it.
+ */
+export function beforeRowTake(c: Case, durable: Buffer): Buffer {
+  const batch = c
+    .commits()
+    .map((event) => (event.added || []) as Rec[])
+    .find((added) =>
+      added.some((r) => r.kind === "take" && r.uuid === c.uuid && r.evidence === "row")
+    );
+  if (batch === undefined) {
+    c.fact({ row_take_at_kill: null });
+    return durable;
+  }
+  const first = Math.min(...batch.map((r) => r.seq));
+  c.fact({ row_take_at_kill: { batch, journal_cut_before_seq: first } });
+  return linesDropping(durable, (r) => r.seq >= first);
+}
+
+/**
  * surviving-descendant: the restored main transcript holds a row that descends from the Send
  * and no row of it; the restart takes it from that descendant and hands nothing over.
  */
 export async function survivingDescendant(c: Case): Promise<void> {
   await unreadTurn(c);
-  const durable = await c.crash();
+  const durable = beforeRowTake(c, await c.crash());
   const h = coveragePreconditions(c, durable);
   const authentic = c.snapshots("authentic-own");
   const descendants = c
@@ -2063,7 +2085,7 @@ export async function survivingSubagent(c: Case): Promise<void> {
   await c.control("arm_pipe");
   await c.send();
   await waitFor(() => sidechainRows(c).length >= 2, "the subagent rows", 60);
-  const durable = await c.crash();
+  const durable = beforeRowTake(c, await c.crash());
   const h = coveragePreconditions(c, durable);
   const atKill = c.snapshots("at-kill");
   const times = sidechainRows(c, atKill)

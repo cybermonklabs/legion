@@ -86,7 +86,7 @@ The rest run on the test binary, each for a fault no release path reaches, or fo
 
 - `native-read-failure` (`arm_pipe`): the held reader keeps the bridge from recording a take of the echo before the kill, while Claude Code's row of the Send exists.
 
-- `fold-attachment` (`arm_pipe`): the held reader keeps the fold's lines unread, so the journal holds no take or output of it at the kill.
+- `fold-attachment` (`arm_pipe`): the held reader keeps the fold's lines unread, so the bridge records nothing of them before the kill.
 
 - `background-response` (`arm_pipe`, `snapshot_pipe`): the held reader keeps the bridge from seeing Claude Code's own turn begin, so it hands the Send over while that turn waits for its model.
 
@@ -96,7 +96,7 @@ The rest run on the test binary, each for a fault no release path reaches, or fo
 
 - `durable-take-loss`, `durable-take-unread`, `durable-take-unread-agent`, `durable-take-stalled` and `failed-read-take` (`arm_pipe`): the held reader stands for a hand-over record waiting for its sync while the reads of the transcript that take the frame from its row run.
 
-- `surviving-descendant` (`arm_pipe`, `snapshot_pipe`) and `surviving-subagent` (`arm_pipe`): the held reader keeps the turn's take and output records from being written while the turn runs.
+- `surviving-descendant` (`arm_pipe`, `snapshot_pipe`) and `surviving-subagent` (`arm_pipe`): the held reader keeps the bridge from recording anything of the turn's lines while the turn runs.
 
 - `refused-fold` (`arm_pipe`, `snapshot_pipe`) and `refused-fold-identical` (`arm_pipe`): the held reader keeps P1's lines and the drop unread, so the journal holds no record of them at the kill.
 
@@ -109,6 +109,8 @@ The rest run on the test binary, each for a fault no release path reaches, or fo
 - `stop-check-send` (`CF_COPY_STDOUT`): the row asserts on each pin by the stopped step's result line, which only Claude Code's stdout holds; the helper keeps that stdout in `native.stdout` and the bridge reads it unheld, as a release bridge does.
 
 Wherever the reader is held, a release bridge would read Claude Code's stdout at once and its journal's syncs would end at once, so no outside act keeps the bridge from acting on Claude Code's lines while they are written.
+A held reader does not stop the bridge's reads of the transcript, which take a started frame from its row while its step is open, from its first model request on.
+Where that take of the target committed before the kill, `unread-own`, `fold-attachment`, `surviving-descendant` and `surviving-subagent` restore the journal without the batch that holds it and every record after it, as a kill between the row's write and that batch's append leaves the store.
 
 The control `answer-before-take` of `taken-at-answer` runs on the test binary (`hold_take`): its take record, written after its answer, must stay unwritten until the kill at that answer, and a release bridge's sync of it ends long before any outside kill can be placed in it.
 
@@ -121,7 +123,7 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
 - `unread-own`: the bridge's reader is held before the hand-over, and Claude Code's whole turn, its echo, its answer and its result, waits unread in the stdout pipe at the kill, while the journal holds the capture's model answers after the hand-over.
   With the baseline transcript, the restart answers `undecided`, hands nothing over, and Claude Code writes no row.
   With the transcript as Claude Code left it, the restart takes the Send from its row: one settled line of the exact attempt, the redelivery answered taken, and no line again once the ack is durable.
-  After another kill, no line is owed, a redelivery is answered from the journal's take with a settled line of its own, and nothing is handed over.
+  After another kill, no line is owed: the journal holds the client's durable ack of the settled line, so a redelivery is answered taken from the journal's take with no settled line, and nothing is handed over.
 
 - `unsynced-effect`: the journal fails every sync that carries a take, output, failed-write or observed-row record, so the tool effect runs once while none of the turn's records is written and the live Send is answered `take_unrecorded`; then those syncs are held, so the kill comes with their write in the file and its sync in flight.
   The capture's model answers, one with a tool use, are committed, and the restore drops the rest.
