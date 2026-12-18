@@ -691,7 +691,7 @@ test_rules "$root"
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and counts the promtool row with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
 
 echo "case: rule 2 — the promtool row and test-rules.sh's PROMTOOL_VERSION= line disagree"
 # The script runs an installed promtool only where it answers the version that line names, so a
@@ -724,7 +724,7 @@ promtool_row "$root" 3.3.3
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file and the row that answers to it" \
-  "$(contains "$out" "^packages/envoy/alerts/test-rules.sh${colon}1: this file is missing or is not readable as text, and the promtool row of .github/ci-tools.yaml carries the version and digest its PROMTOOL_VERSION= and PROMTOOL_SHA256= lines pin\$")"
+  "$(contains "$out" "^packages/envoy/alerts/test-rules.sh:1: this file is missing or is not readable as text, and the promtool row of .github/ci-tools.yaml carries the version and digest its PROMTOOL_VERSION= and PROMTOOL_SHA256= lines pin\$")"
 
 echo "case: rule 2 — a promtool row and a test-rules.sh with neither line"
 # A comment that names the pin is no pin: the lines the gate reads are the assignments the script
@@ -735,9 +735,9 @@ test_rules "$root" '# PROMTOOL_VERSION=3.3.3' "# PROMTOOL_SHA256=$SOLO"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file and the version line it lacks" \
-  "$(contains "$out" "^packages/envoy/alerts/test-rules.sh${colon}1: this file declares no PROMTOOL_VERSION=<version> line, and the promtool row of .github/ci-tools.yaml carries what it pins\$")"
+  "$(contains "$out" "^packages/envoy/alerts/test-rules.sh:1: this file declares no PROMTOOL_VERSION=<version> line, and the promtool row of .github/ci-tools.yaml carries what it pins\$")"
 check "and the digest line it lacks" \
-  "$(contains "$out" "^packages/envoy/alerts/test-rules.sh${colon}1: this file declares no PROMTOOL_SHA256=<sha256> line, and the promtool row of .github/ci-tools.yaml carries what it pins\$")"
+  "$(contains "$out" "^packages/envoy/alerts/test-rules.sh:1: this file declares no PROMTOOL_SHA256=<sha256> line, and the promtool row of .github/ci-tools.yaml carries what it pins\$")"
 
 quint_row() {
   local root=$1 name=$2 version=$3 digest=$4

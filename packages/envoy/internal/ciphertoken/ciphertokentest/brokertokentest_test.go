@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The stub broker answers GET /v1/project-repositories as the broker does an edge listener: the
@@ -116,7 +117,7 @@ func TestTheTradeBrokerAnswersItsIntrospectionRouteWithEachBinding(t *testing.T)
 	const session = "ses_introspected"
 	brokerHTTP := cipherclient.HTTPClient()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	t.Cleanup(transport.CloseIdleConnections)
+	testcleanup.Add(t, transport.CloseIdleConnections)
 	brokerHTTP.Transport = transport
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(broker.Server.URL), Key: key, Subject: cipherclient.NewProjectedToken(pod), Session: session,

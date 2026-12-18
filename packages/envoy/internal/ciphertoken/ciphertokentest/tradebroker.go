@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TradeBroker is a stub of the secrets broker's token endpoint: it mints tok-N for each trade,
@@ -44,7 +45,7 @@ func NewTradeBroker(t testing.TB, now clock.Clock) *TradeBroker {
 	t.Helper()
 	b := &TradeBroker{bound: map[string]ciphertoken.Introspection{}, now: now}
 	b.Server = httptest.NewServer(http.HandlerFunc(b.serve))
-	t.Cleanup(b.Server.Close)
+	testcleanup.Add(t, b.Server.Close)
 	return b
 }
 
