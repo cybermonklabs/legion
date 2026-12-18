@@ -7,7 +7,6 @@
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
-import { loadEarlier } from "./served-rows-answer";
 import type { DispatchExchange, DispatchRule } from "./served-rows-dispatch-proxy";
 import { UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
 import {
@@ -787,28 +786,39 @@ export async function watch65(ctx: RowContext): Promise<void> {
     sends.map(({ sent }) => sent.id)
   );
   await card.shot("cards");
-  // The Agents page reads a session's 50 conversations that moved last
+  // The Agents page reads a session's 50 conversations that moved last, and no older page
   // (packages/envoy/internal/dispatch/api/messages.go:1359-1371), so the oldest Sends of 65 have
-  // no card there; each of those is read on its live-view row, its earlier history loaded.
+  // no card a person reaches; Dispatch's written receipt, which a card draws from, stands for
+  // them, and the card's ranking of it is TargetedMessageCard.reply-first.test.tsx:477's.
   const undrawn = sends.filter(({ sent }) => cards[sent.id] === undefined);
-  const presses = await loadEarlier(
-    view,
-    undrawn.map(({ token: t }) => t)
-  );
-  const rows = Object.fromEntries(
-    await Promise.all(
-      undrawn.map(async ({ sent }) => [sent.id, (await view.rowOf(sent.id))?.text] as const)
-    )
-  );
-  await view.shot("earlier-rows");
+  const undrawnAreOldest = sends
+    .slice(0, undrawn.length)
+    .every(({ sent }) => cards[sent.id] === undefined);
   const keptText = sends
-    .filter(({ sent }) =>
-      cards[sent.id] === undefined
-        ? rows[sent.id] === undefined || rows[sent.id]?.includes(NOT_YET_KNOWN)
-        : !cards[sent.id]?.includes(DELIVERED) || cards[sent.id]?.includes(NOT_YET_KNOWN)
+    .filter(
+      ({ sent }) =>
+        cards[sent.id] !== undefined &&
+        (!cards[sent.id]?.includes(DELIVERED) || cards[sent.id]?.includes(NOT_YET_KNOWN))
     )
-    .map(({ label, sent }) => ({ label, card: cards[sent.id], row: rows[sent.id] }));
-  ctx.facts.readOnLiveRow = { labels: undrawn.map(({ label }) => label), presses };
+    .map(({ label, sent }) => ({ label, card: cards[sent.id] }));
+  ctx.facts.undrawn = undrawn.map(({ label }) => label);
+  const liveRows = (
+    await Promise.all(
+      sends.map(async ({ label, sent }) => ({ label, text: (await view.rowOf(sent.id))?.text }))
+    )
+  ).filter((row) => row.text !== undefined);
+  await view.shot("live-rows");
+  const liveKept = liveRows.filter(
+    (row) =>
+      !row.text?.includes("Delivered to the session's conversation.") ||
+      row.text.includes(NOT_YET_KNOWN)
+  );
+  ctx.facts.liveView = {
+    drawn: liveRows.map(({ label }) => label),
+    offersEarlierTurns:
+      (await view.page.getByRole("button", { name: "Load earlier turns" }).count()) > 0,
+    kept: liveKept,
+  };
   const notOnce = sends
     .map(({ label, sent }) => ({ label, posts: posts.get(sent.id) ?? [] }))
     .filter((sent) => !postedOnceBy(sent.posts, restart?.fresh));
@@ -836,9 +846,19 @@ export async function watch65(ctx: RowContext): Promise<void> {
     { notOnce, fresh: restart?.fresh }
   );
   check(
+    undrawnAreOldest && undrawn.length < sends.length,
+    "Watch-65: the Sends with no card on the Agents page are the oldest ones, outside the window of 50 conversations the page reads",
+    { undrawn: ctx.facts.undrawn }
+  );
+  check(
     keptText.length === 0,
-    "Watch-65: no card keeps the cannot-be-told text after its outcome: each card the Agents page draws reads delivered, and each older Send's live-view row drops the text",
-    { keptText, readOnLiveRow: ctx.facts.readOnLiveRow }
+    "Watch-65: no card keeps the cannot-be-told text after its outcome: each card the Agents page draws reads delivered",
+    { keptText, undrawn: ctx.facts.undrawn }
+  );
+  check(
+    liveRows.length > 0 && liveKept.length === 0,
+    "Watch-65: each Send's row the live view draws reads delivered, with no cannot-be-told text",
+    ctx.facts.liveView
   );
 }
 
