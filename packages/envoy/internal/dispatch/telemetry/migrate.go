@@ -1,7 +1,8 @@
-// Package telemetry holds Legion's event store in ClickHouse: the migrations that make it and the
-// runner Dispatch's server applies them with at boot. ClickHouse reads the bus itself, with its
-// NATS table engine, into a raw table, and typed tables keep one row for each event under its
-// owner's id (REFERENCE.md). Dispatch writes no row: its part is the schema.
+// Package telemetry holds Legion's event store in ClickHouse: the migrations that make it, the
+// runner Dispatch's server applies them with at boot, and the configuration of the reader,
+// Redpanda Connect, which inserts each message of the bus into a raw table (ReaderConfig); typed
+// tables keep one row for each event under its owner's id (REFERENCE.md). Dispatch writes no row:
+// its part is the schema.
 //
 // The runner is Dispatch's Postgres runner's discipline over ClickHouse: the set is read by
 // pgmigrate's loader and judged by its rule, each migration is applied once, in version order and
@@ -16,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,18 +38,6 @@ const schemaDir = "schema"
 var embeddedSchema = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 	return pgmigrate.LoadBuilt(schemaFiles, schemaDir)
 })
-
-// collectionToken is where a migration names the named collection of the NATS servers and the
-// credential, which the deployment chooses (Config.NATSCollection). The file's text keeps the
-// token, so its checksum is the same in every deployment.
-const collectionToken = "{{nats_collection}}"
-
-// collectionName is the form a named collection's name takes in a statement unquoted.
-var collectionName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// CollectionName reports whether name is a named collection's name a migration can hold
-// unquoted: letters, digits and _, not starting with a digit.
-func CollectionName(name string) bool { return collectionName.MatchString(name) }
 
 // versionTable is where the store records each applied migration: its version, the identity
 // pgmigrate records of its file, the checksum of the text applied and when it was recorded, as
@@ -77,23 +65,20 @@ const readRecordedStatement = "SELECT version, name, checksum, applied_checksum 
 type Lock func(ctx context.Context, fn func(context.Context) error) error
 
 // Migrate applies every embedded migration client's store has not recorded, in version order,
-// with the named collection collection, while lock is held, and answers the versions it applied.
-// It reads the recorded versions under the key, so a version another runner recorded meanwhile is
-// applied once, and judges them with pgmigrate.Reconcile before it applies anything: a version
-// recorded under another file's identity refuses the run, and a version no file of the set holds,
-// one a later release applied, is left as it is.
-func Migrate(ctx context.Context, client *Client, lock Lock, collection string) ([]int, error) {
+// while lock is held, and answers the versions it applied. It reads the recorded versions under
+// the key, so a version another runner recorded meanwhile is applied once, and judges them with
+// pgmigrate.Reconcile before it applies anything: a version recorded under another file's
+// identity refuses the run, and a version no file of the set holds, one a later release applied,
+// is left as it is.
+func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
 	migrations, err := embeddedSchema()
 	if err != nil {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
 	}
-	return migrate(ctx, client, lock, collection, migrations)
+	return migrate(ctx, client, lock, migrations)
 }
 
-func migrate(ctx context.Context, client *Client, lock Lock, collection string, migrations []pgmigrate.Migration) ([]int, error) {
-	if !CollectionName(collection) {
-		return nil, fmt.Errorf("the NATS named collection %q is not a name a statement can hold unquoted", collection)
-	}
+func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
 	for _, migration := range migrations {
 		if migration.NonTransactional {
 			return nil, fmt.Errorf("clickhouse migration %s carries the Postgres runner's non-transactional marker, which this runner has no use for; none applied", migration.Name)
@@ -122,7 +107,7 @@ func migrate(ctx context.Context, client *Client, lock Lock, collection string, 
 			if done[migration.Version] {
 				continue
 			}
-			if err := apply(ctx, client, migration, collection); err != nil {
+			if err := apply(ctx, client, migration); err != nil {
 				return err
 			}
 			applied = append(applied, migration.Version)
@@ -208,12 +193,8 @@ func readRecorded(ctx context.Context, client *Client) ([]pgmigrate.Recorded, er
 // DDL, so a migration that fails part way leaves the statements before the failed one applied;
 // each statement of the set is written to run again over what it made, and the next run applies
 // the whole file again.
-func apply(ctx context.Context, client *Client, migration pgmigrate.Migration, collection string) error {
-	text, err := render(migration.SQL, collection)
-	if err != nil {
-		return fmt.Errorf("clickhouse migration %s: %w", migration.Name, err)
-	}
-	statements, err := Statements(text)
+func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) error {
+	statements, err := Statements(migration.SQL)
 	if err != nil {
 		return fmt.Errorf("clickhouse migration %s: %w", migration.Name, err)
 	}
@@ -233,16 +214,6 @@ func apply(ctx context.Context, client *Client, migration pgmigrate.Migration, c
 		return fmt.Errorf("record clickhouse migration %s: %w", migration.Name, err)
 	}
 	return nil
-}
-
-// render is text with collectionToken replaced by collection. A token of another name refuses
-// the file, since nothing would fill it.
-func render(text, collection string) (string, error) {
-	rendered := strings.ReplaceAll(text, collectionToken, collection)
-	if strings.Contains(rendered, "{{") {
-		return "", errors.New("it holds a {{...}} token other than " + collectionToken)
-	}
-	return rendered, nil
 }
 
 // Statements splits text into its statements at each semicolon outside a quoted string, a quoted

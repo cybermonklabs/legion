@@ -27,9 +27,8 @@ func TestTheClickHouseURLDescriptionQuotesTheFailedRunLine(t *testing.T) {
 // clickHouseSettings is a whole, valid set of the DISPATCH_CLICKHOUSE_* settings, each case's
 // starting point.
 var clickHouseSettings = map[string]string{
-	"DISPATCH_CLICKHOUSE_URL":             "http://clickhouse.example:8123/",
-	"DISPATCH_CLICKHOUSE_SCHEMA_USER":     "legion_schema",
-	"DISPATCH_CLICKHOUSE_NATS_COLLECTION": "legion_nats",
+	"DISPATCH_CLICKHOUSE_URL":         "http://clickhouse.example:8123/",
+	"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema",
 }
 
 // withClickHouse is clickHouseSettings with overrides on top, an empty value unsetting a setting.
@@ -77,14 +76,5 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE: password = %q, want the file's trimmed text ahead of the bare variable", boot.ClickHouse.Schema.Password)
 		}
 		refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE": filepath.Join(t.TempDir(), "missing")}), "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE")
-	},
-	"DISPATCH_CLICKHOUSE_NATS_COLLECTION": func(t *testing.T) {
-		if boot := resolveWith(t, withClickHouse(nil)); boot.ClickHouse.NATSCollection != "legion_nats" {
-			t.Errorf("DISPATCH_CLICKHOUSE_NATS_COLLECTION: collection = %q, want legion_nats", boot.ClickHouse.NATSCollection)
-		}
-		for _, value := range []string{"", "1nats", "legion-nats", "legion_nats; DROP TABLE events.bus"} {
-			refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_NATS_COLLECTION": value}), "DISPATCH_CLICKHOUSE_NATS_COLLECTION is required")
-		}
-		refusedWith(t, map[string]string{"DISPATCH_CLICKHOUSE_NATS_COLLECTION": "legion_nats"}, "read only beside DISPATCH_CLICKHOUSE_URL")
 	},
 })

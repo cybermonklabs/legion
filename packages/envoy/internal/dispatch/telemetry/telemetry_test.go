@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,13 +16,17 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The embedded set passes every check pgmigrate.Load makes, the libpg_query parse LoadBuilt
-// leaves out included, so the set the runner reads at boot is one the loader takes whole.
+// leaves out included, so the set the runner reads at boot is one the loader takes whole. The
+// runner sends each file's text as it is, so no file holds a {{...}} token for a deployment to
+// fill.
 func TestTheEmbeddedSchemaPassesEveryCheckLoadMakes(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(schemaFiles, schemaDir)
@@ -31,15 +37,10 @@ func TestTheEmbeddedSchemaPassesEveryCheckLoadMakes(t *testing.T) {
 		t.Fatal("pgmigrate.Load read no migration in the embedded schema; the test read nothing")
 	}
 	for _, migration := range migrations {
-		text, err := render(migration.SQL, "legion_nats")
-		if err != nil {
-			t.Errorf("%s: %v", migration.Name, err)
-			continue
+		if strings.Contains(migration.SQL, "{{") {
+			t.Errorf("%s holds a {{...}} token, which nothing fills", migration.Name)
 		}
-		if strings.Contains(text, collectionToken) {
-			t.Errorf("%s still holds %s after the fill", migration.Name, collectionToken)
-		}
-		statements, err := Statements(text)
+		statements, err := Statements(migration.SQL)
 		if err != nil || len(statements) == 0 {
 			t.Errorf("%s splits into %d statements, %v; want one or more", migration.Name, len(statements), err)
 		}
@@ -80,17 +81,6 @@ func TestStatementsSplitsAtTheSemicolonsBetweenStatements(t *testing.T) {
 				t.Fatalf("Statements(%q) = %q, %v; want %q", row.text, got, err, row.want)
 			}
 		})
-	}
-}
-
-// A file whose token is not the collection's is refused rather than sent with the token in it.
-func TestRenderRefusesATokenItDoesNotFill(t *testing.T) {
-	t.Parallel()
-	if _, err := render("ENGINE = NATS({{nats_collection}})", "legion_nats"); err != nil {
-		t.Fatalf("render of the collection's token: %v", err)
-	}
-	if text, err := render("ENGINE = NATS({{nats_servers}})", "legion_nats"); err == nil {
-		t.Fatalf("render of another token = %q, want a refusal", text)
 	}
 }
 
@@ -152,7 +142,7 @@ func startFake(t *testing.T, fake *fakeClickHouse) *Client {
 func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	t.Parallel()
 	fake := &fakeClickHouse{}
-	applied, err := Migrate(context.Background(), startFake(t, fake), fake.lock, "legion_nats")
+	applied, err := Migrate(context.Background(), startFake(t, fake), fake.lock)
 	if err != nil {
 		t.Fatalf("Migrate = %v", err)
 	}
@@ -168,7 +158,7 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	}
 	at := 2
 	for _, migration := range migrations {
-		statements, err := Statements(strings.ReplaceAll(migration.SQL, collectionToken, "legion_nats"))
+		statements, err := Statements(migration.SQL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +197,7 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	t.Parallel()
 	migrations, _ := embeddedSchema()
 	current := &fakeClickHouse{recorded: recordedRows(migrations, func(m pgmigrate.Migration) string { return m.Checksum })}
-	applied, err := Migrate(context.Background(), startFake(t, current), current.lock, "legion_nats")
+	applied, err := Migrate(context.Background(), startFake(t, current), current.lock)
 	if err != nil || len(applied) != 0 {
 		t.Fatalf("Migrate over a current store = %v, %v; want nothing applied", applied, err)
 	}
@@ -221,7 +211,7 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 		}
 		return m.Checksum
 	})}
-	applied, err = Migrate(context.Background(), startFake(t, other), other.lock, "legion_nats")
+	applied, err = Migrate(context.Background(), startFake(t, other), other.lock)
 	if !pgmigrate.IsRefusal(err) || len(applied) != 0 {
 		t.Fatalf("Migrate over another text of version %d = %v, %v; want a refusal and nothing applied", first, applied, err)
 	}
@@ -236,18 +226,6 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	}
 }
 
-// A collection name that is not one a statement can hold unquoted is refused before the lock.
-func TestMigrateRefusesACollectionItCannotWriteUnquoted(t *testing.T) {
-	t.Parallel()
-	fake := &fakeClickHouse{}
-	if _, err := Migrate(context.Background(), startFake(t, fake), fake.lock, "legion_nats) SETTINGS x = (1"); err == nil {
-		t.Fatal("Migrate took a collection name that closes the engine's arguments")
-	}
-	if len(fake.statements) != 0 {
-		t.Errorf("a refused collection still sent %q", fake.statements)
-	}
-}
-
 // Run tries again after each failed run, pausing retry between them, and returns once a run
 // applies every migration. Control: a Run that gave up after its first failure would return with
 // the store unmigrated, which the record check fails on.
@@ -259,7 +237,7 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(context.Background(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}, NATSCollection: "legion_nats"}, fake.lock, clock.Real(), time.Millisecond)
+		Run(context.Background(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, clock.Real(), time.Millisecond)
 	}()
 	testwait.Receive(t, "Run to return once a run applies every migration", done)
 	fake.mu.Lock()
@@ -282,7 +260,7 @@ func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}, NATSCollection: "legion_nats"}, fake.lock, clock.Real(), time.Hour)
+		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, clock.Real(), time.Hour)
 	}()
 	testwait.Until(t, "Run's first run to fail", func() (int, bool) {
 		fake.mu.Lock()
@@ -301,5 +279,92 @@ func TestAClickHouseRefusalCarriesItsExceptionCode(t *testing.T) {
 	var refused *Error
 	if !errors.As(err, &refused) || refused.Code != 999 || !IsCode(err, 999) || IsCode(err, 1) {
 		t.Fatalf("Exec of a refused statement = %v, want an *Error with exception 999", err)
+	}
+}
+
+// readerFile is the part of the reader's configuration the deployment and the store's tests rely
+// on.
+type readerFile struct {
+	Input struct {
+		Broker struct {
+			Inputs []struct {
+				NATS struct {
+					Stream  string `yaml:"stream"`
+					Durable string `yaml:"durable"`
+					Bind    bool   `yaml:"bind"`
+				} `yaml:"nats_jetstream"`
+				Processors []struct {
+					Mapping string `yaml:"mapping"`
+				} `yaml:"processors"`
+			} `yaml:"inputs"`
+		} `yaml:"broker"`
+	} `yaml:"input"`
+	Output struct {
+		SQLInsert struct {
+			Driver      string   `yaml:"driver"`
+			DSN         string   `yaml:"dsn"`
+			Table       string   `yaml:"table"`
+			Columns     []string `yaml:"columns"`
+			MaxInFlight int      `yaml:"max_in_flight"`
+		} `yaml:"sql_insert"`
+	} `yaml:"output"`
+}
+
+// readerVariables are the environment variables the reader's configuration reads, as its header,
+// REFERENCE.md and the deployment name them.
+var readerVariables = []string{
+	"LEGION_READER_CLICKHOUSE_ADDRESS",
+	"LEGION_READER_CLICKHOUSE_PASSWORD",
+	"LEGION_READER_CLICKHOUSE_USER",
+	"LEGION_READER_HTTP_ADDRESS",
+	"LEGION_READER_NATS_PASSWORD",
+	"LEGION_READER_NATS_URLS",
+	"LEGION_READER_NATS_USER",
+}
+
+// The reader's configuration binds the two durables as they are, tags each message with its
+// stream, and inserts one batch at a time into events.bus_in's three columns, each insert bounded
+// above the 2.5 s a test holds it; and it reads exactly the environment variables the deployment
+// sets.
+func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
+	t.Parallel()
+	var file readerFile
+	if err := yaml.Unmarshal(ReaderConfig, &file); err != nil {
+		t.Fatalf("the reader's configuration is not YAML: %v", err)
+	}
+	bound := map[string]string{}
+	for _, input := range file.Input.Broker.Inputs {
+		stream := input.NATS.Stream
+		bound[stream] = input.NATS.Durable
+		if !input.NATS.Bind {
+			t.Errorf("the input of %s does not bind its durable, so it would make one", stream)
+		}
+		if want := `meta legion_stream = "` + stream + `"`; len(input.Processors) != 1 || input.Processors[0].Mapping != want {
+			t.Errorf("the input of %s tags its messages with %+v, want %q", stream, input.Processors, want)
+		}
+	}
+	if want := map[string]string{"ENVOY_NOTIFICATIONS": "clickhouse-notifications", "ENVOY_CI_EVENTS": "clickhouse-ci"}; !maps.Equal(bound, want) {
+		t.Errorf("the reader binds %v, want %v", bound, want)
+	}
+	insert := file.Output.SQLInsert
+	if insert.Driver != "clickhouse" || insert.Table != "events.bus_in" || !slices.Equal(insert.Columns, []string{"stream", "subject", "body"}) || insert.MaxInFlight != 1 {
+		t.Errorf("the reader's output is %+v, want driver clickhouse, events.bus_in (stream, subject, body), one insert at a time", insert)
+	}
+	match := regexp.MustCompile(`[?&]read_timeout=([^&]+)`).FindStringSubmatch(insert.DSN)
+	if match == nil {
+		t.Fatalf("the reader's DSN %q sets no read_timeout, so clickhouse-go's 300 s default bounds an insert unsaid", insert.DSN)
+	}
+	if bound, err := time.ParseDuration(match[1]); err != nil || bound <= 2500*time.Millisecond {
+		t.Errorf("the reader's read_timeout is %q (%v), want a duration above the 2.5 s a test holds an insert", match[1], err)
+	}
+	var read []string
+	for _, name := range regexp.MustCompile(`\$\{([A-Za-z0-9_.]+)`).FindAllStringSubmatch(string(ReaderConfig), -1) {
+		if !slices.Contains(read, name[1]) {
+			read = append(read, name[1])
+		}
+	}
+	slices.Sort(read)
+	if !slices.Equal(read, readerVariables) {
+		t.Errorf("the reader's configuration reads %v, want %v", read, readerVariables)
 	}
 }

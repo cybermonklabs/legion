@@ -21,10 +21,6 @@ type Config struct {
 	URL string
 	// Schema is the login the migrations run as.
 	Schema Login
-	// NATSCollection is the named collection in ClickHouse's server configuration that holds the
-	// NATS servers and the credential (nats_username, nats_password) the NATS tables read the bus
-	// with.
-	NATSCollection string
 }
 
 // Enabled reports whether the deployment configures ClickHouse.
@@ -45,7 +41,7 @@ const (
 func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time.Duration) {
 	client := NewClient(cfg.URL, cfg.Schema)
 	for {
-		applied, err := Migrate(ctx, client, lock, cfg.NATSCollection)
+		applied, err := Migrate(ctx, client, lock)
 		if err == nil {
 			slog.Info(currentLine, "applied", applied)
 			return

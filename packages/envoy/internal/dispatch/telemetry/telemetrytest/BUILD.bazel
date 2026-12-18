@@ -4,6 +4,7 @@ go_library(
     name = "telemetrytest",
     srcs = [
         "cases.go",
+        "reader.go",
         "store.go",
     ],
     embedsrcs = [

@@ -137,7 +137,7 @@ func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
 	errs := make([]error, 2)
 	for runner := range 2 {
 		wait.Go(func() {
-			results[runner], errs[runner] = telemetry.Migrate(t.Context(), client, lock, telemetrytest.Collection)
+			results[runner], errs[runner] = telemetry.Migrate(t.Context(), client, lock)
 		})
 	}
 	wait.Wait()

@@ -1,7 +1,7 @@
 # Legion's event store in ClickHouse
 
 Dispatch's server applies the store's migrations (`schema/`) at boot when `DISPATCH_CLICKHOUSE_URL` is set.
-ClickHouse reads the bus itself: each NATS table pulls from its own JetStream durable, and its materialized view writes each message into `events.bus`.
+The reader, Redpanda Connect, reads the bus and inserts each message into `events.bus_in`, whose materialized view writes it into `events.bus`.
 A view on `events.bus` fills each typed table as rows arrive.
 
 Each typed table keeps one row for each event under its owner's id, also when the bus delivers the event more than once.
@@ -10,13 +10,50 @@ Read it with `FINAL`, or count its owner ids, to count each event once.
 The sort keys of `dispatch_events`, `dispatch_records`, `legion_state_events`, `legion_worker_events` and `github_deliveries` hold columns beside the owner's id (`project`, `issue_key`, `repository`), and ClickHouse keeps one row for each whole sort key.
 Every copy of an event the bus carries holds one payload, so those columns hold one value for it; a later fill that writes an event again must give them the same values, or the event is two rows.
 
-Every table and view is in the database `events`, which the deployment makes before the first migration, with the `Replicated` engine: the migrations' access statements run `ON CLUSTER events`, the cluster of that database.
-The deployment must also keep ClickHouse's access entities (roles, settings profiles and grants) in replicated storage, a `<replicated>` entry of `<user_directories>`.
-A server that keeps them in `local_directory` holds each one on the replica that made it alone, and the migrations run once, so a replica the autoscaler adds later has no reader role and refuses a reader's query.
-The role `legion_reader` reads every table below but the NATS tables.
-The role `legion_dispatch_reader` reads the same with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails.
-A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit.
-The deployment makes the users and grants them these roles.
+## The reader
+
+The reader is Redpanda Connect 4.123.0 on `reader/redpanda-connect.yaml` (`telemetry.ReaderConfig`), which the envoy image ships at `/usr/local/share/legion/telemetry/redpanda-connect.yaml`.
+It binds the JetStream durables `clickhouse-notifications` (stream `ENVOY_NOTIFICATIONS`) and `clickhouse-ci` (stream `ENVOY_CI_EVENTS`) as they are; it makes and changes no stream and no durable.
+It inserts one batch at a time, of at most 100 messages or 100 ms of them, and acknowledges a message only once the insert, with every view under it, has returned, so the bus delivers again what a failed or unanswered insert did not store.
+An insert unanswered for 60 s fails (the DSN's `read_timeout`, which bounds clickhouse-go's wait for the server's answer).
+A durable that does not exist yet fails its input's connect, which Redpanda Connect tries again at a pause that doubles from 100 ms to at most 1 s, logging `Failed to connect to ...` at each try; the other input reads on, and the stream is read with no restart once the durable appears.
+
+It reads its settings from the environment; each is required, and only the HTTP address has a default:
+
+| Variable | Meaning |
+| --- | --- |
+| `LEGION_READER_NATS_URLS` | The NATS servers, comma-separated (`nats://host:4222,...`). |
+| `LEGION_READER_NATS_USER` | The NATS user it reads the durables as. |
+| `LEGION_READER_NATS_PASSWORD` | That user's password: the issuer-signed JWT the hub takes. |
+| `LEGION_READER_CLICKHOUSE_ADDRESS` | ClickHouse's native interface, `host:port`. |
+| `LEGION_READER_CLICKHOUSE_USER` | A ClickHouse user of the role `legion_bus_writer`. |
+| `LEGION_READER_CLICKHOUSE_PASSWORD` | That user's password, URL-safe: it goes into a DSN as it is. |
+| `LEGION_READER_HTTP_ADDRESS` | Where it answers `/ping`, `/ready` and `/metrics`; `0.0.0.0:4195` by default. |
+
+The reader inserts into `events.bus_in`, a Null table, and not into `events.bus`, because Redpanda Connect's `sql_insert` output, with the `clickhouse` driver, selects the columns of the table it inserts into, `LIMIT 0`, when it connects, and fails the connect if the select is refused (connect v4.123.0 `internal/impl/sql/output_sql_insert.go` lines 218-219, `util.go` lines 164-166).
+A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select from it and insert into it, and may read nothing of the bus.
+
+## Who reads what
+
+Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
+
+- `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, the typed tables of the daemons', GitHub's, the CI and the listener's lanes, and Dispatch's rows only through `events.dispatch_events_public`, `events.dispatch_records_public` and `events.bus_freshness`. It reads neither `events.bus`, `events.bus_in`, `events.dispatch_events`, `events.dispatch_records` nor `events.project_visibility`.
+- `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
+
+The private rule: a Dispatch-sourced row reaches `legion_reader` only when its `project_key` is not empty and `events.project_visibility` does not mark the project private, by the visibility of the project's newest event that states one.
+A row of no project is left out, since nothing in it says who may read it.
+A project the store has seen no visibility of reads as public.
+`events.bus_freshness` counts a Dispatch-sourced row by the same rule, and any other row unless the project it names is marked private.
+
+## What a deployment must provide
+
+- The database `events`, made before the first migration, with the `Replicated` engine: the migrations' access statements run `ON CLUSTER events`, the cluster of that database.
+- ClickHouse's access entities (roles, settings profiles and grants) in replicated storage, a `<replicated>` entry of `<user_directories>`. A server that keeps them in `local_directory` holds each one on the replica that made it alone, and the migrations run once, so a replica the autoscaler adds later has no role and refuses its users' queries.
+- The schema login (`DISPATCH_CLICKHOUSE_SCHEMA_USER`) with, on `events.*`, SELECT and INSERT with the grant option and every CREATE, ALTER and DROP of tables and views; CREATE ROLE and CREATE SETTINGS PROFILE; and `GRANT CLUSTER ON *.*`, which an `ON CLUSTER` statement needs. It is the definer of every view, so it keeps those grants for as long as the store runs.
+- A user of `legion_bus_writer` for the reader, with a URL-safe password, and the reader's network reach: the hub's NATS port and ClickHouse's native port.
+- The users of `legion_reader` and `legion_dispatch_reader`.
+- A row of `events.project_visibility` for each project that is private when the store is first applied (`event_id` 0): Dispatch's events that made it private were published before the store read the bus, so nothing else marks it, and its rows would read as public until its visibility next changes.
 
 ## Tables
 
@@ -34,18 +71,29 @@ Each migration the store has applied, written by Dispatch's migration runner.
 
 ### events.bus
 
-Each message the NATS tables read, as it arrived: a message the bus delivered twice is two rows, unless the two inserts that carried it were identical byte for byte, which a Replicated table keeps once.
+Each message the reader inserted, as it arrived: a message the bus delivered twice is two rows, unless the two inserts that carried it were identical byte for byte, which a Replicated table keeps once.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `stream` | `LowCardinality(String)` | The JetStream stream: `ENVOY_NOTIFICATIONS` or `ENVOY_CI_EVENTS`. |
 | `subject` | `String` | The NATS subject the message was stored under. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row: its clock at the insert, one value for every row of one insert. |
 | `body` | `String` | The message's bytes: an Envoy envelope for every lane but the listener's `refused_message_end`, which may be its bare event. |
+
+### events.bus_in
+
+The table the reader inserts into: a Null table that keeps no row, whose view writes each into `events.bus` (see "The reader").
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `stream` | `LowCardinality(String)` | The JetStream stream the message came from. |
+| `subject` | `String` | The NATS subject the message was stored under. |
+| `body` | `String` | The message's bytes. |
 
 ### events.dispatch_events
 
 Dispatch's event log rows: every event of an issue, a document or a project, from its outbox, one row for each Dispatch event id.
+`legion_reader` reads them through `events.dispatch_events_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -59,11 +107,15 @@ Dispatch's event log rows: every event of an issue, a document or a project, fro
 | `issued_at` | `DateTime64(3, 'UTC')` | The event's time in Dispatch's log: the start of the transaction that wrote it. |
 | `payload` | `String` | The event's own payload, JSON. |
 | `subject` | `String` | One subject the event arrived on. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `project_key` | `String` | The event's project, which the private rule reads; empty for an event of no project. |
+| `owner` | `String` | The owner of a row of no project, which the bus does not carry yet: empty. |
+| `parties` | `Array(String)` | The parties of a row of no project, which the bus does not carry yet: empty. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.dispatch_records
 
 The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows of Dispatch's event log that no issue owns, one row for each Dispatch event id.
+`legion_reader` reads them through `events.dispatch_records_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -76,7 +128,10 @@ The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows
 | `issued_at` | `DateTime64(3, 'UTC')` | The event's time in Dispatch's log. |
 | `payload` | `String` | The step or the plan, JSON. |
 | `subject` | `String` | The subject it arrived on. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `project_key` | `String` | The record's project, which the private rule reads. |
+| `owner` | `String` | The owner of a row of no project, which the bus does not carry yet: empty. |
+| `parties` | `Array(String)` | The parties of a row of no project, which the bus does not carry yet: empty. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.legion_state_events
 
@@ -96,7 +151,8 @@ Each event of a Legion daemon's state messages, one row for each deployment, pro
 | `kind` | `LowCardinality(String)` | `change`, `admission` or `boot`. |
 | `issue_key` | `String` | The issue a `change` names; empty for the other kinds. |
 | `event` | `String` | The event as the daemon sent it, JSON: a change's `changes`, an admission's block, a boot's settings. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `project_key` | `String` | The project the message names, as `project`. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.legion_worker_events
 
@@ -115,7 +171,8 @@ Each event of a Legion daemon's worker lane: worker launches, prompts and their 
 | `session` | `String` | The worker's session id, which the transcript store keys its sessions by. |
 | `at` | `DateTime64(3, 'UTC')` | When the daemon queued the event. |
 | `event` | `String` | The event as the daemon sent it, JSON. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `project_key` | `String` | The project the message names, as `project`. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.github_deliveries
 
@@ -133,7 +190,8 @@ GitHub's lane: one row for each webhook delivery, whatever subjects the listener
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took the delivery; GitHub's own times are in `payload`. |
 | `payload` | `String` | The listener's payload, JSON. |
 | `subject` | `String` | One subject it arrived on. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `project_key` | `String` | The project the listener's payload names; empty where it names none, as today. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.ci_jobs
 
@@ -160,7 +218,8 @@ GitHub Actions jobs, from the CI stream alone, one row for each job: each `workf
 | `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | When it ended; null until it does. |
 | `delivery_id` | `String` | The delivery of the latest action. |
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took that delivery. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `project_key` | `String` | Always empty: GitHub's own payload names no project of Legion's. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.ci_runs
 
@@ -187,7 +246,8 @@ GitHub Actions workflow runs, from the CI stream alone, one row for each run att
 | `updated_at` | `Nullable(DateTime64(3, 'UTC'))` | When GitHub last changed the run; its end once it completes. |
 | `delivery_id` | `String` | The delivery of the latest action. |
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took that delivery. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `project_key` | `String` | Always empty: GitHub's own payload names no project of Legion's. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.ci_markers
 
@@ -204,7 +264,8 @@ The CI stream's markers: a `workflow_job` or `workflow_run` delivery too large f
 | `body_bytes` | `UInt64` | The size of the body GitHub sent. |
 | `reason` | `String` | Why the body was left out. |
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took the delivery. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `project_key` | `String` | Always empty: a marker names no project of Legion's. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
 ### events.envoy_delivery_ends
 
@@ -222,33 +283,88 @@ Its rows come on `notifications.envoy.refused_message_end.<session>`, which the 
 | `last_refusal_at` | `Nullable(DateTime64(3, 'UTC'))` | The last refusal the relay heard; null for none. |
 | `dispatch_delivery` | `String` | The Dispatch item the message delivers (its resource, id and attempt), JSON; empty for any other message. |
 | `event` | `String` | The event as the listener emitted it, JSON. |
-| `written_at` | `DateTime64(3, 'UTC')` | When ClickHouse wrote the row. |
+| `project_key` | `String` | The project the event names; empty where it names none. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
-### events.nats_notifications
+### events.project_visibility
 
-The NATS table that reads `ENVOY_NOTIFICATIONS` through the durable `clickhouse-notifications`: Dispatch's lane, each daemon's state and worker lanes, GitHub's lane and the listener's `refused_message_end`. A SELECT of it takes messages from the durable, so no role reads it.
-
-| Column | Type | Meaning |
-| --- | --- | --- |
-| `body` | `String` | The message's bytes. |
-
-### events.nats_ci
-
-The NATS table that reads `ENVOY_CI_EVENTS` through the durable `clickhouse-ci`. No role reads it.
+Each project's visibility as Dispatch's events state it: `project.created`'s row and every `project.access_changed` carry the visibility after the write.
+It is a ReplacingMergeTree on the project keeping the row of the newest event id; read the newest with `argMax(visibility, event_id)` or `FINAL`.
+`legion_reader` does not read it; the views below do.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
-| `body` | `String` | The message's bytes. |
+| `project_key` | `String` | The project's key. |
+| `visibility` | `LowCardinality(String)` | `public` or `private`. |
+| `event_id` | `UInt64` | Dispatch's id of the event that stated it; 0 for a row the deployment wrote. |
+| `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the event's bus row. |
+
+## Views
+
+### events.dispatch_events_public
+
+`events.dispatch_events`' rows under the private rule: a row whose `project_key` is not empty and not marked private. `legion_reader` reads Dispatch's events here.
+Until ClickHouse merges the table under it, the view can hold an event twice: count an event once with `uniqExact(event_id)`, or keep one row of each with `LIMIT 1 BY event_id`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `event_id` | `UInt64` | As `events.dispatch_events`. |
+| `type` | `LowCardinality(String)` | As `events.dispatch_events`. |
+| `project` | `LowCardinality(String)` | As `events.dispatch_events`. |
+| `issue_key` | `String` | As `events.dispatch_events`. |
+| `artifact_id` | `String` | As `events.dispatch_events`. |
+| `actor_kind` | `LowCardinality(String)` | As `events.dispatch_events`. |
+| `actor_id` | `String` | As `events.dispatch_events`. |
+| `issued_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_events`. |
+| `payload` | `String` | As `events.dispatch_events`. |
+| `subject` | `String` | As `events.dispatch_events`. |
+| `project_key` | `String` | As `events.dispatch_events`; never empty here. |
+| `owner` | `String` | As `events.dispatch_events`. |
+| `parties` | `Array(String)` | As `events.dispatch_events`. |
+| `written_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_events`. |
+
+### events.dispatch_records_public
+
+`events.dispatch_records`' rows under the private rule. `legion_reader` reads Dispatch's records here.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `event_id` | `UInt64` | As `events.dispatch_records`. |
+| `type` | `LowCardinality(String)` | As `events.dispatch_records`. |
+| `project` | `LowCardinality(String)` | As `events.dispatch_records`. |
+| `issue_key` | `String` | As `events.dispatch_records`. |
+| `actor_kind` | `LowCardinality(String)` | As `events.dispatch_records`. |
+| `actor_id` | `String` | As `events.dispatch_records`. |
+| `issued_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_records`. |
+| `payload` | `String` | As `events.dispatch_records`. |
+| `subject` | `String` | As `events.dispatch_records`. |
+| `project_key` | `String` | As `events.dispatch_records`; never empty here. |
+| `owner` | `String` | As `events.dispatch_records`. |
+| `parties` | `Array(String)` | As `events.dispatch_records`. |
+| `written_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_records`. |
+
+### events.bus_freshness
+
+How fresh the store is, with no body: one row for each stream, lane and minute that typed rows were written in. It reads the typed tables, each of which keeps its bus row's `written_at`, and counts a Dispatch-sourced row under the private rule and any other row unless the project it names is marked private. A copy the bus delivered twice counts twice until ClickHouse merges it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `stream` | `String` | `ENVOY_NOTIFICATIONS` or `ENVOY_CI_EVENTS`. |
+| `lane` | `String` | The subject's second part: `dispatch`, `legion`, `github`, `envoy` or `ci`. |
+| `minute` | `DateTime('UTC')` | The minute the rows were written in. |
+| `row_count` | `UInt64` | How many typed rows were written in that minute. |
+| `newest_written_at` | `DateTime64(3, 'UTC')` | The newest of their `written_at`. |
 
 ## Queries
 
-Each Dispatch event of an issue, in the order Dispatch wrote them:
+Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:
 
 ```sql
 SELECT event_id, issued_at, type, actor_id, payload
-FROM events.dispatch_events FINAL
+FROM events.dispatch_events_public
 WHERE project = 'ACME' AND issue_key = 'ACME-12'
 ORDER BY event_id
+LIMIT 1 BY event_id
 ```
 
 Each phase an issue moved to, as its daemon committed it:
@@ -311,8 +427,8 @@ ORDER BY stream_seq
 How far behind each lane is, by its newest row:
 
 ```sql
-SELECT stream, splitByChar('.', subject)[2] AS lane, max(written_at) AS newest, count() AS messages
-FROM events.bus
-WHERE written_at > now() - INTERVAL 1 HOUR
+SELECT stream, lane, max(newest_written_at) AS newest, sum(row_count) AS typed_rows
+FROM events.bus_freshness
+WHERE minute > now() - INTERVAL 1 HOUR
 GROUP BY stream, lane
 ```

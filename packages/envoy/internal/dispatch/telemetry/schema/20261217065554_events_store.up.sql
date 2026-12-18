@@ -1,20 +1,29 @@
--- The event store: the raw table events.bus, the typed tables that keep one row for each event
--- under its owner's id, the two NATS reader tables that fill events.bus, and the reader roles.
--- REFERENCE.md says what each table and column holds.
+-- The event store: the raw table events.bus and the Null table events.bus_in the reader inserts
+-- into, the typed tables that keep one row for each event under its owner's id, each project's
+-- visibility, the views that keep a private project's rows out of what legion_reader reads, and the
+-- roles. REFERENCE.md says what each table, view and column holds.
 --
 -- The objects are made in the order rows flow backwards: each target before the view that inserts
--- into it, and the NATS readers last, so no message is read before every view below it exists.
--- Every statement can run again over the objects it made: a migration is recorded only once each
--- of its statements has run, so a run that stopped part way runs the whole file again.
+-- into it, and events.bus_in's view after every view below it, so no message the reader inserts is
+-- written before every view under it exists. Every statement can run again over the objects it
+-- made: a migration is recorded only once each of its statements has run, so a run that stopped
+-- part way runs the whole file again.
 --
--- Every target table sets fsync_after_insert and fsync_part_directory: a NATS table acknowledges a
--- message once the insert into its views returns, so a part still in the page cache when the
--- acknowledgement goes is a row a crash could lose with no redelivery to bring it back.
+-- Every target table sets fsync_after_insert and fsync_part_directory: the reader acknowledges a
+-- message once its insert, with every view under it, returns, so a part still in the page cache
+-- when the acknowledgement goes is a row a crash could lose with no redelivery to bring it back.
+--
+-- Every view runs as its definer, the login the migrations run as (DEFINER = CURRENT_USER SQL
+-- SECURITY DEFINER). The reader's role, legion_bus_writer, may insert into events.bus_in alone,
+-- and a materialized view made with no SQL SECURITY runs with the rights of the login whose insert
+-- it serves: ClickHouse 26.8 then refuses the reader's insert for want of SELECT on the view's
+-- source. legion_reader reads the views below that keep a private project's rows out, and none of
+-- the tables they read.
 
 CREATE TABLE IF NOT EXISTS events.bus (
     stream LowCardinality(String),
     subject String,
-    written_at DateTime64(3, 'UTC'),
+    written_at DateTime64(3, 'UTC') DEFAULT now64(3, 'UTC'),
     body String
 ) ENGINE = ReplicatedMergeTree
 PARTITION BY toYYYYMM(written_at)
@@ -23,7 +32,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
 -- Dispatch's event log rows, by Dispatch's event id. The outbox publishes one event on its owner's
 -- legacy subject and on its project's form of an issue's subject, with one envelope: both copies
--- are one row.
+-- are one row. project_key is the event's project, '' for an event of none; owner and parties, a
+-- row of no project's reach, are empty until the bus carries them.
 CREATE TABLE IF NOT EXISTS events.dispatch_events (
     event_id UInt64,
     type LowCardinality(String),
@@ -35,12 +45,16 @@ CREATE TABLE IF NOT EXISTS events.dispatch_events (
     issued_at DateTime64(3, 'UTC'),
     payload String,
     subject String,
+    project_key String,
+    owner String,
+    parties Array(String),
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (project, issue_key, event_id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.dispatch_events_mv TO events.dispatch_events AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.dispatch_events_mv TO events.dispatch_events
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH JSONExtractString(body, 'payload') AS event
 SELECT
     toUInt64OrZero(JSONExtractString(body, 'source_event_id')) AS event_id,
@@ -53,6 +67,9 @@ SELECT
     fromUnixTimestamp64Milli(JSONExtractInt(body, 'issued_at'), 'UTC') AS issued_at,
     JSONExtractRaw(event, 'payload') AS payload,
     subject,
+    JSONExtractString(event, 'project') AS project_key,
+    '' AS owner,
+    emptyArrayString() AS parties,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_NOTIFICATIONS'
@@ -74,12 +91,16 @@ CREATE TABLE IF NOT EXISTS events.dispatch_records (
     issued_at DateTime64(3, 'UTC'),
     payload String,
     subject String,
+    project_key String,
+    owner String,
+    parties Array(String),
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (project, issue_key, event_id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.dispatch_records_mv TO events.dispatch_records AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.dispatch_records_mv TO events.dispatch_records
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH JSONExtractString(body, 'payload') AS event
 SELECT
     toUInt64OrZero(JSONExtractString(body, 'source_event_id')) AS event_id,
@@ -91,6 +112,9 @@ SELECT
     fromUnixTimestamp64Milli(JSONExtractInt(body, 'issued_at'), 'UTC') AS issued_at,
     JSONExtractRaw(event, 'payload') AS payload,
     subject,
+    JSONExtractString(event, 'project') AS project_key,
+    '' AS owner,
+    emptyArrayString() AS parties,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_NOTIFICATIONS'
@@ -115,12 +139,14 @@ CREATE TABLE IF NOT EXISTS events.legion_state_events (
     kind LowCardinality(String),
     issue_key String,
     event String,
+    project_key String,
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (project, issue_key, deployment, state_id, run, seq)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.legion_state_events_mv TO events.legion_state_events AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.legion_state_events_mv TO events.legion_state_events
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     JSONExtractString(body, 'payload') AS message,
     arrayJoin(JSONExtractArrayRaw(message, 'events')) AS state_event
@@ -137,6 +163,7 @@ SELECT
     JSONExtractString(state_event, 'kind') AS kind,
     JSONExtractString(state_event, 'issue') AS issue_key,
     state_event AS event,
+    JSONExtractString(message, 'project') AS project_key,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_NOTIFICATIONS'
@@ -161,12 +188,14 @@ CREATE TABLE IF NOT EXISTS events.legion_worker_events (
     session String,
     at DateTime64(3, 'UTC'),
     event String,
+    project_key String,
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (project, issue_key, deployment, run, outbox_key, event_index)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.legion_worker_events_mv TO events.legion_worker_events AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.legion_worker_events_mv TO events.legion_worker_events
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     JSONExtractString(body, 'payload') AS message,
     JSONExtractArrayRaw(message, 'events') AS worker_events,
@@ -183,6 +212,7 @@ SELECT
     JSONExtractString(worker_events[place], 'session') AS session,
     parseDateTime64BestEffortOrZero(JSONExtractString(message, 'at'), 3, 'UTC') AS at,
     worker_events[place] AS event,
+    JSONExtractString(message, 'project') AS project_key,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_NOTIFICATIONS'
@@ -195,7 +225,7 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
 -- GUID>) is its delivery on any subject, since the listener mints a new event_id for each request
 -- GitHub sends and publishes one delivery under several subjects (a default-branch run's copy, the
 -- mention copies of a comment); any other message of the lane, a checks settlement Envoy makes,
--- is its event_id.
+-- is its event_id. project_key is the project the listener's payload names, '' where it names none.
 CREATE TABLE IF NOT EXISTS events.github_deliveries (
     fact_key String,
     delivery_id String,
@@ -207,12 +237,14 @@ CREATE TABLE IF NOT EXISTS events.github_deliveries (
     received_at DateTime64(3, 'UTC'),
     payload String,
     subject String,
+    project_key String,
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (repository, fact_key)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.github_deliveries_mv TO events.github_deliveries AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.github_deliveries_mv TO events.github_deliveries
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     JSONExtractString(body, 'payload') AS github,
     JSONExtractString(body, 'dedupe_key') = concat('github.', JSONExtractString(body, 'source_event_id')) AS is_delivery
@@ -227,6 +259,7 @@ SELECT
     fromUnixTimestamp64Milli(JSONExtractInt(body, 'issued_at'), 'UTC') AS received_at,
     github AS payload,
     subject,
+    JSONExtractString(github, 'project') AS project_key,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_NOTIFICATIONS'
@@ -237,7 +270,7 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
 -- GitHub Actions jobs, from the CI stream alone, one row for each job: its repository, run id,
 -- attempt and job id. Each workflow_job action GitHub sends replaces the row of an earlier action
 -- (queued, waiting, in_progress, completed, by action_rank), and the same action delivered again
--- is the same row.
+-- is the same row. GitHub's own payload names no project of Legion's, so project_key is ''.
 CREATE TABLE IF NOT EXISTS events.ci_jobs (
     repository String,
     run_id UInt64,
@@ -258,12 +291,14 @@ CREATE TABLE IF NOT EXISTS events.ci_jobs (
     completed_at Nullable(DateTime64(3, 'UTC')),
     delivery_id String,
     received_at DateTime64(3, 'UTC'),
+    project_key String,
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree(action_rank)
 ORDER BY (repository, run_id, run_attempt, job_id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_jobs_mv TO events.ci_jobs AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_jobs_mv TO events.ci_jobs
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     JSONExtractString(body, 'payload') AS github,
     JSONExtractString(github, 'action') AS job_action
@@ -287,6 +322,7 @@ SELECT
     parseDateTime64BestEffortOrNull(JSONExtractString(github, 'workflow_job', 'completed_at'), 3, 'UTC') AS completed_at,
     JSONExtractString(body, 'source_event_id') AS delivery_id,
     fromUnixTimestamp64Milli(JSONExtractInt(body, 'issued_at'), 'UTC') AS received_at,
+    '' AS project_key,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_CI_EVENTS'
@@ -318,12 +354,14 @@ CREATE TABLE IF NOT EXISTS events.ci_runs (
     updated_at Nullable(DateTime64(3, 'UTC')),
     delivery_id String,
     received_at DateTime64(3, 'UTC'),
+    project_key String,
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree(action_rank)
 ORDER BY (repository, run_id, run_attempt)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_runs_mv TO events.ci_runs AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_runs_mv TO events.ci_runs
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     JSONExtractString(body, 'payload') AS github,
     JSONExtractString(github, 'action') AS run_action
@@ -347,6 +385,7 @@ SELECT
     parseDateTime64BestEffortOrNull(JSONExtractString(github, 'workflow_run', 'updated_at'), 3, 'UTC') AS updated_at,
     JSONExtractString(body, 'source_event_id') AS delivery_id,
     fromUnixTimestamp64Milli(JSONExtractInt(body, 'issued_at'), 'UTC') AS received_at,
+    '' AS project_key,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_CI_EVENTS'
@@ -368,12 +407,14 @@ CREATE TABLE IF NOT EXISTS events.ci_markers (
     body_bytes UInt64,
     reason String,
     received_at DateTime64(3, 'UTC'),
+    project_key String,
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (repository, delivery_id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_markers_mv TO events.ci_markers AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_markers_mv TO events.ci_markers
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH JSONExtractString(body, 'payload') AS marker
 SELECT
     lower(JSONExtractString(marker, 'repository')) AS repository,
@@ -385,6 +426,7 @@ SELECT
     JSONExtractUInt(marker, 'body_bytes') AS body_bytes,
     JSONExtractString(marker, 'body_omitted') AS reason,
     fromUnixTimestamp64Milli(JSONExtractInt(body, 'issued_at'), 'UTC') AS received_at,
+    '' AS project_key,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_CI_EVENTS'
@@ -397,7 +439,8 @@ WHERE stream = 'ENVOY_CI_EVENTS'
 -- session, stream and stream sequence. Two listener pods that each emit an event for one message
 -- give one row. The event is read from an envelope's payload where the message is an envelope, and
 -- from the message itself where it is not, and its classes from a JSON array or from the
--- comma-separated string the listener's log line writes.
+-- comma-separated string the listener's log line writes. project_key is the project the event
+-- names, '' where it names none.
 CREATE TABLE IF NOT EXISTS events.envoy_delivery_ends (
     session_id String,
     stream_id String,
@@ -408,12 +451,14 @@ CREATE TABLE IF NOT EXISTS events.envoy_delivery_ends (
     last_refusal_at Nullable(DateTime64(3, 'UTC')),
     dispatch_delivery String,
     event String,
+    project_key String,
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (session_id, stream_id, stream_seq)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.envoy_delivery_ends_mv TO events.envoy_delivery_ends AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.envoy_delivery_ends_mv TO events.envoy_delivery_ends
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH if(JSONHas(body, 'payload'), JSONExtractString(body, 'payload'), body) AS ending
 SELECT
     JSONExtractString(ending, 'session_id') AS session_id,
@@ -426,6 +471,7 @@ SELECT
     if(JSONHas(ending, 'last_refusal_at'), fromUnixTimestamp64Milli(JSONExtractInt(ending, 'last_refusal_at'), 'UTC'), NULL) AS last_refusal_at,
     JSONExtractRaw(ending, 'dispatch_delivery') AS dispatch_delivery,
     ending AS event,
+    JSONExtractString(ending, 'project') AS project_key,
     written_at
 FROM events.bus
 WHERE stream = 'ENVOY_NOTIFICATIONS'
@@ -433,10 +479,123 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
     AND session_id != ''
     AND stream_seq > 0;
 
--- The reader roles. legion_reader reads every table of this file but the NATS tables, a SELECT of
--- which would take messages from the durable; legion_dispatch_reader reads the same under the limits of
--- Dispatch's reads: a page waits on its read, so a read past them fails rather than slow the page,
--- the importers or the dashboards. The deployment makes the users and grants them these roles.
+-- Each project's visibility, from the Dispatch events that state it: project.created's row and
+-- every project.access_changed carry the project's visibility after the write. The row of the
+-- newest event id stays, so a project made private and then public again reads public.
+CREATE TABLE IF NOT EXISTS events.project_visibility (
+    project_key String,
+    visibility LowCardinality(String),
+    event_id UInt64,
+    written_at DateTime64(3, 'UTC')
+) ENGINE = ReplicatedReplacingMergeTree(event_id)
+ORDER BY project_key
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.project_visibility_mv TO events.project_visibility
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT
+    project_key,
+    JSONExtractString(payload, 'visibility') AS visibility,
+    event_id,
+    written_at
+FROM events.dispatch_events
+WHERE type IN ('project.created', 'project.access_changed')
+    AND project_key != ''
+    AND visibility IN ('public', 'private');
+
+-- The Dispatch-sourced rows legion_reader reads: a row of a project no event has marked private.
+-- A row of no project is left out too, since nothing in it says who may read it (its owner and
+-- parties are empty until the bus carries them). A project whose visibility the store never saw
+-- reads as public.
+CREATE VIEW IF NOT EXISTS events.dispatch_events_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at
+FROM events.dispatch_events
+WHERE project_key != ''
+    AND project_key NOT IN (
+        SELECT project_key FROM events.project_visibility
+        GROUP BY project_key
+        HAVING argMax(visibility, event_id) = 'private');
+
+CREATE VIEW IF NOT EXISTS events.dispatch_records_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at
+FROM events.dispatch_records
+WHERE project_key != ''
+    AND project_key NOT IN (
+        SELECT project_key FROM events.project_visibility
+        GROUP BY project_key
+        HAVING argMax(visibility, event_id) = 'private');
+
+-- The store's freshness: for each stream, lane (the subject's second part, the one lane each typed
+-- table's view reads) and minute, how many typed rows were written and the newest written_at,
+-- with no body. A Dispatch-sourced row is counted as the views above keep it; any other row is
+-- counted unless the project it names is marked private.
+CREATE VIEW IF NOT EXISTS events.bus_freshness
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+WITH private_projects AS (
+    SELECT project_key FROM events.project_visibility
+    GROUP BY project_key
+    HAVING argMax(visibility, event_id) = 'private'
+)
+SELECT
+    stream,
+    lane,
+    toDateTime(toStartOfMinute(written_at), 'UTC') AS minute,
+    count() AS row_count,
+    max(written_at) AS newest_written_at
+FROM (
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'dispatch' AS lane, written_at FROM events.dispatch_events
+    WHERE project_key != '' AND project_key NOT IN private_projects
+    UNION ALL
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'dispatch' AS lane, written_at FROM events.dispatch_records
+    WHERE project_key != '' AND project_key NOT IN private_projects
+    UNION ALL
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'legion' AS lane, written_at FROM events.legion_state_events
+    WHERE project_key NOT IN private_projects
+    UNION ALL
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'legion' AS lane, written_at FROM events.legion_worker_events
+    WHERE project_key NOT IN private_projects
+    UNION ALL
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'github' AS lane, written_at FROM events.github_deliveries
+    WHERE project_key NOT IN private_projects
+    UNION ALL
+    SELECT 'ENVOY_NOTIFICATIONS' AS stream, 'envoy' AS lane, written_at FROM events.envoy_delivery_ends
+    WHERE project_key NOT IN private_projects
+    UNION ALL
+    SELECT 'ENVOY_CI_EVENTS' AS stream, 'ci' AS lane, written_at FROM events.ci_jobs
+    UNION ALL
+    SELECT 'ENVOY_CI_EVENTS' AS stream, 'ci' AS lane, written_at FROM events.ci_runs
+    UNION ALL
+    SELECT 'ENVOY_CI_EVENTS' AS stream, 'ci' AS lane, written_at FROM events.ci_markers
+)
+GROUP BY stream, lane, minute;
+
+-- What the reader inserts into: a Null table keeps no row, and its view writes each into
+-- events.bus, where written_at takes its default, the store's clock at the insert. The reader does
+-- not insert into events.bus itself because Redpanda Connect's sql_insert selects the columns of
+-- the table it inserts into, LIMIT 0, when it connects (REFERENCE.md), and legion_bus_writer may
+-- read no row of the bus; a SELECT of this table can only answer none.
+CREATE TABLE IF NOT EXISTS events.bus_in (
+    stream LowCardinality(String),
+    subject String,
+    body String
+) ENGINE = Null;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.bus_in_mv TO events.bus
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT stream, subject, body
+FROM events.bus_in;
+
+-- The roles. legion_reader reads what a tailnet member may read: the store's versions, the typed
+-- tables of the daemons', GitHub's, the CI and the listener's lanes, and Dispatch's rows only
+-- through the views above, which keep a private project's rows out; it reads neither events.bus
+-- nor the tables those views read. legion_dispatch_reader reads every table and view of this file
+-- under the limits of Dispatch's reads: a page waits on its read, so a read past them fails rather
+-- than slow the page, the importers or the dashboards; Dispatch filters each of its reads by the
+-- viewer's projects. legion_bus_writer is the reader's: it may insert into events.bus_in and read
+-- that table, which holds no row, and nothing else. The deployment makes the users and grants them
+-- these roles.
 --
 -- Each limit is written MIN 1 MAX <n>, never MAX alone: ClickHouse reads 0 as no limit, and 0 is
 -- not above the maximum, so a query of the role could lift the limit with `SETTINGS <name> = 0`.
@@ -464,13 +623,11 @@ CREATE SETTINGS PROFILE IF NOT EXISTS legion_dispatch_reader ON CLUSTER events S
 
 CREATE ROLE IF NOT EXISTS legion_dispatch_reader ON CLUSTER events SETTINGS PROFILE 'legion_dispatch_reader';
 
+CREATE ROLE IF NOT EXISTS legion_bus_writer ON CLUSTER events;
+
+GRANT ON CLUSTER events INSERT, SELECT ON events.bus_in TO legion_bus_writer;
+
 GRANT ON CLUSTER events SELECT ON events.legion_schema_versions TO legion_reader, legion_dispatch_reader;
-
-GRANT ON CLUSTER events SELECT ON events.bus TO legion_reader, legion_dispatch_reader;
-
-GRANT ON CLUSTER events SELECT ON events.dispatch_events TO legion_reader, legion_dispatch_reader;
-
-GRANT ON CLUSTER events SELECT ON events.dispatch_records TO legion_reader, legion_dispatch_reader;
 
 GRANT ON CLUSTER events SELECT ON events.legion_state_events TO legion_reader, legion_dispatch_reader;
 
@@ -486,39 +643,18 @@ GRANT ON CLUSTER events SELECT ON events.ci_markers TO legion_reader, legion_dis
 
 GRANT ON CLUSTER events SELECT ON events.envoy_delivery_ends TO legion_reader, legion_dispatch_reader;
 
--- The readers, last: a NATS table's CREATE needs the NATS servers to answer, and every statement
--- before it, the roles included, holds without them. Each NATS table pulls from its own JetStream
--- durable, which the deployment's NATS holds, and its view writes each message into events.bus as
--- it arrived. The named collection holds the NATS servers and the credential, so no secret is in a
--- migration.
-CREATE TABLE IF NOT EXISTS events.nats_notifications (
-    body String
-) ENGINE = NATS({{nats_collection}},
-    nats_stream = 'ENVOY_NOTIFICATIONS',
-    nats_consumer_name = 'clickhouse-notifications',
-    nats_subjects = 'notifications.dispatch.>,notifications.legion.*.state,notifications.legion.*.worker,notifications.github.>,notifications.envoy.refused_message_end.>',
-    nats_format = 'RawBLOB');
+GRANT ON CLUSTER events SELECT ON events.dispatch_events_public TO legion_reader, legion_dispatch_reader;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.nats_notifications_mv TO events.bus AS
-SELECT
-    'ENVOY_NOTIFICATIONS' AS stream,
-    _subject AS subject,
-    now64(3, 'UTC') AS written_at,
-    body
-FROM events.nats_notifications;
+GRANT ON CLUSTER events SELECT ON events.dispatch_records_public TO legion_reader, legion_dispatch_reader;
 
-CREATE TABLE IF NOT EXISTS events.nats_ci (
-    body String
-) ENGINE = NATS({{nats_collection}},
-    nats_stream = 'ENVOY_CI_EVENTS',
-    nats_consumer_name = 'clickhouse-ci',
-    nats_subjects = 'notifications.ci.>',
-    nats_format = 'RawBLOB');
+GRANT ON CLUSTER events SELECT ON events.bus_freshness TO legion_reader, legion_dispatch_reader;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.nats_ci_mv TO events.bus AS
-SELECT
-    'ENVOY_CI_EVENTS' AS stream,
-    _subject AS subject,
-    now64(3, 'UTC') AS written_at,
-    body
-FROM events.nats_ci;
+GRANT ON CLUSTER events SELECT ON events.bus TO legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.bus_in TO legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.dispatch_events TO legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.dispatch_records TO legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.project_visibility TO legion_dispatch_reader;

@@ -429,7 +429,7 @@ type bootConfig struct {
 	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
 	Writing writingSettings
 	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
-	// for none, and otherwise the login and the named collection its migrations run with.
+	// for none, and otherwise the login its migrations run as.
 	ClickHouse telemetry.Config
 }
 

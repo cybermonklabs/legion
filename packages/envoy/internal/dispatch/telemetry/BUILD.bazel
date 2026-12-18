@@ -6,11 +6,12 @@ go_library(
     srcs = [
         "client.go",
         "migrate.go",
+        "reader.go",
         "run.go",
     ],
     # The schema by the package's own //go:embed pattern (schema/*.up.sql), so a new migration
-    # needs no line here. `# keep`: Gazelle leaves the glob as it is.
-    embedsrcs = glob(["schema/*.up.sql"]),  # keep
+    # needs no line here, and the reader's configuration. `# keep`: Gazelle leaves the glob as it is.
+    embedsrcs = glob(["schema/*.up.sql"]) + ["reader/redpanda-connect.yaml"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -54,6 +55,18 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# The cases' recorded events, for the tests of the routes that publish them (cmd/dispatch's boot
+# test and cmd/listener's route test).
+filegroup(
+    name = "testdata",
+    srcs = glob(["testdata/**"]),
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
     ],
 )
 

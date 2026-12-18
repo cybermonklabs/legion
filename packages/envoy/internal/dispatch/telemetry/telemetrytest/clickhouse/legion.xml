@@ -1,12 +1,12 @@
 <!--
   The ClickHouse server configuration the event store's tests run: one server with an embedded
   Keeper, so the store's Replicated tables and the Replicated events database work as they do in a
-  deployment; the macros those take their replica path from; the named collection the NATS tables
-  read the bus through, at the NATS server LEGION_NATS_URL names; and a server that fits the 1 GiB
-  its container is capped at, whatever the host's memory: each cache a size of its own rather than
-  a share of the host's RAM, and none of the system log tables but query_log, which a test reads
+  deployment; the macros those take their replica path from; and a server that fits the 1 GiB its
+  container is capped at, whatever the host's memory: each cache a size of its own rather than a
+  share of the host's RAM, and none of the system log tables but query_log, which a test reads
   (TestTwoRunnersApplyEachVersionOnceUnderTheKey). The server's own cap is 80% of the container's,
-  so the memory the tracker does not count has the rest.
+  so the memory the tracker does not count has the rest. The server reads no NATS: the reader,
+  Redpanda Connect, inserts the bus's messages over the native interface.
 -->
 <clickhouse>
     <logger>
@@ -36,11 +36,6 @@
         <shard>01</shard>
         <replica>replica-1</replica>
     </macros>
-    <named_collections>
-        <legion_nats>
-            <nats_url from_env="LEGION_NATS_URL"/>
-        </legion_nats>
-    </named_collections>
     <max_server_memory_usage>858993459</max_server_memory_usage>
     <mark_cache_size>67108864</mark_cache_size>
     <index_mark_cache_size>33554432</index_mark_cache_size>
