@@ -458,9 +458,24 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
+/-- R13's stale-pass rerun of a review (LEGION's decision of 2026-12-18 08:34Z on #10082): the task at index `ti`,
+waiting for its attestation at a review whose row holds no approval of its pull request's head, enters that review
+again. Its wait ends, and its place is entered as any entry is (`enter`, not moved back): its row is cleared but for
+the heads its reviewer read, so the review reads what changed, and the reviewer's start is owed or held. An approval
+ends at a push (R13), and only a review of the new head can approve it. Go enters the task it read the guard of, found
+by its key; the copy finds it by its id (`taskIndex`) and enters it only at its id's first index and standing at a
+review, which in Go hold by construction (no state of the loader contract holds two tasks of one id, and the pass reads
+the guard on that task). -/
+def reenterReview (st : Stepping) (ti : Nat) : Stepping :=
+  let t := { st.s.tasks.getD ti default with wait := "" }
+  if taskIndex st.s.tasks t.id = (ti, true) ∧ (stepAt t t.«at»).1.phase = Reviewing then
+    enter { st with s.tasks := putTask st.s.tasks ti t } t false default "" default
+  else st
+
 /-- One whole pass of Go's `settleAttestations` (`attest.go`): the finish (`finishAttested`), then, over the tasks the
 finish left, each stale join rejoined, each wait for attestation whose work stands released and moved on (its merge's
-gate read on the way), or rejoined where its work was rejected. -/
+gate read on the way), rejoined where its work was rejected, or entered at its review again where its approval is not
+of its pull request's head. -/
 def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -493,8 +508,10 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge.
+    -- A review whose approval is not of the pull request's head runs again (R13's stale-pass rerun).
     if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+      st := reenterReview st ti
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
@@ -950,18 +967,26 @@ gate, `mergeAttested`; a merge into another issue's branch is no merge of its wo
 and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
 head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
 implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
-decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
+decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate); or it implements and its own pull
+request moved after its pass, the read of its own head standing while the pull request holds another head
+(`pullMovedAfterPass`, LEGION's decision of 2026-12-18 08:34Z on #10082). INFRA-3570. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
-    (readLacksInput s t || implements t && unreadable s t)
+    (readLacksInput s t || implements t && unreadable s t || implements t && pullMovedAfterPass t)
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
-runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
-main and holds no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of
-2026-12-17 08:05Z). INFRA-3570. -/
+runs again, R13's stale-pass rerun): the plan attests, the tree does not linger, `t`'s own pull request did not merge
+to main (it stands as on main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for
+attestation at the merge's gate, `t` implements nothing, and it cannot be read (`unreadable`; LEGION's decisions of
+2026-12-17 08:05Z for a passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run
+in the generation no read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose
+run lets the read be asked) or its own pull request moved after its pass (`pullMovedAfterPass`; LEGION's decision of
+2026-12-18 08:34Z on #10082). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !s.lingers && !onMain t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    !implements t && (unreadable s t || pullMovedAfterPass t)
 
 /-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
 task `u` the stepping holds of its id. -/

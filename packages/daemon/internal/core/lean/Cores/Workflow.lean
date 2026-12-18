@@ -155,6 +155,13 @@ import Cores.Workflow.RerunDone
 import Cores.Workflow.Faults.RerunGuard
 import Cores.Workflow.Faults.RerunLater
 import Cores.Workflow.StaleInputOnMain
+import Cores.Workflow.GateUnreadRules
+import Cores.Workflow.Witnesses.GateUnreadable
+import Cores.Workflow.Faults.GateAttesterUnreadWaits
+import Cores.Workflow.PullHeadRules
+import Cores.Workflow.Witnesses.PullHead
+import Cores.Workflow.Faults.PullMovedStays
+import Cores.Workflow.Faults.ApprovalBehindWaits
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

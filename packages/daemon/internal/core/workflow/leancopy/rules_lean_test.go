@@ -1960,6 +1960,7 @@ func TestLean_SettleStill_pass_after_still(t *testing.T) {
 var settleFixpoint = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleFixpoint",
 	"Workflow.SettleFixpoint.settle_pass_quiet",
 	"Workflow.SettleFixpoint.moves_lower_waits",
+	"Workflow.SettleFixpoint.reenters_lower_waits",
 	"Workflow.SettleFixpoint.settle_bound",
 	"Workflow.SettleFixpoint.settle_fixpoint",
 	"Workflow.SettleFixpoint.settle_again",
@@ -1973,6 +1974,10 @@ func TestLean_SettleFixpoint_settle_pass_quiet(t *testing.T) {
 
 func TestLean_SettleFixpoint_moves_lower_waits(t *testing.T) {
 	settleFixpoint.Check(t, "Workflow.SettleFixpoint.moves_lower_waits")
+}
+
+func TestLean_SettleFixpoint_reenters_lower_waits(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.reenters_lower_waits")
 }
 
 func TestLean_SettleFixpoint_settle_bound(t *testing.T) {
@@ -2528,4 +2533,173 @@ func TestLean_Faults_RerunLater_rerun_once(t *testing.T) {
 
 func TestLean_Faults_RerunLater_gate_before_later_rerun(t *testing.T) {
 	faultsRerunLater.Check(t, "Workflow.Faults.RerunLater.gate_before_later_rerun")
+}
+
+var gateUnreadRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.GateUnreadRules",
+	"Workflow.GateUnreadRules.gate_attester_unread_rejoins",
+	"Workflow.GateUnreadRules.gate_attester_unread_joins",
+	"Workflow.GateUnreadRules.rejoinsUnread_iff",
+	"Workflow.GateUnreadRules.rejoin_cases_disjoint",
+	"Workflow.GateUnreadRules.returnLacking_gate_frame",
+	"Workflow.GateUnreadRules.merged_stays")
+
+func TestLean_GateUnreadRules_gate_attester_unread_rejoins(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_attester_unread_rejoins")
+}
+
+func TestLean_GateUnreadRules_gate_attester_unread_joins(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_attester_unread_joins")
+}
+
+func TestLean_GateUnreadRules_rejoinsUnread_iff(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.rejoinsUnread_iff")
+}
+
+func TestLean_GateUnreadRules_rejoin_cases_disjoint(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.rejoin_cases_disjoint")
+}
+
+func TestLean_GateUnreadRules_returnLacking_gate_frame(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.returnLacking_gate_frame")
+}
+
+func TestLean_GateUnreadRules_merged_stays(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.merged_stays")
+}
+
+var witnessesGateUnreadable = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GateUnreadable",
+	"Workflow.Witnesses.GateUnreadable.close_rejoins",
+	"Workflow.Witnesses.GateUnreadable.readable_close_reads")
+
+func TestLean_Witnesses_GateUnreadable_close_rejoins(t *testing.T) {
+	witnessesGateUnreadable.Check(t, "Workflow.Witnesses.GateUnreadable.close_rejoins")
+}
+
+func TestLean_Witnesses_GateUnreadable_readable_close_reads(t *testing.T) {
+	witnessesGateUnreadable.Check(t, "Workflow.Witnesses.GateUnreadable.readable_close_reads")
+}
+
+var faultsGateAttesterUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.GateAttesterUnreadWaits",
+	"Workflow.Faults.GateAttesterUnreadWaits.control",
+	"Workflow.Faults.GateAttesterUnreadWaits.refutes")
+
+func TestLean_Faults_GateAttesterUnreadWaits_control(t *testing.T) {
+	faultsGateAttesterUnreadWaits.Check(t, "Workflow.Faults.GateAttesterUnreadWaits.control")
+}
+
+func TestLean_Faults_GateAttesterUnreadWaits_refutes(t *testing.T) {
+	faultsGateAttesterUnreadWaits.Check(t, "Workflow.Faults.GateAttesterUnreadWaits.refutes")
+}
+
+var pullHeadRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullHeadRules",
+	"Workflow.PullHeadRules.moved_returns",
+	"Workflow.PullHeadRules.moved_attester_rejoins",
+	"Workflow.PullHeadRules.movedCase_iff",
+	"Workflow.PullHeadRules.movedRejoins_iff",
+	"Workflow.PullHeadRules.moved_read_cases",
+	"Workflow.PullHeadRules.stale_review_reenters",
+	"Workflow.PullHeadRules.stale_review_leaves_wait",
+	"Workflow.PullHeadRules.readAnswer_not_moved")
+
+func TestLean_PullHeadRules_moved_returns(t *testing.T) {
+	pullHeadRules.Check(t, "Workflow.PullHeadRules.moved_returns")
+}
+
+func TestLean_PullHeadRules_moved_attester_rejoins(t *testing.T) {
+	pullHeadRules.Check(t, "Workflow.PullHeadRules.moved_attester_rejoins")
+}
+
+func TestLean_PullHeadRules_movedCase_iff(t *testing.T) {
+	pullHeadRules.Check(t, "Workflow.PullHeadRules.movedCase_iff")
+}
+
+func TestLean_PullHeadRules_movedRejoins_iff(t *testing.T) {
+	pullHeadRules.Check(t, "Workflow.PullHeadRules.movedRejoins_iff")
+}
+
+func TestLean_PullHeadRules_moved_read_cases(t *testing.T) {
+	pullHeadRules.Check(t, "Workflow.PullHeadRules.moved_read_cases")
+}
+
+func TestLean_PullHeadRules_stale_review_reenters(t *testing.T) {
+	pullHeadRules.Check(t, "Workflow.PullHeadRules.stale_review_reenters")
+}
+
+func TestLean_PullHeadRules_stale_review_leaves_wait(t *testing.T) {
+	pullHeadRules.Check(t, "Workflow.PullHeadRules.stale_review_leaves_wait")
+}
+
+func TestLean_PullHeadRules_readAnswer_not_moved(t *testing.T) {
+	pullHeadRules.Check(t, "Workflow.PullHeadRules.readAnswer_not_moved")
+}
+
+var witnessesPullHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.PullHead",
+	"Workflow.Witnesses.PullHead.pullMoved_moves",
+	"Workflow.Witnesses.PullHead.approvalBehind_moves",
+	"Workflow.Witnesses.PullHead.attesterMoved_rejoins",
+	"Workflow.Witnesses.PullHead.gate_moved_rejoins",
+	"Workflow.Witnesses.PullHead.gate_atHead_moves",
+	"Workflow.Witnesses.PullHead.readAnswer_guard")
+
+func TestLean_Witnesses_PullHead_pullMoved_moves(t *testing.T) {
+	witnessesPullHead.Check(t, "Workflow.Witnesses.PullHead.pullMoved_moves")
+}
+
+func TestLean_Witnesses_PullHead_approvalBehind_moves(t *testing.T) {
+	witnessesPullHead.Check(t, "Workflow.Witnesses.PullHead.approvalBehind_moves")
+}
+
+func TestLean_Witnesses_PullHead_attesterMoved_rejoins(t *testing.T) {
+	witnessesPullHead.Check(t, "Workflow.Witnesses.PullHead.attesterMoved_rejoins")
+}
+
+func TestLean_Witnesses_PullHead_gate_moved_rejoins(t *testing.T) {
+	witnessesPullHead.Check(t, "Workflow.Witnesses.PullHead.gate_moved_rejoins")
+}
+
+func TestLean_Witnesses_PullHead_gate_atHead_moves(t *testing.T) {
+	witnessesPullHead.Check(t, "Workflow.Witnesses.PullHead.gate_atHead_moves")
+}
+
+func TestLean_Witnesses_PullHead_readAnswer_guard(t *testing.T) {
+	witnessesPullHead.Check(t, "Workflow.Witnesses.PullHead.readAnswer_guard")
+}
+
+var faultsPullMovedStays = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PullMovedStays",
+	"Workflow.Faults.PullMovedStays.control",
+	"Workflow.Faults.PullMovedStays.refutes",
+	"Workflow.Faults.PullMovedStays.refutes_attester",
+	"Workflow.Faults.PullMovedStays.control_gate",
+	"Workflow.Faults.PullMovedStays.refutes_gate")
+
+func TestLean_Faults_PullMovedStays_control(t *testing.T) {
+	faultsPullMovedStays.Check(t, "Workflow.Faults.PullMovedStays.control")
+}
+
+func TestLean_Faults_PullMovedStays_refutes(t *testing.T) {
+	faultsPullMovedStays.Check(t, "Workflow.Faults.PullMovedStays.refutes")
+}
+
+func TestLean_Faults_PullMovedStays_refutes_attester(t *testing.T) {
+	faultsPullMovedStays.Check(t, "Workflow.Faults.PullMovedStays.refutes_attester")
+}
+
+func TestLean_Faults_PullMovedStays_control_gate(t *testing.T) {
+	faultsPullMovedStays.Check(t, "Workflow.Faults.PullMovedStays.control_gate")
+}
+
+func TestLean_Faults_PullMovedStays_refutes_gate(t *testing.T) {
+	faultsPullMovedStays.Check(t, "Workflow.Faults.PullMovedStays.refutes_gate")
+}
+
+var faultsApprovalBehindWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ApprovalBehindWaits",
+	"Workflow.Faults.ApprovalBehindWaits.control",
+	"Workflow.Faults.ApprovalBehindWaits.refutes")
+
+func TestLean_Faults_ApprovalBehindWaits_control(t *testing.T) {
+	faultsApprovalBehindWaits.Check(t, "Workflow.Faults.ApprovalBehindWaits.control")
+}
+
+func TestLean_Faults_ApprovalBehindWaits_refutes(t *testing.T) {
+	faultsApprovalBehindWaits.Check(t, "Workflow.Faults.ApprovalBehindWaits.refutes")
 }

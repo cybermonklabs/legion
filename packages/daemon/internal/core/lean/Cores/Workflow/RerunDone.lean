@@ -382,11 +382,17 @@ theorem joins_body (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (n : Na
   have hno : (st.s.tasks.getD n default).state = TaskRunning → (st.s.tasks.getD n default).wait = WaitJoin →
       False := fun hs hj => by
     rw [hFj n hs, hj] at hw; exact absurd hw (by decide)
+  have hxn : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default :=
+    (hx.1.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact running_ne_passed)
   repeat' split
   all_goals refine ⟨_, rfl, ?_⟩
   all_goals first
     | with_reducible exact ⟨hx.1.skip, hx.2⟩
     | with_reducible exact ⟨rejoin_step hx.1, hx.2.frame (rejoin_frame x n).1 fun hs hj => (hno hs hj).elim⟩
+    | (rename_i hg
+       with_reducible exact ⟨reenter_step hx.1 hS hxl hxN hr hw (review_of_guard hg),
+        hx.2.frame (reenter_frame x n hxl hxN (by rw [hxn]; exact review_of_guard hg)).1
+          fun hs hj => (hno hs hj).elim⟩)
     | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
         hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 fun hs hj => (hno hs hj).elim⟩
 

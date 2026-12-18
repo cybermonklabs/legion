@@ -721,7 +721,8 @@ structure Low (sa sb : State) : Prop where
   evidence : sb.evidence = sa.evidence
   runs : ∀ r ∈ sa.runs, ∃ r' ∈ sb.runs, r'.task = r.task ∧ r'.place = r.place
 
-/-- A task the last pass returns on `sb` it returns on `sa`. -/
+/-- A task the last pass returns on `sb` it returns on `sa`; whether its own pull request moved after its pass reads
+the task alone (`pullMovedAfterPass`). -/
 theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : returnsLacking sb t = true) :
     returnsLacking sa t = true := by
   unfold returnsLacking at hl ⊢
@@ -729,18 +730,22 @@ theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : retu
   simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hE⟩ := hl
   refine ⟨hA, ?_⟩
-  rcases hE with hE | ⟨hi, hu⟩
-  · exact Or.inl (readLacksInput_low h.tasks h.evidence t hE)
-  · exact Or.inr ⟨hi, unreadable_low h.tasks h.runs t hu⟩
+  rcases hE with (hE | ⟨hi, hu⟩) | hm
+  · exact Or.inl (Or.inl (readLacksInput_low h.tasks h.evidence t hE))
+  · exact Or.inl (Or.inr ⟨hi, unreadable_low h.tasks h.runs t hu⟩)
+  · exact Or.inr hm
 
 /-- A task the last pass rejoins on `sb` it rejoins on `sa`. -/
 theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoinsUnread sb t = true) :
     rejoinsUnread sa t = true := by
   unfold rejoinsUnread at hl ⊢
   rw [h.attests, h.lingers] at hl
-  simp only [Bool.and_eq_true] at hl ⊢
+  simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hu⟩ := hl
-  exact ⟨hA, unreadable_low h.tasks h.runs t hu⟩
+  refine ⟨hA, ?_⟩
+  rcases hu with hu | hm
+  · exact Or.inl (unreadable_low h.tasks h.runs t hu)
+  · exact Or.inr hm
 
 /-! ## The last pass leaves no return and no rejoin for the next -/
 
@@ -749,19 +754,44 @@ theorem no_case {s : State} {Y : Task} (hs : Y.state ≠ TaskPassed)
     (hw : Y.state = TaskRunning → Y.wait ≠ WaitAttestation) :
     returnsLacking s Y = false ∧ rejoinsUnread s Y = false := by
   have hp : (Y.state == TaskPassed) = false := by simpa using hs
+  have hc : (Y.state == TaskPassed || Y.state == TaskRunning && Y.wait == WaitAttestation && merges Y) = false := by
+    rw [hp, Bool.false_or]
+    cases h2 : (Y.state == TaskRunning)
+    · rfl
+    · have hw' : (Y.wait == WaitAttestation) = false := by simpa using hw (by simpa using h2)
+      rw [hw']; rfl
   refine ⟨?_, ?_⟩
-  · have hc : (Y.state == TaskPassed || Y.state == TaskRunning && Y.wait == WaitAttestation && merges Y) = false := by
-      rw [hp, Bool.false_or]
-      cases h2 : (Y.state == TaskRunning)
-      · rfl
-      · have hw' : (Y.wait == WaitAttestation) = false := by simpa using hw (by simpa using h2)
-        rw [hw']; rfl
-    unfold returnsLacking
+  · unfold returnsLacking
     rw [hc]
     simp
   · unfold rejoinsUnread
-    rw [hp]
+    rw [hc]
     simp
+
+/-- A task the last pass rejoins passed, or waits for its attestation (at the merge's gate, LEGION 2026-12-18
+08:34Z). -/
+theorem rejoinsUnread_waits {s : State} {X : Task} (h : rejoinsUnread s X = true) :
+    X.state = TaskPassed ∨ X.wait = WaitAttestation := by
+  by_cases hp : X.state = TaskPassed
+  · exact Or.inl hp
+  · by_cases hw : X.wait = WaitAttestation
+    · exact Or.inr hw
+    · exfalso
+      have h1 : (X.state == TaskPassed) = false := by simpa using hp
+      have h2 : (X.wait == WaitAttestation) = false := by simpa using hw
+      unfold rejoinsUnread at h
+      simp [h1, h2] at h
+
+/-- A task the last pass rejoins is not its rejoined self, which runs and waits for its join. -/
+theorem rejoined_ne {s : State} {X : Task} (h : rejoinsUnread s X = true) : Rejoined X ≠ X := by
+  intro he
+  rcases rejoinsUnread_waits h with hp | hw
+  · have := congrArg Task.state he
+    rw [hp] at this
+    exact absurd this (by show TaskRunning ≠ TaskPassed; decide)
+  · have := congrArg Task.wait he
+    rw [hw] at this
+    exact absurd this (by show WaitJoin ≠ WaitAttestation; decide)
 
 theorem stepsPassed_of_state {Y : Task} (h : Y.state = TaskRunning ∨ Y.state = TaskAwaitingChildren) :
     stepsPassed Y = false := by
@@ -806,14 +836,7 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       · by_cases hok : (stepAt X (firstAttesting X)).2 = true
         · have hYr := hJ hq |>.1 hok
           subst hYr
-          have hXp : X.state = TaskPassed := by
-            unfold rejoinsUnread at hq
-            simp only [Bool.and_eq_true, beq_iff_eq] at hq
-            exact hq.1.1.2
-          refine Or.inr ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X⟩, fun he => ?_, fun s => no_case ?_ ?_⟩
-          · have := congrArg Task.state he
-            rw [hXp] at this
-            exact absurd this (by show TaskRunning ≠ TaskPassed; decide)
+          refine Or.inr ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X⟩, rejoined_ne hq, fun s => no_case ?_ ?_⟩
           · show TaskRunning ≠ TaskPassed; decide
           · intro _; show WaitJoin ≠ WaitAttestation; decide
         · exact Or.inl ((hJ hq).2 (by simpa using hok))
@@ -908,15 +931,9 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
     cases hok : (stepAt t (firstAttesting t)).2
     · rfl
     · have hrj := hJb.1 hok
-      have hXp : t.state = TaskPassed := by
-        have h0 := hq0
-        rw [← he] at h0
-        unfold rejoinsUnread at h0
-        simp only [Bool.and_eq_true, beq_iff_eq] at h0
-        exact h0.1.1.2
-      have := congrArg Task.state hrj
-      rw [hXp] at this
-      exact absurd this.symm (by show TaskRunning ≠ TaskPassed; decide)
+      have h0 := hq0
+      rw [← he] at h0
+      exact (rejoined_ne h0 hrj.symm).elim
 
 /-- info: 'Workflow.LackingOnce.returnLacking_no_new_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnLacking_no_new_case
