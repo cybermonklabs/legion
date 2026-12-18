@@ -22,15 +22,23 @@ import (
 // one per call. The race build still runs the same inputs and checks the answers; the plain run
 // measures the work.
 
+// packageNoise is how many statements a package may run past levelTwoWorkGrowth times its count
+// at the smaller size before requireLinearCount fails it: the counts of a package a walk barely
+// touches move from run to run by the work the process does beside the walk (the pool's and the
+// runtime's own calls into slices, sort and bytes), which the subtraction of the run that only
+// builds its input does not cancel. The most measured was 77 statements, in a package the larger
+// size then ran none of; a quadratic the row exists for adds hundreds of thousands.
+const packageNoise = 1000
+
 // requireLinearCount fails t when the counted work of what, at the larger of two sizes, grows
 // levelTwoWorkGrowth times or more over its work at the smaller: in total, and in each counted
-// package the smaller size runs. Each package is judged by itself so that a quadratic in one
-// package fails however much linear work the others do: the text package and regexp hold most of
-// a judgment's statements, and beside them a pair loop of the API grows the total by less than the
-// bound. A package the smaller size never runs is judged in the total alone. A total of none at the
-// smaller size fails, since a growth from nothing says nothing and a counter that sees nothing of
-// the work passes any growth, and so does a larger total below the smaller, which is a counter that
-// wrapped.
+// package the smaller size runs, past packageNoise. Each package is judged by itself so that a
+// quadratic in one package fails however much linear work the others do: regexp holds nearly all
+// of a judgment's statements, and beside it a pair loop of the API grows the total by less than
+// the bound. A package the smaller size never runs is judged in the total alone. A total of none at
+// the smaller size fails, since a growth from nothing says nothing and a counter that sees nothing
+// of the work passes any growth, and so does a larger total below the smaller, which is a counter
+// that wrapped.
 func requireLinearCount(t *testing.T, what string, sizes []int, counts []countedWork) {
 	t.Helper()
 	small, large := counts[0].total(), counts[1].total()
@@ -48,9 +56,9 @@ func requireLinearCount(t *testing.T, what string, sizes []int, counts []counted
 		small, large := counts[0][pkg], counts[1][pkg]
 		grows := float64(large) / float64(small)
 		t.Logf("%s, %s: %d statements; %d statements; %.3f times", what, pkg, small, large, grows)
-		if grows >= levelTwoWorkGrowth {
-			t.Errorf("the work of %s in %s grew %.3f times, from %d statements for %d units to %d for %d, want less than %d times",
-				what, pkg, grows, small, sizes[0], large, sizes[1], levelTwoWorkGrowth)
+		if large >= levelTwoWorkGrowth*small+packageNoise {
+			t.Errorf("the work of %s in %s grew %.3f times, from %d statements for %d units to %d for %d, want less than %d times (or within %d statements of it)",
+				what, pkg, grows, small, sizes[0], large, sizes[1], levelTwoWorkGrowth, packageNoise)
 		}
 	}
 }
