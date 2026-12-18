@@ -1,7 +1,6 @@
 package gcp
 
 import (
-	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
 // dispatchBrokerCADir is where the app container reads the airlock authority's certificate, the
@@ -56,7 +56,7 @@ func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {
 			return dispatchBroker{}, core.InputErrorf(in.name, "%s must be an absolute http(s) URL with no user, password, query or fragment, as Dispatch requires of it (not echoed)", in.name)
 		}
 	}
-	if !trustedBrokerURL(args.BrokerUrl) {
+	if !cipherclient.TrustedBrokerURL(args.BrokerUrl) {
 		return dispatchBroker{}, core.InputErrorf("brokerUrl", "brokerUrl must be an https URL, or http on a loopback host, since Dispatch sends its identity token there (not echoed)")
 	}
 	if parsed, err := url.Parse(args.BrokerUrl); err != nil || strings.Trim(parsed.Path, "/") != "" {
@@ -66,18 +66,6 @@ func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {
 		return dispatchBroker{}, core.InputErrorf("brokerCaConfigMap", "brokerCaConfigMap must be a ConfigMap's name: lowercase letters, digits, '-' and '.', at most 253 characters")
 	}
 	return dispatchBroker{url: args.BrokerUrl, proxyURL: args.BrokerProxyUrl, caConfigMap: args.BrokerCaConfigMap}, nil
-}
-
-// trustedBrokerURL is whether raw, an absolute http(s) URL, is https or plain http on a loopback
-// host, as Dispatch requires of the broker it sends its identity token to.
-func trustedBrokerURL(raw string) bool {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme == "https" {
-		return err == nil
-	}
-	host := parsed.Hostname()
-	addr, err := netip.ParseAddr(host)
-	return strings.EqualFold(host, "localhost") || err == nil && addr.IsLoopback()
 }
 
 // pod is what b adds to the app's pod: its three settings on envoy-dispatch, the mount of the
