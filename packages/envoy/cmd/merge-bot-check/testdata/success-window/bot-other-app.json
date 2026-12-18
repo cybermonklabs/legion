@@ -1,0 +1,67 @@
+{
+  "after_stop": null,
+  "agent": null,
+  "bot_app": {
+    "id": 15368,
+    "slug": "github-actions"
+  },
+  "new_head": null,
+  "no_success": null,
+  "plain_limit": null,
+  "read_error": "GH_TOKEN posts as App 15368 (\"github-actions\"), not App 5341240",
+  "repo": "acme/spike",
+  "ruleset": {
+    "id": 1,
+    "enforcement": "active",
+    "bypass_actors": [],
+    "rules": [
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_status_checks": null,
+          "allowed_merge_methods": ["squash"],
+          "max_entries_to_build": null,
+          "max_entries_to_merge": null,
+          "grouping_strategy": null,
+          "merge_method": null,
+          "min_entries_to_merge": null,
+          "min_entries_to_merge_wait_minutes": null,
+          "check_response_timeout_minutes": null
+        }
+      },
+      {
+        "type": "required_linear_history",
+        "parameters": {
+          "required_status_checks": null,
+          "max_entries_to_build": null,
+          "max_entries_to_merge": null,
+          "grouping_strategy": null,
+          "merge_method": null,
+          "min_entries_to_merge": null,
+          "min_entries_to_merge_wait_minutes": null,
+          "check_response_timeout_minutes": null
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "merge-bot",
+              "integration_id": 5341240
+            }
+          ],
+          "max_entries_to_build": null,
+          "max_entries_to_merge": null,
+          "grouping_strategy": null,
+          "merge_method": null,
+          "min_entries_to_merge": null,
+          "min_entries_to_merge_wait_minutes": null,
+          "check_response_timeout_minutes": null
+        }
+      }
+    ]
+  },
+  "stack": null,
+  "sweep": null
+}

@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/cievidence"
 )
 
 // The handover (spec, "The cutover and its rollback"; verification c-handover): the cutover is one
@@ -728,14 +726,6 @@ func (j *handoverJudge) workflows() {
 			}
 		}
 	}
-}
-
-// lets is whether a merge-bot conclusion lets GitHub merge where merge-bot is required: GitHub reads
-// a required check run as passing on success, neutral or skipped, cievidence's pass and no-result
-// classes. A post that lets GitHub merge is the bot's success in the rules below; any other revokes it.
-func lets(conclusion string) bool {
-	class := cievidence.Conclusion(conclusion).Class()
-	return class == cievidence.ClassPass || class == cievidence.ClassNoResult
 }
 
 // pendingResolved fails a rollback's write or a revoking post (one that does not let GitHub merge)
