@@ -71,7 +71,7 @@ That command chooses each call's file by what the daemon tells it:
 a call naming the rig's own owner gets `read.json` under `LEGION_GITHUB_READ_ONLY`, else `review.json` where `LEGION_GITHUB_ROLE` is `architect`, `planner`, `tester`, `reviewer`, `controller`, `sub-owner` or `acceptance`, and `implement.json` where it is `implementer`, `merger` or empty;
 a call naming another login gets that login's file;
 and a call naming no owner gets one release of every owner, the rig's own from `read.json` when read-only and from `implement.json` otherwise, which it requires, then each other login's file the directory holds.
-The two role sets are the daemon's (`internal/appauth`'s `AppRoleFor`), and the two names the daemon tells a role of the deployment or of a plan by, `implementer` and `architect`, are in them.
+The two role sets are the daemon's (`internal/appauth`'s `AppRoleFor`), and the two names the daemon tells a role of an issue's plan by, `implementer` and `architect`, are in them.
 A role of neither is refused with no token, and so is a call whose file is missing or holds white space alone, a call naming a login the directory holds no file for included, which the daemon reads as an owner the App is not installed on once its release of every owner has not named it.
 The command reads its files at every call, so a mint step that rewrites them reaches the daemon's next lease;
 it runs in any POSIX `sh` with `cat` and `tr`, and what it prints to stderr names a role, an owner or a file, never a token.

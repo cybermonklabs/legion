@@ -281,7 +281,9 @@ type rolesReader = func(ctx context.Context, issue string, names []string) ([]pl
 // is refused with the daemon's reason, together with every other reason of the plan in one answer,
 // and a read that fails is answered 502 REPOSITORY_READ_FAILED; neither records anything. A plan
 // with a cause of its own, judged with each name to read as a role of no type and no model, is
-// refused before any role file is read.
+// refused before any role file is read; the model of a role not yet read is unknown there, so a key
+// that names one agent for a role of a block and a role of a file is judged once the file is read:
+// both on fuzz-model is taken, and the file naming no model is refused naming the two models.
 //
 // Control: the same plan with the daemon answering no role, and with no reader at all, is refused
 // naming fuzzer and the three places a role comes from: Legion, the plan and the repository's
@@ -297,7 +299,7 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 	// LEGION-208, on a server whose deployment lists fuzz-model and that reads the roles of an
 	// issue's repository through roles (nil for no reader); it answers the answer, the facts
 	// recorded, each read of the repository's roles and the architect.
-	give := func(t *testing.T, steps string, roles rolesReader) (*httptest.ResponseRecorder, []intake.Fact, []repositoryRolesRead, liveClaim) {
+	give := func(t *testing.T, steps string, roles rolesReader, blocks ...dispatch.DocumentBlock) (*httptest.ResponseRecorder, []intake.Fact, []repositoryRolesRead, liveClaim) {
 		h, facts, statuses := planHarness(t)
 		var reads []repositoryRolesRead
 		var read rolesReader
@@ -312,7 +314,7 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 			OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
 			Handlers: []intake.Handler{facts}, Dispatch: statuses, Deployment: listed, RepositoryRoles: read}).Handler
 		architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-		statuses.givePlan(planDoc, 4, taskBlock("a", steps))
+		statuses.givePlan(planDoc, 4, append([]dispatch.DocumentBlock{taskBlock("a", steps)}, blocks...)...)
 		answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
 		return answer, facts.recorded(), reads, architect
 	}
@@ -371,6 +373,25 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 		answer, facts, _, _ := give(t, "implementer fuzzer", answering(nil, nil, errors.New("GitHub answered 502")))
 		refusedSaying(t, answer, http.StatusBadGateway, "REPOSITORY_READ_FAILED",
 			"could not read the role files of LEGION-208's repository (GitHub answered 502); nothing was recorded: retry register_plan")
+		if len(facts) != 0 {
+			t.Fatalf("facts = %#v, want none", facts)
+		}
+	})
+	critic := roleBlock("critic", plan.TypeTesting)
+	critic.Attributes["model"] = "fuzz-model"
+	t.Run("a key that names one agent for a role of a block and a role of a file, both on one model", func(t *testing.T) {
+		answer, facts, reads, _ := give(t, "implementer fuzzer:k critic:k", answering([]plan.PlanRole{fuzzer}, nil, nil), critic)
+		if answer.Code != http.StatusOK || len(facts) != 1 || len(reads) != 1 {
+			t.Fatalf("register implementer fuzzer:k critic:k, fuzzer's file and critic's block both on fuzz-model = %d %s, %d facts, reads %+v; want 200, one fact and one read",
+				answer.Code, answer.Body, len(facts), reads)
+		}
+	})
+	t.Run("control: the file names no model", func(t *testing.T) {
+		unnamed := fuzzer
+		unnamed.Model = ""
+		answer, facts, _, _ := give(t, "implementer fuzzer:k critic:k", answering([]plan.PlanRole{unnamed}, nil, nil), critic)
+		assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "the key k names one agent for fuzzer at step 2 of task a and critic at step 3 of task a, " +
+			"whose roles run on two models (the default model, fuzz-model); one agent runs on one model."})
 		if len(facts) != 0 {
 			t.Fatalf("facts = %#v, want none", facts)
 		}

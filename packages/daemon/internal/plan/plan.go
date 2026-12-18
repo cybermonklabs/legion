@@ -281,6 +281,11 @@ type Deployment struct {
 	// which name Legion's roles alone: no plan and no repository role file adds a role to them, so
 	// a step of a role Roles lacks is refused as none of Legion's.
 	DefaultSteps bool
+	// Unread names the roles of the plan judged whose definition register_plan has not read yet: a
+	// repository's role file, judged before the read as a role of no type and no model. Their model
+	// is unknown, so agentReasons judges no key that names one of them and no owner's step of one;
+	// register_plan judges them in full once the files are read.
+	Unread map[string]bool
 }
 
 // Source is whose definition a role's name takes for one issue (RoleOf).

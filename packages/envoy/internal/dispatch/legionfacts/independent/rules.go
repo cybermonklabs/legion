@@ -19,9 +19,10 @@ import (
 // file's own.
 
 // The phases the daemon reports, written out here rather than taken from another package, so
-// this reading stands on the words and not on another reader's constants. `step` is "Runs each
-// step of a role the issue's plan defines (`roles` in `legion.yaml`)", whatever the type its
-// settings give that step, and `verifying` is where an issue whose pull request merged waits for
+// this reading stands on the words and not on another reader's constants. `step` "Runs each
+// step of a role the issue's plan defines (a `plan_role` block, or a role file of the issue's
+// repository)", whatever the type its plan gives that role, and `verifying` is where an issue whose
+// pull request merged waits for
 // the checks of its Verification document before its close (the Legion concepts' table of
 // phases).
 const (
@@ -602,7 +603,7 @@ const (
 )
 
 // logMark is one moment the event log says the issue's phase changed, what says so, the role the
-// deployment defines whose step a `step` mark starts, and its rank: where the phase stands on the
+// issue's plan defines whose step a `step` mark starts, and its rank: where the phase stands on the
 // issue's line at that moment (lineAt), -1 for a phase the line does not hold.
 type logMark struct {
 	at     time.Time
@@ -677,8 +678,8 @@ var stepPhase = map[string]string{
 
 // legionRoles are Legion's own roles: the architect, the planner, the implementer, the tester,
 // the reviewer and the merger, whose sessions work an issue, and the owner's `acceptance`, which a
-// plan names as a step. Any other role a plan's step or a run names is one the deployment defines
-// (`roles` in `legion.yaml`), whose step the issue stands at as `step`.
+// plan names as a step. Any other role a plan's step or a run names is one the issue's plan defines
+// (a `plan_role` block or a repository's role file), whose step the issue stands at as `step`.
 var legionRoles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "acceptance"}
 
 // legionRole is whether role is one of Legion's own (legionRoles).
@@ -687,7 +688,7 @@ func legionRole(role string) bool {
 }
 
 // planLine orders the phases of a plan's one task: design, each planned step's phase in order,
-// then retro and merging. Each deployment-defined role runs as step. A word joined with `+`
+// then retro and merging. Each role a plan defines runs as step. A word joined with `+`
 // (stepJoin) contributes each of its steps at its own place and phase. It returns nil for a task
 // with no steps, a role with no planned phase (architect or merger), or the default phase order.
 // Nil selects the default line.
@@ -913,7 +914,7 @@ func statusPhase(previous, status string, line []string) (string, bool) {
 }
 
 // stepStatus is whether a status is the `in_progress` the workflow writes as a step of a role the
-// deployment defines starts: one written while a run of such a step stands open, from its start to
+// issue's plan defines starts: one written while a run of such a step stands open, from its start to
 // its end. The run says whose time that is, so the status names no phase and is no send-back,
 // whatever status came before it; the status after it still moves from it.
 func (i *issue) stepStatus(recorded mark) bool {

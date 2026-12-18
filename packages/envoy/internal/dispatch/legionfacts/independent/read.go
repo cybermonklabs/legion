@@ -62,7 +62,7 @@ type issue struct {
 	closed *time.Time
 
 	// firstRoleEvent is the first event each Legion role wrote on this issue, by role, a role the
-	// deployment defines among them: an event of a session titled `Legion <role> · <this issue's
+	// issue's plan defines among them: an event of a session titled `Legion <role> · <this issue's
 	// key>` (parseSessionTitle). It and handoffs are the Legion phase work of R1's "every issue
 	// for which the project has Legion phase work".
 	firstRoleEvent map[string]time.Time
@@ -476,7 +476,7 @@ const (
 // its task to with the write that ends it. So a run is read from the tuples written by window.To:
 // a run they give no start had not started then, and one they give no end still ran. A retro, a
 // merge and a run of a step of one of Legion's own roles are no run of a step of a role the
-// deployment defines (legionRole): their phases come from their roles' own events.
+// issue's plan defines (legionRole): their phases come from their roles' own events.
 func (p *population) readRuns(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select t.to_id, n.id,

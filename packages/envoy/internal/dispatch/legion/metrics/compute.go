@@ -65,7 +65,7 @@ func (b bar) spansOf(timeline []PhaseSpan) []Span {
 
 // bars are the seven bars of Legion's six roles and of no role, each with the phases it holds, in
 // the order a fold lists them: the six roles' bars, then the no-role bar. A bar of a role the
-// deployment defines stands between the two where a step of that role was worked (barsOf), and
+// issue's plan defines stands between the two where a step of that role was worked (barsOf), and
 // legion-idle-time reads the six roles' bars alone (idleByRole).
 var bars = []bar{
 	{Role: "architect", Phases: []string{phaseDesign, legion.PhaseAccepting}},
@@ -92,7 +92,7 @@ func barsOf(roles []string) []bar {
 	return append(all, bars[own])
 }
 
-// stepRolesOf is the role of each `step` span of timeline, each once: the roles the deployment
+// stepRolesOf is the role of each `step` span of timeline, each once: the roles the issue's plan
 // defines whose bar the timeline holds hours on (barsOf).
 func stepRolesOf(timeline []PhaseSpan) []string {
 	var roles []string
@@ -560,7 +560,7 @@ var sentBackPhases = []string{
 // are. Before observations the move is the status's (sentBackStatuses): `needs_review` is the
 // status of both reviewing and accepting, `retro` the status of both retro and merging, and
 // `in_progress` the status of implementing, but not the `in_progress` a step of a role the
-// deployment defines starts with (Issue.stepStatus). Out of such a step, the send-back is the
+// issue's plan defines starts with (Issue.stepStatus). Out of such a step, the send-back is the
 // return of a run that failed (StepRun.Returned), before observations and after them alike: no
 // status says it, since the step's `in_progress` is its own, and no phase does, since a step that
 // passes can move to implementing too (sentBackPhases).

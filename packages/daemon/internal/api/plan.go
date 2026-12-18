@@ -223,8 +223,15 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
 	// role of Legion's, or one the plan itself defines, a role of its repository's among them, is a
 	// role a step names. The plan is judged first with each role file still unread as a role of no
-	// type and no model (withUnreadRoles), so a cause of the plan's own is answered before GitHub is read.
-	if refusals := plan.Refusals(withUnreadRoles(given, unread), s.deployment); len(refusals) > 0 {
+	// type and no model (withUnreadRoles), whose model is unknown (plan.Deployment.Unread), so a
+	// cause of the plan's own is answered before GitHub is read and no key is judged on a model no
+	// file was read for.
+	unreadJudged := s.deployment
+	unreadJudged.Unread = make(map[string]bool, len(unread))
+	for _, name := range unread {
+		unreadJudged.Unread[name] = true
+	}
+	if refusals := plan.Refusals(withUnreadRoles(given, unread), unreadJudged); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}

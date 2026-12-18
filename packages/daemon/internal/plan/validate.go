@@ -300,7 +300,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 		ghReasons(p, d, agents, &found)
 	}
 	modelReasons(p, d, roles, &found)
-	agentReasons(p, roles, &found)
+	agentReasons(p, d, roles, &found)
 	for _, task := range p.Tasks {
 		if task.MissingParent != "" {
 			found.add(missingParent, task.ID, func() string {
@@ -584,16 +584,25 @@ func (m keyMismatch) reason() string {
 
 // agentReasons adds Validate's causes in the agents of p's steps in task and step order. It
 // refuses each key's first model mismatch once, and each task owner's first step of
-// each role on a model other than the owner's default. Undefined roles are refused separately.
-func agentReasons(p Plan, roles map[string]RoleDef, found *reasons) {
+// each role on a model other than the owner's default. Undefined roles are refused separately, and
+// a key that names a role d has not read yet (Deployment.Unread), or an owner's step of one, is
+// judged when it has: its model is unknown.
+func agentReasons(p Plan, d Deployment, roles map[string]RoleDef, found *reasons) {
 	first := map[string]keyStep{}
 	refused := map[string]bool{}
+	for _, task := range p.Tasks {
+		for _, step := range task.Steps {
+			if step.Key != "" && d.Unread[step.Role] {
+				refused[step.Key] = true
+			}
+		}
+	}
 	for _, task := range p.Tasks {
 		ownersRefused := map[string]bool{}
 		for i, step := range task.Steps {
 			role, ok := roles[step.Role]
 			switch {
-			case !ok:
+			case !ok || d.Unread[step.Role]:
 			case AgentOf(task.ID, i+1, step).Owner():
 				if role.Model == "" || ownersRefused[step.Role] {
 					continue

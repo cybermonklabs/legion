@@ -491,8 +491,8 @@ app_proxy_token_command() {
 #   ask) gets one release of every owner: OWNER's entry from read.json where read-only and from
 #   implement.json otherwise, which it requires, then the entry of each <login>.json DIR holds.
 # The two sets are the daemon's own (internal/appauth's AppRoleFor gives the first the review App
-# and the second the implement App), and the two names the daemon tells a role of the deployment
-# or of a plan by (LeaseRoleFor), architect and implementer, are in them. A role of neither is
+# and the second the implement App), and the two names the daemon tells a role of an issue's plan
+# by (LeaseRoleFor), architect and implementer, are in them. A role of neither is
 # refused with no token, since no permission set is known for it, and so is a call whose chosen
 # file is missing or holds white space alone: one naming a login DIR holds no file for, or a login
 # no file can be named for (implement, review or read, or one holding a character a login lacks),

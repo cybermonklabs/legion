@@ -829,7 +829,7 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     keeps the status the return wrote; where another task runs, the issue stands where its tasks
 //     then put it, as after every stop_task. The task's owner is told once. Only a rebuilt return
 //     lands on such a step: a step that runs as a phase of its own is one of Legion's own roles,
-//     which every deployment defines, and a role of an issue's plan runs as step. Nothing below
+//     and a role of an issue's plan runs as step. Nothing below
 //     is made for that task (childrenBack.stopped): no task is built, no handoff cleared and no
 //     start sent, and a return that starts no task queues no news.
 //   - Each task it starts names every child of the wait (record.ChildrenWait.Children) that

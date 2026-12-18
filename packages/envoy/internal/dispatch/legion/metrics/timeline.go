@@ -94,7 +94,7 @@ var phaseOrder = []string{
 // stepPhase is the phase the role of each step a plan names runs as (the daemon's
 // plan.BuiltinRoles): the planner's planning, the implementer's implementing, the tester's
 // testing, the reviewer's reviewing, and the owner's acceptance, accepting. Every other role a
-// step names is one the deployment defines, whose step runs as `step` (ownRole, phaseLine).
+// step names is one the issue's plan defines, whose step runs as `step` (ownRole, phaseLine).
 var stepPhase = map[string]string{
 	"planner":     legion.PhasePlanning,
 	"implementer": legion.PhaseImplementing,
@@ -162,7 +162,7 @@ var rolePhase = map[string]string{
 
 // ownRole says whether role is one of Legion's own: a role whose first event starts a phase of its
 // own (rolePhase), or the owner's `acceptance`, which runs as accepting. Every other role a step
-// names is one the deployment defines, which runs as `step` (StepRun, PhaseSpan.Role).
+// names is one the issue's plan defines, which runs as `step` (StepRun, PhaseSpan.Role).
 func ownRole(role string) bool {
 	_, own := rolePhase[role]
 	return own || role == "acceptance"
@@ -200,7 +200,7 @@ func handoffStart(line []string, word string) (string, bool) {
 }
 
 // PhaseSpan is one stretch of one phase. Role is the role of the step a `step` span is of, a role
-// the deployment defines, whose bar holds its hours (barsOf); "" for every other phase, whose
+// the issue's plan defines, whose bar holds its hours (barsOf); "" for every other phase, whose
 // role the phase itself names.
 type PhaseSpan struct {
 	Phase string
@@ -701,7 +701,7 @@ func statusPhase(previous, status string, line []string) (phase string, sendBack
 }
 
 // stepStatus is whether mark is the `in_progress` the workflow writes as a step of a role the
-// deployment defines starts (the daemon's status of `step`): one written while a run of such a
+// issue's plan defines starts (the daemon's status of `step`): one written while a run of such a
 // step is open, from its start to its end (Issue.Runs). It names no phase of its own and is no
 // send-back, whatever status came before it, since the run itself says whose time it is
 // (fallbackMarks). Both readers of a status before observations ask it: the phase marks and the

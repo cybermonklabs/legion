@@ -181,7 +181,7 @@ type Spec struct {
 	// CheckedTree adds one more tree the sampler never saw, older than every other tree and
 	// numbered after every other issue of the history, PlannedTree's included, whose issues ran a
 	// plan of the steps checkedSteps, which holds a step of `checker` (deploymentRole), a role the
-	// deployment defines: each issue Legion works in it carries the plan of its one run, as under
+	// issue's plan defines: each issue Legion works in it carries the plan of its one run, as under
 	// PlannedTree. Its implemented child also carries a run of the checker's step, written as the
 	// daemon writes it (workflowstore.PutStep), from its `implement` handoff at hour 12 to hour 13,
 	// where the run fails and returns the task to the implementer's step. Before observations the
@@ -780,7 +780,7 @@ func (s *seeding) tree(index int, plan treePlan) {
 	}
 	s.roleEvent(implemented, "tester", "comment.created", `{}`, at(14))
 	s.handoff(implemented, "test", "tester", at(15))
-	// Under Spec.DeploymentStep the child stands at a step of `checker`, a role the deployment
+	// Under Spec.DeploymentStep the child stands at a step of `checker`, a role the issue's plan
 	// defines, from hour 22 to its close: the checker's session writes on it as its step starts,
 	// before the merger closes it, so its events keep their time order.
 	if s.spec.DeploymentStep {
