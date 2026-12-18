@@ -147,13 +147,22 @@ func (s *Service) plantedCapture(live *crdt.Doc) error {
 	return s.applyCaptured(live, nil) // want `^livecommits: the call of applyCaptured in Service\.plantedCapture maps to no row`
 }
 
+// plantedWriters calls each other writer outside every function a row exercises.
+func (s *Service) plantedWriters(live *crdt.Doc) {
+	_ = s.applySuppressed(live, nil)                  // want `^livecommits: the call of applySuppressed in Service\.plantedWriters maps to no row`
+	_ = s.applyRemoteBatch(live, nil)                 // want `^livecommits: the call of applyRemoteBatch in Service\.plantedWriters maps to no row`
+	_ = s.publishLiveUpdate(live, nil)                // want `^livecommits: the call of publishLiveUpdate in Service\.plantedWriters maps to no row`
+	rewriteLiveWith(live, func(*crdt.Transaction) {}) // want `^livecommits: the call of rewriteLiveWith in Service\.plantedWriters maps to no row`
+}
+
 // plantedGuarded restores guarded structs into the room.
 func plantedGuarded(live *crdt.Doc) error {
 	return live.ApplyGuardedUpdateV1(nil) // want `^livecommits: the call of ApplyGuardedUpdateV1 in plantedGuarded maps to no row`
 }
 
-// plantedDecode applies an update through crdt.
+// plantedDecode applies updates through crdt.
 func plantedDecode(state []byte) error {
+	_ = crdt.ApplyUpdateV2(crdt.NewDoc(), state, nil)    // want `^livecommits: the call of crdt\.ApplyUpdateV2 in plantedDecode maps to no row`
 	return crdt.ApplyUpdateV1(crdt.NewDoc(), state, nil) // want `^livecommits: the call of crdt\.ApplyUpdateV1 in plantedDecode maps to no row`
 }
 
@@ -184,9 +193,13 @@ func (s *Service) computed(live *crdt.Doc) {
 	live.Transact(func(*crdt.Transaction) {}) // want `^livecommits: the call of Transact in Service\.computed maps to no row`
 }
 
-// otherApply calls Apply on a field that is not srv, and crdt's encoder.
-func (s *Service) otherApply(ctx context.Context, live *crdt.Doc, room string) error {
-	_ = crdt.EncodeStateAsUpdateV1(live, nil)                                          // allowed: a function of crdt whose name does not start ApplyUpdate
-	_ = s.publishLiveWrite(live, nil)                                                  // allowed: a writer a row exercises, called outside a listed callback
+// otherApply calls Apply on a field that is not srv and on a variable srv, crdt's encoder, and an
+// ApplyUpdate selected on another name than crdt.
+func (s *Service) otherApply(ctx context.Context, live *crdt.Doc, room string, presence *awareness) error {
+	_ = crdt.EncodeStateAsUpdateV1(live, nil) // allowed: a function of crdt whose name does not start ApplyUpdate
+	_ = presence.ApplyUpdate(nil, nil)        // allowed: an ApplyUpdate selected on another name than crdt
+	_ = s.publishLiveWrite(live, nil)         // allowed: a writer a row exercises, called outside a listed callback
+	srv := s.srv
+	_ = srv.Apply(ctx, room, func(*crdt.Doc, func(func(*crdt.Transaction))) {})        // allowed: an Apply selected on a variable srv, which is no field
 	return s.other.Apply(ctx, room, func(*crdt.Doc, func(func(*crdt.Transaction))) {}) // allowed: an Apply selected on a field that is not srv
 }

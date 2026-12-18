@@ -1,4 +1,4 @@
-package api
+package api // allowed: an anchor of a test file is not read
 
 import (
 	"testing"

@@ -19,11 +19,11 @@ A subtest of a serial test may still run in parallel.
 A test that runs itself again alone (`internal/alonetest`) is serial in both runs: the run that starts the other only waits, so one marker holds for both.
 go test starts no parallel test until every serial one has run, so a test with neither the call nor the comment runs alone for no reason, as 46 of `internal/daemon`'s did by 2026-11-25.
 
-In `packages/envoy` the analyzer `paralleltests` holds the rule, and the code-rule vets run it: the Bazel tests `//packages/envoy:code_rules_vet_1` and `//packages/envoy:code_rules_vet_2`, one for each build tag set (`go_code_rules_vet` in `bazel/go/defs.bzl`).
+In `packages/envoy` the analyzer `paralleltests` holds the rule, and the code-rule vet runs it: the Bazel test `//packages/envoy:code_rules_vet`, which runs `go vet` once for each linux build tag set (`go_code_rules_vet` in `bazel/go/defs.bzl`).
 It judges each package `paralleltests.Packages` names, reads every `_test.go` file of the package, both test packages' and those the build leaves out, and reports each test that breaks the rule at its line, and how.
 Of a package `paralleltests.Tagged` names with a tag, it reads only the `_test.go` files whose `//go:build` line is that tag alone, which are the files whose tests the tag's Bazel target runs: the tagged-tests wrapper selects them the same way (`TaggedFilter` in `tools/bazelci/cmd/tagged-tests/tagged.go`).
 It reports each test file of such a package whose constraint names the tag in another shape at that constraint, since the wrapper refuses such a file.
-It runs `testparallel.Breaks`, the check of one test file that `Require` runs, and `testparallel.TagOf`, which says whether a test file is one of a tag's.
+It runs `testparallel.Breaks`, the check of one test file that `Require` runs, and reads a test file's tag itself (`taggingOf` in `packages/envoy/internal/lint/paralleltests`).
 Each package of the daemon and envoy-infra modules checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`, or the file that declares `TestMain` in eight daemon packages:
 `main_test.go`, and `workspace_test.go` in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every `_test.go` file of the package and fails naming each test that breaks the rule, and how.
 This includes every build, regardless of the files' build constraints.

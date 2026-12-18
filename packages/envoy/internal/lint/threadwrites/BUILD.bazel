@@ -20,5 +20,8 @@ go_analysis_test(
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":threadwrites"],
-    deps = ["@org_golang_x_tools//go/analysis/analysistest"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
 )

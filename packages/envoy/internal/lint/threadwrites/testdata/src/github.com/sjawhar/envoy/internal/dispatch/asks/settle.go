@@ -19,8 +19,17 @@ func Answered(tx Tx, id string) {}
 // Resolved records a decline.
 func Resolved(tx Tx, id string) {}
 
+// Restored records a restored ask's answer.
+func Restored(tx Tx, id string) {}
+
+// Recorded records an answer an event caught up.
+func Recorded(tx Tx, id string) {}
+
 // Reopened clears an answer.
 func Reopened(tx Tx, id string) {}
+
+// AnswerFacts writes an ask's answer facts.
+func AnswerFacts(tx Tx, id string) {}
 
 // reopen clears an answer through Reopened, inside package asks.
 func reopen(tx Tx, id string) {

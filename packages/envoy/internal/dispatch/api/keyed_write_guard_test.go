@@ -5,8 +5,6 @@
 
 package api
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/*.up.sql `packages/envoy/internal/dispatch/api/keyed_write_guard_test.go#writingFunctions`, which `packages/envoy/internal/dispatch/api/keyed_write_guard_test.go#TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList` calls, reads each up migration of the store for the SQL functions that write a row
-
 import (
 	"fmt"
 	"maps"

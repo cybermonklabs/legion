@@ -1,12 +1,12 @@
 package issueroute_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 )
 
@@ -35,7 +35,5 @@ func TestAPatchOfAnotherCountIsReported(t *testing.T) {
 // fails here rather than leaving the rule a file it never reads.
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
-	if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(issueroute.Writer))); err != nil {
-		t.Errorf("issueroute.Writer names %s, which is no file of the module: %v", issueroute.Writer, err)
-	}
+	linttest.RequireFiles(t, "issueroute.Writer", issueroute.Writer)
 }

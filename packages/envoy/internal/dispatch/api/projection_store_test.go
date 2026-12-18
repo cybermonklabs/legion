@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/*.sql `packages/envoy/internal/dispatch/api/projection_store_test.go#requireNoMigrationWritesAProjection`, which `packages/envoy/internal/dispatch/api/projection_store_test.go#TestNoProjectionRowIsWrittenWithoutTheStore` calls, reads each .sql file of the store's migrations for a write of a projected table
-
 import (
 	"context"
 	"errors"

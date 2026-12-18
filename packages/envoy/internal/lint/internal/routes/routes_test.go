@@ -58,10 +58,12 @@ var probe = &analysis.Analyzer{
 }
 
 // Each declaration shape of the route files, read: a routeDecl and a test hook, a routeRow served
-// at /api/v2 alone and in both versions, its JSON, upload and union bodies, a row of the
-// INFRA-979 tree, a pattern a constant names, scopes a variable holds; the mounts, keyed and
-// bound to /api/v2 as keyedMethod and v2Bound decide; and each form the reader does not know,
-// whole or one field, reported rather than passed over. A test file's declaration is not read.
+// at /api/v2 alone and in both versions, one whose function runs statements before its return,
+// its JSON, upload and union bodies, a row of the INFRA-979 tree, a pattern a constant names,
+// scopes a variable holds; the mounts, keyed and bound to /api/v2 as keyedMethod and v2Bound
+// decide; and each form the reader does not know, whole or one field, reported rather than passed
+// over, a routeRow function with a second return or one that returns a variable among them. A
+// test file's declaration is not read.
 func TestTheReaderReadsEachDeclarationAndListsWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), probe, routes.APIPackage)

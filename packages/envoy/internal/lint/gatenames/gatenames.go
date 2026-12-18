@@ -2,9 +2,7 @@
 // (internal/dispatch/api) that cites a check by a refuse… or within… name cites one the code
 // declares: the names of the checks a route passes through are the words api's comments cite more
 // than any other kind of name, and the ones a merge that takes one side of a comment whole is most
-// likely to leave naming something gone. A merge of main once put back an older comment on the
-// write scopes that named a write-scope check that existed nowhere, and nothing read it for three
-// weeks.
+// likely to leave naming something gone.
 //
 // A citation is a refuse… or within… name (a word of the prefix, an ASCII capital and letters and
 // digits) on a line of a .go file of api's directory that starts with //, test files and files the
@@ -33,8 +31,8 @@
 // The rule reads the files of api's directory that the build leaves out (pass.IgnoredFiles) too,
 // and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
 // change to such a file: go vet reuses the package's result, and the rule does not read the changed
-// file. A local run therefore uses an empty GOCACHE, as the Bazel tests
-// //packages/envoy:code_rules_vet_<n> do, each with a GOCACHE of its own under its TEST_TMPDIR:
+// file. A local run therefore uses an empty GOCACHE, as the Bazel test
+// //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
 //
 //	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; status=$?; rm -rf -- "$dir"; [ "$status" -eq 0 ]
 package gatenames

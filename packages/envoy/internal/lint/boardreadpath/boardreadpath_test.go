@@ -1,13 +1,13 @@
 package boardreadpath_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // On the board's read path, a
@@ -57,9 +57,5 @@ func TestAGoneCloseIsReported(t *testing.T) {
 // It reads names, never content.
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
-	for _, file := range append(boardreadpath.ReadPathFiles, boardreadpath.CloseFiles...) {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(file))); err != nil {
-			t.Errorf("boardreadpath names %s, which is no file of the module: %v", file, err)
-		}
-	}
+	linttest.RequireFiles(t, "boardreadpath", append(boardreadpath.ReadPathFiles, boardreadpath.CloseFiles...)...)
 }

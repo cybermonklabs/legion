@@ -37,13 +37,19 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each move of an item search_items holds, or of its owner, to another owner
-// outside Allowed, and each entry of Allowed that moves nothing.
-var Analyzer = &analysis.Analyzer{
-	Name:     "searchlabel",
-	Doc:      "reports a statement that updates a column that decides the project label of an item of search_items (searchlabel.Columns) outside searchlabel.Allowed, a set(...) call naming such a column, and an entry of searchlabel.Allowed that writes none",
-	Requires: []*analysis.Analyzer{sqltext.Analyzer},
-	Run:      run,
+// Analyzer reports each move, in a non-test file, of an item search_items holds, or of its owner,
+// to another owner outside Allowed, and each entry of Allowed that moves nothing.
+var Analyzer = newAnalyzer(Allowed)
+
+// newAnalyzer is the rule over allowed, the writers of Columns that move no item to another
+// project: the module's own (Allowed), or a test's.
+func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name:     "searchlabel",
+		Doc:      "reports, in a non-test file, a statement that updates a column that decides the project label of an item of search_items (searchlabel.Columns) outside searchlabel.Allowed and a set(...) call naming such a column, and an entry of searchlabel.Allowed that writes none",
+		Requires: []*analysis.Analyzer{sqltext.Analyzer},
+		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, allowed) },
+	}
 }
 
 // Columns names, for each table whose rows decide the project label of an item's row of
@@ -116,7 +122,7 @@ func Moves(statement string) bool {
 const relabel = "a search scoped to a project tests the item's project label first, so a move that leaves the label behind hides the item from its new project's searches. " +
 	"Relabel the moved items' rows of search_items in the move's transaction, then name the writer in searchlabel.Allowed with the reason"
 
-func run(pass *analysis.Pass) (any, error) {
+func run(pass *analysis.Pass, allowed map[string]string) error {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	seen := map[string]bool{}
 	files := map[string]*ast.File{}
@@ -136,7 +142,7 @@ func run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 			where := site.Path + ": " + cmp.Or(statement.Function, statement.Value)
-			if _, allowed := Allowed[where]; allowed {
+			if _, ok := allowed[where]; ok {
 				seen[where] = true
 				continue
 			}
@@ -148,9 +154,9 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	if directory == "" {
-		return nil, nil
+		return nil
 	}
-	for _, where := range slices.Sorted(maps.Keys(Allowed)) {
+	for _, where := range slices.Sorted(maps.Keys(allowed)) {
 		file, holder, _ := strings.Cut(where, ": ")
 		if path.Dir(file) != directory || seen[where] {
 			continue
@@ -161,7 +167,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		report.Absence(pass, astread.DeclarationOf(files[file], function), "%s is an entry of searchlabel.Allowed, and the rule no longer sees it write a column of searchlabel.Columns: take it off the list", where)
 	}
-	return nil, nil
+	return nil
 }
 
 // setCalls is each call in file of a function named set whose first argument is a string literal

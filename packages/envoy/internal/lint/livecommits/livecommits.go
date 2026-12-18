@@ -14,7 +14,7 @@
 // A call that can commit into a document is known by its name: an Apply selected on a field srv
 // (Server.Apply), a call of applyCaptured, applySuppressed, applyRemoteBatch, publishLiveUpdate,
 // rewriteLive or rewriteLiveWith by its bare name or as a method, ygo's ApplyGuardedUpdateV1, a
-// function of crdt whose name starts ApplyUpdate, and a ygo transaction (Transact, TransactE,
+// call selected on crdt whose name starts ApplyUpdate, and a ygo transaction (Transact, TransactE,
 // TransactContext, TransactContextE). A call is keyed by its top-level declaration: a function by
 // its name, a method as Recv.Name, a call outside every function as "package scope". A row's
 // exercises are read from a list of string constants, a package-level variable that holds one, an
@@ -30,13 +30,14 @@
 // of docs whose files hold its test files; the package's plain pass reports nothing. It reports
 // each call that can commit and that nothing above holds, and each listed call whose callback can
 // commit, at the call; a row whose exercises it cannot read, at them; and a test pass whose files
-// declare no liveCommitRows, and a package whose non-test files hold no call that can commit, at the
-// package clause of the package's first file.
+// declare no liveCommitRows, a package whose non-test files hold no call that can commit, and a
+// non-test file the build leaves out that it cannot parse, at the package clause of the package's
+// first file.
 //
 // A vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
 // change to a file the build leaves out: go vet reuses the package's result, and the rule does not
-// read the changed file. A local run therefore uses an empty GOCACHE, as the Bazel tests
-// //packages/envoy:code_rules_vet_<n> do, each with a GOCACHE of its own under its TEST_TMPDIR:
+// read the changed file. A local run therefore uses an empty GOCACHE, as the Bazel test
+// //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
 //
 //	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; status=$?; rm -rf -- "$dir"; [ "$status" -eq 0 ]
 package livecommits

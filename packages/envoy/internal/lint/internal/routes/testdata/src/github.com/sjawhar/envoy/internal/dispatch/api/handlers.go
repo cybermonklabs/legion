@@ -59,3 +59,6 @@ func methodOf(name string) string   { return name }
 func handlerOf() http.HandlerFunc   { return nil }
 func queryOf() any                  { return nil }
 func unusedPattern(p string) string { return p }
+
+// pageLimits is what a routeRow's function computes before it returns the row.
+func pageLimits() (least, most int) { return 1, 100 }

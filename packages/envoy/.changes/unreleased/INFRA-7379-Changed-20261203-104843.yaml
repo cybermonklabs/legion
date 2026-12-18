@@ -2,13 +2,12 @@ kind: Changed
 body: |-
   Each rule of the Dispatch server's code that a test held by parsing the module's Go source is now
   a `go/analysis` analyzer under `internal/lint/<name>`, and the test is gone. `cmd/code-rules` runs
-  every analyzer of `lint.Analyzers`; the Bazel tests `//packages/envoy:code_rules_vet_1` and
-  `//packages/envoy:code_rules_vet_2` run it as `go vet -vettool` over the module for linux, one for
-  each build tag set that `.github/scripts/go_build_tags.py` prints, and fail on a finding, which
-  names the file, the line and the analyzer. Each starts from an empty Go build cache, since a vet
-  result's cache key holds only the files the build compiles and some analyzers also read the files
-  it leaves out; `//packages/envoy:code_rules_vet_tag_sets` fails when their tag sets are not the
-  ones that script prints. The analyzers' own tests are the `go_test` targets of `internal/lint`.
+  every analyzer of `lint.Analyzers`; the Bazel test `//packages/envoy:code_rules_vet` runs it as
+  `go vet -vettool` over the module for linux, once for each build tag set that
+  `.github/scripts/go_build_tags.py` prints, and fails on a finding, which names the file, the line
+  and the analyzer. It starts from an empty Go build cache, since a vet result's cache key holds
+  only the files the build compiles and some analyzers also read the files it leaves out. The
+  analyzers' own tests are the `go_test` targets of `internal/lint`.
   The rules over the whole server program (the copy-lock order, keyed writes, fixture imports,
   decision blocks, the `/api/v2` raw query and projection writes) are judged in the pass of each
   `main` package and each test package, from a summary of each package that its facts carry. An

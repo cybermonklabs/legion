@@ -209,7 +209,7 @@ var directivePieces = []string{
 // directive, with 0 to 5 arguments.
 func TestRandomFormatsTakeTheArgumentsFmtTakes(t *testing.T) {
 	t.Parallel()
-	random := rand.New(rand.NewPCG(7379, 6934))
+	random := rand.New(rand.NewPCG(1, 2))
 	failures := 0
 	for range 20000 {
 		var format strings.Builder

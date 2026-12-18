@@ -23,12 +23,12 @@
 // function or a method, or a package-level variable whose value holds a function literal or names
 // one of the store's writers, its function literals read for statements and its whole value for
 // writers. A key is the file, from internal/dispatch where it lives under it and from the module
-// otherwise, a '#', and the pass's own name (a method's without its receiver). The rule is judged
-// in each package's own pass: an unlisted pass at its statement or selector, a stale key at its
-// pass's declaration, or the file's package clause where the pass is gone, or the package clause of
-// the package's first file where the file is gone. This package's
-// TestEveryEntryNamesAFileOfTheModule reports a key whose file is gone too, so a key of a package
-// that is gone is reported.
+// otherwise, a '#', and the pass's own name (a method's without its receiver, and a declaration's
+// of several names with one value its names joined by ", "). The rule is judged in each package's
+// own pass: an unlisted pass at its statement or selector, a stale key at its pass's declaration,
+// or the file's package clause where the pass is gone, or the package clause of the package's
+// first file where the file is gone. This package's TestEveryEntryNamesAFileOfTheModule reports a
+// key whose file is gone too, so a key of a package that is gone is reported.
 package indexwriters
 
 import (
@@ -373,11 +373,15 @@ var IndexPasses = map[string]string{
 	"graphstore/graphseedtest/graphseedtest.go#SeedAuthorOnly": "the nodes its test hands it, and whether the store holds each",
 	"graphstore/graphseedtest/graphseedtest.go#SeedSupertags":  "the type names its test hands it",
 	// A node write (queueNodes): the insert of the nodes the store lacks, which locks the ones it
-	// holds, and the move of the ones it holds. The move reads each row it moves, in the snapshot
-	// taken once the insert holds them all, to say which base attributes the write moved: it reads
-	// the store's own row to state what it writes into that row, never a projection to mend the
-	// store or the store to mend a projection.
-	"graphstore/write.go#queueNodes": "the nodes its caller states and the rows of them it moves",
+	// holds, and the move of the ones it holds, whose statement is built once outside the function
+	// (nodeMove, keptCauseNodeMove). The move reads each row it moves, in the snapshot taken once
+	// the insert holds them all, to say which base attributes the write moved; the move of a write
+	// that keeps a node's cause also reads each such row as it stood before the move, to state
+	// each base attribute it moved at the node's own time, writer and cause. Each reads the store's
+	// own row to state what it writes into that row, never a projection to mend the store or the
+	// store to mend a projection.
+	"graphstore/write.go#queueNodes":                  "the nodes its caller states and the rows of them it moves",
+	"graphstore/write.go#nodeMove, keptCauseNodeMove": "the nodes queueNodes hands it, the rows of them it moves, and the row before the move of each node whose cause it keeps",
 	// queueAppendStatement, one statement of queueAppend's append, is the second half of one write
 	// rather than a second look at it: it appends the tuples its caller states, and states the base
 	// attributes of the node rows its node write marked and moves them onto the write's cause,

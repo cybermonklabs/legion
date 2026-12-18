@@ -62,7 +62,9 @@ type issueListQuery struct {
 }
 
 type peopleQuery struct {
-	Offset int `query:"offset"`
+	Offset int    `query:"offset"`
+	Name   string `query:"name"`
+	Role   string `query:"role"`
 }
 
 type uploadInput struct {

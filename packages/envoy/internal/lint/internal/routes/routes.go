@@ -1,7 +1,8 @@
 // Package routes reads the route table of the Dispatch server's package api
 // (internal/dispatch/api) from its route files' declarations, as the code rules about routes read
 // it: each `var _ = declareRoute(routeDecl{…})`, a route of /api/v1 or a test hook, and each
-// `var _ = declareRow(func(s *server) routeRow { return routeRow{…} })`, a routeRow
+// `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, a routeRow that the
+// function's last statement returns, its only return, whatever statements come before it
 // (routes_table.go, routes_versions.go). Of each it reads the method (a constant of net/http), the
 // pattern (a literal or a constant, through go/types), the handler (a method of the package), the
 // scopes, the versions, the test-hook and INFRA-979 marks, and the query and body types. The
@@ -382,8 +383,8 @@ type reader struct {
 
 // declaredForm is how a route file writes each kind of declaration, which an Unread of a whole
 // declaration names.
-const declaredForm = "the reader knows a route as `var _ = declareRoute(routeDecl{…})` and `var _ = declareRow(func(s *server) routeRow { return routeRow{…} })`, " +
-	"each literal's fields named"
+const declaredForm = "the reader knows a route as `var _ = declareRoute(routeDecl{…})` and `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, " +
+	"the function's last statement its only return, each literal's fields named"
 
 // table reads every declaration of the pass's non-test files.
 func (r *reader) table() {
@@ -476,11 +477,12 @@ func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 	argument := ast.Unparen(call.Args[0])
 	if row {
 		function, ok := argument.(*ast.FuncLit)
-		if !ok || len(function.Body.List) != 1 {
+		if !ok || len(function.Body.List) == 0 {
 			return nil
 		}
-		returned, ok := function.Body.List[0].(*ast.ReturnStmt)
-		if !ok || len(returned.Results) != 1 {
+		returned, ok := function.Body.List[len(function.Body.List)-1].(*ast.ReturnStmt)
+		// Another return would declare a row the reader never reads whenever the function takes it.
+		if !ok || len(returned.Results) != 1 || returnsElsewhere(function.Body, returned) {
 			return nil
 		}
 		argument = ast.Unparen(returned.Results[0])
@@ -497,6 +499,22 @@ func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 		return nil
 	}
 	return literal
+}
+
+// returnsElsewhere reports whether body holds a return statement other than last, leaving out the
+// function literals body holds, whose returns end those functions alone.
+func returnsElsewhere(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
+	elsewhere := false
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			elsewhere = elsewhere || node != last
+		}
+		return !elsewhere
+	})
+	return elsewhere
 }
 
 // declaration reads the declaration call makes in file.

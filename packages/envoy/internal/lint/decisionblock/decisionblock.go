@@ -4,18 +4,18 @@
 // DECISION_BLOCK_IN_BODY is one refusal with one wording and a writer added later gets it.
 //
 // The rule reads the server program as package program summarises it, in each root pass (a main
-// package, a test package) whose closure holds package api, and each route of api's table (package
-// routes) with its test hooks in. A route is in scope when the server keys it (keyedMethod: a POST
-// or a PATCH, and a PUT or a DELETE of a route the rules of /api/v2 bind) and a type its request
-// may be (its request, or each arm of a state or kind union) carries a JSON member body of type
-// string or *string, read through pointers and through embedded structs that name no member
-// (program.Package.Bodies). A route in scope reaches, somewhere in what its handler runs inside
-// package api, a call of blockBoundError over a call of itemblocks.Check, or Exempt names it with
-// the reason it is left. The walk follows every call and every function a call is handed, through
-// interfaces and variables as package program resolves them, and stops at the edge of package api,
-// since blockBoundError is unexported. It proves the check stands on the route's path, not that
-// every branch reaches it: a handler that checks under a condition passes, and the route's own
-// tests hold the branch.
+// package, a test package) whose closure holds package api, and each route that api's non-test
+// files declare in its table (package routes), with its test hooks in. A route is in scope
+// when the server keys it (keyedMethod: a POST or a PATCH, and a PUT or a DELETE of a route the
+// rules of /api/v2 bind) and a type its request may be (its request, or each arm of a state or
+// kind union) carries a JSON member body of type string or *string, read through pointers and
+// through embedded structs that name no member (program.Package.Bodies). A route in scope reaches,
+// somewhere in what its handler runs inside package api, a call of blockBoundError over a call of
+// itemblocks.Check, or Exempt names it with the reason it is left. The walk follows every call and
+// every function a call is handed, through interfaces and variables as package program resolves
+// them, and stops at the edge of package api, since blockBoundError is unexported. It proves the
+// check stands on the route's path, not that every branch reaches it: a handler that checks under
+// a condition passes, and the route's own tests hold the branch.
 //
 // Each route Exempt names is a keyed route the server serves and still reaches no check, so an
 // exemption that has stopped being true is reported rather than left to describe the opposite of
@@ -51,7 +51,7 @@ type Census struct {
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "decisionblock",
-		Doc:      "reports a keyed route of package api whose request carries a JSON member body of type string that reaches no call of blockBoundError over a call of itemblocks.Check, outside decisionblock.Exempt, and a stale entry of decisionblock.Exempt or decisionblock.Sees",
+		Doc:      "reports a keyed route declared in a non-test file of package api whose request carries a JSON member body of type string that reaches no call of blockBoundError over a call of itemblocks.Check, outside decisionblock.Exempt, and a stale entry of decisionblock.Exempt or decisionblock.Sees",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, census) },
 	}

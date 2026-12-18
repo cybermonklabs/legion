@@ -39,3 +39,9 @@ type roomRendering struct {
 	fn    func(*crdt.Transaction)
 	count int
 }
+
+// awareness is a room's presence, whose updates commit into no document.
+type awareness struct{}
+
+// ApplyUpdate applies a presence update.
+func (a *awareness) ApplyUpdate(update []byte, origin any) error { return nil }

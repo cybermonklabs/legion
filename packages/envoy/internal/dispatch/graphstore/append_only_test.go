@@ -1,7 +1,5 @@
 package graphstore
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/*.sql `packages/envoy/internal/dispatch/graphstore/append_only_test.go#TestNoMigrationDeletesANodeOrATuple` reads each .sql file of the store's migrations for a delete, truncate or drop table of graph_nodes or graph_tuples
-
 import (
 	"cmp"
 	"fmt"

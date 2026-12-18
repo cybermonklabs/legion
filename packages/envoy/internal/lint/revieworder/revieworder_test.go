@@ -1,12 +1,12 @@
 package revieworder_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 )
 
@@ -37,7 +37,5 @@ func TestAnExceptionThatSeesNoReadIsReported(t *testing.T) {
 // was moved fails here rather than in a pass that no longer holds it.
 func TestTheExceptionNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
-	if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(revieworder.MyReviewsFile))); err != nil {
-		t.Errorf("revieworder.MyReviewsFile names %s, which is no file of the module: %v", revieworder.MyReviewsFile, err)
-	}
+	linttest.RequireFiles(t, "revieworder.MyReviewsFile", revieworder.MyReviewsFile)
 }

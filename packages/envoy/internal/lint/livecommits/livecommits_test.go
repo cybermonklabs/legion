@@ -21,8 +21,8 @@ const docsTest = docsPackage + " [" + docsPackage + ".test]"
 
 // A call that can commit into a document and that no row of liveCommitRows exercises, no entry of
 // NonRoomCommitSites names and no listed call that commits nothing covers is reported: the plant
-// plantedLiveCommit's transaction, a Server.Apply with an empty callback, a writer called by its
-// bare name and as a method, ygo's guarded restore, crdt's apply, the other transactions, a
+// plantedLiveCommit's transaction, a Server.Apply with an empty callback, each writer, called by
+// its bare name or as a method, ygo's guarded restore, crdt's applies, the other transactions, a
 // transaction in a function literal (keyed by the function that holds it), an apply outside every
 // function, and calls in functions that only a row literal liveCommitRows does not return, or a row
 // whose exercises the rule cannot read, names. A listed Server.Apply whose callback names its
@@ -32,8 +32,9 @@ const docsTest = docsPackage + " [" + docsPackage + ".test]"
 // Calls in functions a row exercises through a package-level list, its own list, an append's first
 // list, the list an append spreads, a constant an append adds, or a row written by position, a
 // function and a method of NonRoomCommitSites, listed calls whose callbacks commit nothing, an
-// Apply on a field that is not srv, a crdt function that is no apply, a writer called outside a
-// listed callback and a test file's transaction are not.
+// Apply on a field that is not srv or on a variable srv, a crdt function that is no apply, an
+// ApplyUpdate selected on another name than crdt, a writer called outside a listed callback and a
+// test file's transaction are not.
 func TestACommitNoRowHoldsIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.RunTestPass(t, analysistest.TestData(), livecommits.Analyzer, docsPackage)

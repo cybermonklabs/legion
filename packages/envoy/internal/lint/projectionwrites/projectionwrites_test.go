@@ -1,7 +1,6 @@
 package projectionwrites
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -133,8 +132,6 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 		entries = append(entries, covered.Writer, covered.Caller)
 	}
 	for _, entry := range entries {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(entry.File))); err != nil {
-			t.Errorf("%s names %s, which is no file of the module: %v", entry.Name, entry.File, err)
-		}
+		linttest.RequireFiles(t, entry.Name, entry.File)
 	}
 }

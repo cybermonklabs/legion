@@ -46,6 +46,12 @@ func callsAMethod(batch *graphstore.Batch) {
 	batch.Write() // allowed: a method of another type of a writer's name
 }
 
+// datesTheWrite calls a function of graphstore that graphstoretest.WriteFunctions does not list,
+// which is no writer of the store.
+func datesTheWrite() {
+	graphstore.StatementTime() // allowed: a function of graphstore the writers' list leaves out
+}
+
 // readsAndWritesElsewhere reads a projected table and writes another table.
 func readsAndWritesElsewhere(exec func(string, ...any)) {
 	exec(`select body from document_blocks where artifact_id = $1`)                  // allowed: a read

@@ -1,7 +1,7 @@
 package formgate_test
 
 import (
-	"os"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +9,7 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/formgate"
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // A writer that opens an ask off the census (the plant in loadReviews, an update that
@@ -44,20 +45,14 @@ func TestAnEntryTheCodeNoLongerAnswersIsReported(t *testing.T) {
 // moved or deleted fails here rather than in the pass of a package that is gone.
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
-	var files []string
-	for _, file := range formgate.AskOpeningWriterCensus {
-		files = append(files, file)
+	for name, file := range formgate.AskOpeningWriterCensus {
+		linttest.RequireFiles(t, fmt.Sprintf("the entry %q of formgate.AskOpeningWriterCensus", name), file)
 	}
-	for _, file := range formgate.AskOpeningChangeCensus {
-		files = append(files, file)
+	for name, file := range formgate.AskOpeningChangeCensus {
+		linttest.RequireFiles(t, fmt.Sprintf("the entry %q of formgate.AskOpeningChangeCensus", name), file)
 	}
 	for _, setter := range formgate.FormGateSetter {
 		file, _, _ := strings.Cut(setter, ": ")
-		files = append(files, file)
-	}
-	for _, file := range files {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(file))); err != nil {
-			t.Errorf("a census of formgate names %s, which is no file of the module: %v", file, err)
-		}
+		linttest.RequireFiles(t, fmt.Sprintf("the entry %q of formgate.FormGateSetter", setter), file)
 	}
 }

@@ -1,7 +1,7 @@
 // Package threadwrites holds the inventory of the writes into a thread: each write in a non-test
 // file under internal/dispatch or cmd/dispatch-seed that inserts a comment, a message or an ask,
-// writes an ask's answer, or calls a function that does is at a site Sites lists, one write to a
-// site, and each site Sites lists still makes its write.
+// writes an ask's answer, or calls one of the writers named below is at a site Sites lists, one
+// write to a site, and each site Sites lists still makes its write.
 //
 // A person's own answer, review or decline takes the thread out of their Inbox, and their own
 // reply keeps it there. TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt
@@ -15,9 +15,10 @@
 // method's without its receiver), or "(package level)" outside any function; and the write. A
 // write is read as it is written: a string literal whose statement inserts into comments, messages
 // or asks ("insert comments") or sets an ask's answer ("update asks.answer"); a call of
-// queueCommentRow by that name; a call of a method or function named closeAskTx or
-// createStoredMessage; and a call of Answered, Restored, Recorded, Resolved, Reopened or
-// AnswerFacts qualified by the name asks ("asks.Answered").
+// queueCommentRow by that name; a call of the method closeAskTx or createStoredMessage, through a
+// selector ("s.closeAskTx"), so a bare call of a function of that name is not read; and a call of
+// Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts qualified by the name asks
+// ("asks.Answered").
 package threadwrites
 
 import (
@@ -44,7 +45,7 @@ var Analyzer = newAnalyzer(Sites)
 func newAnalyzer(sites []string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: "threadwrites",
-		Doc:  "reports a write into a thread (a comment, message or ask inserted, an ask's answer set, or a call of a function that does) under internal/dispatch or cmd/dispatch-seed at a site threadwrites.Sites does not list, a second write at one site, and a listed site that makes none",
+		Doc:  "reports a write into a thread in a non-test file under internal/dispatch or cmd/dispatch-seed (a comment, message or ask inserted, an ask's answer set, or a call of queueCommentRow, of the method closeAskTx or createStoredMessage, or of asks.Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts) at a site threadwrites.Sites does not list, a second write at one site, and a listed site that makes none",
 		Run:  func(pass *analysis.Pass) (any, error) { return nil, run(pass, sites) },
 	}
 }
@@ -95,10 +96,9 @@ const (
 	packageLevel = "(package level)"
 )
 
-// The words of each pattern are apart by \s+, so no string of this package reads as a write.
 var (
 	threadInsert = regexp.MustCompile(`(?i)\binsert\s+into\s+(comments|messages|asks)\b`)
-	askAnswer    = regexp.MustCompile(`(?is)\bupdate\s+asks\s+set\b[^;]*?\banswer\s*=`)
+	askAnswer    = regexp.MustCompile(`(?is)\b(update)\s+(asks)\s+set\b[^;]*?\b(answer)\s*=`)
 )
 
 // askCalls are the functions of package asks that write an ask's answer state, by their names.
@@ -194,8 +194,11 @@ func writesAt(node ast.Node) []string {
 		for _, match := range threadInsert.FindAllStringSubmatch(statement, -1) {
 			writes = append(writes, "insert "+strings.ToLower(match[1]))
 		}
-		if askAnswer.MatchString(statement) {
-			writes = append(writes, "update asks.answer")
+		if match := askAnswer.FindStringSubmatch(statement); match != nil {
+			// Built from the words matched, since itemwriters reads every non-test file of the
+			// module, this one too, and would read the name spelled as one literal as a write of
+			// an item row.
+			writes = append(writes, strings.ToLower(match[1]+" "+match[2]+"."+match[3]))
 		}
 		return writes
 	case *ast.CallExpr:

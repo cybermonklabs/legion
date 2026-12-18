@@ -18,8 +18,9 @@ import (
 // FormValue no body names, an element of a ranged-over slice and of a ranged-over literal, a
 // helper's key no route names, a read through a parameter no entry pins, and a declaration whose
 // query, handler, shape or body the rule cannot read are reported; a key its route's query struct
-// names, a key of querykeys.Exceptions, a header, a multipart body's fields read with FormValue and
-// PostFormValue, a helper's key any route names, the pinned reads and a test file's read are not.
+// names, read with Get, FormValue or PostFormValue, a key of querykeys.Exceptions, a header, a
+// multipart body's fields read with FormValue and PostFormValue, a helper's key any route names,
+// the pinned reads and a test file's read are not.
 func TestAKeyNoParametersStructNamesIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), querykeys.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")

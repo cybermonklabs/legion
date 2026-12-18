@@ -1,13 +1,13 @@
 package copyrule_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // A
@@ -38,9 +38,5 @@ func TestARoadThatCallsNoHolderIsReported(t *testing.T) {
 // that was moved or renamed fails here rather than leaving the rule a file it never reads.
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
-	for _, path := range append([]string{copyrule.RuleFile, copyrule.HolderFile}, copyrule.Callers...) {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(path))); err != nil {
-			t.Errorf("the code-rule analyzer copyrule names %s, which is no file of the module: %v", path, err)
-		}
-	}
+	linttest.RequireFiles(t, "the code-rule analyzer copyrule", append([]string{copyrule.RuleFile, copyrule.HolderFile}, copyrule.Callers...)...)
 }

@@ -46,6 +46,8 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodGet, Pattern: "/marks", Handler: s.listMarks, OfINFRA979: true}
 })
 
+// A row whose function runs a statement before its return, which the rule reads as any other.
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodGet, Pattern: "/forms", Handler: s.readFormsV2}
+	const forms = "/forms"
+	return routeRow{Method: http.MethodGet, Pattern: forms, Handler: s.readFormsV2}
 })

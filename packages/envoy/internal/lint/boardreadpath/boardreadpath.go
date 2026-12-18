@@ -51,7 +51,7 @@ import (
 // field of api's server that holds the facts between requests.
 var Analyzer = &analysis.Analyzer{
 	Name:      "boardreadpath",
-	Doc:       "reports a line of the Legion board's read path (internal/dispatch/api, internal/dispatch/legion, and boardreadpath.ReadPathFiles) that calls a fact computation or adds elapsed time to a stored fact outside boardreadpath.CloseFiles, a close that makes no length of time, a legionfacts/store.go that closes no row at the read's clock, and a field of api's server whose type holds the facts",
+	Doc:       "reports a line of the Legion board's read path (the non-test files of internal/dispatch/api and internal/dispatch/legion, and boardreadpath.ReadPathFiles) that calls a fact computation or adds elapsed time to a stored fact outside boardreadpath.CloseFiles, a close that makes no length of time, a legionfacts/store.go that closes no row at the read's clock, and a field of api's server whose type holds the facts",
 	Run:       run,
 	FactTypes: []analysis.Fact{new(closeLengths)},
 }

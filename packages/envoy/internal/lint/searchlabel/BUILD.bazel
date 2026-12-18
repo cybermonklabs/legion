@@ -20,8 +20,9 @@ go_analysis_test(
         # A census test stats each module file or package directory the analyzer's data names.
         "//packages/envoy:go_tree",  # keep
     ],
+    embed = [":searchlabel"],
     deps = [
-        ":searchlabel",
+        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

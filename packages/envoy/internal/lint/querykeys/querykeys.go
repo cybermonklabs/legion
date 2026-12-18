@@ -2,8 +2,9 @@
 // api (internal/dispatch/api) reads is named by the parameters of the routes that file serves: a
 // `query` tag of the query struct (routeShape.Params of a route file's declaration, Query of a
 // routeRow) of a route whose handler the file declares, or of any route for a file that declares
-// no handler. A key the file reads with FormValue or PostFormValue alone may instead be a `json`
-// tag of the body of a multipart route it serves. Exceptions are the keys no struct names on
+// no handler. A key the file reads with FormValue or PostFormValue alone may be such a tag or a
+// `json` tag of the body of a multipart route it serves: the rule holds the two reads to the same
+// names, though PostFormValue reads the body alone. Exceptions are the keys no struct names on
 // purpose, and every read whose key the walk cannot resolve is one ReadsThroughAHelper pins.
 //
 // The query-parameter structs of routes_shapes.go are declarations alone: no handler reads one,
@@ -22,12 +23,14 @@
 //
 // The walk reads, in each non-test file, Get and Has on the r.URL.Query() call or on a name that
 // holds url.Values (a parameter of a function declared url.Values, or a name assigned the call),
-// an index of either, and FormValue and PostFormValue on any request: http.Request fills r.Form
-// from the URL's query as well as the body, so a key read with either is a key a caller may send
-// as ?key=. A key that is a string literal is read as it is; a key that is a name ranged over a
-// string slice of the file, or over a literal of one, is each element of each such slice; any
-// other name is a read the walk cannot resolve. It reads the routes as package routes reads them;
-// a declaration whose handler or parameters it cannot read is reported, never passed over.
+// an index of either, and FormValue and PostFormValue on any request. FormValue reads the URL's
+// query as well as the body, so a key it reads is a key a caller may send as ?key=; PostFormValue
+// reads the body alone, so a key it reads is a field of the body, which the emitted OpenAPI
+// document must declare too. A key that is a string literal is read as it is; a key that is a name
+// ranged over a string slice of the file, or over a literal of one, is each element of each such
+// slice; any other name is a read the walk cannot resolve. It reads the routes as package routes
+// reads them; a declaration whose handler or parameters it cannot read is reported, never passed
+// over.
 package querykeys
 
 import (
@@ -52,7 +55,7 @@ import (
 // ReadsThroughAHelper does not pin, or pins and no longer finds.
 var Analyzer = &analysis.Analyzer{
 	Name:     "querykeys",
-	Doc:      "reports a query key a file of internal/dispatch/api reads that no parameters struct of the routes it serves names",
+	Doc:      "reports a query key a non-test file of internal/dispatch/api reads that no parameters struct of the routes it serves names",
 	Requires: []*analysis.Analyzer{routes.Analyzer},
 	Run:      run,
 }
@@ -134,10 +137,10 @@ func run(pass *analysis.Pass) (any, error) {
 			allowed = namedAnywhere
 		}
 		// A key read as a query parameter must be named by a parameters struct, whatever else the
-		// file does with that name. A key the file reads only with FormValue may be named by the
-		// multipart body instead, since that is the read the body reaches the handler by; a Get or
-		// Has of the same name is a query parameter and nothing else, so a body field does not
-		// excuse it.
+		// file does with that name. A key the file reads only with FormValue or PostFormValue may
+		// be named by the multipart body instead, since those are the reads the body reaches the
+		// handler by; a Get or Has of the same name is a query parameter and nothing else, so a
+		// body field does not excuse it.
 		for _, key := range slices.Sorted(maps.Keys(reads.query)) {
 			if _, excepted := Exceptions[key]; excepted || allowed.params[key] {
 				continue
@@ -146,13 +149,15 @@ func run(pass *analysis.Pass) (any, error) {
 				"add it to that route's query struct, or to querykeys.Exceptions with the reason it is not a parameter of the route", base, key)
 		}
 		for _, key := range slices.Sorted(maps.Keys(reads.form)) {
-			if _, excepted := Exceptions[key]; excepted || reads.query[key].IsValid() {
+			if _, excepted := Exceptions[key]; excepted || reads.query[key].IsValid() || allowed.params[key] || allowed.bodies[key] {
 				continue
 			}
-			if !allowed.params[key] && !allowed.bodies[key] {
-				report.Reportf(pass, reads.form[key], "%s reads %q with FormValue, which http.Request fills from the query too, and neither a parameters struct "+
-					"nor the multipart body of a route this file serves names it: add it to that route's query struct or to its request body", base, key)
+			form, from, fix := reads.form[key], "reads the URL's query as well as the body", "that route's query struct or to its request body"
+			if form.method == "PostFormValue" {
+				from, fix = "reads the body alone", "that route's request body"
 			}
+			report.Reportf(pass, form.at, "%s reads %q with %s, which %s, and neither a parameters struct nor the multipart body of a route this file serves names it: add it to %s",
+				base, key, form.method, from, fix)
 		}
 	}
 
@@ -184,7 +189,8 @@ func run(pass *analysis.Pass) (any, error) {
 
 // named is what a set of routes names: params are the keys their parameters structs declare,
 // which any read may use, and bodies are the fields a multipart route's body declares, which only
-// a FormValue read may use, since that is the one read the body reaches the handler by.
+// a FormValue or PostFormValue read may use, since those are the reads the body reaches the
+// handler by.
 type named struct{ params, bodies map[string]bool }
 
 func newNamed() named { return named{params: map[string]bool{}, bodies: map[string]bool{}} }
@@ -249,13 +255,21 @@ func tagsOf(held types.Type, tag string) []string {
 // reads is what one file reads of the query.
 type reads struct {
 	// query is each key the file reads as a query parameter (Get, Has, an index of url.Values),
-	// and form each it reads with FormValue or PostFormValue, each at the first read the walk
-	// meets: a literal's own position, or the element of the slice a ranged name reads.
+	// at the first read the walk meets: a literal's own position, or the element of the slice a
+	// ranged name reads.
 	query map[string]token.Pos
-	form  map[string]token.Pos
+	// form is each key the file reads with FormValue or PostFormValue, at the first such read.
+	form map[string]formRead
 	// dynamic is each read whose key is a name the walk cannot resolve, as "<Get|Has|FormValue|
 	// PostFormValue>(<name>)" or "query[<name>]".
 	dynamic []dynamicRead
+}
+
+// formRead is a read of a key with FormValue or PostFormValue: the method and the literal's
+// position.
+type formRead struct {
+	method string
+	at     token.Pos
 }
 
 // dynamicRead is a read whose key the walk cannot resolve.
@@ -272,7 +286,7 @@ type element struct {
 
 // readsOf walks file for the query keys it reads.
 func readsOf(file *ast.File) reads {
-	read := reads{query: map[string]token.Pos{}, form: map[string]token.Pos{}}
+	read := reads{query: map[string]token.Pos{}, form: map[string]formRead{}}
 	add := func(into map[string]token.Pos, key string, at token.Pos) {
 		if !into[key].IsValid() {
 			into[key] = at
@@ -298,13 +312,11 @@ func readsOf(file *ast.File) reads {
 			if !ok || len(expression.Args) != 1 {
 				return true
 			}
-			// FormValue and PostFormValue take the request itself, not a url.Values, and
-			// http.Request fills r.Form from the URL's query as well as the body, so a key read
-			// with either is a key a caller may send as ?key= (artifacts.go). They are read on
-			// whatever the request is named, as Get and Has are read on whatever holds the values,
-			// and they are recorded apart because a body field names only them.
-			into := read.query
-			onQuery := false
+			// FormValue and PostFormValue take the request itself, not a url.Values, so they are
+			// read on whatever the request is named, as Get and Has are read on whatever holds the
+			// values. They are recorded apart, with the method, because a body field names only
+			// them and the two read a key from different parts of the request.
+			onQuery, onForm := false, false
 			switch selector.Sel.Name {
 			case "Get", "Has":
 				onQuery = isQueryCall(selector.X)
@@ -312,15 +324,20 @@ func readsOf(file *ast.File) reads {
 					onQuery = true
 				}
 			case "FormValue", "PostFormValue":
-				onQuery, into = true, read.form
+				onForm = true
 			}
-			if !onQuery {
+			if !onQuery && !onForm {
 				return true
 			}
 			switch argument := expression.Args[0].(type) {
 			case *ast.BasicLit:
-				if text, ok := unquoted(argument); ok {
-					add(into, text, argument.Pos())
+				text, ok := unquoted(argument)
+				switch {
+				case !ok:
+				case onQuery:
+					add(read.query, text, argument.Pos())
+				case !read.form[text].at.IsValid():
+					read.form[text] = formRead{method: selector.Sel.Name, at: argument.Pos()}
 				}
 			case *ast.Ident:
 				if !fromSlices(argument.Name) {

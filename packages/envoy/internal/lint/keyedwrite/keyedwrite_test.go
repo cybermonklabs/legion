@@ -2,7 +2,6 @@ package keyedwrite_test
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,13 +23,12 @@ import (
 // writes, an unreadable statement, a CopyFrom, a SendBatch and a transaction begun on another
 // pool; the plant, in createStoredMessage, is reported. A function a main package stores in a
 // variable a handler calls through is reported by the main package's pass alone, at its // want
-// row. What the rule leaves is not: a stop, an allowed write, the server's detached work, reads,
-// a select of SQL functions that write nothing, the shared pool's transaction, a read-only one,
-// the routes that are no keyed route (a GET, a PUT of /api/v1, a DELETE of the INFRA-979 tree, a
-// test hook's PUT and DELETE), and a store a test file makes. Nor is the row write of
-// specresults.Insert, which its one caller hands a transaction and which the test package's root
-// also resolves to the QueryRow of horizontest's dialed connection, a stop that names the
-// interface method it implements. The censuses' entries this tree does not hold are left out:
+// row. What the rule leaves is not: a stop, an allowed write, the server's detached work (the Go
+// of the field detached of the state server embeds), reads, a select of SQL functions that write
+// nothing, the shared pool's transaction, a read-only one, the routes that are no keyed route (a
+// GET, a PUT of /api/v1, a DELETE of the INFRA-979 tree, a test hook's PUT and DELETE), and a store
+// a test file makes. Nor is the row write of specresults.Insert, which its one caller hands a
+// transaction. The censuses' entries this tree does not hold are left out:
 // TestAStaleEntryOfACensusIsReported holds them.
 func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
@@ -110,16 +108,15 @@ func TestAStatementSentThroughAnInterfaceIsJudgedOnEachKeyedPath(t *testing.T) {
 }
 
 // The stale entries of the rule's censuses: writeComment renamed (the plant), persistSuggestions
-// and mentionSender.serve, the shared pool's begin and horizontest's dialed QueryRow gone are
-// reported at their package's clause; a function of keyedwrite.Reached no keyed handler reaches,
-// one of ReadsThroughAPool that reads through no pool statement, one of ReadsThroughAnInterface
-// and SentOnThePool that sends nothing through an interface, one of SentInATransaction a keyed
-// path hands the pool, one of GoroutineWork that starts nothing, one of ReadThroughCallers whose
-// SQL is no longer its callers', a caller of HandedInAVariable that hands its callee a function in
-// place, and a function of CalledThroughAParameter the named function no longer calls are
-// reported at their declarations; and a route declaration whose method, pattern, handler,
-// test-hook mark, versions or INFRA-979 mark the route reader cannot read is reported at that
-// field's value.
+// and mentionSender.serve and the shared pool's begin gone are reported at their package's
+// clause; a function of keyedwrite.Reached no keyed handler reaches, one of ReadsThroughAPool
+// that reads through no pool statement, one of ReadsThroughAnInterface and SentOnThePool that
+// sends nothing through an interface, one of SentInATransaction a keyed path hands the pool, one
+// of GoroutineWork that starts nothing, one of ReadThroughCallers whose SQL is no longer its
+// callers', a caller of HandedInAVariable that hands its callee a function in place, and a
+// function of CalledThroughAParameter the named function no longer calls are reported at their
+// declarations; and a route declaration whose method, pattern, handler, test-hook mark, versions
+// or INFRA-979 mark the route reader cannot read is reported at that field's value.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
 	api := func(line int, message string) string {
@@ -144,27 +141,11 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(123, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwners through a variable (keyedwrite.HandedInAVariable)"),
 		api(123, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwnersShared through a variable (keyedwrite.HandedInAVariable)"),
 		"cmd/tool: internal/dispatch/docs/docs.go:13: keyedwrite: the rule does not read the SQL of docs.Service.documentRooms through its callers (keyedwrite.ReadThroughCallers)",
-		"cmd/tool: internal/dispatch/horizontest/horizontest.go:3: keyedwrite: the rule finds no function horizontest.dialed.QueryRow, which a census of keyedwrite names",
 		"cmd/tool: internal/dispatch/store/pool.go:2: keyedwrite: the rule finds no function store.Pool.begin, which a census of keyedwrite names",
 		"cmd/tool: internal/dispatch/store/pool.go:45: keyedwrite: the rule finds no reached call of store.LockOwnersShared in api.lockInboxReadOwners, which calls it through its parameter (keyedwrite.CalledThroughAParameter)",
 	}
 	slices.Sort(want)
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool"), want...)
-}
-
-// A stop that names the interface method it implements is stale where no call of that method
-// resolves to it: horizontest's dialed QueryRow returns no pgx.Row, so the call of
-// specresults.RowQueryer.QueryRow in specresults.Insert resolves to it no longer, and the entry is
-// reported at the method's declaration. The api of this testdata declares none of the functions
-// the other censuses name, each of which is reported gone at api's clause; the row of this test is
-// horizontest's.
-func TestAStopThatNoLongerImplementsItsInterfaceIsReported(t *testing.T) {
-	t.Parallel()
-	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "unimplemented"), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool")
-	got = slices.DeleteFunc(got, func(line string) bool { return !strings.Contains(line, "internal/dispatch/horizontest/") })
-	linttest.Expect(t, got,
-		"cmd/tool: internal/dispatch/horizontest/horizontest.go:16: keyedwrite: keyedwrite.Stops stops at horizontest.dialed.QueryRow as an implementation of specresults.RowQueryer.QueryRow, and no call of that method in the program resolves to it",
-	)
 }
 
 // The SQL functions the migrations define to write make a select of them a write, and a select of
@@ -193,9 +174,6 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 		keyedwrite.SentOnThePool, keyedwrite.SentInATransaction, keyedwrite.ReadThroughCallers, keyedwrite.GoroutineWork)
 	for _, exception := range slices.Concat(keyedwrite.Stops, keyedwrite.Allowed) {
 		entries = append(entries, exception.Function)
-		if exception.Implements != (keyedwrite.Function{}) {
-			entries = append(entries, exception.Implements)
-		}
 	}
 	for _, call := range keyedwrite.CalledThroughAParameter {
 		entries = append(entries, call.Function, call.Through)
@@ -205,8 +183,6 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 		entries = append(entries, hand.Handed...)
 	}
 	for _, entry := range entries {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(entry.File))); err != nil {
-			t.Errorf("%s names %s, which is no file of the module: %v", entry.Name, entry.File, err)
-		}
+		linttest.RequireFiles(t, entry.Name, entry.File)
 	}
 }

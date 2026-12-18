@@ -63,3 +63,25 @@ var lastTwo [2]model.ArtifactReview // want `^approvalreaders: lastTwo holds mod
 
 // keep takes the review.
 func keep(review model.ArtifactReview) {} // want `^approvalreaders: keep holds model\.ArtifactReview \(var review model\.ArtifactReview\), and no anchor`
+
+// MyReviewRow holds the review; its first line is the text of model.go's anchor, which is no
+// anchor of this file.
+type MyReviewRow struct { // want `^approvalreaders: MyReviewRow holds model\.ArtifactReview \(type MyReviewRow\), and no anchor`
+	Review model.ArtifactReview
+}
+
+// page counts rows of a type, and holds none.
+type page[T any] struct{ count int } // allowed: a generic type holds no row of its own
+
+// reviewPage counts reviews, the type argument of the module's own generic type.
+type reviewPage struct { // want `^approvalreaders: reviewPage holds model\.ArtifactReview \(type reviewPage\), and no anchor`
+	reviews page[model.ArtifactReview]
+}
+
+// reviewSpan holds the review; the text of an anchor starts in this comment and runs into it.
+type reviewSpan struct { // want `^approvalreaders: reviewSpan holds model\.ArtifactReview \(type reviewSpan\), and no anchor`
+	review model.ArtifactReview
+}
+
+// reviewTail holds the review; the text of an anchor starts in it and runs past its end.
+type reviewTail struct{ review model.ArtifactReview } // allowed: an anchor's text starts in it

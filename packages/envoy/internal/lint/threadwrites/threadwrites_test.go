@@ -1,12 +1,14 @@
 package threadwrites
 
 import (
-	"os"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 const (
@@ -29,12 +31,13 @@ var testSites = []string{
 
 // A write into a thread at a site the census does not list is reported: a statement that inserts
 // a comment (the plant's shape), a message in capitals across lines or an ask outside any
-// function, one that sets an ask's answer, two in one literal, a call of asks.Resolved, of
-// closeAskTx in a function literal, of queueCommentRow and of createStoredMessage, and a write of
-// cmd/dispatch-seed; so is a second write at a listed site. The listed sites, a read, an ask's
-// state set with no answer, another table, an Answered another name qualifies, a call inside
-// package asks, a test file's write and a package outside internal/dispatch and cmd/dispatch-seed
-// are not.
+// function, one that sets an ask's answer, two in one literal, a call of asks.Resolved,
+// asks.Restored, asks.Recorded, asks.Reopened and asks.AnswerFacts, of closeAskTx in a function
+// literal, of queueCommentRow and of createStoredMessage, and a write of cmd/dispatch-seed; so is
+// a second write at a listed site. The listed sites, a read, an ask's state set with no answer,
+// another table, an Answered another name qualifies, a bare call of a function named closeAskTx, a
+// call inside package asks, a test file's write and a package outside internal/dispatch and
+// cmd/dispatch-seed are not.
 func TestAnUnlistedWriteIntoAThreadIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), newAnalyzer(testSites), apiPackage,
@@ -62,15 +65,11 @@ func TestAListedSiteThatWritesNoMoreIsReported(t *testing.T) {
 // gone.
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
-	module := filepath.Join("..", "..", "..")
 	for _, entry := range Sites {
 		file, _, _ := strings.Cut(entry, "#")
-		path := filepath.Join(module, filepath.FromSlash(dispatchDirectory), filepath.FromSlash(file))
-		if strings.HasPrefix(file, seedDirectory) {
-			path = filepath.Join(module, filepath.FromSlash(file))
+		if !strings.HasPrefix(file, seedDirectory) {
+			file = dispatchDirectory + file
 		}
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("threadwrites.Sites names %s, which is no file of the module under internal/dispatch or cmd/dispatch-seed: %v", entry, err)
-		}
+		linttest.RequireFiles(t, fmt.Sprintf("the entry %q of threadwrites.Sites", entry), file)
 	}
 }

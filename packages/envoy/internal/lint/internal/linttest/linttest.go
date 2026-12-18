@@ -1,8 +1,8 @@
 // Package linttest holds what the code-rule analyzers' tests share: a recorder that takes
 // analysistest's complaints in place of a *testing.T, the run of a rule judged in a package's test
 // pass alone, the run that answers the diagnostics a root reports in a file analysistest cannot
-// match to a // want row, the run of a tree that holds no // want row, and the check that each
-// package a rule reads is a package of the module.
+// match to a // want row, the run of a tree that holds no // want row, and the checks that each
+// package a rule reads is a package of the module and each file a census names is a file of it.
 package linttest
 
 import (
@@ -256,6 +256,19 @@ func RequirePackages(t *testing.T, paths ...string) {
 			return !entry.IsDir() && strings.HasSuffix(entry.Name(), ".go") && !strings.HasSuffix(entry.Name(), "_test.go")
 		}) {
 			t.Errorf("the rule reads %s, whose directory holds no non-test Go file", path)
+		}
+	}
+}
+
+// RequireFiles holds that each of paths, the files or directories a census names by their path in
+// the module, packages/envoy, is one of the module, so an entry whose file was moved or deleted
+// fails the test rather than leaving the rule a file it never reads. census names the census, or
+// its entry, in each failure.
+func RequireFiles(t *testing.T, census string, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(path))); err != nil {
+			t.Errorf("%s names %s, which is no file of the module: %v", census, path, err)
 		}
 	}
 }

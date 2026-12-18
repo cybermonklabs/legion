@@ -1,13 +1,13 @@
 package askedofexpr_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // A read of the seven that spells the rule in place of the constant (the plant in handAskOn) is
@@ -38,7 +38,5 @@ func TestAskRowsSpellingTheRuleOtherThanOnceIsReported(t *testing.T) {
 // here rather than leaving the analyzer a file it never reads.
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
-	if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(askedofexpr.RuleFile))); err != nil {
-		t.Errorf("askedofexpr.RuleFile names %s, which is no file of the module: %v", askedofexpr.RuleFile, err)
-	}
+	linttest.RequireFiles(t, "askedofexpr.RuleFile", askedofexpr.RuleFile)
 }

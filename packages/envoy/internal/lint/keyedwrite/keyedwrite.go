@@ -50,10 +50,8 @@
 // literal of each of GoroutineWork is reached, each function of CalledThroughAParameter has a
 // reached call in the function its entry names, and each call of HandedInAVariable hands its
 // callee the functions its entry names through a variable. An entry of a census whose function
-// is gone is reported, at its package's clause; so is a stop that names the interface method it
-// implements where no call of that method resolves to it any longer, at its declaration; and so
-// is a route declaration whose method, pattern, handler, test-hook mark, versions or INFRA-979
-// mark the route reader cannot read.
+// is gone is reported, at its package's clause, and so is a route declaration whose method,
+// pattern, handler, test-hook mark, versions or INFRA-979 mark the route reader cannot read.
 package keyedwrite
 
 import (
@@ -104,11 +102,6 @@ type Function struct {
 type Exception struct {
 	Function
 	Reason string
-	// Implements is, for a method the rule stops at because of how the program calls the
-	// interface it implements, that interface method: the file of the interface's package and
-	// "Interface.Method". The entry is stale in a root whose closure holds both packages where no
-	// call of that interface method resolves to the function. Zero for every other entry.
-	Implements Function
 }
 
 // pool is the reason of each statement method of the shared pool in Stops.
@@ -142,17 +135,6 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
-	// The connection a test helper dials for each read (horizontest.Dialed), for a test whose
-	// Dispatch runs as a process. It implements specresults.RowQueryer, so a root whose closure
-	// holds a test that imports horizontest resolves the row write of specresults.Insert to its
-	// QueryRow; but no server path passes it as one: the one server caller of specresults.Insert,
-	// api's recordSpecCheckResult (internal/dispatch/api/spec_results.go), passes the transaction
-	// s.begin opens.
-	{
-		Function:   Function{"internal/dispatch/horizontest/horizontest.go", "dialed.QueryRow"},
-		Reason:     "a test helper's own connection, which no server path passes as a specresults.RowQueryer: the one server caller of specresults.Insert passes the transaction of s.begin(ctx)",
-		Implements: Function{"internal/dispatch/specresults/specresults.go", "RowQueryer.QueryRow"},
-	},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key
@@ -298,10 +280,12 @@ var HandedInAVariable = []VariableHand{
 
 // detachedGo is the background tracker's Go, by its package's path and its name there, and
 // detachedField the key of the server's field of that type whose Go runs its function after the
-// handler's commit step has ended (program.Call.Field).
+// handler's commit step has ended (program.Call.Field). The field is serverDeliveryState's, which
+// server embeds: a field's key names the struct that declares it, not the one it is selected
+// through.
 var detachedGo = program.Ref{Path: report.ModulePath + "/internal/dispatch/duty", Name: "Work.Go"}
 
-const detachedField = report.ModulePath + "/internal/dispatch/api.server.detached"
+const detachedField = report.ModulePath + "/internal/dispatch/api.serverDeliveryState.detached"
 
 // The patterns write the space between two words as \s+, so this package's own source folds to
 // no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
@@ -743,18 +727,6 @@ func (g *guard) reportCensus(pass *analysis.Pass, reached []*program.Func) {
 		return functions
 	}
 	each(slices.Concat(exceptions(Stops), exceptions(Allowed)), func(*program.Func, *program.Package, Function) {})
-	for _, stop := range Stops {
-		if stop.Implements == (Function{}) {
-			continue
-		}
-		fn, pkg := g.program.Declaration(stop.File, stop.Name)
-		iface := g.program.Package(program.PackageOf(stop.Implements.File))
-		if fn == nil || iface == nil || g.implements(fn, program.Ref{Path: iface.Path, Name: stop.Implements.Name}) {
-			continue
-		}
-		program.Report(pass, program.Stale(fn, pkg), "keyedwrite.Stops stops at %s as an implementation of %s.%s, and no call of that method in the program resolves to it: point the entry at the interface method it implements now, or delete the entry",
-			fn.Name, iface.Name, stop.Implements.Name)
-	}
 	each(Reached, func(fn *program.Func, pkg *program.Package, _ Function) {
 		if !g.reached[fn] {
 			program.Report(pass, program.Stale(fn, pkg), "the rule does not follow a keyed handler to %s (keyedwrite.Reached), so it would pass by seeing nothing there", fn.Name)
@@ -821,17 +793,4 @@ func (g *guard) reportCensus(pass *analysis.Pass, reached []*program.Func) {
 			}
 		}
 	}
-}
-
-// implements is whether a call of the interface method method, by its interface's package path
-// and "Interface.Method", resolves to fn in the program.
-func (g *guard) implements(fn *program.Func, method program.Ref) bool {
-	for _, caller := range g.program.Functions {
-		for _, call := range caller.Calls {
-			if call.Call.Names.Interface > 0 && call.Callee == method && slices.Contains(call.Named, fn) {
-				return true
-			}
-		}
-	}
-	return false
 }

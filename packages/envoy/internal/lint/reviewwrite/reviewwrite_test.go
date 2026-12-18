@@ -1,12 +1,12 @@
 package reviewwrite_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
 )
 
@@ -35,7 +35,5 @@ func TestAWriterOfAnotherCountIsReported(t *testing.T) {
 // renamed fails here rather than leaving the rule a file it never reads.
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
-	if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(reviewwrite.Writer))); err != nil {
-		t.Errorf("reviewwrite.Writer names %s, which is no file of the module: %v", reviewwrite.Writer, err)
-	}
+	linttest.RequireFiles(t, "reviewwrite.Writer", reviewwrite.Writer)
 }

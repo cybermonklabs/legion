@@ -10,7 +10,7 @@
 // (internal/dispatch/api/approval_reader_inventory_test.go) holds them to the inventory's.
 //
 // The holding arm reads the declarations at the top level of each non-test file: a function, or a
-// type, variable or constant spec, a spec of a declaration without parentheses with its keyword. A
+// type or variable spec, a spec of a declaration without parentheses with its keyword. A
 // declaration holds the review where it holds one of these:
 //   - a declared type, named or an alias, whose type reaches the review through its storage: a
 //     field of a struct, the element of a pointer, slice, array, map or channel, a type argument
@@ -28,8 +28,8 @@
 // character of a name, is reported at that string where no anchor stands in the file. The
 // packages Excluded names are outside the select arm.
 //
-// An anchor of a non-test file of the pass's package whose text is empty or not in its file lists
-// nothing, and is reported at the file's package clause.
+// An anchor of a non-test file of the pass's package whose text is empty or not in its file is
+// reported at the file's package clause.
 package approvalreaders
 
 import (
@@ -48,9 +48,9 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each declaration that holds model.ArtifactReview, and each file whose string
-// names artifact_reviews, where no anchor of the inventory stands, and each anchor that cites text
-// its file does not hold.
+// Analyzer reports each declaration of a non-test file that holds model.ArtifactReview, and each
+// non-test file outside Excluded whose string names artifact_reviews, where no anchor of the
+// inventory stands, and each anchor of a non-test file that cites text its file does not hold.
 var Analyzer = newAnalyzer(Anchors)
 
 // newAnalyzer is the rule over anchors, the anchors of the inventory in files of the module: the
@@ -58,7 +58,7 @@ var Analyzer = newAnalyzer(Anchors)
 func newAnalyzer(anchors []Anchor) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "approvalreaders",
-		Doc:      "reports a declaration that holds model.ArtifactReview, and a non-test file whose string names artifact_reviews, in which no anchor of the approval reader inventory (approvalreaders.Anchors) stands, and an anchor that cites text its file does not hold",
+		Doc:      "reports a declaration of a non-test file that holds model.ArtifactReview, and a non-test file outside the packages approvalreaders.Excluded names whose string names artifact_reviews, in which no anchor of the approval reader inventory (approvalreaders.Anchors) stands, and an anchor of a non-test file that cites text its file does not hold",
 		Requires: []*analysis.Analyzer{sqltext.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, anchors) },
 	}
@@ -154,8 +154,7 @@ var Anchors = []Anchor{
 // Excluded names each package, with the packages under it, whose strings the select arm does not
 // read, with the reason.
 var Excluded = map[string]string{
-	report.ModulePath + "/internal/lint":  "the code-rule analyzers name the tables their rules are about, and read no row of artifact_reviews",
-	report.ModulePath + "/cmd/code-rules": "the command that runs the code-rule analyzers names no table but theirs, and reads no row of artifact_reviews",
+	report.ModulePath + "/internal/lint": "the code-rule analyzers name the tables their rules are about, and read no row of artifact_reviews",
 }
 
 const (
@@ -168,8 +167,7 @@ const (
 	fileRoot = "envoy/"
 )
 
-// reviewTable names the review table as SQL names it: bare, quoted or schema-qualified.
-const reviewTable = `(?:"?public"?\.)?(?:"artifact_reviews"|artifact_reviews\b)`
+var reviewTable = sqltext.TablePattern("artifact_reviews")
 
 var (
 	// namesTable matches a string that names the table after no other character of a name: a

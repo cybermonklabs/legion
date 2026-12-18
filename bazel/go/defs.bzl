@@ -49,8 +49,8 @@ Tools, deadlines, checks and tags compose with services. A part inherits its bas
 unless it selects its own; tools and checks are per target.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
-go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test for each
-tag set, and go_analysis_test the go_test of a package of those analyzers.
+go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test that
+loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers.
 
 A wrapped go_test: a test with services, tools, a deadline, a check or a tag, and go_tagged_test.
 Its public label runs the go_test `<name>_inner`, the inner test: the same go_test, tagged
@@ -727,91 +727,73 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
         ],
     )
 
-# The script of each code-rule vet: build cmd/code-rules, name its analyzers and the tag set, and
-# vet the module with it. $1 is the set's whole -tags= flag.
+# The script of the code-rule vet: build cmd/code-rules, name its analyzers, and vet the module with
+# it, through go-vet-tool.sh ($2), once for each tag set go_build_tags.py ($1) prints for linux.
+# Every set is vetted before the script fails, so one run's log holds the findings of each.
 _CODE_RULES_VET = "\n".join([
     "set -euo pipefail",
     "tool=$$TEST_TMPDIR/code-rules",
     "go build -o \"$$tool\" ./cmd/code-rules",
     "\"$$tool\" help",
-    "echo \"Vetting for linux/$$(go env GOARCH) with $$1\"",
-    "go vet -vettool=\"$$tool\" \"$$1\" ./...",
-])
-
-# The script of the tag-set check: $1 is go_build_tags.py, $2 the BUILD file that lists the sets,
-# and the rest the sets it lists, in order.
-_CODE_RULES_TAG_SETS = "\n".join([
-    "set -euo pipefail",
-    "script=$$1 build=$$2",
-    "shift 2",
     "arch=$$(go env GOARCH)",
-    "want=$$(printf '%s\\n' \"$$@\")",
-    "got=$$(python3 \"$$script\" . linux \"$$arch\")",
-    "if [ \"$$got\" != \"$$want\" ]; then",
-    "  printf 'go_build_tags.py prints these tag sets for linux/%s:\\n%s\\nThe code-rule vets of %s run these:\\n%s\\nSet their tag_sets to the first list.\\n' \"$$arch\" \"$$got\" \"$$build\" \"$$want\" >&2",
-    "  exit 1",
-    "fi",
-    "printf 'The code-rule vets run the %s tag sets go_build_tags.py prints for linux/%s:\\n%s\\n' \"$$#\" \"$$arch\" \"$$got\"",
+    "sets=$$(python3 \"$$1\" . linux \"$$arch\")",
+    "if [ -z \"$$sets\" ]; then echo \"go_build_tags.py printed no tag set for linux/$$arch\" >&2; exit 1; fi",
+    "status=0",
+    "while IFS= read -r flag; do",
+    "  echo \"Vetting for linux/$$arch with $$flag\"",
+    "  GO_VET_TOOL=\"$$tool\" go vet -vettool=\"$$2\" \"$$flag\" ./... || status=1",
+    "done <<< \"$$sets\"",
+    "exit \"$$status\"",
 ])
 
-def go_code_rules_vet(name, command, tag_sets, tags = []):
-    """The code-rule vets of the Go module whose root is this package, and their check.
+def go_code_rules_vet(name, command, tags = []):
+    """The code-rule vet of the Go module whose root is this package.
 
-    For the n-th flag of tag_sets, the test `<name>_<n>` builds the module's cmd/code-rules, the
-    multichecker of every analyzer of internal/lint, prints its analyzers (`code-rules help`) and
-    the set, and runs GOOS=linux go vet -vettool=<it> <flag> ./... in the module. A finding is a line
-    `<file>:<line>:<column>: <analyzer>: <detail>` and fails go vet, so the test.
+    The test builds the module's cmd/code-rules, the multichecker of every analyzer of
+    internal/lint, prints its analyzers (`code-rules help`), and runs GOOS=linux
+    go vet -vettool=<it> <flag> ./... in the module for each flag .github/scripts/go_build_tags.py
+    prints for linux and the machine's GOARCH, as go_vet_darwin loops over its sets, printing each
+    set before its vet. A finding is a line `<file>:<line>:<column>: <analyzer>: <detail>` and
+    fails go vet, so the test.
 
-    tag_sets is written here, while .github/scripts/go_build_tags.py reads the sets off the
-    module's build constraints, and a file built only under a tag no set names is read by no vet.
-    So the test `<name>_tag_sets` runs go_build_tags.py for linux and the machine's GOARCH, as the
-    vets run, and fails, printing both lists, where its sets are not tag_sets in the same order.
-
-    Each set is a test of its own, not a loop of one test as go_vet_darwin runs: each vets the whole
-    module from nothing, so the sets run beside each other, and a finding's label names its set.
-    Each test runs `command`, bazel/sh/checkout.sh in the tree of its declared files (source_tree),
-    with the declared go and module proxy (bazel/tools/defs.bzl), in the sandbox, as go_vet_linux
-    runs, so Bazel reuses a result until a file of the module changes. The go tool gives go a
-    GOCACHE under the test's own TEST_TMPDIR, so each vet starts from an empty build cache, as it
-    must: a vet result's cache key holds only the files the build compiles, and some analyzers
-    also read the files it leaves out (pass.IgnoredFiles; each says so in its doc), so a warm
-    cache would reuse a package's result after a change to one of those. The vet's cgo compiles
-    (pg_query_go, which cmd/code-rules and the module link) use the runner's C compiler, as
-    go_vet_linux's do.
+    It runs `command`, bazel/sh/checkout.sh in the tree of its declared files (source_tree), with
+    the declared go and module proxy (bazel/tools/defs.bzl), in the sandbox, as go_vet_linux runs,
+    so Bazel reuses a result until a file of the module, go_build_tags.py or go-vet-tool.sh
+    changes. The go tool gives go a GOCACHE under the test's own TEST_TMPDIR, so the vet starts
+    from an empty build cache, as it must: a vet result's cache key holds only the files the build
+    compiles, and some analyzers also read the files it leaves out (pass.IgnoredFiles; each says so
+    in its doc), so a cache an earlier tree warmed would reuse a package's result after a change to
+    one of those. The sets share that one cache, and code-rules runs through
+    .github/scripts/go-vet-tool.sh, as go_vet_darwin's vet does, which keeps the multichecker's
+    -tags flag out of each package's vet key (that script says why), so a package two sets build
+    alike is compiled and vetted once. The vet's cgo compiles (pg_query_go, which cmd/code-rules
+    and the module link) use the runner's C compiler, as go_vet_linux's do.
 
     Args:
-      name: the prefix of the tests' names.
+      name: the test's name.
       command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work
         and //:bazel_pins.
-      tag_sets: the lines go_build_tags.py prints for linux, each a whole -tags= flag, in its order.
-      tags: the vets' tags.
+      tags: the test's tags.
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
-    for index, flag in enumerate(tag_sets):
-        with_tools_test(
-            name = "%s_%d" % (name, index + 1),
-            timeout = "long",
-            args = ["--in", directory, "--"] + [shell.quote(word) for word in ["bash", "-c", _CODE_RULES_VET, "code-rules", flag]],
-            env = {"GOOS": "linux"},
-            tags = tags,
-            test = command,
-            tools = [
-                "go",
-                "source_tree",
-            ],
-        )
     with_tools_test(
-        name = name + "_tag_sets",
+        name = name,
+        timeout = "long",
         args = ["--in", directory, "--"] + [shell.quote(word) for word in [
             "bash",
             "-c",
-            _CODE_RULES_TAG_SETS,
+            _CODE_RULES_VET,
             "code-rules",
             root + ".github/scripts/go_build_tags.py",
-            directory + "/BUILD.bazel",
-        ] + tag_sets],
-        data = ["//.github/scripts:go_build_tags.py"],
+            root + ".github/scripts/go-vet-tool.sh",
+        ]],
+        data = [
+            "//.github/scripts:go-vet-tool.sh",
+            "//.github/scripts:go_build_tags.py",
+        ],
+        env = {"GOOS": "linux"},
+        tags = tags,
         test = command,
         tools = [
             "go",

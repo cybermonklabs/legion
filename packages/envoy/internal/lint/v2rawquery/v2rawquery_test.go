@@ -2,7 +2,6 @@ package v2rawquery
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -161,8 +160,6 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 		entries = append(entries, writer.BuiltBy)
 	}
 	for _, entry := range entries {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(entry.File))); err != nil {
-			t.Errorf("%s names %s, which is no file of the module: %v", entry.Name, entry.File, err)
-		}
+		linttest.RequireFiles(t, entry.Name, entry.File)
 	}
 }

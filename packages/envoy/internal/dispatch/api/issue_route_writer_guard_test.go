@@ -5,11 +5,6 @@
 
 package api
 
-//ci:reads packages/envoy/**/*.sql !**/*.test.* `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestNoMigrationOrScriptWritesTheIssueRoute` walks packages/envoy, node_modules passed over, and reads each .sql, .sh, .py, .ts and .js file but one whose name holds .test., as text, for a write of an issue's route
-//ci:reads packages/envoy/**/*.sh !**/*.test.* `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestNoMigrationOrScriptWritesTheIssueRoute` walks packages/envoy, node_modules passed over, and reads each .sql, .sh, .py, .ts and .js file but one whose name holds .test., as text, for a write of an issue's route
-//ci:reads packages/envoy/**/*.py !**/*.test.* `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestNoMigrationOrScriptWritesTheIssueRoute` walks packages/envoy, node_modules passed over, and reads each .sql, .sh, .py, .ts and .js file but one whose name holds .test., as text, for a write of an issue's route
-//ci:reads packages/envoy/**/*.[jt]s !**/*.test.* `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestNoMigrationOrScriptWritesTheIssueRoute` walks packages/envoy, node_modules passed over, and reads each .sql, .sh, .py, .ts and .js file but one whose name holds .test., as text, for a write of an issue's route
-
 import (
 	"io/fs"
 	"os"

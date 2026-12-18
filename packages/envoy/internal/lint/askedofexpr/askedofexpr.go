@@ -37,7 +37,7 @@ import (
 // askedOfPersonExpression.
 var Analyzer = &analysis.Analyzer{
 	Name: "askedofexpr",
-	Doc:  "reports a spelling of the rule for which person an ask waits on, or of the join it reads, outside internal/dispatch/api/ask_rows.go, and a read of an ask's person in package api that does not name askedOfPersonExpression",
+	Doc:  "reports a spelling of the rule for which person an ask waits on, or of the join it reads, in a non-test file other than internal/dispatch/api/ask_rows.go, and a read of an ask's person in package api that does not name askedOfPersonExpression",
 	Run:  run,
 }
 

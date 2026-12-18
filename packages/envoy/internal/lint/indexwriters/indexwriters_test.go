@@ -18,10 +18,11 @@ import (
 // constant a function runs; a write in another case over a line break; a function literal a
 // package-level variable holds; a writer named outside any function; a statement of the store's
 // own package; a command's statement), and so is a key that names no writer any more (its function
-// writes nothing, its function is gone, its file is gone). The listed passes, a method of a
-// writer's name, a read, another table whose name starts the same way, a comment, a declaration
-// outside any function, a test file, a package outside internal/dispatch and cmd and the rule's
-// own pattern are not.
+// writes nothing, its function is gone, its file is gone). The listed passes (one of them two
+// names declared with one value, keyed by both), a method of a writer's name, a function of the
+// store's package its writers' list leaves out, a read, another table whose name starts the same
+// way, a comment, a declaration outside any function, a test file, a package outside
+// internal/dispatch and cmd and the rule's own pattern are not.
 func TestAnUnlistedIndexPassIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), indexwriters.Analyzer,

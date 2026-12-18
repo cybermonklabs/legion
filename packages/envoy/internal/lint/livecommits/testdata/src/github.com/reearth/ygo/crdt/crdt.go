@@ -33,5 +33,8 @@ func (d *Doc) ApplyGuardedUpdateV1(update []byte) error { return nil }
 // ApplyUpdateV1 applies update to doc under origin.
 func ApplyUpdateV1(doc *Doc, update []byte, origin any) error { return nil }
 
+// ApplyUpdateV2 applies a V2 update to doc under origin.
+func ApplyUpdateV2(doc *Doc, update []byte, origin any) error { return nil }
+
 // EncodeStateAsUpdateV1 encodes doc's state.
 func EncodeStateAsUpdateV1(doc *Doc, vector []byte) []byte { return nil }

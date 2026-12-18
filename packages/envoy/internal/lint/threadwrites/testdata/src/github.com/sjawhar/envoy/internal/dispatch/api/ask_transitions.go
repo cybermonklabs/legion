@@ -36,6 +36,34 @@ func reviewAnswer(s *server, t tx, id string) func() {
 	}
 }
 
+// closeAskTx is a function of the package by the method's name.
+func closeAskTx(t tx, id string) {}
+
+// closeBare calls the function closeAskTx bare, with no entry.
+func closeBare(t tx, id string) {
+	closeAskTx(t, id) // allowed: a bare call is no call of the method closeAskTx
+}
+
+// restoreAsk restores an ask's answer, with no entry.
+func restoreAsk(t tx, id string) {
+	asks.Restored(t, id) // want `^threadwrites: api/ask_transitions\.go#restoreAsk asks\.Restored writes into a thread, and`
+}
+
+// catchUpAsk records an answer an event caught up, with no entry.
+func catchUpAsk(t tx, id string) {
+	asks.Recorded(t, id) // want `^threadwrites: api/ask_transitions\.go#catchUpAsk asks\.Recorded writes into a thread, and`
+}
+
+// reopenAsk clears an ask's answer, with no entry.
+func reopenAsk(t tx, id string) {
+	asks.Reopened(t, id) // want `^threadwrites: api/ask_transitions\.go#reopenAsk asks\.Reopened writes into a thread, and`
+}
+
+// backfillAsk writes an ask's answer facts, with no entry.
+func backfillAsk(t tx, id string) {
+	asks.AnswerFacts(t, id) // want `^threadwrites: api/ask_transitions\.go#backfillAsk asks\.AnswerFacts writes into a thread, and`
+}
+
 // otherAnswered calls an Answered that another name than asks qualifies.
 func otherAnswered(o other, t tx, id string) {
 	o.Answered(t, id) // allowed: Answered qualified by another name than asks

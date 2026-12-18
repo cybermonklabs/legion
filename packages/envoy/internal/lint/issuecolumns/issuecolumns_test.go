@@ -1,13 +1,12 @@
 package issuecolumns_test
 
 import (
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 )
 
@@ -53,8 +52,6 @@ func TestACallOfTheCheckThroughASelectorIsACall(t *testing.T) {
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for _, writer := range issuecolumns.Writers {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(strings.TrimSuffix(writer.Path, "/")))); err != nil {
-			t.Errorf("issuecolumns.Writers names %s, which is no file of the module: %v", writer.Path, err)
-		}
+		linttest.RequireFiles(t, "issuecolumns.Writers", writer.Path)
 	}
 }

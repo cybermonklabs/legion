@@ -1,13 +1,13 @@
 package eventinsert_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // An insert of a row of events outside the two writers is reported: in a constant (the plant), in
@@ -40,8 +40,6 @@ func TestAWriterOfAnotherCountIsReported(t *testing.T) {
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for path := range eventinsert.Writers {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(path))); err != nil {
-			t.Errorf("eventinsert.Writers names %s, which is no file of the module: %v", path, err)
-		}
+		linttest.RequireFiles(t, "eventinsert.Writers", path)
 	}
 }

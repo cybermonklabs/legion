@@ -12,13 +12,13 @@ import (
 )
 
 type server struct {
-	pool     *store.Pool
-	other    *pgxpool.Pool
-	conn     *pgxpool.Conn
-	dialed   *pgx.Conn
-	detached duty.Work
-	lanes    duty.Work
-	sender   *mentionSender
+	pool   *store.Pool
+	other  *pgxpool.Pool
+	conn   *pgxpool.Conn
+	dialed *pgx.Conn
+	serverDeliveryState
+	lanes  duty.Work
+	sender *mentionSender
 }
 
 // group stands in for an errgroup.
@@ -153,3 +153,7 @@ type mentionSender struct{ pool *store.Pool }
 func (m *mentionSender) serve(ctx context.Context) {
 	_ = m.pool.Exec(ctx, "update lanes set served = true")
 }
+
+// serverDeliveryState is a struct server embeds, which declares the field detached as the
+// server's own does.
+type serverDeliveryState struct{ detached duty.Work }

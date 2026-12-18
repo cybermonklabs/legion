@@ -8,9 +8,9 @@
 // reason on that line, and a reason that names a line of a file, which the next edit above that
 // line makes false. go test starts no parallel test until every serial one has run, so a test that
 // does neither runs alone, for a reason nobody wrote down. The check of a test file is package
-// testparallel's (testparallel.Breaks, with testparallel.TagOf for a file's build tag), which the
-// daemon module's packages run from a test of their own (testparallel.Require); this analyzer
-// runs it in the code-rule vets (//packages/envoy:code_rules_vet_<n>).
+// testparallel's (testparallel.Breaks), which the daemon and envoy-infra modules' packages run
+// from a test of their own (testparallel.Require); this analyzer runs it in the code-rule vet
+// (//packages/envoy:code_rules_vet).
 //
 // The rule reads each _test.go file of a package Packages names, by the package's import path less
 // a trailing _test, so an external test package is judged with its package, as Require reads
@@ -27,14 +27,15 @@
 //
 // A vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
 // change to a file the build leaves out: go vet reuses the package's result, and the rule does not
-// read the changed file. A local run therefore uses an empty GOCACHE, as the Bazel tests
-// //packages/envoy:code_rules_vet_<n> do, each with a GOCACHE of its own under its TEST_TMPDIR:
+// read the changed file. A local run therefore uses an empty GOCACHE, as the Bazel test
+// //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
 //
 //	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; status=$?; rm -rf -- "$dir"; [ "$status" -eq 0 ]
 package paralleltests
 
 import (
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"slices"
 	"strings"
@@ -101,7 +102,7 @@ var Packages = []string{
 
 // Tagged is every package of this module whose tests of one build tag alone run beside each other,
 // by import path, with that tag: the rule judges the tests of each test file of these whose
-// constraint is `//go:build <tag>` alone, and no other test (testparallel.TagOf). It holds a
+// constraint is `//go:build <tag>` alone, and no other test (taggingOf). It holds a
 // package whose test files of other builds do not keep the rule, as cmd/dispatch's do not.
 var Tagged = map[string]string{
 	"github.com/sjawhar/envoy/cmd/dispatch": "memory",
@@ -135,19 +136,81 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// ofTag is whether test file is one of tag's by testparallel.TagOf, whose tests the rule judges in
-// a package Tagged names. A file whose constraint names the tag in another shape is reported at
-// that constraint, with testparallel.TagRemedy.
+// ofTag is whether test file is one of tag's (taggingOf), whose tests the rule judges in a package
+// Tagged names. A file whose constraint names the tag in another shape is reported at that
+// constraint.
 func ofTag(pass *analysis.Pass, file *ast.File, tag string) bool {
-	tagging, line, err := testparallel.TagOf(file, tag)
+	got, line, err := taggingOf(file, tag)
 	switch {
 	case err != nil:
 		report.Reportf(pass, line.Pos(), "the rule cannot parse this test file's constraint: %v", err)
-	case tagging == testparallel.Misshapen:
-		report.Reportf(pass, line.Pos(), "the constraint names the tag %s in a shape other than `//go:build %s` alone, so the rule reads none of this file's tests; %s",
-			tag, tag, testparallel.TagRemedy(tag))
+	case got == misshapen:
+		report.Reportf(pass, line.Pos(), "the constraint names the tag %s in a shape other than `//go:build %s` alone, so the rule reads none of this file's tests; "+
+			"the tagged-tests wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) refuses such a file, which fails the tag's Bazel target before any of its tests runs: put the tag's tests in a file constrained by `//go:build %s` alone",
+			tag, tag, tag)
 	}
-	return tagging == testparallel.OfTag
+	return got == tagAlone
+}
+
+// tagging is how a test file stands to one build tag, by the reading of the tagged-tests wrapper's
+// tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests), which picks the files whose tests
+// the tag's Bazel target runs.
+type tagging int
+
+const (
+	// notOfTag is a file with no `//go:build` line, or one whose constraint does not name the tag.
+	notOfTag tagging = iota
+	// tagAlone is a file whose `//go:build` line reads the tag alone, whitespace aside.
+	tagAlone
+	// misshapen is a file whose constraint names the tag in any other shape: a conjunction, a
+	// disjunction, a negation, or a parenthesised form, which parses to the bare tag but is not its
+	// text. The filter refuses such a file.
+	misshapen
+)
+
+// taggingOf answers how file stands to tag, with file's first `//go:build` line among the comments
+// before its package clause, the only place a constraint binds, or nil where it has none; file is
+// parsed with its comments (parser.ParseComments). It answers an error where that line does not
+// parse as a constraint.
+func taggingOf(file *ast.File, tag string) (tagging, *ast.Comment, error) {
+	line := goBuildLine(file)
+	if line == nil {
+		return notOfTag, nil, nil
+	}
+	if strings.TrimSpace(strings.TrimPrefix(line.Text, "//go:build")) == tag {
+		return tagAlone, line, nil
+	}
+	expr, err := constraint.Parse(line.Text)
+	if err != nil {
+		return notOfTag, line, err
+	}
+	// Eval asks ok of every tag of the expression, both sides of && and || included, so it meets
+	// the tag under any operator and inside any parentheses.
+	named := false
+	expr.Eval(func(term string) bool {
+		named = named || term == tag
+		return false
+	})
+	if named {
+		return misshapen, line, nil
+	}
+	return notOfTag, line, nil
+}
+
+// goBuildLine is file's first `//go:build` line among the comments before its package clause, or
+// nil where it has none.
+func goBuildLine(file *ast.File) *ast.Comment {
+	for _, group := range file.Comments {
+		if group.Pos() >= file.Package {
+			break
+		}
+		for _, c := range group.List {
+			if constraint.IsGoBuild(c.Text) {
+				return c
+			}
+		}
+	}
+	return nil
 }
 
 // judge reports each test of file that breaks the rule at its declaration, with the words

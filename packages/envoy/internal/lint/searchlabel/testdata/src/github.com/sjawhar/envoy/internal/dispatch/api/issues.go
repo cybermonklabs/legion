@@ -20,8 +20,8 @@ func moves(t tx) {
 	t.Exec("update public.issues set key = 'B-1' where key = $1;")                        // want `^searchlabel: internal/dispatch/api/issues\.go: moves moves an item .*: "update public\.issues set key`
 }
 
-// keeps holds what moves no item: an insert, an update of another column, a read, and a
-// column of one table that only another table's rows hold.
+// keeps holds what moves no item: an insert, an update of another column or of a table outside
+// Columns, a read, and a column of one table that only another table's rows hold.
 func keeps(t tx) {
 	t.Exec("insert into issues (key, project_key, title) values ('A-1', 'A', 'x');") // allowed: an insert creates an item and moves none
 	t.Exec("update issues set title = $2 where key = $1;")                           // allowed: another column
@@ -29,6 +29,7 @@ func keeps(t tx) {
 	t.Exec("select project_key from issues where key = $1;")                         // allowed: a read
 	t.Exec("update projects set owner = $2 where key = $1;")                         // allowed: another column
 	t.Exec("update artifacts set issue_key = $2 where id = $1;")                     // allowed: issue_key decides no artifact's label
+	t.Exec("update users set project_key = $2 where id = $1;")                       // allowed: a table outside Columns
 	t.Exec("update issues set title = $2 returning project_key = $3")                // allowed: the set list ends at returning
 }
 
@@ -46,3 +47,6 @@ func splitMove(t tx) {
 // rekey is a move outside any function: the fold reads its value and its declaring name, which
 // names the value, each a statement.
 var rekey = "update issues set key = $2 where key = $1" // want `^searchlabel: internal/dispatch/api/issues\.go: rekey moves an item ` `^searchlabel: internal/dispatch/api/issues\.go: rekey moves an item `
+
+// relabelledKey is a move outside any function, which an entry of Allowed names by the value.
+var relabelledKey = "update issues set key = $2 where key = $1" // allowed: an entry of Allowed names the package-level value

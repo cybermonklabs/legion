@@ -7,11 +7,10 @@
 // non-test files. The closure of a main package is every package its non-test files import,
 // directly or through another; the closure of a package's test variant or external test package
 // holds besides every package its test files import, test helpers among them, so a rule judged
-// there reads those helpers' functions too (keyedwrite.Stops names horizontest's dialed.QueryRow
-// for it). Each call is resolved to what the type checker says it names, an interface method call
-// to the method of every type of the closure that implements it, and a call through a variable or
-// a field to every function the closure stores in it; and each function body is read in path
-// order.
+// there reads those helpers' functions too. Each call is resolved to what the type checker says
+// it names, an interface method call to the method of every type of the closure that implements
+// it, and a call through a variable or a field to every function the closure stores in it; and
+// each function body is read in path order.
 //
 // A go vet pass sees one package, so the graph is carried as a package fact: the pass of each
 // package of the module exports a Summary of its own non-test files and of every package the
@@ -237,7 +236,7 @@ type Function struct {
 	// interface, whose first parameter is a context.Context.
 	Pools []Pool
 	// Interfaces is each statement sent through an interface that may hold a bare pool
-	// (MayHoldPool): a call of a method Exec, Query or QueryRow of such an interface whose second
+	// (mayHoldPool): a call of a method Exec, Query or QueryRow of such an interface whose second
 	// parameter is a string, a pool's own statement methods being Pools'.
 	Interfaces []InterfaceStatement
 	// Assigned is each parameter, by its index, a declared function's body assigns or takes the
@@ -326,8 +325,8 @@ type Call struct {
 	// Arity is the number of arguments the call passes.
 	Arity int
 	// Inside is each argument, named by a variable or a field, of a type that runs a statement
-	// inside a transaction (RunsInside); Holds each argument that is one of the calling
-	// function's own parameters, of an interface that may hold a bare pool (MayHoldPool), that
+	// inside a transaction (runsInside); Holds each argument that is one of the calling
+	// function's own parameters, of an interface that may hold a bare pool (mayHoldPool), that
 	// the function never assigns.
 	Inside []int
 	Holds  []Held

@@ -60,9 +60,7 @@ const (
 	myReviewsOrder = "order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc"
 )
 
-// reviewTable names artifact_reviews as a statement may name it: bare, schema-qualified, quoted,
-// or both.
-const reviewTable = `(?:"?public"?\.)?(?:"artifact_reviews"|artifact_reviews\b)`
+var reviewTable = sqltext.TablePattern("artifact_reviews")
 
 // The patterns the rule reads a statement with, their words apart by \s+ so this source folds to
 // no read of the table of its own.
