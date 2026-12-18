@@ -273,7 +273,7 @@ func doRequest(t testing.TB, request *http.Request) (int, string) {
 	if err != nil {
 		t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	var answer bytes.Buffer
 	if _, err := answer.ReadFrom(response.Body); err != nil {
 		t.Fatalf("%s %s: read the answer: %v", request.Method, request.URL.Path, err)
