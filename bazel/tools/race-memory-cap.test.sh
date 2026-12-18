@@ -4,6 +4,9 @@
 # the cap RACE_MEM_LIMIT_KB, over stand-in wrapped tests:
 #   over the cap    a test that passes but whose process grows past a low cap fails, naming the cap,
 #                   its peak and the test its framing lines said was running;
+#   a process below the test
+#                   a test that stays small while a process it started grows past a low cap fails,
+#                   since a rules_go test binary under Bazel runs its tests in a child of its own;
 #   under the cap   the same test under a higher cap passes, with its arguments and environment as
 #                   the wrapper was given them, and its output whole, and names its peak;
 #   failing test    a test that fails keeps its own status, under the cap or over it, and a
@@ -76,7 +79,14 @@ trap 'echo "written after the TERM"; exit 5' TERM
 echo ready
 while :; do sleep 0.1; done
 SH
-chmod +x "$runfiles/_main/grower" "$runfiles/_main/late"
+# The stand-in of a test binary whose tests run in a process below it, as a rules_go test binary under
+# Bazel runs them in a child of its own: it stays small, and its grandchild holds $GROW_MIB MiB
+# written past the sampler's second walk, then it exits 0.
+cat > "$runfiles/_main/tree" <<'SH'
+#!/usr/bin/env bash
+bash -c 'python3 -B -c "import os, time; block = b\"x\" * (int(os.environ[\"GROW_MIB\"]) << 20); time.sleep(6)"; exit $?'
+SH
+chmod +x "$runfiles/_main/grower" "$runfiles/_main/late" "$runfiles/_main/tree"
 
 # capped <wrapped> <cap, or '' for none> <arguments...>: with-tools.sh over the runfile <wrapped>,
 # its merged output in $out and its status in $status.
@@ -109,11 +119,19 @@ check "keeps a line with no newline whole" "$(contains "$out" '^no newline$')"
 check "names its peak" "$(contains "$out" 'race memory: the peak was [0-9]* kB (Vm\(HWM\|RSS\)), the limit 8388608 kB')"
 check "names no breach" "$(is "$(contains "$out" 'passed the limit')" false)"
 
+echo "case: a process below the test"
+GROW_MIB=96 capped tree 65536
+check "a test whose grandchild passes the cap fails" "$(is "$status" 1)"
+check "names the grandchild's peak over the cap" "$(contains "$out" 'race memory: the peak of [0-9]* kB passed the limit of 65536 kB')"
+GROW_MIB=96 capped tree 8388608
+check "the same test under a higher cap passes" "$(is "$status" 0)"
+
 echo "case: failing test"
 GROW_MIB=1 HOLD=0 STATUS=3 capped grower 8388608
 check "a failing test under the cap keeps its status" "$(is "$status" 3)"
-GROW_MIB=64 HOLD=0 STATUS=3 capped grower 32768
+GROW_MIB=64 STATUS=3 capped grower 32768
 check "a failing test over the cap keeps its status" "$(is "$status" 3)"
+check "a failing test over the cap names the breach" "$(contains "$out" 'race memory: the peak of [0-9]* kB passed the limit of 32768 kB')"
 printf '#!/usr/bin/env bash\nkill -KILL $$\n' > "$runfiles/_main/killed"
 chmod +x "$runfiles/_main/killed"
 capped killed 8388608

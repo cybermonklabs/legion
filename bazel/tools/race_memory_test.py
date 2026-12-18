@@ -1,11 +1,12 @@
 """The branches of race_memory.py that race-memory-cap.test.sh cannot reach from outside it.
 
-That harness runs the sampler under with-tools.sh around real commands: a peak over the cap, a
-peak under it, a test's own status, a bad cap and a TERM. Two of its fail-closed rules need a walk
-of the process tree that cannot read the tree, which no real command gives, so these cases call
-run() in this process with the walk replaced. The functions the sampling loop reads its numbers
-with are called alone over fixture `/proc/<pid>/status` texts, because a kernel reports `VmHWM` or
-does not (gVisor), and so one of choose_peak's branches cannot be reached on any one kernel.
+That harness runs the sampler under with-tools.sh around real commands: a peak over the cap, one
+in a process below the test, a peak under the cap, a test's own status, a bad cap and a TERM. Two
+of its fail-closed rules need a walk of the process tree that cannot read the tree, which no real
+command gives, so these cases call run() in this process with the walk replaced. The functions the
+sampling loop reads its numbers with are called alone over fixture `/proc/<pid>/status` texts,
+because a kernel reports `VmHWM` or does not (gVisor), and so one of choose_peak's branches cannot
+be reached on any one kernel.
 """
 
 import contextlib

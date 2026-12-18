@@ -19,8 +19,9 @@ exports_files(
 )
 
 # The memory cap of a with_tools_test: with-tools.sh and race_memory.py over stand-in tests, a test
-# over a low cap failing, one under it passing, a test's own status kept, a bad cap refused and
-# a deadline's TERM leaving the test's last output in the log.
+# over a low cap failing, a test whose grandchild passes that cap failing, one under it passing, a
+# test's own status kept over the cap, a bad cap refused and a deadline's TERM leaving the test's
+# last output in the log.
 harness_test(
     name = "race_memory_cap_test",
     size = "small",
