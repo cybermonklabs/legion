@@ -122,6 +122,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -637,12 +638,12 @@ const markSQL = `
 // at 1, and a writer of the new log draws ids at or below Newest after the mark. NewestAt is what
 // tells the two logs apart (WriterFloor).
 func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
 	batch.Queue(markSQL)
 	batch.Queue(`commit`)
-	results := h.db.SendBatch(ctx, batch)
+	results := batch.Send(ctx, h.db)
 	var mark Mark
 	var newestAt *time.Time
 	var xidText string
@@ -900,9 +901,9 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	h.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), horizonPersistTimeout)
 	defer cancel()
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	batch.Queue(persistHorizonSQL, safe, safeAt)
-	results := h.db.SendBatch(ctx, batch)
+	results := batch.Send(ctx, h.db)
 	_, err := results.Exec()
 	if closeErr := results.Close(); err == nil {
 		err = closeErr
@@ -930,13 +931,13 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 // synchronous_commit is off for it alone, since the observer writes nothing a crash could lose,
 // and its commit need not wait for a WAL flush to end its transaction id.
 func (h *Horizon) take(ctx context.Context) (horizonObservation, uint64, error) {
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
 	batch.Queue(markSQL)
 	batch.Queue(oldestEventWriterSQL, nil)
 	batch.Queue(`commit`)
-	results := h.db.SendBatch(ctx, batch)
+	results := batch.Send(ctx, h.db)
 	var newest int64
 	var newestAt *time.Time
 	var xidText string

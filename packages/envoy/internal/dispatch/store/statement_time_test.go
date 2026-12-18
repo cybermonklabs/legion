@@ -444,7 +444,6 @@ func TestStatementTimerOwnerWalkSkipRules(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/store.bindBatch",
 		"github.com/sjawhar/envoy/internal/dispatch/store.QueueExec",
 		"github.com/sjawhar/envoy/internal/dispatch/store.QueueExec.func1",
-		"github.com/sjawhar/envoy/internal/dispatch/store.returnedKeys",
 		"github.com/sjawhar/envoy/internal/dispatch/store.RunWrite",
 	}
 	for _, fn := range mustSkip {
@@ -487,10 +486,13 @@ func TestStatementTimerOwnerWalkSkipRules(t *testing.T) {
 // checkWrapperAndForwarderInventory parses packages/envoy/internal and packages/envoy/cmd/dispatch
 // with go/parser and verifies that shouldSkipFunction skips:
 //  1. every method (exported or unexported) of every store wrapper type (*Pool, *cutTx, cutRow,
-//     *cutBatchResults, *trackedTx, *trackedRows, *WriteBatch, *Batch),
+//     *cutBatchResults, *trackedTx, *trackedRows, *WriteBatch, *Batch, and Queued, whose callback a
+//     read at a cut sends a write batch's statement from), and of docs's write layer
+//     (writeStatement, *appendPlan, (*Ledger).Queue and AfterWrites);
 //  2. every forwarding method outside store (Query, QueryRow, Exec, SendBatch, CopyFrom taking a
-//     context, SQL string and args, or pgx batch/copy parameters), and
-//  3. every named free function of decision 2.
+//     context, SQL string and args, or pgx batch/copy parameters), and no method outside store
+//     with one of those names and other parameters, which owns what it sends;
+//  3. every named free function of decision 2 and of docs's write layer.
 func checkWrapperAndForwarderInventory(t *testing.T) {
 	t.Helper()
 	envoyRoot, err := filepath.Abs("../../..")
@@ -507,11 +509,18 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 		"trackedRows":     true,
 		"WriteBatch":      true,
 		"Batch":           true,
+		"Queued":          true,
+	}
+	docsWriteLayer := map[string]bool{
+		"writeStatement":     true,
+		"appendPlan":         true,
+		"Ledger.Queue":       true,
+		"Ledger.AfterWrites": true,
 	}
 
 	fset := token.NewFileSet()
-	var checkedWrapperMethods int
-	var checkedForwarders []string
+	var checkedWrapperMethods, checkedDocsMethods int
+	var checkedForwarders, checkedOwners []string
 
 	for _, dir := range []string{"internal", "cmd/dispatch"} {
 		root := filepath.Join(envoyRoot, dir)
@@ -553,8 +562,13 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 				} else {
 					fullName = pkgPath + "." + recvName + "." + fn.Name.Name
 				}
-				if pkgPath == storePkgPath && wrapperTypes[recvName] {
-					checkedWrapperMethods++
+				if pkgPath == storePkgPath && wrapperTypes[recvName] ||
+					pkgPath == docsPkgPath && (docsWriteLayer[recvName] || docsWriteLayer[recvName+"."+fn.Name.Name]) {
+					if pkgPath == docsPkgPath {
+						checkedDocsMethods++
+					} else {
+						checkedWrapperMethods++
+					}
 					if !shouldSkipFunction(fullName) {
 						t.Errorf("wrapper method %s is not skipped by owner walk", fullName)
 					}
@@ -563,11 +577,19 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 					}
 					continue
 				}
-				if pkgPath != storePkgPath && isForwardingQueryMethod(fn) {
+				if pkgPath == storePkgPath || !forwardingMethodNames[fn.Name.Name] {
+					continue
+				}
+				if isForwardingQueryMethod(fn) {
 					checkedForwarders = append(checkedForwarders, fullName)
 					if !shouldSkipFunction(fullName) {
 						t.Errorf("forwarding method %s is not skipped by owner walk", fullName)
 					}
+					continue
+				}
+				checkedOwners = append(checkedOwners, fullName)
+				if shouldSkipFunction(fullName) {
+					t.Errorf("method %s takes no context, SQL and arguments, so it owns what it sends, and the walk skips it: name it in notForwardingMethods", fullName)
 				}
 			}
 			return nil
@@ -577,8 +599,11 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 		}
 	}
 
-	if checkedWrapperMethods == 0 {
-		t.Fatal("go/parser found 0 wrapper methods in store")
+	if checkedWrapperMethods == 0 || checkedDocsMethods == 0 {
+		t.Fatalf("go/parser found %d wrapper methods in store and %d in docs's write layer", checkedWrapperMethods, checkedDocsMethods)
+	}
+	if len(checkedOwners) != len(notForwardingMethods) {
+		t.Errorf("methods with a forwarding name that own what they send: found %v, notForwardingMethods names %d", checkedOwners, len(notForwardingMethods))
 	}
 	for _, want := range []string{
 		"github.com/sjawhar/envoy/internal/dispatch/api.closureBudget.Query",
@@ -600,11 +625,14 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 		storePkgPath + ".bindBatch",
 		storePkgPath + ".endRead",
 		storePkgPath + ".QueueExec",
-		storePkgPath + ".returnedKeys",
 		storePkgPath + ".RunWrite",
 		apiPkgPath + ".queueExec",
 		apiPkgPath + ".queueExec.func1",
 		pgtracePkgPath + ".Untraced",
+		docsPkgPath + ".write",
+		docsPkgPath + ".writeExec",
+		docsPkgPath + ".execStep",
+		docsPkgPath + ".execStep.func1",
 	} {
 		if !shouldSkipFunction(fn) {
 			t.Errorf("named free function %s is not skipped by owner walk", fn)
@@ -881,7 +909,12 @@ func TestEveryPoolOfTheStoreTimesItsStatements(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Leases.For: %v", err)
 				}
-				runSelect1(t, leasePool)
+				conn, err := leasePool.Acquire(ctx)
+				if err != nil {
+					t.Fatalf("LeasePool.Acquire: %v", err)
+				}
+				defer conn.Release()
+				runSelect1(t, conn)
 			},
 		},
 		{
@@ -972,19 +1005,9 @@ func writeBatchOwner(ctx context.Context, p *Pool) error {
 }
 
 func queueExecHelperOwner(ctx context.Context, p *Pool) error {
-	var b pgx.Batch
+	var b Batch
 	QueueExec(&b, "qexec", "select 1 as queue_exec_col")
-	return p.SendBatch(ctx, &b).Close()
-}
-
-func returnedKeysCallerOwner(ctx context.Context, p *Pool) error {
-	tx, err := p.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	_, err = returnedKeys(ctx, tx, "select 'k'::text as ret_keys_col")
-	return err
+	return b.Send(ctx, p).Close()
 }
 
 func cutQueryCaller(ctx context.Context, p *Pool) error {
@@ -1157,12 +1180,6 @@ func TestStatementTimerNamesTheOwningFunction(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertObserved(t, b, "store", "queueExecHelperOwner", "select 1 as queue_exec_col")
-
-		b = readStatementSeries(t, registry)
-		if err := returnedKeysCallerOwner(ctx, database.Pool); err != nil {
-			t.Fatal(err)
-		}
-		assertObserved(t, b, "store", "returnedKeysCallerOwner", "select 'k'::text as ret_keys_col")
 	})
 
 	t.Run("go/parser inventory of wrapper types, forwarding methods, and named free functions", func(t *testing.T) {
@@ -1423,7 +1440,7 @@ func sendBatchWithFailingFirstCallback(ctx context.Context, p *Pool) error {
 		return errors.New("stop after first result")
 	}
 	b.Queue("insert into batch_cb_probe (n) values (2) returning n")
-	b.Queue("insert into batch_cb_probe (n) values (3) returning n, n")
+	b.Queue("insert into batch_cb_probe (n) values (3) returning n as inserted")
 	return p.SendBatch(ctx, &b).Close()
 }
 
@@ -1464,7 +1481,7 @@ func TestStatementTimerObservesTheStatementsAfterAFailedCallback(t *testing.T) {
 	for _, sql := range []string{
 		"insert into batch_cb_probe (n) values (1)",
 		"insert into batch_cb_probe (n) values (2) returning n",
-		"insert into batch_cb_probe (n) values (3) returning n, n",
+		"insert into batch_cb_probe (n) values (3) returning n as inserted",
 	} {
 		key := statementSeriesKeyTest{
 			module:    "store",

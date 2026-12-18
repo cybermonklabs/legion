@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -163,14 +164,17 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples`); err != nil {
 		t.Fatal(err)
 	}
-	batch := &pgx.Batch{}
-	if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
-		t.Fatal(err)
-	}
-	if len(batch.QueuedQueries) != 1 || batch.QueuedQueries[0].SQL != countSQL {
+	sent := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
+		batch := &store.Batch{}
+		if err := refs.QueueBacklinkCounts(ctx, batch, model.Actor{}, "issue", []string{fixture.key}, nil, map[string]int{}); err != nil {
+			return err
+		}
+		return batch.Send(ctx, tx).Close()
+	})
+	if len(sent) != 1 || sent[0].SQL != countSQL {
 		t.Fatal("the independent control did not obtain exactly the issue count statement that ran")
 	}
-	queued := batch.QueuedQueries[0]
+	queued := sent[0]
 	for _, control := range []struct {
 		memory string
 		spills bool
@@ -179,7 +183,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		{memory: "8MB"},
 	} {
 		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, queued.SQL,
-			[]string{"set local plan_cache_mode = force_custom_plan", "set local work_mem = '" + control.memory + "'"}, queued.Arguments...)
+			[]string{"set local plan_cache_mode = force_custom_plan", "set local work_mem = '" + control.memory + "'"}, queued.Args...)
 		var root analyzedNode
 		if err := json.Unmarshal(plan, &root); err != nil {
 			t.Fatalf("decode independent %s count plan: %v", control.memory, err)

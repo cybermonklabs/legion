@@ -33,6 +33,10 @@ type WriteBatch struct {
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
+	// owners holds, beside each statement queued, who queued it (Batch), and step the owner of the
+	// step RunStep runs now.
+	owners []queueOwner
+	step   uintptr
 	run    string
 }
 
@@ -90,10 +94,22 @@ type Queued struct {
 
 // Queue adds sql with args after every statement queued so far. A failure of the statement itself
 // comes back from Send wrapped as what failed ("what: err"); an empty what returns it unchanged,
-// as a statement run on its own would.
+// as a statement run on its own would. The statement's owner is Queue's caller.
 func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
+	return b.queue(callerPC(1), what, sql, args)
+}
+
+// QueueOwned is Queue for a statement whose owner is owner, the program counter of the call that
+// took the statement in, recorded where a writer gathered it before this queue (docs's append
+// plan).
+func (b *WriteBatch) QueueOwned(owner uintptr, what, sql string, args ...any) Queued {
+	return b.queue(owner, what, sql, args)
+}
+
+func (b *WriteBatch) queue(owner uintptr, what, sql string, args []any) Queued {
 	queued := Queued{query: b.batch.Queue(sql, args...), what: what}
 	b.builds = append(b.builds, nil)
+	b.owners = append(b.owners, queueOwner{pc: owner, step: b.step})
 	queued.Exec(nil)
 	return queued
 }
@@ -111,8 +127,21 @@ func (b *WriteBatch) QueueBuilt(what, sql string, build func() ([]any, error)) Q
 		arguments, err := build()
 		return arguments, queued.failed(err)
 	})
+	b.owners = append(b.owners, queueOwner{pc: callerPC(1), step: b.step})
 	queued.Exec(nil)
 	return queued
+}
+
+// RunStep runs step on b, and names each statement step queues from a function the statement
+// timer skips (a forwarding helper, such as docs's execStep or api's queueExec) by owner: the
+// program counter a docs ledger saved when the step was deferred, which the step's own frames no
+// longer show once the ledger runs it.
+func (b *WriteBatch) RunStep(owner uintptr, step func(*WriteBatch) error) error {
+	saved := b.step
+	b.step = owner
+	err := step(b)
+	b.step = saved
+	return err
 }
 
 // failed is err, the statement's own failure, wrapped as what failed.
@@ -205,8 +234,8 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	if b.batch.Len() == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
+	queued, builds, owners := b.batch.QueuedQueries, b.builds, b.owners
+	b.batch, b.builds, b.owners = pgx.Batch{}, nil, nil
 	// measured is each statement's argument bytes once its arguments are built, -1 before: partEnd
 	// asks the size of the statement that starts the next part as well.
 	measured := make([]int, len(queued))
@@ -235,7 +264,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		end, buildErr := partEnd(start, len(queued), sendBound, size)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
-			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			if err := tx.SendBatch(withQueueOwners(ctx, &batch, owners[start:end]), &batch).Close(); err != nil {
 				return err
 			}
 			for index := start; index < end; index++ {

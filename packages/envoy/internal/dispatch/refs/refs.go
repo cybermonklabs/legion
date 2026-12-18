@@ -131,7 +131,7 @@ func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) 
 
 // QueueHeldTargets queues HeldTargets' read in b, for a caller that sends it with other reads in
 // one round trip. Once the caller has sent b, held holds what HeldTargets answers.
-func QueueHeldTargets(b *pgx.Batch, fromKind, fromID string, held *[]Target) {
+func QueueHeldTargets(b *store.Batch, fromKind, fromID string, held *[]Target) {
 	b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
 		targets, err := scanTargets(rows, nil)
 		if err != nil {

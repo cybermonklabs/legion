@@ -68,7 +68,7 @@ func BacklinkCounts(
 // nothing and leaves counts as it is, so a caller need not ask whether it has any. A kind the arm
 // table does not declare is refused here as BacklinkCounts refuses it, before anything is queued.
 // ctx is the read's, which names the statement a test reads the count under (WithCountStatement).
-func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toKind string, ids, excludeKinds []string, counts map[string]int) error {
+func QueueBacklinkCounts(ctx context.Context, b *store.Batch, who model.Actor, toKind string, ids, excludeKinds []string, counts map[string]int) error {
 	if len(ids) == 0 {
 		return nil
 	}

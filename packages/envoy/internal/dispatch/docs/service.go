@@ -2695,19 +2695,19 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return lockDocumentRoom(ctx, tx, room)
 	}
 	var previous string
-	wait := &pgx.Batch{}
+	wait := &store.Batch{}
 	wait.Queue(`savepoint shutdown_settlement_lock`)
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
+	err := wait.Send(ctx, tx).Close()
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		undo := &pgx.Batch{}
+		undo := &store.Batch{}
 		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)
 		undo.Queue(`release savepoint shutdown_settlement_lock`)
-		if err := tx.SendBatch(ctx, undo).Close(); err != nil {
+		if err := undo.Send(ctx, tx).Close(); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
@@ -2715,10 +2715,10 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if err != nil {
 		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
-	restore := &pgx.Batch{}
+	restore := &store.Batch{}
 	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
 	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
+	if err := restore.Send(ctx, tx).Close(); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
 	}
 	return nil

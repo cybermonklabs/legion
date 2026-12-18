@@ -170,7 +170,7 @@ func FrameTuple(run, value string, at time.Time) Tuple {
 // pointer a type rule holds and no change of its node (Tuple.Changes), so Write reads nothing and
 // appends nothing else for it, whatever run its write phase is made for. Any other tuple is
 // refused and nothing is queued: it goes through Write, which holds it to whatever applies.
-func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
+func QueueFrameTuple(batch *store.Batch, tuple Tuple) error {
 	if tuple.FromKind != KindInteraction || tuple.Kind != AttributeFrame || tuple.ToKind != KindValue || tuple.Changes {
 		return fmt.Errorf("the %s tuple out of %s %s is no frame value of a run, which is all a queued append takes: append it through Write",
 			tuple.Kind, tuple.FromKind, tuple.FromID)

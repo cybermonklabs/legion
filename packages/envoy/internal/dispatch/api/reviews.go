@@ -299,7 +299,7 @@ func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *m
 // applies them first (queueArtifactDetails). No document queues nothing and its apply fills
 // nothing. A read at the cut ctx carries finds the open requests then, with each request whose
 // documents no record at the cut gives (openApprovalAsksAtCutStatement).
-func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
+func queueApprovals(ctx context.Context, b *store.Batch, artifacts []*model.Artifact) func() {
 	ids := approvalTargets(artifacts)
 	if len(ids) == 0 {
 		return func() {}
@@ -321,7 +321,7 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 
 // queueApprovalFacts reads the same reviews and open requests whether the statements take
 // document ids directly or resolve them from a batch of issue keys.
-func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
+func queueApprovalFacts(ctx context.Context, b *store.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
 	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
 	b.Queue(reviews, keys).Query(func(rows pgx.Rows) error {
 		return scanLatestReviews(rows, facts.reviews)
@@ -340,12 +340,12 @@ func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, review
 // so a read that wants the approval alone costs one round trip. A list holding no document
 // queues nothing and reads nothing.
 func (s *server) attachApprovals(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	apply := queueApprovals(ctx, batch, artifacts)
 	if batch.Len() == 0 {
 		return nil
 	}
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, q).Close(); err != nil {
 		return err
 	}
 	apply()
@@ -818,10 +818,10 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// spec (refs.AskScopeOf), the question map its events name (approvalScope).
 	var now time.Time
 	var issueSpec *string
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact})
 	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&now, &issueSpec) })
-	if err := tx.SendBatch(r.Context(), batch).Close(); err != nil {
+	if err := batch.Send(r.Context(), tx).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -76,11 +77,9 @@ type untracedSendSite struct {
 
 // TestEveryUntracedSendIsTimed inventories every non-test file under packages/envoy/internal and
 // packages/envoy/cmd/dispatch for calls to pgx methods that send outside QueryTracer (Ping,
-// DeallocateAll, Deallocate, and every sending method on PgConn()). Each site linked by the
-// Dispatch server must go through pgtrace.Untraced and be covered by a row of
-// TestTheUntracedStatementsAreTimed; only packages the Dispatch server does not link (or the
-// standalone delivery-audit CLI subcommand, which opens a bare store.Connect connection with no
-// server registry) are exempt.
+// DeallocateAll, Deallocate, and every sending method on PgConn()). Each site of a package the
+// Dispatch server links must go through pgtrace.Untraced and be covered by a row of
+// TestTheUntracedStatementsAreTimed; only packages the server does not link are exempt.
 func TestEveryUntracedSendIsTimed(t *testing.T) {
 	t.Parallel()
 	envoyRoot, err := filepath.Abs("../..")
@@ -91,16 +90,19 @@ func TestEveryUntracedSendIsTimed(t *testing.T) {
 	// Known Dispatch server sites routed through pgtrace.Untraced and covered by
 	// TestTheUntracedStatementsAreTimed: file (slash-separated, relative to packages/envoy) -> method.
 	coveredTraced := map[string]string{
-		"internal/pgmigrate/lock.go":       "DeallocateAll",
-		"internal/dispatch/store/store.go": "Ping",
-		"internal/pglisten/listener.go":    "Ping",
+		"internal/pgmigrate/lock.go":                       "DeallocateAll",
+		"internal/dispatch/store/store.go":                 "Ping",
+		"internal/pglisten/listener.go":                    "Ping",
+		"internal/dispatch/deliveryaudit/deliveryaudit.go": "ExecParams",
 	}
 
-	// Non-server packages / standalone CLI subcommands exempt from server statement timing.
+	// Packages `go list -deps ./cmd/dispatch` does not name: test support (explaintest, the store's
+	// storetest), and the secrets broker's API and store, which are the broker's alone.
 	exemptPrefixes := []string{
-		"internal/explaintest/",            // test support not linked by cmd/dispatch
-		"internal/cipher/",                 // secrets broker, not linked by cmd/dispatch
-		"internal/dispatch/deliveryaudit/", // standalone CLI subcommand using store.Connect
+		"internal/explaintest/",
+		"internal/dispatch/store/storetest/",
+		"internal/cipher/api/",
+		"internal/cipher/store/",
 	}
 	isExempt := func(rel string) bool {
 		for _, prefix := range exemptPrefixes {
@@ -366,8 +368,8 @@ func statementCounts(t *testing.T, registry *metrics.Registry) map[statementKey]
 // TestTheUntracedStatementsAreTimed verifies that each pgx send outside QueryTracer routed
 // through pgtrace.Untraced is observed by Dispatch's statement timer under its owning module and
 // function: pgmigrate.ResetSession's discard all and deallocate all (leaving the statement cache
-// cleared so the next cached query prepares again and answers), store.Open's ping, and pglisten's
-// idle ping.
+// cleared so the next cached query prepares again and answers), store.Open's ping, pglisten's
+// idle ping, and the delivery audit's statements on a connection of a timed pool.
 func TestTheUntracedStatementsAreTimed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -475,5 +477,33 @@ func TestTheUntracedStatementsAreTimed(t *testing.T) {
 		})
 		cancel()
 		testwait.Receive[struct{}](t, "pglisten.Listener.Run to return", done)
+	})
+
+	t.Run("deliveryaudit's statements are observed under deliveryaudit runStatement", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		registry := metrics.New()
+		database.Pool.ObserveStatements(registry)
+		conn, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire connection: %v", err)
+		}
+		defer conn.Release()
+
+		const script = "select :'answer'::int as delivery_audit_col;\n"
+		var out strings.Builder
+		if err := deliveryaudit.RunOn(ctx, conn.Conn(), script, map[string]string{"answer": "42"}, &out); err != nil {
+			t.Fatalf("RunOn: %v", err)
+		}
+		if got := out.String(); got != "delivery_audit_col\n42\n" {
+			t.Errorf("RunOn wrote %q, want the column and its one row", got)
+		}
+		key := statementKey{
+			module:    "deliveryaudit",
+			statement: "runStatement/" + store.StatementFingerprint("select $1::int as delivery_audit_col;\n"),
+		}
+		if got := statementCounts(t, registry)[key]; got != 1 {
+			t.Errorf("deliveryaudit statement observations = %d, want 1 (key=%+v, all=%+v)", got, key, statementCounts(t, registry))
+		}
 	})
 }

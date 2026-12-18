@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // gateRoot uses the same project prefix as legionProjectOf. A parent in another project
@@ -129,7 +130,7 @@ var gateVersionsStatement = gateArtifactsTerms + `
 
 // queueApprovalGates fills gates for the issues on the answered page. The batch's last
 // callback uses the review and request facts read by its first two statements.
-func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]model.ApprovalGateLine {
+func queueApprovalGates(ctx context.Context, b *store.Batch, keys []string) map[string][]model.ApprovalGateLine {
 	if len(keys) == 0 {
 		return nil
 	}

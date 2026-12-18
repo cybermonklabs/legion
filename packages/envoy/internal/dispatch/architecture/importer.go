@@ -710,7 +710,7 @@ func (i *Importer) project(
 	}
 	// Both projections travel as one batch per table: the per-row INSERTs are unchanged, so
 	// a failure still names the component or edge that caused it.
-	components := &pgx.Batch{}
+	components := &store.Batch{}
 	for _, component := range parsed.Components {
 		var parent *string
 		if component.Parent != "" {
@@ -730,7 +730,7 @@ func (i *Importer) project(
 	}); err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	dependencies := &pgx.Batch{}
+	dependencies := &store.Batch{}
 	var edges [][2]string
 	for _, component := range parsed.Components {
 		for _, dependency := range component.DependsOn {
@@ -841,7 +841,7 @@ func proseLineFeeds(components []notes.Component) []notes.Component {
 // component no source projects any more is deleted (DeleteOrphanComponentFacts), so a component
 // retired and imported again later is made again.
 func recordComponentFacts(ctx context.Context, tx pgx.Tx, project string, parsed notes.Model) error {
-	facts := &pgx.Batch{}
+	facts := &store.Batch{}
 	for _, component := range parsed.Components {
 		facts.Queue(`
 			insert into component_facts (project_key, id, made_at, changed_at, digest)
@@ -894,11 +894,11 @@ func componentDigest(component notes.Component) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(index int) string) error {
+func execBatch(ctx context.Context, tx pgx.Tx, batch *store.Batch, label func(index int) string) error {
 	if batch.Len() == 0 {
 		return nil
 	}
-	results := tx.SendBatch(ctx, batch)
+	results := batch.Send(ctx, tx)
 	for index := range batch.Len() {
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()

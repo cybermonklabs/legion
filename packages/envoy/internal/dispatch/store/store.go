@@ -186,12 +186,30 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.statementRegistry)
+	database, err := open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.statementRegistry)
+	if err != nil {
+		return nil, err
+	}
+	// The ping is Open's own statement, so the statement timer names it by Open, as it names
+	// every statement by the function that sends it.
+	pool := database.Pool.pool
+	pingConn, err := pool.Acquire(ctx)
+	if err != nil {
+		pool.Close()
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	err = pgtrace.Untraced(ctx, pingConn.Conn(), "-- ping", pingConn.Conn().Ping)
+	pingConn.Release()
+	if err != nil {
+		pool.Close()
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	return database, nil
 }
 
 // open is Open with each pool PoolSizes names at sizes, idle retirement applied before the shared
 // pool is created when maxConnIdleTime is positive, and every statement timed into
-// statementRegistry from the first when it is not nil.
+// statementRegistry from the first when it is not nil. It sends no statement; Open pings.
 func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, statementRegistry *metrics.Registry) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
@@ -222,17 +240,6 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	wrapped := &Pool{pool: pool, sizes: sizes}
 	if statementRegistry != nil {
 		wrapped.ObserveStatements(statementRegistry)
-	}
-	pingConn, err := pool.Acquire(ctx)
-	if err != nil {
-		pool.Close()
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
-	}
-	err = pgtrace.Untraced(ctx, pingConn.Conn(), "-- ping", pingConn.Conn().Ping)
-	pingConn.Release()
-	if err != nil {
-		pool.Close()
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	return &Store{Pool: wrapped}, nil
 }

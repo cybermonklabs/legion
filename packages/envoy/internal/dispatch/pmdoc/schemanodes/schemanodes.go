@@ -122,9 +122,9 @@ func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
 	// The transaction reads only, so its end is a rollback whatever happened.
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var version int
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	queueSchemaVersion(batch, &version)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, tx).Close(); err != nil {
 		return pmdoc.BlockSchema{}, err
 	}
 	return read(ctx, tx, version, schemaReadOptions(version))
@@ -134,7 +134,7 @@ func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
 // a block type the store holds at any state but gone carries, 0 where it holds none - and sets
 // version to it once the batch's results are read, before the result of any read queued after it
 // on batch is read.
-func queueSchemaVersion(batch *pgx.Batch, version *int) {
+func queueSchemaVersion(batch *store.Batch, version *int) {
 	batch.Queue(`
 		select max((attributes->>'version')::int)
 		from graph_nodes

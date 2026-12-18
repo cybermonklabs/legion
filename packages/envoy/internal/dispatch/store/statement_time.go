@@ -36,6 +36,7 @@ const (
 	envoyModPrefix    = "github.com/sjawhar/envoy/"
 	storePkgPath      = "github.com/sjawhar/envoy/internal/dispatch/store"
 	apiPkgPath        = "github.com/sjawhar/envoy/internal/dispatch/api"
+	docsPkgPath       = "github.com/sjawhar/envoy/internal/dispatch/docs"
 	pgtracePkgPath    = "github.com/sjawhar/envoy/internal/pgtrace"
 	pgmigratePkgPath  = "github.com/sjawhar/envoy/internal/pgmigrate"
 	pgxPkgPath        = "github.com/jackc/pgx/v5"
@@ -131,9 +132,6 @@ func (s *copySpan) Value(key any) any {
 type statementTimer struct {
 	histogram atomic.Pointer[metrics.Histogram]
 
-	framesMu sync.RWMutex
-	frames   map[uintptr]frameResolution
-
 	fingerprintsMu sync.RWMutex
 	fingerprints   map[string]string
 
@@ -148,7 +146,6 @@ type statementTimer struct {
 
 func newStatementTimer() *statementTimer {
 	return &statementTimer{
-		frames:       make(map[uintptr]frameResolution, 128),
 		fingerprints: make(map[string]string, 128),
 		series:       make(map[statementSeriesKey]*metrics.HistogramSeries, 128),
 		freeSpans:    make(chan *statementSpan, 8),
@@ -227,7 +224,10 @@ func (t *statementTimer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	if h == nil {
 		return ctx
 	}
-	owner := t.callerOwner(3)
+	owner, owned := ownerOf(statementOwnerOf(ctx))
+	if !owned {
+		owner = t.callerOwner(3)
+	}
 	series := t.seriesFor(h, owner, data.SQL)
 	now := time.Now()
 	if slot := connSlot(conn); slot != nil && !slot.queryActive {
@@ -299,31 +299,46 @@ func (t *statementTimer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, da
 	if h == nil || data.Batch == nil || len(data.Batch.QueuedQueries) == 0 {
 		return ctx
 	}
-	owner := t.callerOwner(3)
 	n := len(data.Batch.QueuedQueries)
-	now := time.Now()
 	if slot := connSlot(conn); slot != nil && !slot.batchActive {
 		if cap(slot.batchSeries) < n {
 			slot.batchSeries = make([]*metrics.HistogramSeries, n)
 		} else {
 			slot.batchSeries = slot.batchSeries[:n]
 		}
-		for i, q := range data.Batch.QueuedQueries {
-			slot.batchSeries[i] = t.seriesFor(h, owner, q.SQL)
-		}
+		t.batchSeries(h, data.Batch, queueOwnersOf(ctx, data.Batch), slot.batchSeries)
 		slot.batchActive = true
-		slot.batchMark = now
+		slot.batchMark = time.Now()
 		slot.batchSeen = 0
 		return ctx
 	}
 	series := make([]*metrics.HistogramSeries, n)
-	for i, q := range data.Batch.QueuedQueries {
-		series[i] = t.seriesFor(h, owner, q.SQL)
-	}
+	t.batchSeries(h, data.Batch, queueOwnersOf(ctx, data.Batch), series)
 	return &batchSpan{
 		Context: ctx,
 		series:  series,
-		mark:    now,
+		mark:    time.Now(),
+	}
+}
+
+// batchSeries fills series with the series of each statement of batch: its queueing owner's
+// (ownerOf, owners[i]), or the sender's, found by one walk of the stack, for a statement with none.
+func (t *statementTimer) batchSeries(h *metrics.Histogram, batch *pgx.Batch, owners []queueOwner, series []*metrics.HistogramSeries) {
+	var sender statementOwner
+	walked := false
+	for i, q := range batch.QueuedQueries {
+		var owner statementOwner
+		owned := false
+		if owners != nil {
+			owner, owned = ownerOf(owners[i], true)
+		}
+		if !owned {
+			if !walked {
+				sender, walked = t.callerOwner(3), true
+			}
+			owner = sender
+		}
+		series[i] = t.seriesFor(h, owner, q.SQL)
 	}
 }
 
@@ -465,52 +480,81 @@ func copyFromSQL(data pgx.TraceCopyFromStartData) string {
 func (t *statementTimer) callerOwner(skip int) statementOwner {
 	var pcs [statementStackDepth]uintptr
 	n := runtime.Callers(skip, pcs[:])
-	return t.resolveOwner(pcs[:n])
-}
-
-func (t *statementTimer) resolveOwner(pcs []uintptr) statementOwner {
-	t.framesMu.RLock()
-	for i := range pcs {
-		info, ok := t.frames[pcs[i]]
-		if !ok {
-			t.framesMu.RUnlock()
-			info = t.resolvePC(pcs[i])
-			if !info.skip {
-				return info.owner
-			}
-			t.framesMu.RLock()
-			continue
-		}
-		if !info.skip {
-			t.framesMu.RUnlock()
-			return info.owner
+	for _, pc := range pcs[:n] {
+		if resolved := ownerFrames.resolve(pc); !resolved.skip {
+			return resolved.owner
 		}
 	}
-	t.framesMu.RUnlock()
 	return statementOwner{module: "unknown", function: "unknown"}
 }
 
-func (t *statementTimer) resolvePC(pc uintptr) frameResolution {
-	var one [1]uintptr
-	one[0] = pc
-	frames := runtime.CallersFrames(one[:])
-	resolved := frameResolution{skip: true}
+// ownerOf is the owner of a statement queued for a later send: the function that queued it,
+// else the owner a docs ledger saved for the step that queued it, where the function that queued
+// it is one the walk skips. False where present is false or neither is a frame the walk keeps,
+// and the statement is named by its sender.
+func ownerOf(owner queueOwner, present bool) (statementOwner, bool) {
+	if !present {
+		return statementOwner{}, false
+	}
+	for _, pc := range [2]uintptr{owner.pc, owner.step} {
+		if pc == 0 {
+			continue
+		}
+		if resolved := ownerFrames.resolve(pc); !resolved.skip {
+			return resolved.owner, true
+		}
+	}
+	return statementOwner{}, false
+}
+
+// CallerOwner is the program counter of the function that owns a statement its caller defers to
+// a later step: the first frame above that caller that the statement timer's walk does not skip
+// (shouldSkipFunction), zero where it skips every frame. A docs ledger saves it beside each step
+// it defers, for the statements that step queues through a helper the walk skips
+// (WriteBatch.RunStep).
+func CallerOwner() uintptr {
+	var pcs [statementStackDepth]uintptr
+	n := runtime.Callers(3, pcs[:])
+	for _, pc := range pcs[:n] {
+		if !ownerFrames.resolve(pc).skip {
+			return pc
+		}
+	}
+	return 0
+}
+
+// frameCache keeps what each program counter resolves to: the first frame at it, an inlined one
+// included, that the walk does not skip, with its owner. Which function a program counter is in
+// does not change while the process runs, so one cache serves every timer and every queue.
+type frameCache struct {
+	mu     sync.RWMutex
+	frames map[uintptr]frameResolution
+}
+
+var ownerFrames = frameCache{frames: make(map[uintptr]frameResolution, 512)}
+
+func (c *frameCache) resolve(pc uintptr) frameResolution {
+	c.mu.RLock()
+	resolved, ok := c.frames[pc]
+	c.mu.RUnlock()
+	if ok {
+		return resolved
+	}
+	frames := runtime.CallersFrames([]uintptr{pc})
+	resolved = frameResolution{skip: true}
 	for {
 		frame, more := frames.Next()
 		if frame.Function != "" && !shouldSkipFunction(frame.Function) {
-			resolved = frameResolution{
-				skip:  false,
-				owner: ownerOfFunction(frame.Function),
-			}
+			resolved = frameResolution{owner: ownerOfFunction(frame.Function)}
 			break
 		}
 		if !more {
 			break
 		}
 	}
-	t.framesMu.Lock()
-	t.frames[pc] = resolved
-	t.framesMu.Unlock()
+	c.mu.Lock()
+	c.frames[pc] = resolved
+	c.mu.Unlock()
 	return resolved
 }
 
@@ -567,7 +611,9 @@ func (t *statementTimer) seriesFor(h *metrics.Histogram, owner statementOwner, s
 
 // skippedStoreReceivers are the receiver types of internal/dispatch/store whose methods (and any
 // closures those methods create) forward a caller's SQL or transaction rather than owning SQL of
-// their own.
+// their own. Queued is among them because a read at a cut sends a write batch's statement from
+// inside the callback Queued's methods install (cutBatchResults.Close runs it); statementTimer and
+// poolTracer are the tracer's own frames above every statement.
 var skippedStoreReceivers = map[string]bool{
 	"Pool":            true,
 	"cutTx":           true,
@@ -578,7 +624,6 @@ var skippedStoreReceivers = map[string]bool{
 	"WriteBatch":      true,
 	"Batch":           true,
 	"Queued":          true,
-	"batchRow":        true,
 	"statementTimer":  true,
 	"poolTracer":      true,
 }
@@ -593,18 +638,45 @@ var skippedStoreFreeFuncs = map[string]bool{
 	"bindBatch":      true,
 	"endRead":        true,
 	"QueueExec":      true,
-	"returnedKeys":   true,
 	"RunWrite":       true,
 }
 
-// forwardingMethodNames are pgx's querying method names skipped on any receiver type outside
-// internal/dispatch/store (e.g. api.closureBudget, refs.taggedQueryer).
+// skippedDocsReceivers and skippedDocsFreeFuncs are docs's write layer: the functions that carry
+// a writer's statement to its transaction's write phase, at once or deferred to a step its ledger
+// runs later (docs/ledger.go), and own none of it. (*Ledger).Queue and AfterWrites defer a
+// caller's step.
+var (
+	skippedDocsReceivers = map[string]bool{
+		"writeStatement": true,
+		"appendPlan":     true,
+	}
+	skippedDocsFreeFuncs = map[string]bool{
+		"write":     true,
+		"writeExec": true,
+		"execStep":  true,
+	}
+	skippedLedgerMethods = map[string]bool{
+		"Queue":       true,
+		"AfterWrites": true,
+	}
+)
+
+// forwardingMethodNames are pgx's querying method names, skipped on any receiver type outside
+// internal/dispatch/store whose method forwards its caller's SQL (api.closureBudget,
+// refs.taggedQueryer): one whose parameters are a context, the SQL and its arguments. The walk sees
+// names alone, so notForwardingMethods names each method outside the store that has such a name
+// and other parameters, and owns what it sends.
 var forwardingMethodNames = map[string]bool{
 	"Query":     true,
 	"QueryRow":  true,
 	"Exec":      true,
 	"SendBatch": true,
 	"CopyFrom":  true,
+}
+
+var notForwardingMethods = map[string]bool{
+	pgmigratePkgPath + ".(Locking).Exec":                                             true,
+	envoyModPrefix + "internal/dispatch/mergewindow/mergewindowtest.(*Harness).Exec": true,
 }
 
 // parseFunctionName splits a runtime.Frame.Function string into its package path, normalized
@@ -714,7 +786,7 @@ func shouldSkipFunction(fn string) bool {
 	if fn == "" {
 		return true
 	}
-	pkg, recv, method, _ := parseFunctionName(fn)
+	pkg, recv, method, display := parseFunctionName(fn)
 	if pkg == "" || pkg == "runtime" || strings.HasPrefix(pkg, "runtime/") {
 		return true
 	}
@@ -727,21 +799,21 @@ func shouldSkipFunction(fn string) bool {
 	if pkg == apiPkgPath && recv == "" && method == "queueExec" {
 		return true
 	}
-	if pkg == storePkgPath {
+	switch pkg {
+	case storePkgPath:
 		if recv != "" {
 			return skippedStoreReceivers[recv]
 		}
 		return skippedStoreFreeFuncs[method]
-	}
-	// Outside store, skip pgx-forwarding methods on any receiver type, except pgmigrate's
-	// Locking.Exec, which is the migration runner rather than a SQL forwarder.
-	if recv != "" && forwardingMethodNames[method] {
-		if pkg == pgmigratePkgPath && recv == "Locking" && method == "Exec" {
-			return false
+	case docsPkgPath:
+		if skippedDocsReceivers[recv] || (recv == "Ledger" && skippedLedgerMethods[method]) {
+			return true
 		}
-		return true
+		if recv == "" && skippedDocsFreeFuncs[method] {
+			return true
+		}
 	}
-	return false
+	return recv != "" && forwardingMethodNames[method] && !notForwardingMethods[pkg+"."+display]
 }
 
 func ownerOfFunction(fn string) statementOwner {

@@ -296,7 +296,7 @@ func NodesOfKind[A Attributes](ctx context.Context, q store.Queryer, kind string
 // decoded into A as NodesOfKind decodes them under the options options answers when this read's
 // result is read, after the result of every read queued before it on batch, so such a read can
 // decide them (pmdoc/schemanodes' StoreTypesIn reads the block schema's version so).
-func QueueNodesOfKind[A Attributes](batch *pgx.Batch, kind string, nodes *[]Node, options func() []AttributeReadOption) {
+func QueueNodesOfKind[A Attributes](batch *store.Batch, kind string, nodes *[]Node, options func() []AttributeReadOption) {
 	batch.Queue(nodesOfKind, kind).Query(func(rows pgx.Rows) error {
 		read, err := scanNodesOfKind[A](rows, kind, slices.Contains(options(), AllowUnknownAttributes))
 		*nodes = read

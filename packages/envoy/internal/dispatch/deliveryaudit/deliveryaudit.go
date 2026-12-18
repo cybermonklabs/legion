@@ -21,9 +21,9 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgtrace"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -65,13 +65,28 @@ func Run(ctx context.Context, databaseURL, script string, variables map[string]s
 		return pgdsn.ConnectError(store.DSNSetting, databaseURL, err)
 	}
 	defer conn.Close(ctx)
+	return runOn(ctx, conn, statements, out)
+}
+
+// RunOn is Run on conn, a connection the caller opened and closes, in a read-only transaction
+// of its own on it: each statement goes through conn's tracer (pgtrace.Untraced), as a statement
+// pgx sends itself does, so a connection of a pool that times its statements times these too.
+func RunOn(ctx context.Context, conn *pgx.Conn, script string, variables map[string]string, out io.Writer) error {
+	statements, err := prepare(script, variables)
+	if err != nil {
+		return err
+	}
+	return runOn(ctx, conn, statements, out)
+}
+
+func runOn(ctx context.Context, conn *pgx.Conn, statements []statement, out io.Writer) error {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("open the read-only transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	for index, statement := range statements {
-		if err := runStatement(ctx, conn.PgConn(), statement, out); err != nil {
+		if err := runStatement(ctx, conn, statement, out); err != nil {
 			return fmt.Errorf("statement %d of %d: %w", index+1, len(statements), err)
 		}
 	}
@@ -175,20 +190,24 @@ func splitStatements(script string) []string {
 // answers no rows, as a SET does, writes nothing, as psql -q prints nothing for it; one that fails
 // after Postgres has sent its header or rows writes nothing either, as psql (with no FETCH_COUNT)
 // does.
-func runStatement(ctx context.Context, conn *pgconn.PgConn, s statement, out io.Writer) error {
-	result := conn.ExecParams(ctx, s.sql, s.values, nil, nil, nil)
+func runStatement(ctx context.Context, conn *pgx.Conn, s statement, out io.Writer) error {
 	var scratch bytes.Buffer
-	if fields := result.FieldDescriptions(); len(fields) > 0 {
-		header := make([][]byte, len(fields))
-		for index, field := range fields {
-			header[index] = []byte(field.Name)
+	err := pgtrace.Untraced(ctx, conn, s.sql, func(ctx context.Context) error {
+		result := conn.PgConn().ExecParams(ctx, s.sql, s.values, nil, nil, nil)
+		if fields := result.FieldDescriptions(); len(fields) > 0 {
+			header := make([][]byte, len(fields))
+			for index, field := range fields {
+				header[index] = []byte(field.Name)
+			}
+			writeRecord(&scratch, header)
 		}
-		writeRecord(&scratch, header)
-	}
-	for result.NextRow() {
-		writeRecord(&scratch, result.Values())
-	}
-	if _, err := result.Close(); err != nil {
+		for result.NextRow() {
+			writeRecord(&scratch, result.Values())
+		}
+		_, err := result.Close()
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	if scratch.Len() == 0 {

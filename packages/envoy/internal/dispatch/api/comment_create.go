@@ -1352,7 +1352,7 @@ type commentReads struct {
 // the aborted transaction's that every statement after it reports.
 func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (commentReads, error) {
 	var reads commentReads
-	b := &pgx.Batch{}
+	b := &store.Batch{}
 	b.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&reads.createdAt)
 	})
@@ -1365,7 +1365,7 @@ func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 	if comment.AskID != nil {
 		asks.QueueFollowers(b, *comment.AskID, &reads.followers)
 	}
-	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+	if err := b.Send(ctx, tx).Close(); err != nil {
 		return commentReads{}, err
 	}
 	if reads.item.index, err = index.Index(ctx, tx); err != nil {

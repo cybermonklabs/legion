@@ -387,7 +387,7 @@ type ItemIndexRead struct {
 
 // QueueItemIndex queues in b the first read of ReadItemIndex for comment, message or ask itemID,
 // its state row. Once the caller has sent b, the read's Index answers the index.
-func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+func QueueItemIndex(b *store.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err
@@ -408,7 +408,7 @@ func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead,
 // indexed the item, as ReadItemIndex reads them only then: an item never indexed holds no block
 // and no mention, so for it they are two statements of the batch that find nothing. Once the
 // caller has sent b, Index reads nothing more.
-func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+func QueueWholeItemIndex(b *store.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
 	read, err := QueueItemIndex(b, kind, itemID)
 	if err != nil {
 		return nil, err

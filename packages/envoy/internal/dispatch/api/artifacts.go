@@ -2419,7 +2419,7 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 // leaves an artifact with no version a non-nil empty list (applyVersions). No artifact queues
 // nothing and its apply fills nothing. ctx is the read's: a read at a cut reads the open approval
 // requests as they stood then (queueApprovals).
-func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
+func queueArtifactDetails(ctx context.Context, b *store.Batch, artifacts []*model.Artifact) func() {
 	versions := map[string][]model.Version{}
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
 		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
@@ -2439,12 +2439,12 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 // an issue's spec (loadArtifactRow). The batch holds q's connection until its results close, so
 // nothing else reads the database in between.
 func loadArtifactDetails(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	apply := queueArtifactDetails(ctx, batch, artifacts)
 	if batch.Len() == 0 {
 		return nil
 	}
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, q).Close(); err != nil {
 		return err
 	}
 	apply()

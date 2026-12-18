@@ -1407,9 +1407,20 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
 // would wrap it, is what b's Close returns when the statement is the first of b's to fail. One
 // helper for every caller that pipelines statements, so a batch's statements report their errors
-// alike.
-func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
-	b.Queue(sql, args...).Fn = func(results pgx.BatchResults) error {
+// alike. The statement's owner is QueueExec's caller.
+func QueueExec(b *Batch, what, sql string, args ...any) {
+	queueExec(b, queueOwner{pc: callerPC(1)}, what, sql, args)
+}
+
+// QueueExecOwned is QueueExec for a statement whose owner is owner, the program counter of the
+// call that took the statement in, recorded where a writer gathered it before this queue
+// (docs's append plan).
+func QueueExecOwned(b *Batch, owner uintptr, what, sql string, args ...any) {
+	queueExec(b, queueOwner{pc: owner}, what, sql, args)
+}
+
+func queueExec(b *Batch, owner queueOwner, what, sql string, args []any) {
+	b.queue(owner, sql, args).Fn = func(results pgx.BatchResults) error {
 		if _, err := results.Exec(); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}

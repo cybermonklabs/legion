@@ -129,10 +129,10 @@ type Ledger struct {
 	// builds it, on which a write made meanwhile in the ledger's transaction puts its statements
 	// (write). afterWrites are the steps the caller registered to run once that batch has run and
 	// before the commit (AfterWrites), in the order it registered them.
-	queue       []WriteStep
+	queue       []deferredStep
 	sealed      bool
 	batch       *store.WriteBatch
-	afterWrites []WriteStep
+	afterWrites []deferredStep
 	// artifacts is the address of each artifacts row this transaction creates and has not
 	// written yet, by artifact id (RegisterPendingArtifact), and issues the key of each issues
 	// row it creates and has not written yet (RegisterPendingIssue): the two rows a write
@@ -274,6 +274,15 @@ func (l *Ledger) log() *slog.Logger {
 // statements queued before it.
 type WriteStep func(b *store.WriteBatch) error
 
+// deferredStep is a WriteStep the ledger runs later, beside the function that deferred it
+// (store.CallerOwner): a statement the step queues through a helper the statement timer skips,
+// such as execStep, is named by that function once the ledger runs the step
+// (store.WriteBatch.RunStep), since none of the step's frames shows it by then.
+type deferredStep struct {
+	run   WriteStep
+	owner uintptr
+}
+
 // ErrQueueSealed refuses a write queued (Queue) or a step registered to follow the write phase
 // (AfterWrites) once the ledger's write phase has begun (Commit) or the ledger was discarded: a
 // queued write would run after statements it was meant to precede, or in no transaction at all,
@@ -293,7 +302,7 @@ func (l *Ledger) Queue(step WriteStep) error {
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	l.queue = append(l.queue, step)
+	l.queue = append(l.queue, deferredStep{run: step, owner: store.CallerOwner()})
 	return nil
 }
 
@@ -317,7 +326,7 @@ func (l *Ledger) AfterWrites(step WriteStep) error {
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	l.afterWrites = append(l.afterWrites, step)
+	l.afterWrites = append(l.afterWrites, deferredStep{run: step, owner: store.CallerOwner()})
 	return nil
 }
 
@@ -349,11 +358,11 @@ func batchFor(ctx context.Context, tx pgx.Tx) *store.WriteBatch {
 // nothing queues it. Every write a document operation makes goes through it.
 func write(ctx context.Context, tx pgx.Tx, step WriteStep) error {
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queue = append(ledger.queue, step)
+		ledger.queue = append(ledger.queue, deferredStep{run: step, owner: store.CallerOwner()})
 		return nil
 	}
 	if batch := batchFor(ctx, tx); batch != nil {
-		return step(batch)
+		return batch.RunStep(store.CallerOwner(), step)
 	}
 	return store.RunWrite(ctx, tx, step)
 }
@@ -403,7 +412,7 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 	// carries (store.WithRun), and the store's writers that queue on it name what it changed.
 	batch := store.NewWriteBatch(ctx)
 	for _, step := range queue {
-		if err := step(&batch); err != nil {
+		if err := batch.RunStep(step.owner, step.run); err != nil {
 			return batch.SendFailed(ctx, l.writer, err)
 		}
 	}
@@ -1053,7 +1062,7 @@ func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change
 // wins, as it would over the tables. Once the write phase has begun no plan runs on this ledger
 // (ErrQueueSealed, queueFor), so a read left untaken is never used. It refuses a ledger no caller
 // joined and a sealed one (ErrQueueSealed).
-func (l *Ledger) QueueAskReads(b *pgx.Batch, askID string) error {
+func (l *Ledger) QueueAskReads(b *store.Batch, askID string) error {
 	if l.writer == nil {
 		return errUnjoined
 	}
@@ -1438,7 +1447,9 @@ func (l *Ledger) runAfterWrites(ctx context.Context) error {
 	steps := l.afterWrites
 	l.afterWrites = nil
 	for _, step := range steps {
-		if err := store.RunWrite(ctx, l.writer, step); err != nil {
+		if err := store.RunWrite(ctx, l.writer, func(b *store.WriteBatch) error {
+			return b.RunStep(step.owner, step.run)
+		}); err != nil {
 			return err
 		}
 	}

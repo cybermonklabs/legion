@@ -416,7 +416,7 @@ func Followers(ctx context.Context, db store.Queryer, askID string) ([]model.Ask
 
 // QueueFollowers queues Followers' read in b, for a caller that sends it with other reads in one
 // round trip. Once the caller has sent b, followers holds what Followers answers.
-func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) {
+func QueueFollowers(b *store.Batch, askID string, followers *[]model.AskFollower) {
 	b.Queue(followersStatement, askID).Query(func(rows pgx.Rows) error {
 		read, err := scanFollowers(rows, askID)
 		if err != nil {
