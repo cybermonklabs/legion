@@ -40,3 +40,12 @@ Only comment lines changed, and the accepted -- replaces: ... sha256:... header 
 Executable SQL, touched tables and execution mode are unchanged.
 graphReviewedSourceReplacements validates the original frozen checksum before replacing only SourceSHA256.
 The mode remains transactional. The allowed, required and first arrays each remain ["text_trees"].
+
+Reviewed source-only checksum replacement:
+File: 20261125125702_after_merge_states.up.sql
+Frozen commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad sha256:a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c
+Reviewed commit: 11b243522549161f9cff106ea87da9e7a227b34d sha256:052b910f1dff9f71554aa536e9f8096eca5b2992d9267b2cbce70f30b43217ef
+Only comment lines changed, and the accepted -- replaces: ... sha256:... header was added.
+Executable SQL, touched tables and execution mode are unchanged.
+graphReviewedSourceReplacements validates the original frozen checksum before replacing only SourceSHA256.
+The mode remains transactional. The allowed, required and first arrays each remain ["check_results","delivery_runs","deploys","pull_request_heads"].

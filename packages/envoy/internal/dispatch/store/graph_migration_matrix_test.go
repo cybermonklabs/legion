@@ -66,6 +66,7 @@ var graphFixtureExpectations = map[string]struct {
 var graphReviewedSourceReplacements = map[string][2]string{
 	"20261130115613_dashboard_builds_last_live.up.sql": {"d80fabf7c2ed0b06bb96e73abf0ec764cd7733d0c37f100aba4a46ad579df934", "ac3a60ae36fcd6f122e3ffad619b8fd5b63d2b6d8586e32a80f68398d03c66c7"},
 	"20261105121325_text_trees.up.sql":                 {"1757669b83781fc03f289ca79a217115b88cf415994f56831b68686fb8ad8190", "77b35b05446f3e6f71affa8299c1b8dc7f3fbf65803b86d1c48f0eb71be4bb4a"},
+	"20261125125702_after_merge_states.up.sql":         {"a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c", "052b910f1dff9f71554aa536e9f8096eca5b2992d9267b2cbce70f30b43217ef"},
 }
 
 const graphMatrixDir = "testdata/graph_matrix"
