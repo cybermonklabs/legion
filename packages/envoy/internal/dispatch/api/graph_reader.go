@@ -217,6 +217,17 @@ func requestWithViewer(r *http.Request, caller model.Actor) *http.Request {
 	return r
 }
 
+// withCallerViewer is r carrying the projects its caller reads (requestWithViewer), the caller
+// read as optionalActor reads it, at a past time as at none, for a read that holds its rows to
+// them itself (issueClosure). A credential that does not resolve answers its refusal.
+func (s *server) withCallerViewer(r *http.Request) (*http.Request, error) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return r, err
+	}
+	return requestWithViewer(r, caller), nil
+}
+
 // requestViewer is the projects the caller ctx carries reads now (withRequestViewer), read with no
 // cut (viewerOf) the first time any read asks, on the context of that read.
 func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {

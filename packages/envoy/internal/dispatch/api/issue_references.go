@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,6 +28,11 @@ import (
 func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
+		return
+	}
+	r, err := s.withCallerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	versionsValues := r.URL.Query()["versions"]
@@ -101,11 +107,19 @@ func (s *server) issueReferenceMembers(
 	if err != nil {
 		return model.Issue{}, nil, refs.References{}, err
 	}
+	// The request's projects, read once for it before the read (issueClosure).
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return model.Issue{}, nil, refs.References{}, err
+	}
 	members := make([]model.ReferenceMember, 0, len(closure.Members))
 	for _, closureMember := range closure.Members {
 		artifact, ok := artifacts[closureMember.RefKey]
 		if !ok {
 			return model.Issue{}, nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
+		}
+		if unreadProject(viewer, artifact.Project) {
+			continue
 		}
 		members = append(members, model.ReferenceMember{
 			Artifact: *artifact,
@@ -121,12 +135,34 @@ func (s *server) issueReferenceMembers(
 // issueClosure is the issue's references read, one hop in each direction, as who reads it, that
 // both versions' reads of it answer (issueReferenceMembers, issueReferenceRowsV2), run under
 // referencesClosureAllowance (inClosureRead): a read that reaches the bound reads nothing and is
-// refused 503 REFERENCES_TIMEOUT, naming that bound, to be asked again later.
+// refused 503 REFERENCES_TIMEOUT, naming that bound, to be asked again later. It holds the read to
+// the projects the request's caller reads now, which ctx carries (withCallerViewer), read before
+// the read's transaction opens (seenClosure).
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return refs.References{}, err
+	}
 	closure, err := s.inClosureRead(ctx, who, issueKey)
 	if err != nil && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
 			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())
 	}
-	return closure, err
+	if err != nil {
+		return refs.References{}, err
+	}
+	return seenClosure(viewer, closure), nil
+}
+
+// seenClosure is closure without what viewer, the projects the request's caller reads now, does
+// not read: each link and each backlink whose node belongs to a project viewer does not read, with
+// its name (unreadProject), as the references reads leave out such an edge (unreadEdgeNode). A
+// node of no project keeps its row, as it keeps its edge there. A member is a document of Links,
+// held to the project of its document's row where /api/v1 reads that row (issueReferenceMembers);
+// /api/v2 answers its members from Links (issueReferenceRowsV2).
+func seenClosure(viewer model.Viewer, closure refs.References) refs.References {
+	unread := func(link model.ReferenceLink) bool { return unreadProject(viewer, link.Node.Project) }
+	closure.Links = slices.DeleteFunc(closure.Links, unread)
+	closure.LinkedFrom = slices.DeleteFunc(closure.LinkedFrom, unread)
+	return closure
 }

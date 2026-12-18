@@ -1079,6 +1079,11 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
+	r, err := s.withCallerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	query := v2Query[issueReferencesV2Query](r)
 	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
 	if err != nil {

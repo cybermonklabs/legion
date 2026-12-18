@@ -297,12 +297,19 @@ func unreadNodeAnswer(query refs.Query, ref text.Ref) error {
 }
 
 // unreadEdgeNode reports whether edge's far node belongs to a project viewer, the projects the
-// request's caller reads now (requestViewer), does not read (viewerReads): such an edge is no edge
-// of a read of the graph, as its node would be answered as a node no row holds were it named
-// itself (unreadNodeAnswer). A node of no project - a file of an agent's conversation, a person, a
-// session - keeps its edge, as a document of none does (documentsHiddenFrom).
+// request's caller reads now (requestViewer), does not read (unreadProject): such an edge is no
+// edge of a read of the graph, as its node would be answered as a node no row holds were it named
+// itself (unreadNodeAnswer).
 func unreadEdgeNode(viewer model.Viewer, edge refs.Edge) bool {
-	return edge.Node.Project != "" && !viewerReads(viewer, edge.Node.Project)
+	return unreadProject(viewer, edge.Node.Project)
+}
+
+// unreadProject reports whether project, the project a node of the reference graph belongs to,
+// is one viewer does not read (viewerReads). A node of no project - a file of an agent's
+// conversation, a person, a session - is read by every viewer, as a document of none is
+// (documentsHiddenFrom).
+func unreadProject(viewer model.Viewer, project string) bool {
+	return project != "" && !viewerReads(viewer, project)
 }
 
 // graphNodeText is the key readGraphFootnotes reads the queried node's own text under, in the one

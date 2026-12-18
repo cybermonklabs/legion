@@ -5,7 +5,9 @@ body: |-
   document and its blocks were hidden: a reference to an issue, a comment, a block of a comment or
   any other record of such a project answered the record and its edges, and a read of a public
   record listed an edge to or from such a record, with its words. Now such a reference is answered
-  `404` as a reference to a record no row holds, and such an edge is left out. The
+  `404` as a reference to a record no row holds, and such an edge is left out. An issue's
+  references read (`GET /api/v1/issues/{key}/references`, `GET /api/v2/issues/{key}/references`)
+  leaves out each link, backlink and member of such a project, with its name. The
   `referenced_by_count` of an issue and of an ask that a read answers no longer counts such an edge.
   The count of an ask in an event's payload, which every reader of the event is shown, counts no
   edge from a private project other than the event's own.
