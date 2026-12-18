@@ -101,10 +101,12 @@ const rateReadingNoRepository = "github rate reading: the project names no repos
 // could. A test replaces it.
 var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
 
-// clientBase is the transport under that record for each of those clients: http.DefaultTransport
-// itself, read when the client is made. A test of the record replaces it with a clone whose TLS
-// handshake times out after a second (shortHandshakes), so its call to a host that never answers
-// TLS waits out a second, not net/http's 10 s.
+// clientBase is the transport under that record for each of those clients, read when the client
+// is made: http.DefaultTransport as this package's initializers read it. In this package's test
+// binary that is still the *http.Transport net/http made, since TestMain puts the default under
+// testtransport's guard only later, and the guard wraps that same transport. A test of the record
+// replaces it with a clone whose TLS handshake times out after a second (shortHandshakes), so its
+// call to a host that never answers TLS waits out a second, not net/http's 10 s.
 var clientBase http.RoundTripper = http.DefaultTransport
 
 // countingTokens is the daemon's own token manager for apps at the GitHub root githubAPI (empty is

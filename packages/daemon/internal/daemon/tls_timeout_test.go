@@ -231,14 +231,20 @@ func swapTLSTimeouts(t *testing.T) *testlog.Buffer {
 	return stderr
 }
 
-// shortHandshakes puts under the record of Legion's own clients (clientBase) a clone of
-// http.DefaultTransport whose TLS handshake times out after a second, restored when the test ends,
-// and answers it, the base a test's call with no record sends over. A call to a host that never
-// answers TLS then fails in a second with the error net/http's 10 s gives, and the record writes
-// the same line.
+// shortHandshakes puts under the record of Legion's own clients (clientBase) a clone of the
+// transport clientBase holds whose TLS handshake times out after a second, restored when the test
+// ends, and answers it, the base a test's call with no record sends over. A call to a host that
+// never answers TLS then fails in a second with the error net/http's 10 s gives, and the record
+// writes the same line. It clones clientBase, not http.DefaultTransport: TestMain puts the default
+// under testtransport's guard, which is no *http.Transport, and clientBase holds the transport
+// under that guard, read by this package's initializers before TestMain ran.
 func shortHandshakes(t *testing.T) http.RoundTripper {
 	t.Helper()
-	short := http.DefaultTransport.(*http.Transport).Clone()
+	base, ok := clientBase.(*http.Transport)
+	if !ok {
+		t.Fatalf("clientBase is a %T, want the *http.Transport this package's initializers read from http.DefaultTransport", clientBase)
+	}
+	short := base.Clone()
 	short.TLSHandshakeTimeout = time.Second
 	previous := clientBase
 	clientBase = short
