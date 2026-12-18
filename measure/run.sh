@@ -46,5 +46,26 @@ for label in "$@"; do
   mkdir -p "$out/testlogs/$package"
   cp -a "$testlogs/$package/." "$out/testlogs/$package/"
 done
+
+# The shared server's log, the one the external targets used through LEGION_TEST_PG_DSN: its files
+# are in the PostgreSQL container's data directory, which this user cannot read, so the server
+# reads them out (pg_ls_logdir, pg_read_binary_file), in pieces of 32 MiB.
+if [ -n "${LEGION_TEST_PG_DSN:-}" ] &&
+  names=$(psql "$LEGION_TEST_PG_DSN" -XAt -c 'select name from pg_ls_logdir() order by name' 2> "$out/shared-log.err"); then
+  mkdir -p "$out/shared-server"
+  for name in $names; do
+    size=$(psql "$LEGION_TEST_PG_DSN" -XAt -c "select size from pg_ls_logdir() where name = '$name'")
+    : > "$out/shared-server/$name"
+    offset=0
+    while [ "$offset" -lt "$size" ]; do
+      psql "$LEGION_TEST_PG_DSN" -XAt -c "select encode(pg_read_binary_file('log/$name', $offset, 33554432), 'base64')" |
+        base64 -d >> "$out/shared-server/$name"
+      offset=$((offset + 33554432))
+    done
+    echo "shared server log $name $(stat -c %s "$out/shared-server/$name") of $size bytes" | tee -a "$out/run.txt"
+  done
+else
+  echo "shared server log not read: $(cat "$out/shared-log.err" 2> /dev/null)" | tee -a "$out/run.txt"
+fi
 du -sh "$out" | tee -a "$out/run.txt"
 exit "$status"
