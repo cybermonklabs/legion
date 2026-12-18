@@ -137,9 +137,16 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// as one account. Whitespace-separated <account>=<pod name> pairs, such as
 	// system:serviceaccount:example-ns:example-worker=example-project-controller. The exchange
 	// reads the pod's name from the token's signed claims (kubernetes.io → pod → name), which the
-	// Kubernetes API server binds to the pod's UID and account when it mints the token, so the
-	// grant is as narrow as the right to create a pod of that name with that account in that
-	// namespace. Each listed account must match an entry already in BROKER_EXCHANGE_ACCOUNTS that
+	// Kubernetes API server binds to the pod's UID and account when it mints the token. The pod
+	// also trades only under a live registration its account's registrar wrote for its UID, bound
+	// to the key the registrar names (oauth's registeredPodSession), so a pod of that name the
+	// registrar never registered, or that pod's token proved with another key, is refused. So the
+	// grant reaches whoever can read that pod's token and key: exec into it, attach to it, an
+	// ephemeral container added to it, or its node; and no other pod of the account. The right to
+	// create a pod of that name with that account in that namespace, or a token of that account
+	// bound to that pod (serviceaccounts/token), gets as far as the registration. Every pod of the
+	// account shares any of these rights given to the account, so none of them may be given to it.
+	// Each listed account must match an entry already in BROKER_EXCHANGE_ACCOUNTS that
 	// names one project and a person and fixes no session, so the pod keeps its own dynamic
 	// session across resume and fresh-session replacement while Dispatch holds its issue-create
 	// grant strictly to that one project. Refused at start, naming this setting and the pair: a

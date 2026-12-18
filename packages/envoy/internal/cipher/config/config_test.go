@@ -2369,6 +2369,12 @@ func TestLoadReadsTheSecretStore(t *testing.T) {
 	if _, err := Load(env(e)); err == nil || !strings.HasPrefix(err.Error(), "BROKER_MINT_TARGETS is removed; ") {
 		t.Fatalf("Load(BROKER_MINT_TARGETS) = %v, want a refusal naming the removed setting", err)
 	}
+	e = gcpEnv()
+	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-controller"
+	if _, err := Load(env(e)); err == nil || !strings.HasPrefix(err.Error(), "BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS is removed; ") ||
+		!strings.Contains(err.Error(), "BROKER_EXCHANGE_ISSUE_CREATE_PODS") {
+		t.Fatalf("Load(BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS) = %v, want a refusal naming the removed setting and BROKER_EXCHANGE_ISSUE_CREATE_PODS", err)
+	}
 
 	for name, tc := range map[string]struct {
 		edit func(map[string]string)
