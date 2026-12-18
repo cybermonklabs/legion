@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    The issue reconcile takes the sequence, title, rank and priority of a Dispatch row that has run
+    past the daemon's record of an issue while showing the record's own status, label and parent.
+    Before, it wrote nothing for such a row, so the record kept its old sequence, and an older event
+    of the issue delivered after the read, or replayed from its give-up with `legion intake replay`,
+    applied above that sequence and moved the record back: a person's backlog that the person had
+    already undone stopped the issue while Dispatch showed it in work, and a title or rank whose
+    event was given up stayed stale until the issue's next event.
+time: 2026-12-18T06:59:14Z
+custom:
+    Issue: INFRA-3570

@@ -213,8 +213,15 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // takes a waiting root out of the line, and a session's lost status is set back, each as the
 // delivered event would. The reconcile makes no Dispatch write of its own; the writes the path
 // makes are the delivered event's own, queued through the outbox (a session's set-back queues a
-// record.ReassertStatusWrite row, as workflow's sessionStatusWrite does for that event). A pass
-// with no stale record opens no transaction and reads no event log.
+// record.ReassertStatusWrite row, as workflow's sessionStatusWrite does for that event).
+//
+// Each record the reading has run past (record.Issue.Behind) that shows Dispatch's status, label
+// and parent already is level, not stale, and is applied through the same listing: admission's
+// reconcile records the reading's sequence and its title, rank and priority on it (admit's
+// applyListed). A level record left at its old sequence would let an older event of the issue,
+// delivered after the read or replayed from its give-up (`legion intake replay`), apply above that
+// sequence and move the record back to a status Dispatch has left. A pass with no record behind
+// its reading opens no transaction and reads no event log.
 //
 // Only the reads of what Dispatch shows take the attempt bound, each its own. The reads of the
 // issues' event logs and the transaction run under ctx, the refresher's, as the boot's listing runs
@@ -232,12 +239,12 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // a read answered nothing at all (a dispatch.TransientError, which is no answer about that issue),
 // each issue after it, since the reads that follow would meet the same outage and hold the
 // refresher's one goroutine through a bound each, with the key it stopped on, which the next pass
-// reads the keys after first (issueReconcileOwed.after); and each stale issue the listing kept for
-// admission's decision and then left out of it, whose own event log it could not read
-// (listedWriteLeftOut) or whose own status write has not settled (outsidePendingOwnWrites), which
-// the transaction therefore holds no record of (listingWatch). A stale issue the listing's own
-// catch-up made level before that decision is level, and owed nothing. cause names what started
-// it.
+// reads the keys after first (issueReconcileOwed.after); and each issue behind its reading the
+// listing kept for admission's decision and then left out of it, whose own event log it could not
+// read (listedWriteLeftOut) or whose own status write has not settled (outsidePendingOwnWrites),
+// which the transaction therefore holds no record of (listingWatch). A stale issue the listing's
+// own catch-up made level before that decision is level, and owed nothing once the decision takes
+// its sequence. cause names what started it.
 func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
 	var issues []dispatch.IssueSummary
 	var left issueReconcileOwed
@@ -304,34 +311,56 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 		return failed()
 	}
+	// behind is each record the reading has run past, and stale the ones of them whose status,
+	// label or parent the reading changes: the rest are level, and take the reading's sequence.
 	stale := map[string]dispatch.IssueSummary{}
+	behind := map[string]dispatch.IssueSummary{}
 	for _, summary := range issues {
-		if recorded := records[summary.Key]; recorded != nil && issueStale(*recorded, summary) {
+		recorded := records[summary.Key]
+		if recorded == nil || !recorded.Behind(summary.LastSeq) {
+			continue
+		}
+		behind[summary.Key] = summary
+		if issueStale(*recorded, summary) {
 			stale[summary.Key] = summary
 		}
 	}
-	if len(stale) == 0 {
+	if len(behind) == 0 {
 		w.log.Debug("workflow: the issue reconcile found every record it read level with Dispatch", "cause", cause, "read", len(issues))
 		return left
 	}
 	stales := slices.Sorted(maps.Keys(stale))
 	var watch listingWatch
-	// kept is each stale issue the listing still found stale once its catch-up had applied, which
-	// is each one it kept for admission's decision.
-	kept := map[string]bool{}
+	// kept is each stale issue the listing still found stale once its catch-up had applied, and
+	// level each other issue it found behind the reading then: each one it kept for admission's
+	// decision.
+	kept, level := map[string]bool{}, map[string]bool{}
 	if _, _, err := w.reconcileListing(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
-		_, isStale := stale[summary.Key]
+		_, isBehind := behind[summary.Key]
 		recorded := records[summary.Key]
-		keep := isStale && recorded != nil && issueStale(*recorded, summary)
-		if keep {
-			kept[summary.Key] = true
+		if !isBehind || recorded == nil || !recorded.Behind(summary.LastSeq) {
+			return false
 		}
-		return keep
+		if _, isStale := stale[summary.Key]; isStale && issueStale(*recorded, summary) {
+			kept[summary.Key] = true
+		} else {
+			level[summary.Key] = true
+		}
+		return true
 	}, false, &watch); err != nil {
 		if ctx.Err() == nil {
-			w.log.Warn("workflow: the issue reconcile's apply did not commit; it reads Dispatch again", "cause", cause, "issues", stales, "error", err)
+			w.log.Warn("workflow: the issue reconcile's apply did not commit; it reads Dispatch again", "cause", cause, "issues", slices.Sorted(maps.Keys(behind)), "error", err)
 		}
 		return failed()
+	}
+	for _, key := range slices.Sorted(maps.Keys(level)) {
+		if _, decided := watch.before[key]; !decided {
+			// The listing kept the level issue for admission's decision and then left it out of it,
+			// so its record keeps the old sequence: the pass owes it again.
+			w.log.Debug("workflow: the issue reconcile's listing left a level issue behind Dispatch out of admission's decision; it reads it again",
+				"issue", key, "sequence", behind[key].LastSeq, "cause", cause)
+			owe(key)
+		}
 	}
 	for _, key := range stales {
 		summary := stale[key]
