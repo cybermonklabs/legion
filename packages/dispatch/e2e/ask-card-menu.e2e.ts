@@ -450,6 +450,7 @@ const CARD_KEYS = [
   "Define selected words",
   "Show or hide the original wording",
   "Send the answer, or the question back",
+  "Close a definition",
 ];
 
 // SLOW(>=2s): a rewrite, so `w` acts, then the help and the command bar each opened once.
@@ -472,6 +473,9 @@ test("the shortcut help lists the card's keys under one heading, and the command
     for (const label of CARD_KEYS) {
       await expect(section.getByText(label, { exact: true }).first()).toBeVisible();
     }
+    await expect(section.locator("li", { hasText: "Close a definition" }).first()).toContainText(
+      "Esc"
+    );
     await page.keyboard.press("Escape");
     await expect(help).toHaveCount(0);
 

@@ -9,11 +9,13 @@
 # asking sum.golang.org for two modules.
 # A workspace download asks the checksum database only for a hash no committed file holds.
 # With every hash committed, the download needs only the module proxy.
-# This part does not cover downloads that do not read the root go.work.sum: go install
-# pkg@version outside a module (the go-licenses install in scripts/go-third-party-notices.sh), or
-# module-mode downloads such as the listener image's go mod download, the GOWORK=off builds that
-# .github/scripts/build-envoy-command.sh runs in packages/envoy for the architecture-check and
-# spec-check actions, and the heldport wrapper image's build of packages/envoy/infra.
+# This part does not cover downloads that do not read the root go.work.sum: a tool's build from its
+# own module outside the workspace (each module under tools/pinned, such as the one
+# scripts/go-third-party-notices.sh builds go-licenses from, whose go.sum holds every checksum that
+# build reads), or module-mode downloads such as the listener image's go mod
+# download, the GOWORK=off builds that .github/scripts/build-envoy-command.sh runs in
+# packages/envoy for the architecture-check and spec-check actions, and the heldport wrapper
+# image's build of packages/envoy/infra.
 #
 # Why each module's go.sum: those module-mode builds read one module's go.mod and go.sum alone,
 # and with -mod=readonly a hash missing there, such as a raised version's go.mod hash, fails them
