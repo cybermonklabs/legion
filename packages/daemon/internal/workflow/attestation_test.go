@@ -1619,11 +1619,11 @@ func TestAPassedAttesterWithNoStoredRunJoinsAgain(t *testing.T) {
 }
 
 // returned takes task id, which passed at its one implementer step, back to that step as the
-// daemon's return does (Engine.returnToImplementation): the attester that failed it, Y's or M's own
-// read, stands at an implementer step too, so the move is implementing to implementing, which no
-// hook can name, and counts the pass alone (Engine.recordPass) on the move back to running
-// (recordtest.PutTasks); its start writes the run of its implementer's step, as the fixture's start
-// of a running task does.
+// daemon's return does (Engine.returnToImplementation): the move counts from the failing
+// attester's step, Y's implementer step here, or from id's own step where its read lacks an input,
+// both implementing, so it is implementing to implementing, which no hook can name, and counts the
+// pass alone (Engine.recordPass) on the move back to running (recordtest.PutTasks); its start
+// writes the run of its implementer's step, as the fixture's start of a running task does.
 func (f *attestationFixture) returned(id string) {
 	f.t.Helper()
 	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
