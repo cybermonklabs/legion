@@ -415,9 +415,12 @@ def returnsTask (t : Task) (row : Row) (r : Report) : Bool :=
 
 /-- `t`'s own pull request merged to main, and the current report `r` would send it back (`returnsTask`). LEGION's rule
 of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main, except to close it;
-a failure that would send it back is refused, whether or not the plan attests and whatever inputs the failure names. -/
+a failure that would send it back is refused, whether or not the plan attests and whatever inputs the failure names.
+LEGION confirmed on 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
+their work is on main through the merged task's head, so R7's refusal applies as written. -/
 def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
   onMainByOwnPullRequest t && returnsTask t row r
+
 /-- The current report `r` is the completion of `t`'s implementation while `t`'s pull request, as the state holds it,
 lets no implementation move (`letsImplementationMove`: open, or merged other than into another issue's branch): it is
 missing, closed, or merged into another issue's branch. Taken, it would move nothing and tell no one, so it is refused,

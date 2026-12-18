@@ -391,13 +391,17 @@ func TestLean_RoundRules_mergeOutcomeOf_eq(t *testing.T) {
 }
 
 var attestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.AttestRules",
-	"Workflow.AttestRules.attestationOf_code", "Workflow.AttestRules.report_rule")
+	"Workflow.AttestRules.attestationOf_code", "Workflow.AttestRules.report_rule",
+	"Workflow.AttestRules.report_names")
 
 func TestLean_AttestRules_attestationOf_code(t *testing.T) {
 	attestRules.Check(t, "Workflow.AttestRules.attestationOf_code")
 }
 func TestLean_AttestRules_report_rule(t *testing.T) {
 	attestRules.Check(t, "Workflow.AttestRules.report_rule")
+}
+func TestLean_AttestRules_report_names(t *testing.T) {
+	attestRules.Check(t, "Workflow.AttestRules.report_names")
 }
 
 var proofsBaseAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsBase",

@@ -100,12 +100,13 @@ instance (pr : PullRequest) : Decidable (LetsMove pr) := by unfold LetsMove; inf
 row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review.
 
 The two codes FAILED_INPUTS_ON_MAIN are LEGION's: no step changes a task whose own pull request merged to main except
-to close it, and a failure that would send it back is refused (2026-12-17 22:52Z, INFRA-3570), first and whether or not
-the plan attests; and any failure that names only work on main by its own pull request is refused (22:48Z, (i)(a);
-16:46Z for a task that implements nothing), before the late review and the no-input case, so whatever evidence it
-would keep. HANDOFF_NO_PULL_REQUEST is LEGION's progress decision of 23:07Z: an implementer's completion while `T`'s
-pull request lets no implementation move would move nothing and tell no one, so it is refused, and the refusal is the
-implementer's next move. Each records nothing. -/
+to close it, and a failure that would send it back is refused (2026-12-17 22:52Z, INFRA-3570), first and whether or
+not the plan attests, also for an integration task whose failure names inputs not merged, their work being on main
+through its merged head (confirmed 2026-12-18 00:00Z); and any failure that names only work on main by its own pull
+request is refused (22:48Z, (i)(a); 16:46Z for a task that implements nothing), before the late review and the
+no-input case, so whatever evidence it would keep. HANDOFF_NO_PULL_REQUEST is LEGION's progress decision of 23:07Z:
+an implementer's completion while `T`'s pull request lets no implementation move would move nothing and tell no one,
+so it is refused, and the refusal is the implementer's next move. Each records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
   else if current = true ∧ standing t = Implementing ∧ ¬ LetsMove s.pullRequest then "HANDOFF_NO_PULL_REQUEST"
