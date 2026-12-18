@@ -132,12 +132,13 @@ export interface InboxSelection {
    *  standing. Escape with no row focused is the keyboard's Clear and is offered on exactly this,
    *  so the two cannot drift. */
   readonly barShown: boolean;
-  /** Whether the bar stands as `shown` because of a change the reader made to the marks - a mark
-   *  or an unmark, a range, Select all, Clear selection (Escape and Dismiss among them) or the
-   *  bar's Snooze pick - and has stood so since. Any later change of the bar the reader did not
-   *  make, such as a refetch or another session's write taking the marked rows away, ends it, so
-   *  the phone's hand-off between its bars (`Inbox.tsx`) reads that change as no act of theirs. */
-  readonly barByReader: (shown: boolean) => boolean;
+  /** Whether the bar stands as it does now because of a change the reader made to the marks - a
+   *  mark or an unmark, a range, Select all, Clear selection (Escape and Dismiss among them) or
+   *  the bar's Snooze pick - and has stood so since. Any later change of the bar the reader did
+   *  not make, such as a refetch or another session's write taking the marked rows away, ends it,
+   *  so the phone's hand-off between its bars (`Inbox.tsx`) reads that change as no act of
+   *  theirs. Read after this hook's own layout effect in the commit. */
+  readonly barByReader: () => boolean;
   readonly clearSelection: () => void;
   /** Whether a **Dismiss** the reader pressed here is taking this row off the page: from the
    *  press until the page no longer draws the row after Dispatch took it, or until Dispatch
@@ -284,18 +285,24 @@ export function useInboxSelection({
     range.current = pruneRange(range.current, (id) => listed.has(id));
   }, [candidateIds]);
   /** The bar state the reader's own last change of the marks left, while it is the bar's current
-   *  one (`barByReader`): `pending` from that change until the commit that draws it. */
+   *  one (`barByReader`): `pending` from that change (`changedByReader`) until the commit that
+   *  draws it. */
   const readerBar = useRef<{ pending: boolean; shown: boolean | null }>({
     pending: false,
     shown: null,
   });
-  const clearSelection = useCallback(() => {
+  /** Notes that the change of the marks being made is the reader's own (`readerBar`). Every
+   *  change of theirs calls it, in the same event as the change. */
+  const changedByReader = useCallback(() => {
     readerBar.current.pending = true;
+  }, []);
+  const clearSelection = useCallback(() => {
+    changedByReader();
     range.current = NO_ANCHOR;
     setMarked(new Set());
     setAllRows(false);
     setSnoozeRefusal(undefined);
-  }, [setMarked]);
+  }, [changedByReader, setMarked]);
   // The marks as this render drew them, so a mark tells a row being marked from one being
   // unmarked while `onMark` stays as stable as `useMarkedKeys` makes it.
   const markedNow = useRef(marked);
@@ -316,11 +323,11 @@ export function useInboxSelection({
         lastMarkedId.current = id;
       }
       range.current = { anchor: id, atAnchor, last: [] };
-      readerBar.current.pending = true;
+      changedByReader();
       setAllRows(false);
       toggleMark(id);
     },
-    [toggleMark]
+    [changedByReader, toggleMark]
   );
   // An anchored range uses the marks at the anchor, not the current marks. It writes the range
   // directly, leaving `lastMarked` unchanged. A shift-click without a drawn anchor instead calls
@@ -338,11 +345,11 @@ export function useInboxSelection({
       const wasMarked = start.atAnchor.has(id);
       const marking = !startsAnchor && id === start.anchor ? wasMarked : !wasMarked;
       range.current = { ...start, last: run };
-      readerBar.current.pending = true;
+      changedByReader();
       setAllRows(false);
       setMarked((current) => withRange(current, run, marking, start));
     },
-    [onMark, setMarked]
+    [changedByReader, onMark, setMarked]
   );
   /** The marks the bar counts: the rows this view is drawing. */
   const selected = [...marked].filter((id) => drawnIds.has(id));
@@ -366,7 +373,7 @@ export function useInboxSelection({
   // second pick retries exactly those.
   const snoozePick = (until: string): Promise<void> => {
     const ids = [...selectedAsks];
-    readerBar.current.pending = true;
+    changedByReader();
     setSnoozeRefusal(undefined);
     refusedPick.current = new Set();
     setSnoozing(new Set(ids));
@@ -380,7 +387,7 @@ export function useInboxSelection({
       // bar's hand-off has placed the focus. `flushSync` commits the going here and runs the bar's
       // effects with it, as the project List's bar does (`issues-table-actions.ts`).
       flushSync(() => {
-        readerBar.current.pending = true;
+        changedByReader();
         setSnoozing(new Set());
         setSnoozeRefusal(snoozeRefusalText(failed, ids.length));
         const taken = new Set(ids.filter((id) => !refused.has(id)));
@@ -434,7 +441,7 @@ export function useInboxSelection({
 
   return {
     allRows,
-    barByReader: (shown) => readerBar.current.shown === shown,
+    barByReader: () => readerBar.current.shown !== null,
     barRef,
     // The bar outlives an empty list: a pick that empties this view leaves its write in the air,
     // and the refusal that comes back has to land somewhere the reader can see.
@@ -456,7 +463,7 @@ export function useInboxSelection({
     marked,
     onMark,
     selectAll: () => {
-      readerBar.current.pending = true;
+      changedByReader();
       range.current = NO_ANCHOR;
       setMarked(new Set(rows.keys()));
       setAllRows(true);

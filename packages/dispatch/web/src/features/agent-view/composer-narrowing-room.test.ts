@@ -4,7 +4,11 @@ import { createElement, useRef } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
-import { type ComposerNarrowingRoom, reserveComposerRoom } from "./composer-narrowing-room";
+import {
+  type ComposerNarrowingRoom,
+  measuredComposerRoom,
+  reserveComposerRoom,
+} from "./composer-narrowing-room";
 import { FOCUS_PENDING, useWorkspaceFocusFallback } from "./workspace-focus";
 
 let pane: HTMLElement;
@@ -48,6 +52,28 @@ test("the pre-commit room restores the original inline minimum and priority for 
   expect(input.style.minHeight).toBe("20px");
   expect(input.style.getPropertyPriority("min-height")).toBe("important");
   expect(resize.live()).toBe(0);
+});
+
+// The pane area narrows while the right pane is drawn, so the retained left composer's room is
+// reserved, and widens again before React commits the narrow width: the right pane is still
+// drawn, no commit takes it away, and none would ever commit or release that room.
+test("a narrowing that widens again before its commit lets go of the room it reserved", () => {
+  const area = document.createElement("div");
+  const right = document.createElement("section");
+  right.setAttribute("data-pane", "right");
+  area.append(pane, right);
+  document.body.append(area);
+  try {
+    room = measuredComposerRoom(null, area, true, true);
+    expect(room).not.toBeNull();
+    expect(input.style.minHeight).toBe("56px");
+    room = measuredComposerRoom(room, area, false, true);
+    expect(room).toBeNull();
+    expect(input.style.minHeight).toBe("20px");
+    expect(input.style.getPropertyPriority("min-height")).toBe("important");
+  } finally {
+    area.remove();
+  }
 });
 
 test("a retained room survives passive autosize and a later commit's unrelated cause", async () => {

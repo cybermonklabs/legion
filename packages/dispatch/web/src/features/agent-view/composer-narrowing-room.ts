@@ -1,4 +1,5 @@
 import { HeldFloor } from "../../hooks/held-floor";
+import { paneElement } from "./workspace-focus";
 
 export interface ComposerNarrowingRoom {
   readonly commit: (caused: boolean) => void;
@@ -113,4 +114,23 @@ export function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | 
       floor.check();
     },
   };
+}
+
+/** The room the pane area's measure leaves for its retained left composer, from the room it held
+ *  (`room`). A changed width too narrow for two panes (`narrow`) while the right pane is drawn is
+ *  a narrowing that will take that pane away, so the left pane's room is reserved anew. A width
+ *  that fits two panes while the right pane is still drawn means React never committed the
+ *  narrowing a held room was reserved for, as when the area narrows and widens again before that
+ *  commit, so the room is let go: no commit would ever release it. Any other measure keeps it. */
+export function measuredComposerRoom(
+  room: ComposerNarrowingRoom | null,
+  area: HTMLElement,
+  narrow: boolean,
+  changed: boolean
+): ComposerNarrowingRoom | null {
+  if (paneElement(area, "right") === null || (narrow && !changed)) return room;
+  room?.release();
+  if (!narrow) return null;
+  const retained = paneElement(area, "left");
+  return retained === null ? null : reserveComposerRoom(retained);
 }

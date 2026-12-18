@@ -1591,14 +1591,19 @@ function InboxBody({
   const { live: handOnsLive, out: handOnsOut } = useInboxWrites(AskHandOnWritesContext);
   const answersOut = useInboxWrites(AskAnswerWritesContext).out;
   const declinesOut = useInboxWrites(AskDeclineWritesContext).out;
-  const clarificationsOut = useInboxWrites(AskClarificationWritesContext).out;
+  const questionsBack = useInboxWrites(AskClarificationWritesContext);
+  const clarificationsOut = questionsBack.out;
   const repliesOut = useInboxWrites(AskReplyWritesContext).out;
   /** The asks whose Assign to me was out at the last commit. */
   const assignsOutBefore = useRef<ReadonlySet<string>>(assignsOut);
   /** The asks whose hand-on was out at the last commit. */
   const handOnsOutBefore = useRef<ReadonlySet<string>>(handOnsOut);
+  /** The asks whose question back was out at the last commit. */
+  const clarificationsOutBefore = useRef<ReadonlySet<string>>(clarificationsOut);
   /** The asks whose Assign to me or hand-on landed while this list still drew their rows. */
   const takenHere = useRef<Set<string>>(new Set());
+  /** The asks whose question back landed while this list still drew their rows. */
+  const askedBackHere = useRef<Set<string>>(new Set());
   /** Tracks Request changes from the reading column's approval chip (`HeadReviewsContext`).
    *  Approve is the request's own answer and uses `AskAnswerWritesContext` instead.
    *
@@ -1625,6 +1630,14 @@ function InboxBody({
     takenHere.current.has(id) ||
     (assignsOutBefore.current.has(id) && !assignsLive.has(id)) ||
     (handOnsOutBefore.current.has(id) && !handOnsLive.has(id));
+  /** Whether the reader's question back landed, rather than failed or stopped: it hands the turn
+   *  to the asker, so the read after it drops the row. Kept apart from `takeLanded`, which the
+   *  hand's hold reads: a row under the reader's hand stays after their own question back. */
+  const askBackLanded = (id: string): boolean =>
+    askedBackHere.current.has(id) ||
+    (clarificationsOutBefore.current.has(id) &&
+      !clarificationsOut.has(id) &&
+      !questionsBack.of(id).isError);
   // The row the reader's hand is on (focus or pointer), read from the DOM as last committed. When
   // the server has dropped it (answered or resolved elsewhere) or handed its turn the other way
   // (their own ask-back, an agent's note or reply), it is kept - `held` - where the reader last
@@ -1855,10 +1868,12 @@ function InboxBody({
     (ownSend.landed(id) && ownSend.tookRow(id));
   /** Whether a write of the reader's own is taking the row with this id out of the list, or took
    *  it: their Send that takes its row (`ownSend.tookRow`), a Dismiss or a Move to Inbox, a Snooze
-   *  (`snoozeTakes`), an Assign to me or a hand-on while it is out or once it landed, or a review
-   *  from the column's head. Unlike `leftByReader`, a write Dispatch refused or the reader stopped
-   *  takes no row, so another write's removal of that row is no act of the reader's. It is the one
-   *  cause the hand-offs below accept for a removal (`focusEmptyList`). */
+   *  (`snoozeTakes`), an Assign to me, a hand-on or a question back while it is out or once it
+   *  landed, or a review from the column's head. Unlike `leftByReader`, a write Dispatch refused
+   *  or the reader stopped takes no row, so another write's removal of that row is no act of the
+   *  reader's. It is the one cause the hand-offs below accept for a removal (`focusEmptyList`).
+   *  The landings are recorded after those hand-offs have read each commit (below them), so the
+   *  commit that lets a landed write's row go still reads that landing. */
   const takenByReader = (id: string): boolean =>
     ownSend.tookRow(id) ||
     dismissWrite.pending.has(id) ||
@@ -1866,8 +1881,14 @@ function InboxBody({
     snoozeTakes(id) ||
     assignsOut.has(id) ||
     handOnsOut.has(id) ||
+    clarificationsOut.has(id) ||
     takeLanded(id) ||
+    askBackLanded(id) ||
     reviewedHere.current.has(id);
+  /** Whether Dispatch refused the Snooze that `name` (`snoozedHere`) keeps for the row with this
+   *  id: the row's own write, or the bar's pick. Both `snoozeTakes` and the names' end read it. */
+  const snoozeNameRefused = (id: string, name: SnoozeName): boolean =>
+    name.from === "row" ? snoozeWrites.of(id).error !== undefined : snoozeRefused(id);
   /** Whether a Snooze of the reader's, the row's own or the bar's, is taking the row with this id
    *  or took it. The names (`snoozedHere`) are kept after the hand-offs below have read a commit,
    *  so a refusal that lands in the same commit as the read that drops the row is read here, from
@@ -1877,31 +1898,8 @@ function InboxBody({
     if (bulkSnoozing.has(id)) return true;
     if (snoozing.has(id)) return snoozeWrites.of(id).pendingUntil !== null;
     const name = snoozedHere.current.get(id);
-    if (name === undefined || name.back) return false;
-    return name.from === "row" ? snoozeWrites.of(id).error === undefined : !snoozeRefused(id);
+    return name !== undefined && !name.back && !snoozeNameRefused(id, name);
   };
-  /** Records successful Assign to me and hand-on writes after each commit, each kind against its
-   *  own writes. A mark stays while this list draws its row, whatever a write of the other kind
-   *  does. A current read that lists the row ends its mark; an older read kept by `adoptedInbox`
-   *  does not. */
-  useLayoutEffect(() => {
-    for (const id of assignsOutBefore.current) {
-      if (takeLanded(id)) takenHere.current.add(id);
-    }
-    for (const id of handOnsOutBefore.current) {
-      if (takeLanded(id)) takenHere.current.add(id);
-    }
-    for (const id of takenHere.current) {
-      if (
-        !presented.current.some(({ row }) => rowId(row) === id) ||
-        (adoptedInbox === inbox.data && byId.has(id))
-      ) {
-        takenHere.current.delete(id);
-      }
-    }
-    assignsOutBefore.current = assignsOut;
-    handOnsOutBefore.current = handOnsOut;
-  });
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
@@ -2134,8 +2132,9 @@ function InboxBody({
   /** The last selection change a step of the reader's own made (`move`): the row it left and the
    *  row it selected, while that row stays selected. A selection a read hands on, because the
    *  selected row left the list, is no step of the reader's and is never written here, and once a
-   *  pick, an address or a read selects another row the record ends (below `paneScroller`), so a
-   *  read that later hands the selection back to the step's row is not taken for that step. */
+   *  pick, an address or a read selects another row the record ends (the `shownQuestion` effect
+   *  below), so a read that later hands the selection back to the step's row is not taken for
+   *  that step. */
   const readerStep = useRef<{ readonly from: string | undefined; readonly to: string } | null>(
     null
   );
@@ -2165,11 +2164,14 @@ function InboxBody({
   // the drop lands in the commit that changed the question: React flushes a passive effect
   // before the next key only for the changes it commits synchronously, and the question can
   // change on another lane - a transition, a `?item=` the router settles - which would leave the
-  // reader one Escape with a record its question has already left.
+  // reader one Escape with a record its question has already left. A step's record ends here too
+  // unless the step selected this question (`readerStep`): a pick, an address or a read that
+  // selects another row replaces it, before the column's hand-off reads the commit.
   useLayoutEffect(() => {
     if (shownQuestion.current === paneSelection.id) return;
     shownQuestion.current = paneSelection.id;
     paneReturn.current = null;
+    if (readerStep.current?.to !== paneSelection.id) readerStep.current = null;
   });
   /** The column wrapper: the node the keys above act in, and the drop its unmount makes. React
    *  calls a ref callback with null whenever the callback's identity changes, so this one is
@@ -2421,12 +2423,6 @@ function InboxBody({
     }
     return lost ? stop : null;
   };
-  // A step's record stands only while the row it selected stays selected (`readerStep`).
-  useLayoutEffect(() => {
-    if (readerStep.current !== null && readerStep.current.to !== paneSelection.id) {
-      readerStep.current = null;
-    }
-  });
   // The column's own hand-off (`paneFocus`): at the commit that takes the noted element away it
   // reads the reader's records of the question the column showed - its own Send took the row
   // (`ownSend.tookRow`), or another write of theirs is taking it or took it (`takenByReader`) -
@@ -2509,6 +2505,36 @@ function InboxBody({
     rowFocus.current = rowAround(document.activeElement);
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
   });
+  /** Records the reader's writes that landed - an Assign to me or a hand-on (`takenHere`), a
+   *  question back (`askedBackHere`) - each kind against its own writes, after the column's and
+   *  the row's hand-offs above have read the commit: the commit that lets a landed write's row go
+   *  reads that landing there before its mark ends here. A mark stays while this list draws its
+   *  row, whatever a write of another kind does. A current read that lists the row ends its mark;
+   *  an older read kept by `adoptedInbox` does not. */
+  useLayoutEffect(() => {
+    for (const id of assignsOutBefore.current) {
+      if (takeLanded(id)) takenHere.current.add(id);
+    }
+    for (const id of handOnsOutBefore.current) {
+      if (takeLanded(id)) takenHere.current.add(id);
+    }
+    for (const id of clarificationsOutBefore.current) {
+      if (askBackLanded(id)) askedBackHere.current.add(id);
+    }
+    for (const marks of [takenHere.current, askedBackHere.current]) {
+      for (const id of marks) {
+        if (
+          !presented.current.some(({ row }) => rowId(row) === id) ||
+          (adoptedInbox === inbox.data && byId.has(id))
+        ) {
+          marks.delete(id);
+        }
+      }
+    }
+    assignsOutBefore.current = assignsOut;
+    handOnsOutBefore.current = handOnsOut;
+    clarificationsOutBefore.current = clarificationsOut;
+  });
   // A press on a row's mark arms the phone's hand-off between its bars (below) while that hand-off
   // has a control of those bars noted (`phoneBarFocus`), as the selection bar arms one while it is
   // drawn (`SelectionBar`): with no bar drawn yet, nothing else arms for the mark whose tick brings
@@ -2562,7 +2588,7 @@ function InboxBody({
     }
     const region = regionRef.current;
     if (
-      !bulkBarByReader(bulkBarShown) ||
+      !bulkBarByReader() ||
       (!pressMadeIn(held.place) && (region === null || !pressMadeIn(region)))
     ) {
       phoneBarFocus.current = null;
@@ -3283,9 +3309,7 @@ function InboxBody({
     }
     for (const [id, name] of names) {
       if (snoozing.has(id) || bulkSnoozing.has(id)) continue;
-      const refused =
-        name.from === "row" ? snoozeWrites.of(id).error !== undefined : snoozeRefused(id);
-      if (refused || reads > name.reads) names.delete(id);
+      if (snoozeNameRefused(id, name) || reads > name.reads) names.delete(id);
     }
     // The open row stays named past its press's own name while the list does not draw it: from
     // the commit whose names ended here as the list let it go, until the selection is handed on

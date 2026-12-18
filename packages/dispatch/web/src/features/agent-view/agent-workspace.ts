@@ -12,7 +12,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { holdHandOff } from "../../components/focus-place";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
-import { type ComposerNarrowingRoom, reserveComposerRoom } from "./composer-narrowing-room";
+import { type ComposerNarrowingRoom, measuredComposerRoom } from "./composer-narrowing-room";
 import { useLiveViews } from "./live-views";
 import { focusLostFrom, PANE_ATTRIBUTE, paneElement } from "./workspace-focus";
 import { fitsTwoPanes, PANE_GAP, paneWidths } from "./workspace-width";
@@ -138,11 +138,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       measured = width;
       const focused = document.activeElement;
       const narrow = compact || !fitsTwoPanes(width);
-      if (narrow && changed && paneElement(box, "right") !== null) {
-        const retained = paneElement(box, "left");
-        narrowingRoom.current?.release();
-        narrowingRoom.current = retained === null ? null : reserveComposerRoom(retained);
-      }
+      narrowingRoom.current = measuredComposerRoom(narrowingRoom.current, box, narrow, changed);
       if (
         narrow &&
         paneElement(box, "right") !== null &&
