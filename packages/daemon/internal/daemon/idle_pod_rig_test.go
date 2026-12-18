@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // releasedPodUID is the uid of the pod the rig's release takes down: the pod of the issue whose
@@ -301,11 +302,18 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 
 	// The drain runs a minute after whatever a pass queued, so every row of it is due. The
 	// Dispatch takes the role-holder publications the claims' writes queue, as a deployment's does,
-	// and none of the pod pass's rows calls Dispatch.
+	// and none of the pod pass's rows calls Dispatch. A start of a claim queued over the session it
+	// kept provisions the issue's workspace before it relaunches the claim (outbox's supervise), so
+	// the runner has a state directory, tokens, and a provision act that answers a temporary
+	// directory.
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
-		now: func() time.Time { return time.Now().Add(time.Minute) },
+		now:    func() time.Time { return time.Now().Add(time.Minute) },
+		tokens: outboxTokens{}, stateDir: t.TempDir(),
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
+		}},
 	}
 	// The rig's issue records carry the Dispatch project key and its claims the claim token's
 	// spelling, as a deployment's do, and the two passes read the two: the candidate answer of

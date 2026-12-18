@@ -595,7 +595,7 @@ type Notice struct {
 	// writes those notices runs once a minute, so a tick can name a worker up to a minute before
 	// its architect is told. The controller is the second reader, because the notice can reach
 	// nobody: a child's architect that does not hold its role is passed over for the one above
-	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
+	// it, but a notice whose walk ends at a tree root whose architect claim failed or is
 	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
 	Silent []SilentIssue `json:"silent,omitempty"`
 	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are
@@ -1154,7 +1154,7 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // bound only where the runtime cannot say which pod the issue's Sandbox holds, or where the
 // replacement
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
-// that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
+// that pod by issue at the bound. It is told once per round (the daemon's walkPodUpdates).
 // A provider-errors notice names an issue whose role has ended six turns in a row in a provider
 // error: its Role is that role, and its Reason the model and the HTTP status the provider
 // answered, where it answered one, in words built from structured fields alone (supervise's
@@ -1307,7 +1307,7 @@ const (
 //     which the claim's handshake keeps (supervise.Claim.Handshake) however many times the daemon
 //     queued that entry's task again, and the last ready of the claim's agent. The task is counted
 //     only while the claim is ready, working or idle, so a launch the wake pacing holds back counts
-//     nothing; a task no let-go took back, held by a claim that is suspended, failed or retired, is
+//     nothing; a task no let-go took back, held by a claim that is queued or failed, is
 //     counted from that first queueing. The daemon writes no second start of that entry while
 //     its task stands (workflow.OwedEntry), so the wake is the one thing left. A task the root's
 //     own record has superseded — one that carries an entry, of a run before its generation or of
@@ -1315,7 +1315,7 @@ const (
 //     entry and that start's task takes its place (workflow.ArchitectStartPending,
 //     supervise.Delivery.SupersededBy). Nor is a task of no entry, such as a wake's: no start takes
 //     its place, and the sweep holds the entry's start back until a turn takes it.
-//   - ArchitectClaimUnreachable: the architect's claim is failed or retired, or the root has no
+//   - ArchitectClaimUnreachable: the architect's claim is failed, or the root has no
 //     architect claim at all and the work of its entry has stood that same bound, and in either
 //     case no start of the root's run is the daemon's next move for it, which
 //     workflow.ArchitectRelaunchOf decides. A root waiting on a person is read as any root is,
@@ -1473,7 +1473,7 @@ type SuperviseRequest struct {
 	// generation's worker.
 	// Three requests are not held to it. A production check's look start (CheckLook) is fenced on
 	// its check instead (the daemon outbox's checkLookHolds). A tree close of the issue's own tree
-	// whose cleanup is reserved still retires its claim and drives that cleanup, however stale its
+	// whose cleanup is reserved still ends its claim's session and drives that cleanup, however stale its
 	// generation (reservedTreeClose). And a suspend or a tree close of a tree the issue has since
 	// left (Tree is not the issue's tree) still stops a claim that stands in that tree, which no
 	// worker of the issue's new tree is until that tree's start re-points it (stopInLeftTree).
@@ -3051,7 +3051,7 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // it waits until the merger's session holds its role, since the merger would otherwise never learn
 // that its pull request is out of the queue. The row ends undelivered when the issue has left
 // merging at Head (its phase is not merging, it is out of the workflow, its tree lingers, or its
-// pull request is not open at Head), and when the merger's claim is failed or retired. A merger
+// pull request is not open at Head), and when the merger's claim is failed. A merger
 // with no claim yet is no end: the row waits for it.
 type MergeQueueRemoval struct {
 	Repo   string `json:"repo,omitempty"`
@@ -4862,7 +4862,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
 //
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
-// that role handed it: the role's claim failed or was retired, or no session of it held the role
+// that role handed it: the role's claim failed, or no session of it held the role
 // within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The issue's
 // architect is told once for each message on the issue that names such prompts, when the first of
 // them opens that message (Store.NameUndeliveredHookPrompt), so a role that is not coming makes

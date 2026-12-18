@@ -46,13 +46,16 @@ func labelEvent(seq int64, status string, labelled bool) intake.DispatchIssue {
 		Rank: "A", HandedOver: labelled, Labels: labels, PersonActor: "alice"}
 }
 
-// saves is the number of backlog saves queued for labelRoot (record.IssueWorkspaceCheck.Save).
-func saves(t *testing.T, pool *pgxpool.Pool) int {
+// podCloses is the number of closes of labelRoot's pod queued (record.IssueSuspend). The label's
+// removal pauses the root as a move to backlog does: it ends the issue's sessions and closes its
+// pod, and saves nothing first, since every turn's end pushes.
+func podCloses(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
-	var n int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and (payload->>'save')::boolean`,
-		labelRoot, string(record.OutboxKindIssueBundle)).Scan(&n); err != nil {
-		t.Fatalf("count the saves of %s: %v", labelRoot, err)
+	n := 0
+	for _, row := range effects(t, pool) {
+		if _, ok := row.payload.(record.IssueSuspend); ok && row.issue == labelRoot {
+			n++
+		}
 	}
 	return n
 }
@@ -73,15 +76,15 @@ func TestABootListingThatShowsTheLabelOffARunningRootPausesIt(t *testing.T) {
 	if got.Backlog == nil || got.HandedOver || got.Status != "in_progress" || got.Phase != phase.Implementing || got.LastDispatchSeq != 7 {
 		t.Fatalf("%s after the listing = %#v, want it paused at in_progress and implementing, its label off, at the listing's sequence", labelRoot, got)
 	}
-	if n := saves(t, pool); n != 1 {
-		t.Fatalf("the listing queued %d saves of %s, want one", n, labelRoot)
+	if n := podCloses(t, pool); n != 1 {
+		t.Fatalf("the listing queued %d closes of %s's pod, want one", n, labelRoot)
 	}
 }
 
 // A boot listing at todo of a root the record shows in_progress is no echo of the daemon's own
 // write where it moves the root's legion label: taken off, the root is paused at the todo with its
-// label off, so its save cannot bring it back; put back on a root the label's removal paused and
-// saved, the root carries its label again and its pause returns.
+// label off; put back on a root the label's removal paused, the root carries its label again and
+// its pause returns.
 func TestABootListingAtTodoRecordsTheLabelItMoves(t *testing.T) {
 	t.Parallel()
 	listed := func(seq int64, labelled bool) []dispatch.IssueSummary {
@@ -103,9 +106,6 @@ func TestABootListingAtTodoRecordsTheLabelItMoves(t *testing.T) {
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		runningLabelledRoot(t, pool)
 		apply(t, pool, admission, "label-off", labelEvent(6, "in_progress", false), admission.engine)
-		if _, err := pool.Exec(context.Background(), `update issues set backlog_saved_at = now() where key = $1`, labelRoot); err != nil {
-			t.Fatal(err)
-		}
 		reconcileWithPosition(t, pool, admission, listed(8, true), 10, 10, true)
 		if got := issue(t, pool, labelRoot); !got.HandedOver || got.LastDispatchSeq != 8 || (got.Backlog != nil && !got.ReturnsFromBacklog()) {
 			t.Fatalf("%s after the listing = %#v, want its label back at the listing's sequence and its pause returning or resumed", labelRoot, got)
@@ -113,9 +113,9 @@ func TestABootListingAtTodoRecordsTheLabelItMoves(t *testing.T) {
 	})
 }
 
-// Before its save succeeds, a pause the label's removal made stands through a todo while the label
-// is still off, since only the label hands the root back; the label put back then ends it, as a
-// todo ends a backlog's pause before its save: nothing of the root stopped.
+// A pause the label's removal made stands through a todo while the label is still off, since only
+// the label hands the root back; the label put back then ends it, as a todo ends a backlog's
+// pause.
 func TestOnlyTheLabelEndsThePauseItsRemovalMade(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -160,8 +160,8 @@ func TestTheLabelTakenOffARootReleasedForAWaitPausesIt(t *testing.T) {
 	if got := issue(t, pool, labelRoot); got.Backlog == nil || got.HandedOver {
 		t.Fatalf("%s after its label came off = %#v, want it paused with the label off", labelRoot, got)
 	}
-	if n := saves(t, pool); n != 1 {
-		t.Fatalf("the label's removal queued %d saves of %s, want one", n, labelRoot)
+	if n := podCloses(t, pool); n != 1 {
+		t.Fatalf("the label's removal queued %d closes of %s's pod, want one", n, labelRoot)
 	}
 }
 
@@ -213,11 +213,8 @@ func TestTheLabelTakenOffARootThatWaitsOnAPersonPausesItAndTheLabelBackResumesIt
 			if got := issue(t, pool, labelRoot); got.Backlog == nil || got.Status != "in_progress" || got.Phase != phase.AwaitingPerson {
 				t.Fatalf("%s after its label came off = phase %s, status %s, pause %+v; want it paused, still waiting on its person at in_progress", labelRoot, got.Phase, got.Status, got.Backlog)
 			}
-			if n := saves(t, pool); n != 1 {
-				t.Fatalf("the label's removal queued %d saves of %s, want one", n, labelRoot)
-			}
-			if _, err := pool.Exec(context.Background(), `update issues set backlog_saved_at = now() where key = $1`, labelRoot); err != nil {
-				t.Fatal(err)
+			if n := podCloses(t, pool); n != 1 {
+				t.Fatalf("the label's removal queued %d closes of %s's pod, want one", n, labelRoot)
 			}
 
 			tc.answer(t, pool, admission)

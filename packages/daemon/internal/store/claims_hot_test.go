@@ -52,7 +52,7 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 		hot   bool
 	}{
 		{name: "after every migration", hot: true},
-		{name: "with an index whose predicate reads state", index: "create index claims_live_by_state on claims (project) where state <> 'retired'"},
+		{name: "with an index whose predicate reads state", index: "create index claims_live_by_state on claims (project) where state <> 'queued'"},
 		{name: "with an index whose key reads state", index: "create index claims_project_state on claims (project, state)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -188,12 +188,12 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 
 // claimIndexColumns are the columns an index of claims may read: none that a turn's, a step's or a
 // suspension's write changes.
-var claimIndexColumns = []string{"token", "project", "issue", "tree", "boot_token_hash", "session", "retired"}
+var claimIndexColumns = []string{"token", "project", "issue", "tree", "boot_token_hash", "session", "over"}
 
 // plannedClaimIndexes are the four indexes the migration adds, by name and definition.
 var plannedClaimIndexes = map[string]string{
 	"claims_issue":   "CREATE INDEX claims_issue ON public.claims USING btree (issue, project)",
-	"claims_live":    "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WHERE (NOT retired)",
+	"claims_live":    "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WHERE (NOT over)",
 	"claims_session": "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
 	"claims_project": `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
 }
@@ -252,7 +252,7 @@ func TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites(t *testing.T) {
 	for _, planted := range []string{
 		"create index planted_key on claims (state)",
 		"create index planted_include on claims (token) include (updated_at)",
-		"create index planted_predicate on claims (project) where state <> 'retired'",
+		"create index planted_predicate on claims (project) where state <> 'queued'",
 		"create index planted_expression on claims ((state || ''))",
 	} {
 		tx, err := st.pool.BeginTx(ctx, pgx.TxOptions{})

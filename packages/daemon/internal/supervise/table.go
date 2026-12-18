@@ -745,7 +745,7 @@ type RequestTreeClose struct {
 	Claim claim.Token
 	// IfUnstarted holds the close to a claim no start has run against (Claim.Unstarted), judged
 	// under the machine's lock, so a claim that a start or a spawn launched after the closer read
-	// it is left alone. With it false the close retires the claim whatever its state.
+	// it is left alone. With it false the close ends the claim's session whatever its state.
 	IfUnstarted bool
 }
 
@@ -769,8 +769,8 @@ type RequestIssueClose struct{ Claim claim.Token }
 // linger expires, never by hand.
 type RequestOperatorClose struct{ Claim claim.Token }
 
-// RequestRetry relaunches a failed or retired claim with fresh budgets. It has two callers: the
-// outbox's start of a failed or retired claim (the daemon's outbox), which every start the workflow
+// RequestRetry relaunches a failed or queued claim with fresh budgets. It has two callers: the
+// outbox's start of a failed or queued claim (the daemon's outbox), which every start the workflow
 // or admission queues for such a claim goes through, and the daemon's controller keeper.
 //
 // FreshSession asks for a new session in place of the recorded one. It is a field rather than an
@@ -815,12 +815,12 @@ type RequestRetry struct {
 // claimFreshSession). The wake pacing reads it: the operator's retry is one a person waits on and
 // is let through unpaced, and the controller's takes its turn (exemptWake).
 //
-// It reaches a retired claim as well as a failed one. `legion claims stop` retires a claim, and
+// It reaches a queued claim as well as a failed one. `legion claims stop` ends a claim's session, and
 // while the operator's retry refused that state an operator who stopped a worker could start it
 // again only by editing the claims store with the daemon stopped; that is the recovery
 // dispatch://INFRA-956 R3 asked to be made of `legion` commands alone. The claim's tree lifecycle
 // still decides whether the relaunch runs at all: a tree whose cleanup is reserved refuses the
-// launch (revive, Store.AdmitClaim), as it refuses the workflow's own retry of a retired claim.
+// launch (revive, Store.AdmitClaim), as it refuses the workflow's own retry of a queued claim.
 type RequestAskedRetry struct {
 	Claim        claim.Token
 	FreshSession bool
@@ -1294,7 +1294,7 @@ var (
 )
 
 // LiveStates are the states of a claim whose process is up or coming up: launched, and not
-// queued, failed or retired. It is a copy, so no caller changes the table's own set.
+// queued or failed. It is a copy, so no caller changes the table's own set.
 func LiveStates() []ClaimState {
 	return slices.Clone(live)
 }
@@ -1312,7 +1312,7 @@ func GoneStates() []ClaimState {
 }
 
 // UnreadyStates are the states of a claim whose start is under way and has not reached its agent's
-// ready (unready: queued, launch_uncertain, launching, shim_connected, registered). It is a copy,
+// ready (unready: queued, launching, shim_connected, registered). It is a copy,
 // so no caller changes the table's own set.
 func UnreadyStates() []ClaimState {
 	return slices.Clone(unready)
@@ -1472,7 +1472,7 @@ func fillTable(t *builder) {
 
 	// A request's revive the window after a refused claim write held back is made over the claim as
 	// the request found it (reviveAfterWindow), so an admission the tree lifecycle refuses leaves it
-	// queued, failed or retired, as it was.
+	// queued or failed, as it was.
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
 		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
@@ -1742,7 +1742,7 @@ func fillTable(t *builder) {
 		nil, slices.Concat(live, processless)...)
 
 	// The merger's start after the owner's sign-off reaching the claim (SignOffMarked), taken in
-	// every state as a message mark is. A retired claim takes it too: its mark stands only for the
+	// every state as a message mark is. A queued claim takes it too: its mark stands only for the
 	// start row that brings the claim back (Claim.SignOffMarked), whose launch it puts first.
 	t.row(onSignOffMarked, "the merger's start after the owner's sign-off marks the claim: its paced wake goes to the first queue", signOffMarked,
 		nil, slices.Concat(live, processless)...)
@@ -3647,7 +3647,7 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 		m.claim.Token, m.claim.Session, err, request)}
 }
 
-// retry is a failed or retired claim given another run: its budgets start over, and its session,
+// retry is a failed or queued claim given another run: its budgets start over, and its session,
 // when it has one, is relaunched after the process the claim last ran is gone. A pending delivery
 // the claim kept goes once the agent is ready. Its event is the workflow's retry or the asked one,
 // the operator's or the controller's (askedRetry), and the pacing reads each its own way
@@ -3822,11 +3822,11 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // issueClose is the workflow's close of a child issue as done: it releases the claim through the
-// runtime, which ends at most this role's process and forgets the claim, and retires it (end). It
+// runtime, which ends at most this role's process and forgets the claim, and ends its session (end). It
 // deletes no issue Sandbox — under Agent Sandbox a release deletes only the controller's, whose
 // Sandbox is that claim's and nothing else (Runtime.Release, releaseControllerSandbox) — so an
 // issue's pod and the disk it owns go with the separately fenced IssueSuspend, or with the tree
-// cleanup once every claim of the tree has retired. That is why a merged close leaves the
+// cleanup once every claim of the tree has ended. That is why a merged close leaves the
 // implementer's pod standing: every other claim of the issue takes this close and no IssueSuspend
 // is queued (workflow/linger.go). A release that fails changes nothing, so the close can be asked
 // again.
@@ -3894,7 +3894,7 @@ func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 // closeRefusal is the refusal an operator's close earns, or nil. It is the two questions the
 // close turns on, asked where the close is decided rather than a round trip before it: whether
 // this claim is its tree's root, and whether a workflow issue backs the tree. Neither reads the
-// claim's state, so a retired claim answers them the same way a live one does.
+// claim's state, so a queued claim answers them the same way a live one does.
 func (m *Machine) closeRefusal(ctx context.Context) error {
 	if !m.claim.treeRoot() {
 		return &RefusedError{State: m.claim.State, Request: "close",
@@ -4091,7 +4091,7 @@ func updateRoundOf(id string) (string, bool) {
 // records now that no turn has confirmed: the one delivery a round leaving the claim takes
 // back. It is a question of its own, apart from the drop, for the claim that ends in the same
 // step: the retirement reads it, clears the round's fields and then writes the claim and the
-// delete together, where a drop made first would store a retired claim that still records its
+// delete together, where a drop made first would store an ended claim that still records its
 // round (machine.go's retire).
 func (m *Machine) dropsUpdateTask() bool {
 	p := m.claim.Pending
@@ -4215,7 +4215,7 @@ func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
 
 // clearUpdate drops every field an update round writes, which is what a round leaving this claim
 // means: the round the sweep ends (endPodUpdate), the round a new one replaces, whose fields are
-// each the earlier round's (openPodUpdate), and the round a claim retires in (retire).
+// each the earlier round's (openPodUpdate), and the round in which a claim's session ends (retire).
 //
 // It is the one place the round a claim left goes too (UpdateLeftRound): the end of the round is
 // the only thing that may forget any part of it, and a relaunch, a suspension, a letGo and a

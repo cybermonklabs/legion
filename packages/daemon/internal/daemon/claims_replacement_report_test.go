@@ -34,12 +34,12 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	logs := &syncBuffer{}
 	next.s.log = slog.New(slog.NewJSONHandler(logs, nil))
 	token := next.tokens[claim.RoleReviewer]
-	claims, err := next.s.sweepClaims(next.ctx)
+	claims, _, err := next.s.sweepClaims(next.ctx)
 	if err != nil {
 		t.Fatalf("the sweep's read: %v", err)
 	}
 	if at := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token }); at < 0 || claims[at].State != supervise.StateQueued {
-		t.Fatalf("the sweep's list holds no retired entry of the reviewer's machine: %v", tokensOf(claims))
+		t.Fatalf("the sweep's list holds no queued entry of the reviewer's machine: %v", tokensOf(claims))
 	}
 
 	// The retry during the sweep's reconciliation: the reviewer's launch is refused for want of

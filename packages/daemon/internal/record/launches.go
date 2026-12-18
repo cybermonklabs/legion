@@ -233,26 +233,35 @@ func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRe
 	return nil
 }
 
-// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a step
-// of: the issue's own claims and the architect of its tree. The two are two keyed reads, the
-// issue's claims through claims_issue and the tree's architect through claims_tree, in one union:
-// the architect arm names no project, since an operator's spawn makes an architect of another
-// project's root under this daemon's claim project.
+// StepAgentClaims is each live claim whose agent a fact of issue can start or end a step of: the
+// issue's own claims and the architect of its tree, a queued claim among them, since a claim whose
+// session ended still holds its role, but no over claim (the store's mark over). The two are two keyed
+// reads, the issue's claims through claims_issue and the tree's architect through claims_tree, in
+// one union: the architect arm names no project, since an operator's spawn makes an architect of
+// another project's root under this daemon's claim project.
 func (s *Postgres) StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
-	rows, err := tx.Query(ctx, `select token from claims where issue = $1 and state <> 'retired'
+	// The over mark is read beside each token, not named in the arms' conditions, so that each arm
+	// keeps its own index (claims_issue, claims_tree) rather than the partial claims_live.
+	rows, err := tx.Query(ctx, `select c.token, c.over from claims c where c.issue = $1
 		union
-		select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'
+		select c.token, c.over from claims c where c.role = 'architect' and c.tree = (select tree from issues where key = $1)
 		order by token`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
 	}
-	tokens, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type agentRow struct {
+		Token string
+		Over  bool
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[agentRow])
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
 	}
-	agents := make([]claim.Token, len(tokens))
-	for i, token := range tokens {
-		agents[i] = claim.Token(token)
+	agents := make([]claim.Token, 0, len(found))
+	for _, row := range found {
+		if !row.Over {
+			agents = append(agents, claim.Token(row.Token))
+		}
 	}
 	return agents, nil
 }

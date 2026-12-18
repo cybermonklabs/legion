@@ -104,13 +104,13 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		 select 'legion-' || lower($4) || '-' || lower(issue) || '-' || role,
 		        lower($4), issue, issue, role, 1, '', '',
-		        case when i * $2::int / $1::int > (i - 1) * $2::int / $1::int then 'idle' else 'retired' end,
+		        case when i * $2::int / $1::int > (i - 1) * $2::int / $1::int then 'idle' else 'queued' end,
 		        0, 0, 0, 0
 		 from (select i, $4 || '-' || (100001 + (i - 1) % $3::int) as issue,
 		              (array['architect','planner','implementer','tester','reviewer','merger'])[((i - 1) / $3::int) + 1] as role
 		       from generate_series(1, $1::int) i) fixture`, []any{size.Claims, size.LiveClaims, size.Issues - 2, project}},
 		{`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
-		 select token, 'fixture-' || token, 'fixture', now() from claims where state <> 'retired' order by token limit $1`, []any{size.Deliveries}},
+		 select token, 'fixture-' || token, 'fixture', now() from claims where state <> 'queued' order by token limit $1`, []any{size.Deliveries}},
 		{`insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
 		 select $2, now() - interval '1 day', 'operator', 'fixture', now(), 'operator', ''
 		 from generate_series(1, $1::int) i`, []any{size.Pauses - 1, project}},
@@ -124,7 +124,7 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 		}
 	}
 	var actual, active int
-	if err := db.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&actual, &active); err != nil {
+	if err := db.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'queued') from claims").Scan(&actual, &active); err != nil {
 		return err
 	}
 	if actual != size.Claims || active != size.LiveClaims {

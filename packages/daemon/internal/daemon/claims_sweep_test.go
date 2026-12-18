@@ -50,7 +50,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true}}
 
 	mark := trace.mark()
-	claims, err := s.sweepClaims(ctx)
+	claims, _, err := s.sweepClaims(ctx)
 	if err != nil {
 		t.Fatalf("the sweep's read: %v", err)
 	}

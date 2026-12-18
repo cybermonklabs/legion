@@ -201,25 +201,19 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 // label is off (Issue.LabelOff). The recorded walk is the fast path for what the daemon itself
 // saw move: the chain verdict is the whole rule, a closed unlabelled ancestor's stop among it, and
 // the recorded walk reads no label of a closed root, whose handed_over a record from before
-// migration 0022 can hold false for a root Dispatch still labels.
+// migration 0022 can hold false for a root Dispatch still labels. A status that holds work is
+// written as HoldStatus reads it, a status out of the workflow other than done.
 var ancestorStoppedColumn = builtSQL(`(issues.chain_stopped or exists (with recursive up(key) as (select issues.parent union select p.parent from issues p join up on p.key = up.key)
-	select 1 from up join issues a on a.key = up.key where a.status in (` + sqlTexts(holdStatuses()) + `)
-	or (a.key = a.tree and not a.handed_over and a.status not in (` + sqlTexts(OutOfWorkflowStatuses) + `))))`)
+	select 1 from up join issues a on a.key = up.key where (a.status in (` + outOfWorkflowSQL + `) and a.status <> '` + DoneStatus + `')
+	or (a.key = a.tree and not a.handed_over and a.status not in (` + outOfWorkflowSQL + `))))`)
 
-// holdStatuses is the statuses HoldStatus answers true for, from OutOfWorkflowStatuses.
-func holdStatuses() []string {
-	return slices.DeleteFunc(slices.Clone(OutOfWorkflowStatuses), func(status string) bool { return !HoldStatus(status) })
-}
-
-// sqlTexts is values written as a list of SQL text literals, for a statement built once from the
-// package's own constant lists (ancestorStoppedColumn); no value holds a quote.
-func sqlTexts(values []string) string {
-	quoted := make([]string, len(values))
-	for i, value := range values {
-		quoted[i] = "'" + value + "'"
-	}
-	return strings.Join(quoted, ", ")
-}
+// outOfWorkflowSQL is OutOfWorkflowStatuses written as a list of SQL text literals, for the one
+// statement that cannot take the list as a parameter (ancestorStoppedColumn, a column of every read
+// of issues). It is a constant, because the inventory of the statements that read claims reads
+// every statement's text and cannot read the exported list, which store calls hand on as a
+// parameter (textcheck's claims walk refuses a package collection with an escaping alias).
+// TestOutOfWorkflowSQLIsTheList holds it to OutOfWorkflowStatuses, so the rule stays one list.
+const outOfWorkflowSQL = `'triage', 'icebox', 'backlog', 'done'`
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -6033,8 +6027,8 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 // roleHoldingStates are the claim states whose session holds its role: each state
 // supervise.HoldsRole answers true for, derived from that one rule over every state the supervise
 // package declares, which are every value the claims table's check allows, so no statement spells
-// the rule again and a state added there is read here with nothing added. A failed or retired
-// claim holds none.
+// the rule again and a state added there is read here with nothing added. A failed claim holds
+// none.
 var roleHoldingStates = roleHoldingStatesOf()
 
 func roleHoldingStatesOf() []string {
@@ -6057,8 +6051,10 @@ type RoleHolder struct {
 }
 
 // RoleHolders is the session of each claim of issue that holds its role, one for each claim: a claim whose
-// state holds it (supervise.HoldsRole, roleHoldingStates) and that records a session it holds. It
-// is what a role-holder publication sends.
+// state holds it (supervise.HoldsRole, roleHoldingStates), that records a session it holds, and that
+// is not over. An over claim, queued on an issue that left the workflow for good, publishes no
+// holder, and the boot republishes no issue for it
+// (RecentClaimIssues). It is what a role-holder publication sends.
 //
 // A claim holds its session when claim_sessions holds every name its record gives the session
 // (supervise.RecordedHolds: the id, the file's name, the id an Oh My Pi file name gives, and the
@@ -6078,7 +6074,7 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 	}
 	rows, err := tx.Query(ctx, `select c.token, c.project, c.role, c.session, c.session_file from claims c
 		where c.issue = $1 and c.session <> ''
-			and c.state = any($2)
+			and c.state = any($2) and not c.over
 		order by c.role`, issue, roleHoldingStates)
 	if err != nil {
 		return nil, fmt.Errorf("read the role holders of %s: %w", issue, err)
@@ -6208,7 +6204,8 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 }
 
 // RecentClaimIssues is every issue of the Dispatch project whose key starts `<project>-` and
-// that has a claim that holds its role (roleHoldingStates), or a claim that changed at or after
+// that has a live claim that holds its role (roleHoldingStates, and not over: a queued claim of an
+// issue that left the workflow for good publishes nothing), or a claim that changed at or after
 // since (claims.updated_at, which every claim write sets), in key order. The boot publishes each
 // of them, for what a release that published nothing, or published another set, left: the ones
 // whose role is held because a daemon that starts over their sessions has not published them yet,
@@ -6216,7 +6213,7 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error) {
 	rows, err := tx.Query(ctx, `select distinct issue from claims
 		where starts_with(issue, $1 || '-')
-			and (updated_at >= $2 or state = any($3))
+			and (updated_at >= $2 or (state = any($3) and not over))
 		order by issue`, dispatchProject, since, roleHoldingStates)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)

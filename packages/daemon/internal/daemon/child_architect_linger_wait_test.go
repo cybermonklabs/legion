@@ -36,7 +36,9 @@ import (
 // that gives it one. It holds too for the start a request for new work queues: a person's todo on
 // the merged child starts its next change in the running tree, whose first phase start gives the
 // start of the child's own architect the request's task (workflow's requestedTask), and the root
-// leaves the workflow before the outbox runs it.
+// leaves the workflow before the outbox runs it. The root's stop paused the child below it
+// (workflow's PauseBelowStop), so the child comes back through the line too, on a slot of its own,
+// and the start waits for that return (the outbox's childArchitectFirstStart).
 func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a reopen inside the linger", func(t *testing.T) {
@@ -132,10 +134,13 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 			t.Fatalf("the child's architect was launched %+v while its root waits for a slot, want no launch", launches)
 		}
 
-		// A person parks one of the other trees, which gives its slot back: the same fact's
-		// admission pass promotes the waiting root, which opens its tree again.
-		rig.apply("other-parked", intake.DispatchIssue{Key: others[0], ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", HandedOver: true,
-			Title: others[0], Rank: "W"})
+		// A person parks two of the other trees, which gives their slots back: the same facts'
+		// admission passes promote the waiting root, which opens its tree again, and bring the
+		// child its pause held back through the line on the other slot.
+		for i, key := range others[:2] {
+			rig.apply("other-parked-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", HandedOver: true,
+				Title: key, Rank: ranks[i]})
+		}
 		if root := readIssue(t, rig.pool, doorRoot); root.Status != "in_progress" {
 			t.Fatalf("the root after a slot came free stands %s at %s, want it promoted in_progress", root.Status, root.Phase)
 		}

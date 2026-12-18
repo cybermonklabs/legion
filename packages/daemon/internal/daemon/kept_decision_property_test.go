@@ -846,7 +846,7 @@ type keptRun struct {
 	faults     keptFaultMarkers
 	delivering atomic.Int64
 	// seekToldAgainAfterAFailedWrite, seekDropBesideADeliveringTelling and seekSpentRehold each
-	// steer the drive to the fault state of one regression seed (41, 427 and 713), until that
+	// steer the drive to the fault state of one regression seed (41, 427 and 897), until that
 	// state's marker has fired, as seekHeldHandOver steers it to the hand-over: whenever a step of
 	// the way there is enabled, the drive takes that step rather than the generator's pick
 	// (faultSeekSteps), runRow and raceRow take the row the seek needs (soughtRow, soughtRace), a
@@ -858,7 +858,7 @@ type keptRun struct {
 	seekToldAgainAfterAFailedWrite   bool
 	seekDropBesideADeliveringTelling bool
 	seekSpentRehold                  bool
-	// spentHold is the tree whose architect the seek of seed 713's state holds at its launch once
+	// spentHold is the tree whose architect the seek of seed 897's state holds at its launch once
 	// that state's marker has fired (holdTheSpentState), nil until then and in every run whose
 	// seek is not seekSpentRehold: the drive leaves out each step that would end, refuse or
 	// relaunch that architect or give it a new launch (spentHolding, spentHoldOn).
@@ -870,7 +870,7 @@ type keptRun struct {
 	// step reads a plan computed at another moment. It is empty in every run without a seek.
 	seekPlan keptSeekPlan
 	// spentLines is the key of each line of reholdNotice's spent branch the outbox runner has
-	// logged (outboxLog), which the marker of seed 713's state reads (markSpentRehold).
+	// logged (outboxLog), which the marker of seed 897's state reads (markSpentRehold).
 	spentLines keptSpentLines
 }
 
@@ -1090,11 +1090,14 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	records.run = run
 	run.publisher.atPublish = run.rootGeneration
 	parent, childKey := keptRoot, keptChild
+	// The root carries the legion label, as a root the daemon runs does: a root in the workflow
+	// without it stops every issue below it (record.Issue.AncestorStopped), and their starts would
+	// wait for it to come back.
 	run.root = &keptTree{key: keptRoot, token: mustClaimToken(t, keptRoot, claim.RoleArchitect), conn: newKeptConn(),
 		topic: architectTopic(t, keptRoot),
 		issue: record.Issue{Key: keptRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: keptRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
-			Rank: "A", LastDispatchSeq: 1},
+			Rank: "A", HandedOver: true, LastDispatchSeq: 1},
 	}
 	// The child stands in the root's tree, in a phase of its own, which is what makes it work the
 	// hand-over carries into a tree of its own (record.Issue.CarriesRun) rather than work that
@@ -1263,7 +1266,7 @@ func (r *keptRun) drive() {
 
 // enabled is every operation the model state allows now, in a fixed order so one seed always picks
 // the same one. While a fault seek has a step to take, it is the steps that seek allows
-// (faultSeekSteps); while the seek of seed 713's state holds that state open, the steps that would
+// (faultSeekSteps); while the seek of seed 897's state holds that state open, the steps that would
 // end it are left out (spentHolding, spentHoldOn).
 func (r *keptRun) enabled() []func() {
 	if sought := r.faultSeekSteps(); sought != nil {

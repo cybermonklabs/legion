@@ -207,7 +207,10 @@ func TestOnlyARunningAcceptanceStepIsHeldByTheOwningArchitect(t *testing.T) {
 				t.Fatalf("the steps of %s at accepting = %+v, want the owner's acceptance alone: the case's premise", child, steps)
 			}
 			top := Issue{Key: root, Project: "LEGION", Tree: root, Phase: phase.AwaitingChildren}
-			claims := NewNewsClaims(top, &NewsFacts{Members: []Issue{top, member}}).WithLiveView(func(claim.Token) bool { return true })
+			claims := NewNewsClaims(top, &NewsFacts{Members: []Issue{top, member}}).WithOwnerRuns(
+				func(context.Context, pgx.Tx, string, map[string]Issue) (func(claim.Token) bool, error) {
+					return func(claim.Token) bool { return true }, nil
+				})
 			holder, held, err := claims.HolderOf(t.Context(), nil, noPhaseRows{}, member, steps[0].RunsAsAgent)
 			if err != nil {
 				t.Fatalf("the holder of %s's acceptance: %v", child, err)

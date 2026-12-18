@@ -15,7 +15,7 @@ import (
 // and issue close of the issue's own tree, and of a tree close whose tree holds
 // no cleanup reservation. StartFor asks it of every queued stop, so all read one rule. The other
 // executor fences are listed on record.SuperviseRequest.Generation. A reserved cleanup close still
-// retires its claim and drives the cleanup however stale its generation (reservedTreeClose). A tree
+// ends its claim's session and drives the cleanup however stale its generation (reservedTreeClose). A tree
 // close acts while its tree lingers at the root generation it names (record.Issue.LingersAt): never
 // once re-admission has moved the root on. A suspend — an issue's close, a child's leave, or a
 // re-entered child's interrupted run — and an issue close — a child's leave as done — act unless a
@@ -116,7 +116,7 @@ func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 // startActs is whether queued is a start for current with an id above stop, the newest stop that
 // still acts (actingStop), which is a start that will reach the claim. queuedStartActs and
 // ArchitectRelaunchOf both read it, so they count the same starts. A start queued for news alone
-// is no such start (startsWork): it finishes without acting at a claim that failed or retired, so
+// is no such start (startsWork): it finishes without acting at a claim that is queued or failed, so
 // it is no relaunch of an architect's claim either.
 func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
 	return startsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
@@ -126,8 +126,8 @@ func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) b
 // every start but one queued for news of the approved design alone (record.SuperviseRequest.News).
 // Such a start names the member's phase only so that it finishes once the member has left that
 // phase. It carries no task of the phase and no entry. It reaches only a claim that was already
-// given the phase's current entry, and it finishes without acting at a claim that failed,
-// retired or is suspended (the daemon's newsOnlyRefusal), and wherever the record owes nothing
+// given the phase's current entry, and it finishes without acting at a claim that failed or is
+// queued (the daemon's newsOnlyRefusal), and wherever the record owes nothing
 // when it runs. So every rule that asks whether a queued start will bring a role its phase's work
 // reads the role's queued rows through this: the ready worker's task (queuedRowCovers), a
 // promotion's start (StartFor), the silence repair (unpromptedPhaseWorker), the
@@ -170,7 +170,7 @@ func startsWork(request record.SuperviseRequest) bool {
 // Where StartFor asks what a re-admitted tree's promotion must start, and so weighs whether the
 // claim may already have a process, this reads nothing of the claim's state: a registered, ready
 // or idle claim holding none of entry's work is the very claim this exists to close the
-// difference for. A retirement, which no start may reach, is the caller's own skip.
+// difference for. A claim that is over, which no start may reach, is the caller's own skip.
 func OwedEntry(run record.RoleRun, root record.Issue, role claim.Role, entry int64) bool {
 	if GivenEntry(run, role) >= entry {
 		return false

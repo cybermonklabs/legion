@@ -257,7 +257,7 @@ type wake struct {
 // RequestSpawn.Place states (placeFor).
 //
 // A claim that records no process when the gate holds it — a spawn from queued, a retry from
-// failed or retired, a process already retired by the decision that launches — is written
+// failed or queued, a process already retired by the decision that launches — is written
 // launching and persisted first, exactly as relaunchLater writes one. That is not cosmetic: the
 // outbox's start row delivers its task after the launch call, and a task delivered to a claim
 // left failed is a named ignore. At launching the task is queued
@@ -1004,7 +1004,7 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 // lost or whose turn the lifecycle recheck refused, its charge kept in memory or in the store
 // (deathLaunchFailureCharged) — and whatever the claim counted before the death, the count reads
 // what that ready would have left, and never less than 0. A kept agent in any state of unready
-// (queued, launch_uncertain, launching, shim_connected or registered) keeps its count
+// (queued, launching, shim_connected or registered) keeps its count
 // (dispatch://INFRA-1117/comment/031e8074-69aa-43c2-bcbc-bb0430dc1190): the count stays until the
 // next ready resets it, the agent's own when it comes, a full ready (ready) and not the one a kept
 // agent already up gives again, which resets nothing (reready), or the ready of the launch that

@@ -65,7 +65,6 @@ func TestHolderClaimSlotsReadingKeepsTasksIndependentOfStartsAndDatesOnlyEndedTu
 		{"a compacting process ends no turn when it dies", supervise.StateWorking, false, false, HolderIdle, end},
 		{"a claim whose session ended owes the task no turn took", supervise.StateQueued, false, true, HolderWorking, queued},
 		{"a failed claim owes no task", supervise.StateFailed, false, true, HolderIdle, end},
-		{"a retired claim owes no task", supervise.StateQueued, false, true, HolderIdle, end},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

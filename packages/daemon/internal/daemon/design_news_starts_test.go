@@ -52,11 +52,12 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 
 // A news-only start goes only where nothing else will carry the news, and never where the record
 // says nothing may: not to a claim owed its phase start (that start carries the news), not to a
-// retired or failed claim (the phase's own repair revives it with a start that carries the news),
-// and not into a tree that lingers or to an issue not at work, which are owed nothing. The
-// reconcile queues none for such a claim, and a
-// news-only start that meets one when it runs finishes without acting. The live claim is the
-// control: the same reconcile queues its start, and the same start hands it the news.
+// failed claim (the phase's own repair revives it with a start that carries the news), and not
+// into a tree that lingers or to an issue not at work, which are owed nothing. The reconcile queues
+// none for such a claim, and a news-only start that meets one when it runs finishes without acting.
+// The live claim is the control: the same reconcile queues its start, and the same start hands it
+// the news. A queued claim, whose session ended and was kept, takes the news as a live one does
+// (record.NewsClaimTakes), so it is no case here.
 func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -69,7 +70,6 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	}{
 		{name: "a live claim", state: supervise.StateIdle, given: 1, queued: true},
 		{name: "a claim owed its phase start", state: supervise.StateIdle, given: 0},
-		{name: "a retired claim", state: supervise.StateQueued, given: 1},
 		{name: "a failed claim", state: supervise.StateFailed, given: 1},
 		{name: "a lingering tree", state: supervise.StateIdle, given: 1, lingers: true},
 		{name: "an issue not at work", state: supervise.StateIdle, given: 1, held: true},
@@ -340,5 +340,96 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 	}
 	if want := prefix + "owed version 5 of the spec document, since version 4, which its phase last took; a task tells its own architect now."; line != want {
 		t.Fatalf("the summary's line for %s = %q, want %q", reconcileChild, line, want)
+	}
+}
+
+// A member in accepting whose own architect's session ended, here by its exit, which leaves the
+// claim queued with that session kept and no process, as the record holds it and as its machine
+// does, is held by the architect above while no start that brings its own architect work is
+// queued, as a notice of the member goes there (the outbox's ownerRuns): the reconcile, the start's
+// read of what it carries, and that start's render of it at its send all weigh the owner walk so.
+// So the root architect's one start carries the child's news in the holder form, beside its own.
+// The controls keep the child's own architect as the holder where it still is one, so the root
+// architect is handed its own item alone: a start of it that brings it work is queued, and a claim
+// that never launched, which records no session, holds its role still.
+func TestAnAcceptingChildsNewsPassesOverItsExitedArchitect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		session     string
+		startQueued bool
+		aboveHolds  bool
+	}{
+		{name: "an exited architect no start brings back", session: "ses", aboveHolds: true},
+		{name: "an exited architect whose start is queued", session: "ses", startQueued: true},
+		{name: "an architect that never launched"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsReconcileRig(t)
+			r.member(reconcileRoot, "", phase.Implementing)
+			child := r.member(reconcileChild, reconcileRoot, phase.Accepting)
+			r.told(reconcileRoot, record.AudienceHolder, 5)
+			r.told(reconcileRoot, record.AudienceArchitect, 4)
+			r.told(reconcileChild, record.AudienceHolder, 4)
+			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
+			own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateQueued, 0)
+			r.inTx(func(tx pgx.Tx) error {
+				_, err := tx.Exec(r.ctx, `update claims set session = $2 where token = $1`, string(own), tc.session)
+				return err
+			})
+			machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: own, Project: "legion", Tree: reconcileRoot, Issue: reconcileChild,
+				Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1, Session: tc.session}, "")
+			if err != nil {
+				t.Fatalf("create the claim of %s's own architect: %v", reconcileChild, err)
+			}
+			if held := machine.View(); held.State != supervise.StateQueued || held.Session != tc.session || held.Locator != nil || held.Stopping {
+				t.Fatalf("premise: %s's own architect is %s on session %q with process %+v, stopping %v; want it queued on session %q with no process",
+					reconcileChild, held.State, held.Session, held.Locator, held.Stopping, tc.session)
+			}
+			if tc.startQueued {
+				enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Tree, Role: claim.RoleArchitect,
+					Generation: child.GenerationOf("start", claim.RoleArchitect), Task: "accept the child"}, time.Now().Add(time.Hour)))
+			}
+
+			if err := r.reconcile(0); err != nil {
+				t.Fatalf("reconcile the tree's news: %v", err)
+			}
+			var start *entryStartRow
+			for _, queued := range r.newsStarts() {
+				if queued.row.Issue == reconcileRoot {
+					start = &queued
+				}
+			}
+			if start == nil {
+				t.Fatalf("the news-only starts = %v, want one of the root architect, which is owed its own item", startsTo(r.newsStarts()))
+			}
+			root := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
+			if err := r.runner.execute(r.ctx, start.row); err != nil {
+				t.Fatalf("run the root architect's news-only start: %v", err)
+			}
+
+			const accepting = "The approved design of LEGION-600 changed for LEGION-601, which you hold in accepting:"
+			task, news := pendingNews(t, root)
+			own4 := newsItem(reconcileRoot, record.AudienceArchitect, record.DesignStepSpec, reconcileDoc, 4, 5)
+			if !tc.aboveHolds {
+				if strings.Contains(task, accepting) || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{own4}) {
+					t.Fatalf("the root architect's task = %q carrying %+v; want its own item alone and no holder form of %s, whose own architect holds it",
+						task, news.Items, reconcileChild)
+				}
+				return
+			}
+			if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/architect@"}) {
+				t.Fatalf("the news-only starts = %v, want the root architect's alone", got)
+			}
+			for _, want := range []string{accepting, "sign LEGION-601 off with `sign_off`"} {
+				if !strings.Contains(task, want) {
+					t.Fatalf("the root architect's task = %q, want it to say %q", task, want)
+				}
+			}
+			if want := []record.DeliveryNewsItem{own4, heldItem(reconcileChild, 4)}; !reflect.DeepEqual(news.Items, want) {
+				t.Fatalf("the root architect's task carries %+v, want its own item and the accepting child's", news.Items)
+			}
+		})
 	}
 }

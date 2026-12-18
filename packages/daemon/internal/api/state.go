@@ -1503,7 +1503,7 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 // incarnation lives there and in the capability report's `incarnation`, which is the reporting
 // process's: a reader compares it with `locator.incarnation` to tell the running process's report
 // from a predecessor's. A socket path never appears in the view. A claim with no process (queued,
-// suspended, failed, retired) has no locator; a claim whose session has not reported, or whose
+// failed) has no locator; a claim whose session has not reported, or whose
 // role never reports (the controller), has no capabilities. A claim whose agent has stepped —
 // begun a turn, or made a call the daemon's stream saw — carries that step too (StepView), and a
 // claim the daemon holds a failure record for carries why it failed (ClaimFailureView).
@@ -1640,8 +1640,8 @@ type ClaimView struct {
 //
 // A claim carries the record until it is given another run, because that is what clears it: the
 // retry clears the cause with the counts it names and the launch of that run clears it again
-// (supervise's retry and launchNow). A claim an operator retired after it failed carries it
-// still, which is what lets an agent reading a retired claim say why it is there, and a claim
+// (supervise's retry and launchNow). A claim an operator stopped after it failed carries it
+// still, which is what lets an agent reading a queued claim say why it is there, and a claim
 // that never failed carries none of it.
 type ClaimFailureView struct {
 	Cause    supervise.FailureCause `json:"cause"`
@@ -1653,7 +1653,7 @@ type ClaimFailureView struct {
 // FailureViewOf is c's failure record as a claim view shows it, and nil for a claim the daemon
 // holds no cause and sentence for, so no such claim carries the key. It is keyed on the record
 // rather than on the claim's state: the state says where the claim is now, and the record says
-// what the daemon last recorded about it, which outlives a retirement.
+// what the daemon last recorded about it, which outlives the end of a session.
 //
 // Both the cause and the sentence are read, because an image rolled back and forward again can
 // leave the one without the other. The release before this one clears `failure` at every launch
@@ -1741,7 +1741,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		LastStartFailure:   c.LastStartFailure,
 		LastStartFailureAt: instant(c.LastStartFailureAt),
 		// Why the claim failed, for as long as the daemon holds a record of it: a claim an
-		// operator retired after it failed carries the record still, since nothing but the launch
+		// operator stopped after it failed carries the record still, since nothing but the launch
 		// that runs it again clears it (FailureViewOf). It is keyed on the stored record rather
 		// than on the claim's state for exactly that reason.
 		Failure:        FailureViewOf(c),

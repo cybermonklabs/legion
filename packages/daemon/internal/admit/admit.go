@@ -3796,7 +3796,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
 					return admitted, released, err
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				// A member a pause holds — one the stop over this root paused below it (workflow's
+				// PauseBelowStop), which this promotion lifts — stood in no line while its tree waited
+				// to be opened (record.Waiting's inUnopenedTree), and now comes back through it
+				// (record.LineReturnedFromBacklog) whatever the root's design gate says, so the line
+				// is read again for it as for a tree whose gate stands open.
+				opened = opened || facts.Gates[issue.Tree].Open() || holdsPausedMember(issues, issue.Tree)
 			case record.LineFirstPhase:
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
@@ -3804,9 +3809,10 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			admitted++
 		}
-		// A resume, or a tree opened above whose design gate already stands open, releases
-		// members of its own tree that stood at admitted on the snapshot this round read and
-		// would otherwise wait a whole fact for their first phase. An issue whose wait ended
+		// A resume, or a tree opened above whose design gate already stands open or that holds a
+		// member a pause holds (holdsPausedMember), releases members of its own tree that stood at
+		// admitted, or stood paused, on the snapshot this round read and would otherwise wait a whole
+		// fact for their first phase or their return. An issue whose wait ended
 		// and took its row back is read again for the same reason and with the same reach: the
 		// row is all its own promotion gave it, and what its record needs next — the first
 		// phase of an issue standing at admitted — is the line's to offer, from the record the
@@ -4223,6 +4229,15 @@ func (a *Admission) pauseBelowStops(ctx context.Context, tx pgx.Tx, issues []rec
 		paused = paused || done
 	}
 	return paused, nil
+}
+
+// holdsPausedMember is whether tree holds a member, not its root, that a pause holds
+// (record.Issue.Backlog): a member a move to backlog paused, or one paused below the stop over its
+// tree's root (workflow's PauseBelowStop), which comes back through the line once nothing stops it.
+func holdsPausedMember(issues []record.Issue, tree string) bool {
+	return slices.ContainsFunc(issues, func(issue record.Issue) bool {
+		return issue.Tree == tree && issue.Key != tree && issue.Backlog != nil
+	})
 }
 
 // resumeUnslottedReturns ends the pause of each issue a person brought back that needs no slot
@@ -5038,8 +5053,8 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // every record that is not done, a parked one included. So this half asks each of the three —
 // record.InWorkflow, whose own statement is record.OutOfWorkflow over the Dispatch status, and
 // record.TreeRuns over the pass's lifecycles and gates, which carries the lingering root with
-// it. Without them the repair's bound would be the retired-claim skip further down rather than
-// the rule: a parked issue in its retro, or one whose tree left the workflow, would have its
+// it. Without them nothing would bound the repair but the claims it reads further down, rather
+// than the rule: a parked issue in its retro, or one whose tree left the workflow, would have its
 // worker started again. The three sibling passes carry the same guard
 // (startMidPhaseMembers, finishFencedStarts, workflow's booted).
 //

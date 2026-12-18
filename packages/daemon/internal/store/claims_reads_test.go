@@ -34,7 +34,10 @@ const claimsReadsVersion = 20261205105245
 // stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
 // database migrated only through the versions below claims_reads' would lack those migrations.
 // A test applies claims_reads with migrateThrough(t, st, claimsReadsVersion), which finds every
-// version below it recorded and runs claims_reads alone.
+// version below it recorded and runs claims_reads alone. The migrations from
+// 20261218160511_claims_over on are left out as well: claims_over remakes the column and the index
+// claims_reads adds, so it can run only after it, and a test applies it with
+// migrateThrough(t, st, claimsOverVersion) once claims_reads has run.
 func beforeClaimsReads(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -52,7 +55,7 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 		t.Fatalf("no embedded migration has the version %d", claimsReadsVersion)
 	}
 	for _, migration := range all {
-		if migration.Version == claimsReadsVersion {
+		if migration.Version == claimsReadsVersion || migration.Version >= claimsOverVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
@@ -332,53 +335,91 @@ func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	}
 }
 
-// retiredDisagreements is how many claims hold a retired that is not state = 'retired'.
-func retiredDisagreements(t *testing.T, st *Store) int {
+// overDisagreements is how many claims hold an over that is not their state's and their issue's:
+// queued, of an issue done, in triage or in the icebox.
+func overDisagreements(t *testing.T, st *Store) int {
 	t.Helper()
 	var wrong int
-	if err := st.pool.QueryRow(context.Background(), "select count(*) from claims where retired is distinct from (state = 'retired')").Scan(&wrong); err != nil {
+	if err := st.pool.QueryRow(context.Background(), `select count(*) from claims c where c.over is distinct from
+		(c.state = 'queued' and exists (select 1 from issues i where i.key = c.issue and i.status in ('done', 'triage', 'icebox')))`).Scan(&wrong); err != nil {
 		t.Fatal(err)
 	}
 	return wrong
 }
 
-// claims.retired is state = 'retired' on every row: after the migration's backfill of a populated
-// table, after a retirement and after a retry.
-func TestRetiredIsTheStateRetired(t *testing.T) {
+// claims.over is whether a claim is queued and its issue has left the workflow for good, on every
+// row: after 20261218160511_claims_over's backfill of a populated table, its retired rows queued
+// among them; after the end of a claim's session in a done issue; after its issue's re-admission,
+// which reuses the claim's row and makes it live again in the transaction of the status write; and
+// after the claim's next start. Out of the workflow, the claim is out of claims_live; back in it, it
+// is in again.
+func TestOverIsAQueuedClaimOfAnIssueThatLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	_, st := beforeClaimsReads(t)
+	st := emptyStore(t)
+	migrateThrough(t, st, claimsOverVersion-1)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-' || n, 'LEGION-' || n, 'LEGION', 'issue ' || n, 'done', 1,
+			(array['done', 'in_progress', 'triage', 'backlog', 'icebox'])[n % 5 + 1], 'r' || n, 1 from generate_series(1, 100) as n`)
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
-			(array['idle', 'working', 'queued', 'failed', 'retired'])[n % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
+			(array['idle', 'working', 'queued', 'failed', 'retired'])[(n / 5) % 5 + 1], 0, 0, 0, 0 from generate_series(1, 100) as n`); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, claimsReadsVersion)
-	if wrong := retiredDisagreements(t, st); wrong != 0 {
-		t.Fatalf("after the backfill %d claims hold a retired that is not their state's", wrong)
+	migrateThrough(t, st, claimsOverVersion)
+	if wrong := overDisagreements(t, st); wrong != 0 {
+		t.Fatalf("after the backfill %d claims hold an over that is not their state's and issue's", wrong)
 	}
+	over := func(token claim.Token) bool {
+		t.Helper()
+		var o bool
+		if err := st.pool.QueryRow(ctx, "select over from claims where token = $1", string(token)).Scan(&o); err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	live := func(token claim.Token) bool {
+		t.Helper()
+		claims, err := st.LiveClaims(ctx, "legion")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
+	}
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-500', 'LEGION-500', 'LEGION', 'a root', 'implementing', 1, 'in_progress', 'z', 1)`)
 	c := tmuxClaim("legion-legion-legion-500-implementer")
+	c.Issue, c.Tree = "LEGION-500", "LEGION-500"
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	c.State = supervise.StateQueued
+	execAll(t, st, `update issues set status = 'done', phase = 'done' where key = 'LEGION-500'`)
+	if over(c.Token) || !live(c.Token) {
+		t.Fatal("a running claim of a done issue is over, want it live until its session ends")
+	}
+	c.State, c.Locator = supervise.StateQueued, nil
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	if wrong := retiredDisagreements(t, st); wrong != 0 {
-		t.Fatalf("after a retirement %d claims hold a retired that is not their state's", wrong)
+	if !over(c.Token) || live(c.Token) {
+		t.Fatal("after the end of its session the claim of a done issue is live, want it over and out of the live read")
 	}
-	c.State = supervise.StateIdle
+	// The re-admission of the issue reuses the claim's row: the status write that brings it back
+	// to the workflow makes the claim live again in the same transaction.
+	execAll(t, st, `update issues set status = 'todo', phase = 'admitted', generation = 2 where key = 'LEGION-500'`)
+	if over(c.Token) || !live(c.Token) {
+		t.Fatal("after the re-admission of its issue the queued claim is over, want it live")
+	}
+	c.State, c.Generation = supervise.StateLaunching, 2
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	var retired bool
-	if err := st.pool.QueryRow(ctx, "select retired from claims where token = $1", string(c.Token)).Scan(&retired); err != nil || retired {
-		t.Fatalf("after a retry the claim's retired = %t (%v), want false", retired, err)
+	if over(c.Token) {
+		t.Fatal("after its next start the claim is over, want it live")
 	}
-	if wrong := retiredDisagreements(t, st); wrong != 0 {
-		t.Fatalf("after a retry %d claims hold a retired that is not their state's", wrong)
+	if wrong := overDisagreements(t, st); wrong != 0 {
+		t.Fatalf("at the end %d claims hold an over that is not their state's and issue's", wrong)
 	}
 }
 
@@ -479,6 +520,7 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	migrateThrough(t, st, claimsReadsVersion)
+	migrateThrough(t, st, claimsOverVersion)
 	meter := pgplan.New(t, "claims")
 	read := meteredStore(t, dsn, meter)
 	claims, err := read.EveryClaimOfProject(ctx, project)
@@ -504,10 +546,12 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dsn := migratedStoreTemplate.Clone(t, "legion_store_live_setting")
-	seedDatabase(t, dsn, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	seedDatabase(t, dsn, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('LEGION-2', 'LEGION-1', 'LEGION', 'a closed child', 'done', 1, 'done', 'B', 1);
+	insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 	('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'ses-1', '', 'working', 0, 0, 0, 0),
-	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'retired', 0, 0, 0, 0)`)
+	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'queued', 0, 0, 0, 0)`)
 	const live, retired = claim.Token("legion-legion-legion-1-implementer"), claim.Token("legion-legion-legion-2-implementer")
 	sent := &sentStatements{}
 	st := meteredStore(t, dsn, sent)

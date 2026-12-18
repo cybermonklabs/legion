@@ -238,12 +238,11 @@ func claimWorkedSince(since string) string {
 	return `(last_turn_start > ` + since + ` or ` + claimInTurn + `)`
 }
 
-// claimInTurn is the one SQL condition, over a claims row, that its claim is live in a turn now,
-// launching, or of a launch not yet known. It reads the claim's state alone, so a queued, failed or
-// retired claim whose last turn never recorded its end is in no turn. A person's confirmation of
-// a pod's release is refused while a claim of its issue that records a process is in one
-// (Store.ConfirmPodRelease).
-const claimInTurn = `state not in ('queued', 'ready', 'idle', 'failed', 'retired')`
+// claimInTurn is the one SQL condition, over a claims row, that its claim is live in a turn now or
+// launching. It reads the claim's state alone, so a queued or failed claim whose last turn never
+// recorded its end is in no turn. A person's confirmation of a pod's release is refused while a
+// claim of its issue that records a process is in one (Store.ConfirmPodRelease).
+const claimInTurn = `state not in ('queued', 'ready', 'idle', 'failed')`
 
 // IssueReleaseCheck decides what the release's check of the workspace may do: it acts for a row
 // the release's mark holds, and is ReleaseOver for every other, which is a check of a release that

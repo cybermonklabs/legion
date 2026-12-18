@@ -798,7 +798,7 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 		session, session_file, state, failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak,
 		abandoned_session)
 		select 'legion-LEGION-' || n || '-implementer', 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 1,
-			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'retired', '', 0, 0, 0, 0,
+			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'queued', '', 0, 0, 0, 0,
 			case when n % 2 = 0 then jsonb_build_object('session', a,
 				'sessionFile', '/state/sessions/--w--/2026-11-15T00-00-00-000Z_' || a || '.jsonl',
 				'why', 'a retry asked for a new session', 'at', '2026-11-16T00:00:00Z') end

@@ -31,7 +31,7 @@ func (r *Runtime) untrack(loc runtime.Locator) {
 // exactly the located known claims: each is watched, and one adopted before that the sweep no
 // longer names is let go. A sweep reads the daemon's claims before it reconciles, so one that read
 // them just before a claim's Release adopts the pane that Release let go; the next sweep, which no
-// longer names the retired claim, lets it go again and reaps it. The panes this runtime opened stay
+// longer names the claim with a locator, lets it go again and reaps it. The panes this runtime opened stay
 // watched until they are stopped or found gone.
 func (r *Runtime) adoptExactly(located []runtime.Locator) {
 	r.trackedMu.Lock()
