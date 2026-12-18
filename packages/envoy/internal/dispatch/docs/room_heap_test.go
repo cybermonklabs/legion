@@ -53,12 +53,19 @@ func heapAskFixtureMarkdown(t *testing.T, prose string) string {
 	return prose + askBlock
 }
 
-// heapTaskFixtureMarkdown is prose followed by task lists whose items each end in an HTML comment:
-// every such list is a block the writer rule marks (pmdoc.VerbatimTextCause), so a room that kept
-// the written tree of each marked block in its layout would hold this document's tasks twice.
+// heapTaskFixtureMarkdown is the first 64 KiB of prose, cut at a block's end, followed by task
+// lists whose items each end in an HTML comment: every such list is a block the writer rule marks
+// (pmdoc.VerbatimTextCause), so a room that kept the written tree of each marked block in its
+// layout would hold this document's tasks twice. The whole 1 MiB of prose beside the tasks would
+// pass the 65,536 elements a stored document may hold; the prose kept holds the text the edit
+// arms change, which opens the fixture.
 func heapTaskFixtureMarkdown(prose string) string {
+	head := prose[:min(len(prose), 64<<10)]
+	if end := strings.LastIndex(head, "\n\n"); end > 0 {
+		head = head[:end]
+	}
 	var b strings.Builder
-	b.WriteString(strings.TrimRight(prose, "\n"))
+	b.WriteString(strings.TrimRight(head, "\n"))
 	for task := range 1500 {
 		fmt.Fprintf(&b, "\n\n- [ ] task %d <!-- note -->", task)
 	}
