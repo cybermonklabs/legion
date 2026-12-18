@@ -117,6 +117,14 @@ Each heading below keeps the anchor of a section this README held, so an old lin
 
 [Profiling](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md#profiling)
 
+### Database migrations
+
+[Database migrations](../../internal/pgmigrate/doc.go): the runner's rules are `pgmigrate`'s documentation, and each migration's note is in its own header under [`store/migrations`](../../internal/dispatch/store/migrations).
+
+### Running more than one process
+
+[Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process)
+
 ### Two builds at once
 
 [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)

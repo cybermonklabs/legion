@@ -84,15 +84,20 @@ func (startup *startupState) reserveLeases() {
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
 	// reserves a caller of its own here as the loops do.
 	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
-	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
-	// it holds its connection for the whole of its one pass over every searchable item and gives
-	// it back for good once its record reads done, so it reserves a caller of its own here. The
+	// The meaning vector fill can run alongside the embeddings fill and holds its own lease.
+	leases.meaningVectorsFill = reserve("meaning vectors fill")
+	// The search items fill (api.RunSearchItemsFill) under the lease search-items-fill: leased
+	// like the embeddings fill above, it holds the connection for the whole of its one pass, so it
+	// reserves a caller of its own here, which goes back for good once its record reads done. The
 	// search items worker beside it takes no lease and so no caller: it writes through the shared
 	// pool, its batches serialised by their own transaction lock.
 	leases.searchItemsFill = reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")
+	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
+	// this connection while it computes through the shared pool, so it reserves one like a loop.
+	leases.checkStates = reserve("check states")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
 	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
 	// reserved here so that this process's count is the same with the setting off.

@@ -39,10 +39,8 @@ const (
 	checkWantsStdin    = 4 // the gh call reads standard input; buffer it and ask again
 )
 
-// WhyNoCheck is the setup failure of a call that found no shared check at all. It is exported
-// so that a caller that resolves the machine's check itself, and finds none, refuses the call
-// with the same words before the guard is handed any check.
-const WhyNoCheck = "the shared public leak check could not be found"
+// whyNoCheck is the setup failure of a call that found no shared check at all.
+const whyNoCheck = "the shared public leak check could not be found"
 
 // whyOtherCheck is the setup failure of a call whose check is found and is not the deployment's
 // (CheckerVar): its manifest digest (Manifest) is another one, or cannot be read.
@@ -215,7 +213,7 @@ func (r sharedRun) remove() {
 // deployment that runs no shared leak check of its own (Setting.Configured) refuses no write for
 // the check's absence, and the write gets the rest of the guard, the visibility read and the
 // private-name pass. Under a deployment that names one, and wherever a check is named but cannot
-// be resolved, the answer is the setup failure WhyNoCheck, which refuses the write.
+// be resolved, the answer is the setup failure whyNoCheck, which refuses the write.
 //
 // Under a deployment's manifest digest the check found must be that check too: the manifest digest
 // of its four files (readHeldCheck: the launcher script, the program, the must-pass lines and the
@@ -249,7 +247,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 		if NoneNamed(err) && checker == "" {
 			return sharedRun{}, nil
 		}
-		return sharedRun{}, &SetupFailure{What: what, Why: WhyNoCheck, Err: err}
+		return sharedRun{}, &SetupFailure{What: what, Why: whyNoCheck, Err: err}
 	}
 	if checker == "" {
 		return sharedRun{path: check}, nil
@@ -289,7 +287,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 const PrivateCopyBase = "/var/run/legion/private"
 
 // RoleStateBase is where a guard keeps a repository's private or internal visibility answer for
-// privateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
+// PrivateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
 // directory, which `legion launcher role-init` binds back at this path inside that role's own
 // mount namespace alone (internal/launcher's FixedRoot and RoleStateDir), so no other role of the
 // pod reaches it, though every role runs as one user; the controller's pod mounts its one role's

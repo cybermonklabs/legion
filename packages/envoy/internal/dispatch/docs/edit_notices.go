@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const defaultEditNoticeQuiet = 30 * time.Second
@@ -121,10 +122,10 @@ const (
 	editNoticeDiffBytes = 4096
 )
 
-// editNoticeSchedule is the sweep's pace. minGap is the least time from one sweep's start to the
-// next one's, whatever woke it (duty.WokenLoop.MinGap), and also how long a sweep waits, plus up to
-// a tenth again, when another process holds the lease (duty.WokenLoop.Retry). A test runs the loop
-// faster.
+// editNoticeSchedule is the sweep's pace. minGap is the least time from one sweep attempt's
+// start to the next, including lease acquisition (duty.WokenLoop.MinGap), and also how long
+// an attempt waits, plus up to a tenth again, when another process holds the lease
+// (duty.WokenLoop.Retry). A test runs the loop faster.
 type editNoticeSchedule struct {
 	minGap time.Duration
 }
@@ -192,7 +193,7 @@ func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <
 }
 
 func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Lease:  editNoticeLease,
 		Leases: leases,
@@ -238,7 +239,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 // reports how many it sent. A notice it cannot send is logged and left due for the next sweep, so
 // one document never holds back the others; err is the read of the due ids alone.
 func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, dueEditNotices, editNoticeBatch)
 	if err != nil {
 		return 0, fmt.Errorf("list due edit notices: %w", err)

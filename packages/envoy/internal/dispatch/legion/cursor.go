@@ -36,8 +36,8 @@ const holdAtLeast = time.Second
 // deliveries past the cap, beside the runner, which makes no read and goes back, due or not
 // (judgeCrowded). The cursor counts the hand-backs beside the holder (cursor.readHolds): 1 when it
 // records the message as the holder, one more at each hand-back after it (owe), and 0 once it names
-// no holder. A take-over creates the durable again, which starts the message's own NumDelivered
-// again at 1, and keeps the cursor's count, so the bound holds for the message across every
+// no holder. A take-over that creates the durable again starts the message's NumDelivered again
+// at 1; every take-over keeps the cursor's count, so the bound holds for the message across every
 // take-over. Neither a take-over's call for the read nor a settings change's makes a read while the
 // message holds it, a starting read's included, and neither defers a call for it (cursor.readFor,
 // Intake.startingPoint), so neither adds a read to the hold. A write of the setting, a delete

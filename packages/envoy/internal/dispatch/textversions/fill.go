@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The fill writes the keyword table from the event log in batches, each one transaction of its
@@ -466,7 +467,7 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
 // batchStatementBase and adds batchStatementPerMB for each MiB counted for the write.
 func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	started := f.clock.Now()
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: begin a batch: %w", err)

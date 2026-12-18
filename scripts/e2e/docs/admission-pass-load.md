@@ -282,6 +282,8 @@ The minute lines cannot see a consumer that stops fetching: its `prefixLagSecond
 JetStream's view can.
 From the deploy, run `bash scripts/e2e/consumer-lag-sample.sh --until <start + 24h> --out <file> -- <legion state arguments>`, which appends one line a minute with `legion state --json`'s `daemon.project`, `daemon.startedAt`, `daemon.boots`, each consumer's `name`, `waiting`, `oldestAgeSeconds`, `lastHandledAt`, `stalled` and `unavailable`, and `intakeGiveUps`:
 each entry of the state's `intakeGiveUps.consumers` as its `name` and `open`, or null when the body has no such list (never an empty list in its place).
+The `legion state` arguments name the daemon and the operator's bearer, which every state read presents, as `--config <the pod's legion.yaml>`, whose `operator_token_file` it reads, or as `--port <port> --operator-token-file <file>`.
+With `--port` alone each read answers 403 and appends `{at, error}`.
 It ends the whole `legion state` command after 60 s, process start included.
 A read that failed, ran longer or answered a body that is no state appends `{at, error}`.
 It parses only the command's standard output;

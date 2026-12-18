@@ -396,6 +396,7 @@ func searchFields() []AbsentField {
 		{"/results/*/href", reasonGraph},
 		{"/results/*/snippet", reasonAskWording},
 		{"/results/*/snippet_tree", reasonAskWording},
+		{"/results/*/snippet_tree_task_comments", reasonAskWording},
 	}
 }
 

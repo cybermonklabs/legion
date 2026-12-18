@@ -27,7 +27,8 @@
 # or hold a complete build of the same commit in the requested mode, which the script leaves as it
 # is. A full build can supply --web-only, but web-only output cannot supply a full build. --resolve
 # builds nothing: it makes the same full-build refusals and prints the full sha it would build,
-# so a caller can key a cache of <dir> by it before the build (CI's dispatch-two-builds job).
+# so a caller can key a cache of <dir> by it before the build (dispatch-build-prepare.sh resolve,
+# which the `builds` steps of ci.yaml and of ci-caches.yaml's dispatch-builds fill run).
 #
 # It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
 # parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:

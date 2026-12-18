@@ -8,6 +8,7 @@
 package mergewindowtest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,18 +30,23 @@ import (
 )
 
 // Origin is the script's commit graph, served with partial-clone support, and the environment
-// of the git commands the fixture runs on it.
+// of the git commands the fixture runs on it. held is every commit the origin is known to hold:
+// the named fixture commits, each commit Commit wrote into it and each one Push sent it. mu
+// guards held, since subtests can share an Origin.
 type Origin struct {
 	root, home string
 	shas       map[string]string
+	mu         sync.Mutex
+	held       map[string]bool
 }
 
 // NewOrigin gives the test an origin of its own: the fixture shared with the script-verdict
 // generator, testdata/origin.sh's commit graph. Where Run built the test binary's origin, it
 // copies that origin's server tree byte for byte into a directory of the test's and shares its
-// named commits; where none was built, it runs the script into that directory. testdata/origin.sh
-// clears every GIT_ variable it inherits and gives each git it runs no global or system
-// configuration, so the caller's git settings reach none of it.
+// named commits; Run packed the server's repository, so the copy is a few files. Where none was
+// built, it runs the script into that directory. testdata/origin.sh clears every GIT_ variable it
+// inherits and gives each git it runs no global or system configuration, so the caller's git
+// settings reach none of it.
 func NewOrigin(t testing.TB) *Origin {
 	t.Helper()
 	o := &Origin{root: t.TempDir(), home: t.TempDir()}
@@ -49,13 +56,17 @@ func NewOrigin(t testing.TB) *Origin {
 			t.Fatal(err)
 		}
 		o.shas = shas
-		return o
+	} else {
+		// The template's server holds no symbolic link: Serve makes each one, in the test's copy.
+		if err := os.CopyFS(filepath.Join(o.root, "server"), os.DirFS(filepath.Join(template.dir, "server"))); err != nil {
+			t.Fatalf("copy the template origin: %v", err)
+		}
+		o.shas = template.shas
 	}
-	// The template's server holds no symbolic link: Serve makes each one, in the test's copy.
-	if err := os.CopyFS(filepath.Join(o.root, "server"), os.DirFS(filepath.Join(template.dir, "server"))); err != nil {
-		t.Fatalf("copy the template origin: %v", err)
+	o.held = make(map[string]bool, len(o.shas))
+	for _, sha := range o.shas {
+		o.held[sha] = true
 	}
-	o.shas = template.shas
 	return o
 }
 
@@ -121,11 +132,11 @@ func (o *Origin) Serve(t testing.TB, repo string) {
 	}
 }
 
-// Clone gives the test a worktree with every named fixture commit and every commit Push put on
-// the origin before the call. Where Run built the test binary's origin, it copies the template's
-// clone into a directory of the test's, points the copy's origin remote at this origin and
-// fetches its fixture refs (fetchFixtures), which brings what the test pushed; where none was
-// built, it clones the origin.
+// Clone gives the test a worktree with every named fixture commit and every commit Commit or Push
+// put on the origin before the call. Where Run built the test binary's origin, it copies the
+// template's clone into a directory of the test's, points the copy's origin remote at this origin
+// and fetches its fixture refs (fetchFixtures), which brings what the test put there; where none
+// was built, it clones the origin.
 func (o *Origin) Clone(t testing.TB) string {
 	t.Helper()
 	work := filepath.Join(t.TempDir(), "work")
@@ -155,7 +166,7 @@ func (o *Origin) clone(ctx context.Context, work string) error {
 }
 
 // fetchFixtures fetches into work, a clone of o/r, every ref under refs/fixture/ of its origin,
-// where origin.sh and Push put each commit and which a clone's default refspec leaves out.
+// where origin.sh, Commit and Push put each commit and which a clone's default refspec leaves out.
 func (o *Origin) fetchFixtures(ctx context.Context, work string) error {
 	_, err := o.run(ctx, work, nil, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
 	return err
@@ -203,11 +214,11 @@ func (o *Origin) run(ctx context.Context, dir string, env []string, args ...stri
 }
 
 // committerName and committerEmail are the author and committer of every commit the fixture's
-// git makes (command) and of every commit Import writes.
+// git makes (command) and of every commit Import and Commit write (fixtureIdentity).
 const committerName, committerEmail = "CI test", "ci-test@example.com"
 
-// command is the git command run and Import start: git with the fixture's committer, in dir,
-// under the fixture's environment with env added.
+// command is the git command run and each fast-import start: git with the fixture's committer, in
+// dir, under the fixture's environment with env added.
 func (o *Origin) command(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "user.name=" + committerName, "-c", "user.email=" + committerEmail}, args...)...)
 	cmd.Dir = dir
@@ -216,23 +227,28 @@ func (o *Origin) command(ctx context.Context, dir string, env []string, args ...
 }
 
 // Commit commits files, each slash-separated path with its content, on parent in work, a
-// worktree Clone made, pushes the commit to the origin and returns its SHA.
+// worktree Clone made, puts the commit on the origin under refs/fixture/<sha>, which the worker
+// fetches by its SHA, and returns its SHA. It makes the commit in work with one git fast-import,
+// as Import does, so it checks out no parent and moves no HEAD: work's worktree, index and HEAD
+// stay as they are, and a commit a test makes by hand in work starts from a checkout of its own.
+// Where the origin holds parent (a named fixture commit, or one Commit wrote or Push sent), Commit
+// writes the same commit, with the same author and committer line and so the same SHA, into the
+// origin's repository with a second fast-import; where it does not, as for a merge the test made
+// by hand in work and never pushed, it pushes the commit (Push), which sends parent with it. It
+// fails the test as Import does, and where the origin's fast-import answers another SHA.
 func (o *Origin) Commit(t testing.TB, work, parent, message string, files map[string]string) string {
 	t.Helper()
-	o.Git(t, work, "checkout", "--quiet", "--detach", parent)
-	for name, content := range files {
-		path := filepath.Join(work, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	identity := fixtureIdentity()
+	commit := []ImportedCommit{{Parent: parent, Message: message, Files: files}}
+	sha := o.fastImport(t, work, importRef(), identity, commit)[0]
+	if !o.holds(parent) {
+		o.Push(t, work, sha)
+		return sha
 	}
-	o.Git(t, work, "add", "-A")
-	o.Git(t, work, "commit", "--quiet", "-m", message)
-	sha := o.Git(t, work, "rev-parse", "HEAD")
-	o.Push(t, work, sha)
+	if got := o.fastImport(t, o.repository(), "refs/fixture/"+sha, identity, commit)[0]; got != sha {
+		t.Fatalf("git fast-import wrote commit %s into the origin, where it wrote %s in %s", got, sha, work)
+	}
+	o.hold(sha)
 	return sha
 }
 
@@ -245,28 +261,44 @@ type ImportedCommit struct {
 	Files           map[string]string
 }
 
-// importCalls numbers the Import calls of the test binary, so that the ref one call writes is
-// never that of another on the same clone: fast-import refuses to move an existing ref to a
-// commit that does not descend from the one it names.
+// importCalls numbers the fast-imports Import and Commit run in a worktree, so that the ref one
+// writes is never that of another on the same clone: fast-import refuses to move an existing ref
+// to a commit that does not descend from the one it names.
 var importCalls atomic.Int64
 
-// Import makes commits in work, a worktree Clone made, with one git fast-import, where Commit runs
-// several git commands for each commit, and answers their SHAs in order. Each commit has the
-// fixture's author and committer at the current second, as a commit Git makes has, its Message
-// ending in exactly one newline, as git commit-tree -m writes it, and each of its files mode
-// 100644, as Commit's writes give. fast-import commits on a ref, so the call's commits share one
-// of its own under refs/imported/, which ends at the last of them: a ref for each commit is a
-// file for each, about 0.2 s for 300 commits in a gVisor sandbox. work's worktree, index and HEAD
-// stay as they are. Import pushes nothing: Push sends the commits the origin must serve, each by
-// its SHA.
+// importRef is a ref under refs/imported/ that no other fast-import of the test binary writes
+// (importCalls).
+func importRef() string { return fmt.Sprintf("refs/imported/%d", importCalls.Add(1)) }
+
+// Import makes commits in work, a worktree Clone made, with one git fast-import, and answers their
+// SHAs in order. Each commit has the fixture's author and committer at the current second
+// (fixtureIdentity), as a commit Git makes has, its Message ending in exactly one newline, as git
+// commit-tree -m writes it, and each of its files mode 100644, as Commit's are. fast-import
+// commits on a ref, so the call's commits share one of its own under refs/imported/, which ends at
+// the last of them: a ref for each commit is a file for each, about 0.2 s for 300 commits in a
+// gVisor sandbox. work's worktree, index and HEAD stay as they are. Import pushes nothing: Push
+// sends the commits the origin must serve, each by its SHA.
 //
 // It fails the test on a Parent #<i> that names no earlier commit of the call, on a path that
 // holds a newline or starts with a double quote, which fast-import would read as a quoted path,
 // and on a fast-import failure, with its output.
 func (o *Origin) Import(t testing.TB, work string, commits ...ImportedCommit) []string {
 	t.Helper()
-	ref := fmt.Sprintf("refs/imported/%d", importCalls.Add(1))
-	identity := fmt.Sprintf("%s <%s> %d +0000", committerName, committerEmail, time.Now().Unix())
+	return o.fastImport(t, work, importRef(), fixtureIdentity(), commits)
+}
+
+// fixtureIdentity is the author and committer line of each commit Import and Commit write: the
+// fixture's committer at the current second, as a commit the fixture's git makes has.
+func fixtureIdentity() string {
+	return fmt.Sprintf("%s <%s> %d +0000", committerName, committerEmail, time.Now().Unix())
+}
+
+// importStream is the git fast-import stream that makes commits on ref, the i-th with mark :i+1
+// and identity as its author and committer, as Import says, and then asks for each commit's SHA in
+// order (get-mark). It fails the test on a Parent #<i> that names no earlier commit and on a path
+// fast-import would read as quoted.
+func importStream(t testing.TB, ref, identity string, commits []ImportedCommit) *bytes.Buffer {
+	t.Helper()
 	var stream bytes.Buffer
 	// data writes s in the exact-length form, which carries any bytes.
 	data := func(s string) { fmt.Fprintf(&stream, "data %d\n%s\n", len(s), s) }
@@ -275,7 +307,7 @@ func (o *Origin) Import(t testing.TB, work string, commits ...ImportedCommit) []
 		if n, ok := strings.CutPrefix(c.Parent, "#"); ok {
 			j, err := strconv.Atoi(n)
 			if err != nil || j < 0 || j >= i {
-				t.Fatalf("Import: commit %d's parent %q names no earlier commit of the call", i, c.Parent)
+				t.Fatalf("commit %d's parent %q names no earlier commit of the call", i, c.Parent)
 			}
 			from = fmt.Sprintf(":%d", j+1)
 		}
@@ -284,7 +316,7 @@ func (o *Origin) Import(t testing.TB, work string, commits ...ImportedCommit) []
 		fmt.Fprintf(&stream, "from %s\n", from)
 		for _, path := range slices.Sorted(maps.Keys(c.Files)) {
 			if strings.Contains(path, "\n") || strings.HasPrefix(path, `"`) {
-				t.Fatalf("Import: path %q holds a newline or starts with a double quote, which fast-import would read as quoted", path)
+				t.Fatalf("path %q holds a newline or starts with a double quote, which fast-import would read as quoted", path)
 			}
 			fmt.Fprintf(&stream, "M 100644 inline %s\n", path)
 			data(c.Files[path])
@@ -294,8 +326,16 @@ func (o *Origin) Import(t testing.TB, work string, commits ...ImportedCommit) []
 	for i := range commits {
 		fmt.Fprintf(&stream, "get-mark :%d\n", i+1)
 	}
-	cmd := o.command(t.Context(), work, nil, "fast-import", "--quiet")
-	cmd.Stdin = &stream
+	return &stream
+}
+
+// fastImport makes commits in dir's repository on ref with one git fast-import of importStream,
+// and answers their SHAs in order. It fails the test on a fast-import failure, with its output,
+// and on an answer of another count of SHAs.
+func (o *Origin) fastImport(t testing.TB, dir, ref, identity string, commits []ImportedCommit) []string {
+	t.Helper()
+	cmd := o.command(t.Context(), dir, nil, "fast-import", "--quiet")
+	cmd.Stdin = importStream(t, ref, identity, commits)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -308,8 +348,59 @@ func (o *Origin) Import(t testing.TB, work string, commits ...ImportedCommit) []
 	return shas
 }
 
+// pendingRef is the ref commitOnOrigin's fast-import commits on, since the name of the commit's
+// fixture ref is its SHA, which fast-import makes. The same fast-import resets it to no commit
+// before it ends, so it never writes it.
+const pendingRef = "refs/pending"
+
+// commitOnOrigin commits files, each slash-separated path with its content, on parent, a commit
+// the origin holds, straight into the origin's repository under refs/fixture/<sha>, with one git
+// fast-import and no worktree, and answers its SHA. fast-import makes the commit on pendingRef and
+// answers its SHA (get-mark) on its stdout while it runs; the same fast-import then puts the
+// commit on refs/fixture/<sha> and resets pendingRef to no commit. It fails the test as Import
+// does, with fast-import's stderr.
+func (o *Origin) commitOnOrigin(t testing.TB, parent, message string, files map[string]string) string {
+	t.Helper()
+	stream := importStream(t, pendingRef, fixtureIdentity(), []ImportedCommit{{Parent: parent, Message: message, Files: files}})
+	cmd := o.command(t.Context(), o.repository(), nil, "fast-import", "--quiet")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("git fast-import's stdin: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("git fast-import's stdout: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start git fast-import: %v", err)
+	}
+	sha, err := func() (string, error) {
+		if _, err := stream.WriteTo(stdin); err != nil {
+			return "", fmt.Errorf("write the commit: %w", err)
+		}
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		if err != nil {
+			return "", fmt.Errorf("read the commit's SHA: %w", err)
+		}
+		sha := strings.TrimSuffix(line, "\n")
+		if _, err := fmt.Fprintf(stdin, "reset refs/fixture/%s\nfrom :1\n\nreset %s\n\n", sha, pendingRef); err != nil {
+			return "", fmt.Errorf("put commit %s on its fixture ref: %w", sha, err)
+		}
+		return sha, nil
+	}()
+	// fast-import ends at the end of its input, so stdin closes before the wait.
+	closed := stdin.Close()
+	if err = errors.Join(err, closed, cmd.Wait()); err != nil {
+		t.Fatalf("git fast-import into the origin: %v\n%s", err, stderr.Bytes())
+	}
+	o.hold(sha)
+	return sha
+}
+
 // Push pushes each of shas from work to the origin under refs/fixture/<sha>, which the worker
-// fetches by its SHA.
+// fetches by its SHA, and records that the origin holds each.
 func (o *Origin) Push(t testing.TB, work string, shas ...string) {
 	t.Helper()
 	args := []string{"push", "--quiet", "origin"}
@@ -317,6 +408,23 @@ func (o *Origin) Push(t testing.TB, work string, shas ...string) {
 		args = append(args, sha+":refs/fixture/"+sha)
 	}
 	o.Git(t, work, args...)
+	o.hold(shas...)
+}
+
+// holds reports whether the origin is known to hold commit sha (held).
+func (o *Origin) holds(sha string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.held[sha]
+}
+
+// hold records that the origin holds each of shas.
+func (o *Origin) hold(shas ...string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, sha := range shas {
+		o.held[sha] = true
+	}
 }
 
 // MoveAway moves the origin's repository aside, so every fetch from it fails until MoveBack.

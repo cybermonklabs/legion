@@ -83,7 +83,7 @@ type Config struct {
 	// Horizon is the process's one event horizon, which every pass reads the log up to.
 	Horizon *events.Horizon
 	// Latency is the statistic of the answers reads this process serves, which the server
-	// records and the fill pauses on before each batch (pauser).
+	// records and the fill pauses on before each batch (sessionanswers.Pause).
 	Latency *sessionanswers.Latency
 	// Serving is closed once this process serves: it listens and the registry of live server
 	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
@@ -116,10 +116,10 @@ type Config struct {
 	// of the hold's loss deadline (lost), the caught-up line's pace, the filler's re-reads of the
 	// horizon and its rest after a batch, the spec vector pass's rest after a batch and the pace of
 	// its lines, and the pause before each batch: the times it asks whether the answers reads are
-	// slow at and its waits between asks (newPauser), so any read Latency records must be timed on
-	// this clock too. Nil is the wall clock (clock.Real), and no deployment sets it: cmd/dispatch
-	// passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits it asserts
-	// come at the moments it moves the fake to.
+	// slow at and its waits between asks (sessionanswers.Pause), so any read Latency records must
+	// be timed on this clock too. Nil is the wall clock (clock.Real), and no deployment sets it:
+	// cmd/dispatch passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits
+	// it asserts come at the moments it moves the fake to.
 	Clock clock.Clock
 	// waiting, when set, is called in await before it waits for the next pass, with the wait due
 	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
@@ -223,7 +223,7 @@ func newRunner(cfg Config) (*runner, error) {
 	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0)
 	fill.logger = logger
 	fill.holder = uuid.New()
-	fill.pause = newPauser(cfg.Latency, logger, c).waitUntilFast
+	fill.pause = sessionanswers.Pause(cfg.Latency, c.Now, c.Sleep, logger, keywordPauseLines)
 	// The fill runs the spec vector pass, so it keeps the keys of the issues it writes for it.
 	fill.kept = map[string]struct{}{}
 	fill.maxSweepRows = cmp.Or(cfg.sweepRows, sweepRows)
