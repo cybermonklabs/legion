@@ -28,16 +28,19 @@ import type {
   ArtifactHumanEditedEventPayload,
   ArtifactRemovedEventPayload,
   ArtifactRenamedEventPayload,
+  ArtifactRestoredEventPayload,
   ArtifactReviewEventPayload,
   ArtifactVersionEventPayload,
   BlockInvalidEventPayload,
   BlockRepairedEventPayload,
   DecisionKeptEventPayload,
   DocumentRetiredEventPayload,
+  ReferencesPublishedEventPayload,
 } from "./dispatch-api-documents";
 import type {
   CheckResultEventPayload,
   CheckResultRetractedEventPayload,
+  CheckStateChangedEventPayload,
   ChildEventPayload,
   ChildStatusEventPayload,
   DeployRecordedEventPayload,
@@ -100,13 +103,19 @@ export const DispatchServerStartedPayloadSchema = z.strictObject({
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
-/** `access_group.changed` names the group and what changed, without its owner or members. */
-export const AccessGroupEventPayloadSchema = z.strictObject({
-  name: z.string(),
-  change: z.enum(["created", "updated", "deleted"]),
+/** A verified GitHub event ended repository authority.
+ * Numeric ids match X-Dispatch-Snippet-Repository-ID.
+ * Every repository is affected when every_repository is true.
+ * This ownerless event grants nothing, changes no document and wakes no agent.
+ * Its payload remains readable when a later server adds optional fields. */
+export const GitHubRepositoryInvalidatedPayloadSchema = z.object({
+  repository_ids: z.array(z.string().regex(/^[1-9][0-9]*$/)),
+  every_repository: z.boolean(),
 });
 
-export type AccessGroupEventPayload = z.output<typeof AccessGroupEventPayloadSchema>;
+export type GitHubRepositoryInvalidatedPayload = z.output<
+  typeof GitHubRepositoryInvalidatedPayloadSchema
+>;
 
 interface DispatchEventBase {
   readonly id: number;
@@ -130,6 +139,10 @@ interface DispatchEventBase {
 export type DispatchEvent =
   | (DispatchEventBase & { readonly type: "project.created"; readonly payload: Project })
   | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "github_repository.invalidated";
+      readonly payload: GitHubRepositoryInvalidatedPayload;
+    })
   /** A retained event: no build writes it now. The type stays for the events an earlier build
    *  stored, which a reader of the event log still reads. */
   | (DispatchEventBase & {
@@ -187,10 +200,6 @@ export type DispatchEvent =
       readonly payload: ProjectAccessChangedEventPayload;
     })
   | (DispatchEventBase & {
-      readonly type: "access_group.changed";
-      readonly payload: AccessGroupEventPayload;
-    })
-  | (DispatchEventBase & {
       readonly type: "project.controller_changed";
       readonly payload: {
         readonly previous_session: string | null;
@@ -238,8 +247,16 @@ export type DispatchEvent =
       readonly payload: ArtifactRemovedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "artifact.restored";
+      readonly payload: ArtifactRestoredEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.version";
       readonly payload: ArtifactVersionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "references.published";
+      readonly payload: ReferencesPublishedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.human_edited";
@@ -318,6 +335,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "result.retracted";
       readonly payload: CheckResultRetractedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "check.state_changed";
+      readonly payload: CheckStateChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";
@@ -452,28 +473,19 @@ export type DispatchEvent =
 export type EventType = DispatchEvent["type"];
 
 /**
- * One event as Dispatch's outbox publishes it to NATS: the event this API serves, plus `quiet`
- * and, on a shared copy, `withheld`.
+ * One event as Dispatch's outbox publishes it to NATS: the event this API serves, plus `quiet`.
  *
  * `quiet` is whether the event carries nothing for a reader following its owner topic
  * (`events.Quiet` in envoy): a delivery receipt, an anchor refresh, settings or per-viewer
  * bookkeeping, a targeted message its session already had, an ask edit that only moved a version,
- * or a version nobody named. That is what such a reader skips on, where `notify` answers only
+ * a rewrite of an already closed ask's resolution, or a version nobody named. That is what such a reader skips on, where `notify` answers only
  * whether the event wakes the issue's route, claimant and authors - false for every event an agent
  * wrote, so a reader skipping on it drops the activity a session subscribed to the issue asked
  * for. It is optional because a frame published before Dispatch stated it carries none, and such a
  * frame is judged by `notify` instead. The API's own event shape carries no `quiet`: the outbox
  * adds it to the copy it publishes.
- *
- * `withheld` names the top-level event fields a shared bus copy reduced, today only `actor`;
- * reduced payload fields are named in `payload.withheld` instead.
- * Actor reductions on new known-session copies and API answers add neither list.
- * A kept copy retains its lists at handover because no field is restored.
  */
-export type PublishedDispatchEvent = DispatchEvent & {
-  readonly quiet?: boolean;
-  readonly withheld?: readonly string[];
-};
+export type PublishedDispatchEvent = DispatchEvent & { readonly quiet?: boolean };
 
 /**
  * Tolerantly validates the Dispatch event framing delivered by Envoy. Payload

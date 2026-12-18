@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
-	"github.com/sjawhar/envoy/natsgrant"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -39,13 +38,11 @@ func identifiedStream(t *testing.T, js jetstream.JetStream) (jetstream.Stream, s
 	return identifiedStreamOf(t, js, 1)
 }
 
-// identifiedStreamOf is identifiedStream keeping replicas copies, on a cluster. Its subjects are
-// Envoy's, the private forms among them (privateFamilies), so every consumer of the daemon's table
-// opens on it, the private ones too.
+// identifiedStreamOf is identifiedStream keeping replicas copies, on a cluster.
 func identifiedStreamOf(t *testing.T, js jetstream.JetStream, replicas int) (jetstream.Stream, string) {
 	t.Helper()
 	id := consumernames.FreshName("stream")
-	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: privateFamilies,
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"},
 		Replicas: max(replicas, 1), Metadata: map[string]string{consumernames.StreamIdentityMetadataKey: id}})
 	if replicas > 1 {
 		testwait.Eventually(t, notificationStream+"'s leader and every copy current", func() bool {
@@ -188,37 +185,12 @@ func consumerNames(t testing.TB, stream jetstream.Stream) []string {
 	return names
 }
 
-// fixedProbeNames are the fixed names of the probes of project's table, one for each Dispatch
-// consumer (natsgrant.DaemonConsumer.Probe), which the daemon creates on fixed names alone.
-func fixedProbeNames(project string) []string {
-	rows, err := natsgrant.DaemonConsumers(project)
-	if err != nil {
-		panic(err)
-	}
-	var probes []string
-	for _, row := range rows {
-		if row.Probe != "" {
-			probes = append(probes, row.Probe)
-		}
-	}
-	return probes
+// fixedNames are the three names the daemon of project creates on fixed names.
+func fixedNames(project string) []string {
+	return []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
 }
 
-// tableConsumerOf is the consumer of consumers' table named name, failing t when the table holds
-// none.
-func tableConsumerOf(t testing.TB, consumers *Consumers, name string) *tableConsumer {
-	t.Helper()
-	for _, consumer := range consumers.table {
-		if consumer.Name == name {
-			return consumer
-		}
-	}
-	t.Fatalf("the consumer table holds no %s", name)
-	return nil
-}
-
-// isFresh reports whether physical is a fresh name of logical: logical, '~' and a
-// consumernames.FreshName suffix.
+// isFresh reports whether physical is a fresh name of logical: logical, '~' and a NUID.
 func isFresh(logical, physical string) bool {
 	rest, ok := strings.CutPrefix(physical, logical+"~")
 	return ok && len("~"+rest) == len(consumernames.FreshName(""))
@@ -226,15 +198,13 @@ func isFresh(logical, physical string) bool {
 
 // consumerCalls is every JetStream consumer request the server is sent on the spy's account while
 // it watches, read off the requests themselves: a create's action is the request body's, so a
-// create ("create"), an update ("update") and a create-or-update ("", which the fixed names send
-// for a consumer the stream holds) of one name are told apart.
+// create and an update of one name are told apart.
 type consumerCalls struct {
 	conn     *nats.Conn
 	received chan *nats.Msg
 	mu       sync.Mutex
 	creates  []string
 	updates  []string
-	upserts  []string
 	deletes  []string
 	infos    []string
 }
@@ -274,12 +244,9 @@ func (c *consumerCalls) read(t testing.TB) {
 					Action string `json:"action"`
 				}
 				_ = json.Unmarshal(msg.Data, &body)
-				switch body.Action {
-				case "update":
+				if body.Action == "update" {
 					c.updates = append(c.updates, tokens[5])
-				case "":
-					c.upserts = append(c.upserts, tokens[5])
-				default:
+				} else {
 					c.creates = append(c.creates, tokens[5])
 				}
 			case len(tokens) >= 7 && tokens[3] == "DURABLE" && tokens[4] == "CREATE":
@@ -304,31 +271,27 @@ func (c *consumerCalls) created(t testing.TB) []string {
 	return slices.Clone(c.creates)
 }
 
-// touched are the names the server was sent a create, an update, a create-or-update, a delete or
-// an info of: every call that reads or writes one consumer.
+// touched are the names the server was sent a create, an update, a delete or an info of: every
+// call that reads or writes one consumer.
 func (c *consumerCalls) touched(t testing.TB) []string {
 	t.Helper()
 	c.read(t)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.Concat(c.creates, c.updates, c.upserts, c.deletes, c.infos)
+	return slices.Concat(c.creates, c.updates, c.deletes, c.infos)
 }
 
-// deleted are the names the server was sent a delete of, but the consumers of project's earlier
-// releases (natsgrant.DaemonEarlierConsumers), which every boot deletes by name and which are no
-// consumer of its table.
-func (c *consumerCalls) deleted(t testing.TB, project string) []string {
+// deleted are the names the server was sent a delete of.
+func (c *consumerCalls) deleted(t testing.TB) []string {
 	t.Helper()
 	c.read(t)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	earlier := natsgrant.DaemonEarlierConsumers(project)
-	return slices.DeleteFunc(slices.Clone(c.deletes), func(name string) bool { return slices.Contains(earlier, name) })
+	return slices.Clone(c.deletes)
 }
 
 // noNameCreatedTwice fails t when any name was sent to a create more than once, or when a fixed
-// name of project, a consumer's of its table or a probe's, was created, updated, read or deleted:
-// on fresh names the daemon never meets one.
+// name of project was created, updated or deleted: on fresh names the daemon never meets one.
 func (c *consumerCalls) noNameCreatedTwice(t testing.TB, project string) {
 	t.Helper()
 	created := c.created(t)
@@ -339,9 +302,8 @@ func (c *consumerCalls) noNameCreatedTwice(t testing.TB, project string) {
 		}
 		seen[name] = true
 	}
-	fixed := slices.Concat(tableNames(project), fixedProbeNames(project))
 	for _, name := range c.touched(t) {
-		if slices.Contains(fixed, name) {
+		if slices.Contains(fixedNames(project), name) {
 			t.Fatalf("the fixed name %s was sent to the server: creates %v", name, created)
 		}
 	}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // conversationSession is the Envoy session the conversation-owned artifact belongs to.
@@ -25,7 +24,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	s := directServer(deps)
-	ctx := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
+	ctx := context.Background()
 
 	owner := createTestIssue(t, handler, "CORE", "Owner")
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -100,8 +99,8 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	}
 	read, err := s.loadArtifact(ctx, database.Pool, photoID)
 	wantNoProject("loadArtifact of the conversation's file", read, err, photoID)
-	read, err = s.loadArtifactByRefKey(ctx, database.Pool, photoRefKey)
-	wantNoProject("loadArtifactByRefKey of the conversation's file", read, err, photoID)
+	read, err = s.loadArtifactAtSlug(ctx, database.Pool, artifactTarget{Session: conversationSession}, "photo-png")
+	wantNoProject("loadArtifactAtSlug of the conversation's file", read, err, photoID)
 	read, err = s.findArtifactByNameOrSlug(ctx, database.Pool, artifactTarget{Session: conversationSession}, "photo.png")
 	wantNoProject("findArtifactByNameOrSlug in the conversation", read, err, photoID)
 
@@ -134,7 +133,11 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 				t.Errorf("search over a comment on the conversation's file panicked: %v", recovered)
 			}
 		}()
-		found, err := s.runKeywordSearch(ctx, searchParameters{text: "zebraquill", limit: 10}, searchStatementBound)
+		// runKeywordSearch is called here directly, past the route, so the drain of
+		// search_items_queue a test server's search runs first (drainSearchItemsBeforeSearch) is
+		// the test's own.
+		drainSearchItems(t, ctx, database)
+		found, err := s.runKeywordSearch(ctx, searchParameters{text: "zebraquill", limit: 10, viewer: everyProjectViewer}, searchStatementBound)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return

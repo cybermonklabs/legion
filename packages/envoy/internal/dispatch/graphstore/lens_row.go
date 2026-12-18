@@ -128,8 +128,7 @@ var lensArtifactIDsStatement = `
 		select placed.lens, placed.to_kind, placed.to_id, placed.at, placed.who, placed.source_event, placed.on_document,
 		       held.attributes->>'` + AttributeArtifactID + `' as held_row,
 		       case when placed.on_document then
-		           (select document.id::text from (select split_part(placed.to_id, '#', 1) as ref_key offset 0) addressed
-		            join artifacts document on document.ref_key = addressed.ref_key)
+		           (select document.id::text from artifacts document where document.ref_key = split_part(placed.to_id, '#', 1))
 		       end as standing_row
 		from placed
 		join graph_nodes held on held.kind = '` + KindLens + `' and held.id = placed.lens

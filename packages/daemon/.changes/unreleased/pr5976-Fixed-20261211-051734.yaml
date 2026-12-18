@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Keep completion-reader inventories aligned with the selected completion path, without obsolete handler entries or redundant runtime reads.'
+time: 2026-12-11T05:17:34Z
+custom:
+    Issue: pr5976

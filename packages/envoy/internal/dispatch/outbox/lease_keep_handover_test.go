@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // The role the keep-handover rows route an event to, and the session that claims it while the
@@ -67,8 +69,9 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	row.probes = &probeClock{Clock: fake, fake: fake}
 	logtest.SetDefault(t, row.recorder)
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	row.proxy = testnats.StartProxy(t, url)
-	direct, err := bus.ConnectOwningStream([]string{url})
+	direct, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}
@@ -103,7 +106,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	if made := row.keeps.keeps.Load(); made != 1 {
 		t.Fatalf("held made %d kept publishes when the first keep's handover was reached, want that keep alone", made)
 	}
-	keptMsgID := bus.KeptMsgID(fmt.Sprintf("dispatch-%d", routed[0].ID), bus.KeptRoleSubject(keepHandoverRole))
+	keptMsgID := bus.KeptMsgID(fmt.Sprintf("dispatch-%d", routed[0].ID), keepHandoverRole)
 	if lane := keptLane(t, direct, keepHandoverRole); len(lane) != 1 || lane[0].MsgID != keptMsgID {
 		t.Fatalf("role %s's kept lane holds %d copies (first id %q) while the handover's read is held, want the first keep's one under %q",
 			keepHandoverRole, len(lane), msgIDOf(lane), keptMsgID)

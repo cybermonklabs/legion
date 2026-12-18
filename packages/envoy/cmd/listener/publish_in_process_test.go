@@ -123,14 +123,14 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 		leader:  leader,
 		watch:   watch,
 		harness: harness,
-		d: &listenerDeps{
+		d: holdRouteBounds(&listenerDeps{
 			client:      client,
 			registry:    harness.registry,
 			sessions:    harness.sessions,
 			delivery:    &delivery,
 			confirmed:   newConfirmedRecord(t),
 			senderLimit: newSenderLimit(60, 8, func() time.Time { return senderLimitStart }),
-		},
+		}),
 		logs:   logs,
 		logger: logging.NewWithWriter("test", logs),
 	}
@@ -406,17 +406,17 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(subject, item, msgID, timeout)
+			return forward(subject, item, msgID, timeout, keep)
 		}
-		wait, err := firstForwardOnClock(subject, item, msgID, window)
+		wait, err := firstForwardOnClock(subject, item, msgID, window, keep)
 		if err != nil {
 			first <- err
 			return nil, err
 		}
-		return func() (contracts.StoredAck, error) {
+		return func() (bus.StoredAck, error) {
 			ack, err := wait()
 			first <- err
 			return ack, err
@@ -602,17 +602,17 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	const seq = 7
 	cfg := harness.config
 	var ids []string
-	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (contracts.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 		ids = append(ids, msgID)
 		if len(ids) <= 2 {
-			return contracts.StoredAck{}, inProcess
+			return bus.StoredAck{}, inProcess
 		}
 		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 	}
-	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, "", item, seq); err != nil {
+	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, bus.Keep{}); err != nil {
 		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)
 	}
-	msgID := takenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), bus.KeptRoleSubject(role), seq)
+	msgID := takenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)
 	if !slices.Equal(ids, []string{msgID, msgID, msgID}) {
 		t.Fatalf("the copy was published under %v, want %s three times: the in-process refusal is retried under the id it refused", ids, msgID)
 	}
@@ -695,7 +695,8 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 	}); err != nil {
 		t.Fatalf("state that the project answers: %v", err)
 	}
-	return newLegionHandoff(rig.d.client, rig.harness.registry, rig.harness.sessions, newLegionAgentRegistry(agents), rig.logger, allPublicView())
+	return &legionHandoff{client: rig.d.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
+		agents: newLegionAgentRegistry(agents), logger: rig.logger}
 }
 
 // The agent subject's give-up hands a message off within its window (handoffGiveUpWindow) and no
@@ -750,7 +751,10 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 
 	deadline := fake.Now().Add(legionHandoffGiveUpWindow)
 	answered := make(chan bool, 1)
-	go func() { answered <- offerAgentDeliveryToLegion(cfg, message, item, handoffAgent) }()
+	go func() {
+		offered, _ := offerAgentDeliveryToLegion(cfg, message, item, handoffAgent)
+		answered <- offered
+	}()
 	defer fake.Set(deadline)
 	// The give-up's retry is a marker after its first refusal. It must retry while
 	// the fake still stands at the start of the window.
@@ -883,9 +887,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			defer cancel()
 			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			other := make(chan error, 1)
-			go func() {
-				other <- publishDeliveryException(client, cfg.privateProjects, item, "", reason, recipient)
-			}()
+			go func() { other <- publishDeliveryException(client, item, reason, recipient) }()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)

@@ -13,6 +13,7 @@ import (
 // and a group set at its zero values still writes each of its keys. The issuer fields are on every
 // answer, the starting one too, null when not set.
 func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
+	t.Parallel()
 	completedAt, age, read, unread, cutover := "2026-11-19T00:00:00Z", 0.5, true, false, ""
 	full := listenerwire.Health{
 		Bucket:               "envoy_sessions",
@@ -23,6 +24,7 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		Error:                "durable consumer unavailable: refused",
 		Google:               &unread,
 		Key:                  "envoy.bucket",
+		MissingBuckets:       []string{"envoy_known_sessions"},
 		DurableLag:           &listenerwire.DurableLag{},
 		OIDC:                 &read,
 		Reason:               "cutover not done",
@@ -54,6 +56,7 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		"error":                  `"durable consumer unavailable: refused"`,
 		"google":                 `false`,
 		"key":                    `"envoy.bucket"`,
+		"missing_buckets":        `["envoy_known_sessions"]`,
 		"num_ack_pending":        `0`,
 		"num_pending":            `0`,
 		"oidc":                   `true`,

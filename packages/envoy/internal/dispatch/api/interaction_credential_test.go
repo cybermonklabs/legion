@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -193,8 +192,9 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		if err != nil {
 			t.Fatalf("read the tuples into alice's person node as %s: %v", who.name, err)
 		}
-		t.Logf("%s reads alice's person node: count %d, tuples %v", who.name, counts["alice"], edgeEnds(edges))
-		return counts["alice"], edgeEnds(edges)
+		ends := edgeEnds(graphEdgesOf(edges))
+		t.Logf("%s reads alice's person node: count %d, tuples %v", who.name, counts["alice"], ends)
+		return counts["alice"], ends
 	}
 	countBefore := map[string]int{}
 	for _, who := range []interactionCredential{alice, bob, cookie} {
@@ -206,13 +206,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Fatalf("ask under alice's personal token: status=%d body=%s", asked.Code, asked.Body.String())
 	}
 	run := decodeBody[askedRun](t, asked).ID
-	// The rig reads the run's frames on the request store, under the viewer of the credential that
-	// asked it, alice's personal token: a run about no project is read by its own credential alone.
-	asker, err := access.ResolveCaller(ctx, database.Pool, alice.actor)
-	if err != nil {
-		t.Fatalf("resolve the viewer of alice's personal token: %v", err)
-	}
-	goingRoutesRig{handler: handler, server: server, asker: store.WithViewer(ctx, asker), database: database}.awaitTerminal(t, run)
+	goingRoutesRig{handler: handler, server: server, database: database}.awaitTerminal(t, run)
 	runWindowAhead(t, database, run)
 	requireTheRowProjectsTheNode(t, database, "the run alice's token recorded", run, alice.actor)
 	// A personal token proves no session, so a bearer's write names the one it acts for in its body
@@ -465,13 +459,11 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 // and reads it as each credential: the store holds its node, and no credential reads it.
 func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, server *server, database *store.Store, readers []interactionCredential) {
 	ctx := context.Background()
-	// No request records a run for model.Actor{} (createGoingRequest refuses an asker who proves
-	// nobody), so the direct call is the server's own work (store.WithSystemWork).
-	nobodys, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{}, "", "Whose run is this one?")
+	nobodys, err := server.recordGoingRequest(ctx, model.Actor{}, "", "Whose run is this one?")
 	if err != nil {
 		t.Fatalf("record a run for model.Actor{}: %v", err)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, nobodys.ID); err != nil || !held {
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, nobodys.ID); err != nil || !held {
 		t.Fatalf("the store holds the node of the run of model.Actor{}: %t (%v), want it written like any run", held, err)
 	} else {
 		t.Logf("the store holds the run of model.Actor{} as %s/%s at %s", node.Kind, node.ID, node.Visibility)

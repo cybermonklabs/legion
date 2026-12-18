@@ -19,13 +19,20 @@ import {
 } from "../lib/browser-timings";
 import type * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
+import { commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { realClock } from "./fake-clock";
-import { elementPaint, elementTimingObserver, spyOnRum } from "./first-screen-timing";
+import {
+  elementPaint,
+  elementTimingObserver,
+  observeWithListeners,
+  spyOnRum,
+} from "./first-screen-timing";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerIssuePageReads } from "./issue-page-reads";
 import { installFakeLiveSockets } from "./live-socket-harness";
 import { messageCorrectionFields } from "./message-fixture";
+import { answerRegistry } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
 // The live view's page, the issue page and the margin are lazy parts of the shell. They load with
 // the file, so no row waits for their first compile or sees it land outside `act`.
@@ -139,8 +146,10 @@ interface Held {
   /** The sessions Dispatch lists and the workspace holds open, in order: `agent` alone unless a
    *  row names more. */
   readonly agents?: readonly Agent[];
-  /** The comments `GET /api/v1/comments/{id}` answers. */
+  /** The comments `GET /api/v1/comments/{id}` answers, once `commentRead` has settled where a
+   *  row holds it. */
   readonly comments?: readonly Comment[];
+  readonly commentRead?: Promise<void>;
   /** The node `GET /api/v1/references` answers for a reference that writes an id short. */
   readonly resolved?: { readonly reference: string; readonly node: GraphNode };
   /** The person's unread Reply rows (`GET /api/v1/me/replies`). */
@@ -181,7 +190,7 @@ async function onTimedShell(
   const liveViewsReport = window.__dispatchLiveViews;
   const sockets = installFakeLiveSockets();
   const spies: { mockRestore: () => void }[] = [];
-  const listeners: Parameters<typeof window.addEventListener>[] = [];
+  let removeListeners: (() => void) | undefined;
   let queryClient: QueryClient | undefined;
 
   jest.useFakeTimers();
@@ -197,7 +206,7 @@ async function onTimedShell(
       spyOn(api, "getMyAgentState").mockResolvedValue({}),
       spyOn(api, "getMyState").mockResolvedValue({}),
       spyOn(api, "listAgentMessages").mockResolvedValue(conversation),
-      spyOn(api, "listAgents").mockResolvedValue([...(held.agents ?? [agent])]),
+      ...Object.values(answerRegistry([...(held.agents ?? [agent])])),
       spyOn(api, "listIssues").mockResolvedValue([]),
       spyOn(api, "listMyReplies").mockImplementation(async (query) => ({
         as_of: "2026-10-12T00:00:00Z",
@@ -221,11 +230,13 @@ async function onTimedShell(
       spyOn(api, "getIssueEvents").mockResolvedValue([]),
       spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
       spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
       spyOn(api, "listHandoffs").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
       spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
       spyOn(api, "listIssueMessages").mockResolvedValue([]),
       spyOn(api, "getComment").mockImplementation(async (id) => {
+        await held.commentRead;
         const found = held.comments?.find((each) => each.id === id);
         if (found === undefined) {
           throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: `no comment ${id}` });
@@ -257,18 +268,7 @@ async function onTimedShell(
     );
     history.replaceState(null, "", at);
 
-    const addListener = window.addEventListener.bind(window);
-    const listen = spyOn(window, "addEventListener").mockImplementation(
-      (...args: Parameters<typeof window.addEventListener>) => {
-        listeners.push(args);
-        addListener(...args);
-      }
-    );
-    try {
-      observeBrowserTimings();
-    } finally {
-      listen.mockRestore();
-    }
+    removeListeners = observeWithListeners(observeBrowserTimings);
 
     queryClient = new QueryClient({
       defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -312,7 +312,7 @@ async function onTimedShell(
     cleanup();
     if (queryClient !== undefined) liveSocketFor(queryClient).close();
     identifyBrowserUser(undefined);
-    for (const args of listeners) window.removeEventListener(...args);
+    removeListeners?.();
     realClock();
     for (const spy of spies.splice(0)) spy.mockRestore();
     sockets.restore();
@@ -509,12 +509,60 @@ test("a load of an item's link under another issue's key times the owner issue's
   );
 });
 
-test("a load of the old Replies address times the Inbox's Reply rows from the load", async () => {
+// Today's page draws "Loading issue…" while the item's own read is out, and goes to the issue
+// that owns the item once it answers, as the same following of the link (`ContinuedRedirect`).
+// A reader who acted since - a key on the skip link - keeps the focus there; one who did not
+// finds it on the page's main element, where the shell's page change puts it. See the module doc
+// of `components/focus-place.ts`.
+test("on today's page an item's link under another issue's key, its read answering after the reader's key, leaves the focus on their control", async () => {
+  const read = Promise.withResolvers<void>();
+  await onTimedShell(
+    `/issues/CORE-1/comments/${ownedComment.id}`,
+    async () => {
+      await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(ownedComment.id));
+      const control = screen.getByRole("link", { name: "Skip to content" });
+      act(() => {
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+      });
+      expect(document.activeElement).toBe(control);
+
+      await act(async () => read.resolve());
+      await issueTitle(owner, `/issues/CORE-2/comments/${ownedComment.id}`);
+      expect(
+        document.activeElement,
+        "today's page took the focus from the reader's control as it went to the owner issue"
+      ).toBe(control);
+    },
+    { commentRead: read.promise, comments: [ownedComment] }
+  );
+});
+
+test("on today's page an item's link under another issue's key, its read answering before the reader acts, lands on main", async () => {
+  const read = Promise.withResolvers<void>();
+  await onTimedShell(
+    `/issues/CORE-1/comments/${ownedComment.id}`,
+    async () => {
+      await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(ownedComment.id));
+      expect(document.activeElement).toBe(document.body);
+
+      await act(async () => read.resolve());
+      await issueTitle(owner, `/issues/CORE-2/comments/${ownedComment.id}`);
+      expect(
+        document.getElementById("main-content")?.contains(document.activeElement),
+        "today's page left the focus off main as it went to the owner issue"
+      ).toBe(true);
+    },
+    { commentRead: read.promise, comments: [ownedComment] }
+  );
+});
+
+test("a load of the old Replies address times the Inbox's Comment and Message rows from the load", async () => {
   await onTimedShell(
     "/replies",
     async ({ mark, paint, startView }) => {
       const content = await inboxContent();
-      expect(`${location.pathname}${location.search}`).toBe("/?type=reply");
+      expect(`${location.pathname}${location.search}`).toBe("/?type=comment%2Cmessage");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -22,7 +23,7 @@ import (
 // user_threads row read through one of three partial indexes; an Agent row is built from the
 // messages themselves, one walk per root, under unread_replies.go's definition of an unread reply,
 // and the pair of them in one file ran to twelve hundred lines of which no reader needed both.
-// What the split costs is that a change to the answer's shape (model.MyReplyRow) touches two
+// What the split costs is that a change to the answer's shape (displaymodel.MyReplyRow) touches two
 // files, which is what the route's own comment on the two blocks already says of its two reads.
 
 // The Agent half of every Inbox state, read one root at a time.
@@ -117,48 +118,19 @@ func myAgentUnreadReplyTest(reply, mark string) string {
 
 // myAgentRootFilter is what makes a message one of the person's one-off messages to a session: an
 // issue-less message of theirs targeted at a session, which no session took as a turn of its live
-// conversation (myAgentRootNotATurn). row names the relation it reads the message from, since the
-// Dismissed view reads that message by its primary key (myAgentRootIsOneOff). The Inbox's own
-// states ask only myAgentRootNotATurn of the roots they read from myAgentFoundRoots, whose
-// function answers only the messages every other line here passes.
+// conversation. row names the relation it reads the message from, since the Dismissed view reads
+// that message by its primary key (myAgentRootIsOneOff) and the Inbox's own states read it off
+// messages_direct_roots.
 func myAgentRootFilter(row string) string {
 	return row + `.issue_key is null and ` + row + `.in_reply_to is null
 		  and ` + row + `.target like 'session:%'
 		  and ` + row + `.author->>'kind' = 'user' and lower(` + row + `.author->>'id') = $1
 		  and ($3::text is null or ` + row + `.target = 'session:' || $3::text)
-		  and ` + myAgentRootNotATurn(row)
-}
-
-// myAgentRootNotATurn is the one line of myAgentRootFilter that dispatch_person_direct_roots does
-// not apply: no session took the message as a turn of its live conversation.
-func myAgentRootNotATurn(row string) string {
-	return `not exists (
+		  and not exists (
 			select 1 from message_deliveries delivered
 			where delivered.message_id = ` + row + `.id and delivered.accepted_as = 'user_turn'
 		  )`
 }
-
-// myAgentFoundRoots is where the Inbox's own two states read the person's messages to a session
-// from, as m: the roots messages_direct_roots holds, keyed on the lower-cased login, which no
-// condition under row security keeps an index for, so dispatch_person_direct_roots (plan D6, form
-// F3, migration 20261129182417) reads that index as the owner and applies messages' own rule to
-// each root, and each is read by its id under row security.
-//
-// So a read that adds conditions of its own asks two things of them, both load-bearing:
-//
-//   - none repeats what the function already answers (myAgentRootFilter's lines other than
-//     myAgentRootNotATurn). m's own author test matches messages_direct_roots, and given it the
-//     planner drives the join from that index and scans the function's whole answer once for each
-//     root it reads there: at INFRA-450's a14 pile that was the function's 10,060 roots read 30
-//     times over for the unread count, and 1.2 million rows for state=inbox under the generic plan.
-//   - a narrowing by the root's id alone - the dismissal test - names found.id, not m.id, so the
-//     roots it drops are dropped from the function's answer before any is read by its id: only an
-//     equality crosses the join, so the same test on m.id is applied where m is read, after its key
-//     has been probed - at the same pile, 10,060 key reads for 30 roots, which put the unread
-//     count at 29 times its buffer accesses at no dismissed.
-const myAgentFoundRoots = `
-		from public.dispatch_person_direct_roots($1, $3::text) found
-		join messages m on m.id = found.id`
 
 // myAgentRootIsOneOff asks that of the root a dismissal mark names, read by the message's primary
 // key. Two fences, both load-bearing. The outer `offset 0` stops the planner pulling the test up
@@ -248,16 +220,16 @@ var (
 	// The Inbox's own two states leave a dismissed root out before they read anything of its
 	// thread: the mark alone says it is dismissed (myAgentDismissedRoot), so the test is one
 	// anti-join against the person's own marks rather than a walk of every thread they ever
-	// dismissed, and it is asked of the function's answer (found.id) so that a dismissed root is
-	// not read at all (myAgentFoundRoots). The unread state leaves them out too, and may: a
-	// dismissal marks every reply in the thread read by id, and a reply written since cleared the
-	// mark in its own transaction, so a root that still carries one holds nothing unread.
+	// dismissed. The unread state leaves them out too, and may: a dismissal marks every reply in
+	// the thread read by id, and a reply written since cleared the mark in its own transaction, so
+	// a root that still carries one holds nothing unread.
 	myAgentUnreadRoots = myAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at` + myAgentFoundRoots + `
+		select m.id as root_id, null::timestamptz as dismissed_at
+		from messages m
 		cross join lateral (select ` + agentMarkOf(agentSessionOf("m.target")) + ` as at) mark
-		where not ` + myAgentDismissedRoot("found.id") + `
-		  and ` + myAgentRootNotATurn("m") + `
+		where ` + myAgentRootFilter("m") + `
+		  and not ` + myAgentDismissedRoot("m.id") + `
 		  and exists (` + agentThreadCTE("m.id") + `
 			select 1 from thread t
 			where t.author->>'kind' = 'session'
@@ -266,9 +238,10 @@ var (
 	)`
 	myAgentInboxRoots = myAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at` + myAgentFoundRoots + `
-		where not ` + myAgentDismissedRoot("found.id") + `
-		  and ` + myAgentRootNotATurn("m") + `
+		select m.id as root_id, null::timestamptz as dismissed_at
+		from messages m
+		where ` + myAgentRootFilter("m") + `
+		  and not ` + myAgentDismissedRoot("m.id") + `
 	)`
 	// The Dismissed view's roots are the marks themselves, in the order the view answers in, so
 	// one index scan answers the narrowing, the order and the cursor
@@ -367,16 +340,16 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 // once the merged page is cut.
 func (s *server) readMyAgentRows(
 	ctx context.Context, tx pgx.Tx, query string, args []any, counted bool,
-) ([]model.MyReplyRow, int, error) {
+) ([]displaymodel.MyReplyRow, int, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
 	}
 	defer rows.Close()
-	read := []model.MyReplyRow{}
+	read := []displaymodel.MyReplyRow{}
 	total := 0
 	for rows.Next() {
-		row := model.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
+		row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
 		var session, subject, body string
 		var author []byte
 		var repliedAt time.Time
@@ -395,8 +368,8 @@ func (s *server) readMyAgentRows(
 			return nil, 0, fmt.Errorf("decode my agent reply author: %w", err)
 		}
 		row.Ref = "/agents/" + session + "/live"
-		row.Subject = refs.FirstLine(subject, s.deps.Origins)
-		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
+		row.Subject, row.SubjectPiece = refs.FirstLine(subject, s.deps.Origins)
+		row.Reply.FirstLine, _ = refs.FirstLine(body, s.deps.Origins)
 		row.Unread = row.UnreadCount > 0
 		row.Session = &model.MyReplySession{ID: session}
 		read = append(read, row)

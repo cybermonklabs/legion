@@ -135,11 +135,7 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 				want  []questionMapEntry
 			}{{"alice", read.alice}, {"bob", read.bob}} {
 				response := countedQuestionMapRead(handler, reader.login, read.kind, read.id)
-				// The request layer's own statements (the viewer's resolution on the system
-				// store, and the request store's begin with the viewer's settings) are the same
-				// for every read and none of the read's, so they are left out, as the priorities
-				// harness leaves them out (requestLayerStatement).
-				rawStatements := slices.DeleteFunc(counter.take(), requestLayerStatement)
+				rawStatements := counter.take()
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s reads the question map of %s %s: status=%d body=%s", reader.login, read.kind, read.id, response.Code, response.Body.String())
 				}
@@ -150,8 +146,12 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 					}
 					statements = append(statements, sql)
 				}
-				if len(statements) != read.statements {
-					t.Errorf("%s's read of the question map of %s %s sent %d statements, want %d: %q",
+				// Beside the map's own statements the read makes the caller's one project read
+				// (access.VisibleProjectsSQL), which decides whether the caller may see the
+				// document: a document of a project they cannot see answers as a missing one
+				// (readQuestionMapWithTag). It is one per read, whatever the map holds.
+				if len(statements) != read.statements+1 {
+					t.Errorf("%s's read of the question map of %s %s sent %d statements, want %d and the caller's project read: %q",
 						reader.login, read.kind, read.id, len(statements), read.statements, rawStatements)
 				}
 				answer := decodeBody[questionMapAnswer](t, response)
@@ -188,7 +188,7 @@ func reserveAskForItsAuthor(t *testing.T, database *store.Store, ask string, aut
 	t.Helper()
 	ctx := context.Background()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindAsk, ask)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindAsk, ask)
 		if err != nil {
 			return err
 		}
@@ -231,9 +231,7 @@ func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 // answered. The server's own workers send statements on the same store while the read runs, so
 // the read's are the ones the trace of its request names, each matched by its SQL to one statement
 // the recorder saw meanwhile. A transaction's begin and its commit read no row of the map and are
-// left out, so a read inside a transaction counts the statements a read outside one counts, and so
-// are the request layer's own statements (requestLayerStatement: the viewer's resolution on the
-// system store and the request store's viewer settings), which are the same for every read.
+// left out, so a read inside a transaction counts the statements a read outside one counts.
 func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
@@ -247,7 +245,7 @@ func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string) (*http
 	matched := make([]bool, len(recorded))
 	var statements []storetest.SentStatement
 	for _, sql := range traced {
-		if requestLayerStatement(sql) {
+		if transactionControl(sql) {
 			continue
 		}
 		found := false
@@ -381,8 +379,10 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 				counts[index] = len(statements)
 			}
 			for _, count := range counts {
-				if count != thread.statements {
-					t.Fatalf("the question maps of the replies at depths %v sent %v statements, want %d at every depth",
+				// The map's statements and the caller's one project read (see
+				// TestAQuestionMapOfADocumentCostsOneStatement), constant at every depth.
+				if count != thread.statements+1 {
+					t.Fatalf("the question maps of the replies at depths %v sent %v statements, want %d and the caller's project read at every depth",
 						depths, counts, thread.statements)
 				}
 			}

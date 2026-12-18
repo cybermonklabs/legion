@@ -10,13 +10,11 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/config",
-        "//packages/daemon/internal/tlsalert",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
-        "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/natsversion",
-        "//packages/envoy/subjectforms",
+        "//packages/envoy/tlsalert",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
@@ -34,17 +32,22 @@ go_test(
         "natsauth_test.go",
         "printed_test.go",
         "reconnectbuffer_test.go",
-        "role_exceptions_test.go",
         "service_test.go",
         "silentcut_test.go",
         "unreachable_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":natsauth"],
-    # Its tests start NATS containers through the runner's Docker (testnats, testnkeys).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # It inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests
+    # read LEGION_RUN_FUZZ_ITERS, which a pull request's run sets and a merge group's leaves empty,
+    # so its cache key is one for both.
+    env_inherit = [],
+    # Its pool tests (URL) take the nats_jetstream server of the target's own, and its nkey tests
+    # run their servers in the test process (testnats' in-process nkey starts); it starts no
+    # container and reaches no server a job runs, so it runs in the sandbox under block-network and
+    # needs no x86_64 runner.
+    services = ["nats_jetstream"],
+    tags = [],  # keep
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/notify",
@@ -56,7 +59,6 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
-        "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatscallout",
         "@com_github_nats_io_nats_go//:nats_go",

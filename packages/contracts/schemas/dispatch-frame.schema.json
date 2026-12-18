@@ -116,12 +116,6 @@
     "messagePayload": {
       "type": "object",
       "properties": {
-        "withheld": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "id": {
           "type": "string",
           "format": "uuid",
@@ -376,12 +370,6 @@
     "commentPayload": {
       "type": "object",
       "properties": {
-        "withheld": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "id": {
           "type": "string",
           "format": "uuid",

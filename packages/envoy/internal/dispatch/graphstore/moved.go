@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TupleMovedTo points from a block address that no longer stands to the block it moved to: a
@@ -52,7 +54,7 @@ type Moved struct {
 // The rule is moved_to_reach's, and block_moved_to's for a document's address, called here alone,
 // so the reading of api's blockReferenceNode and getReferences and the readings refs.Closure and
 // refs.BlockLinks make inside their own statements are one rule.
-func MovedTo(ctx context.Context, q Queryer, address string) (Moved, bool, error) {
+func MovedTo(ctx context.Context, q store.Queryer, address string) (Moved, bool, error) {
 	if !strings.Contains(address, "#") {
 		var lens *string
 		if err := q.QueryRow(ctx, `select block_moved_to($1)`, address).Scan(&lens); err != nil {
@@ -69,8 +71,7 @@ func MovedTo(ctx context.Context, q Queryer, address string) (Moved, bool, error
 	if err := q.QueryRow(ctx, `
 		select reach.kind, reach.id, k.issue_key, a.project_key, a.slug
 		from moved_to_reach($1) reach
-		left join lateral (select case when reach.kind = '`+KindAsk+`' then reach.id::uuid end as id offset 0) ask_address on true
-		left join asks k on k.id = ask_address.id
+		left join asks k on k.id = case when reach.kind = '`+KindAsk+`' then reach.id::uuid end
 		left join artifacts a on a.id = k.block_artifact_id
 	`, address).Scan(&kind, &id, &issue, &project, &slug); err != nil {
 		return Moved{}, false, fmt.Errorf("follow the moves of %s: %w", address, err)

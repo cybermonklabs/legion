@@ -255,7 +255,7 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, "", a, past, got[0].seq); err != nil || !withdrawn {
+	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, a, past, got[0].seq, bus.Keep{}); err != nil || !withdrawn {
 		t.Fatalf("the forward past the first withdrawn frame was withdrawn %v (%v), want its mark stored", withdrawn, err)
 	}
 	rig.claim(rig.mux, a, role)
@@ -548,11 +548,12 @@ func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
 	rig.claim(rig.mux, a, second)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	head, err := readKeptLaneHead(ctx, cfg.client, second)
+	lane := keptLane{role: second}
+	head, err := readKeptLaneHead(ctx, cfg.client, lane)
 	if err != nil || !head.left {
 		t.Fatalf("read the second role's kept copy: head=%+v err=%v", head, err)
 	}
-	if _, err := walkKeptRole(ctx, cfg, second, a, liveRoleActEntry, head, rig.clock.Now); err != nil {
+	if _, err := walkKeptRole(ctx, cfg, lane, a, liveRoleActEntry, head, rig.clock.Now); err != nil {
 		t.Fatalf("a permanent key conflict stopped the drain: %v", err)
 	}
 	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 0 {
@@ -656,9 +657,9 @@ func TestADrainDuplicateOfItsOwnForwardOfALongKeptCopyStoresNothingMore(t *testi
 	}
 	rig.clock.advance(55 * time.Minute)
 	var lost atomic.Bool
-	rig.afterStoreOf(func(item contracts.Envelope, ack contracts.StoredAck) (contracts.StoredAck, error) {
+	rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
 		if item.EventID == kept.EventID && item.KeptAt != nil && !ack.Duplicate && lost.CompareAndSwap(false, true) {
-			return contracts.StoredAck{}, fmt.Errorf("%w: the row lost the acknowledgement of a forward the stream stored", bus.ErrUnacknowledged)
+			return bus.StoredAck{}, fmt.Errorf("%w: the row lost the acknowledgement of a forward the stream stored", bus.ErrUnacknowledged)
 		}
 		return ack, nil
 	})
@@ -695,7 +696,7 @@ func TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn(t *testi
 	var heldOnce, releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(gate) }) }
 	t.Cleanup(release)
-	rig.afterStoreOf(func(item contracts.Envelope, ack contracts.StoredAck) (contracts.StoredAck, error) {
+	rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
 		if item.PayloadSummary == message {
 			heldOnce.Do(func() { close(stored) })
 			<-gate
@@ -735,7 +736,7 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 
 	edge := rig.cfg()
 	edge.edge = &edgeGrant{}
-	withdrawn, err := withdrawLateForward(t.Context(), edge, role, "", a, frame.item, frame.seq)
+	withdrawn, err := withdrawLateForward(t.Context(), edge, role, a, frame.item, frame.seq, bus.Keep{})
 	if withdrawn || err == nil {
 		t.Fatalf("edge withdrawal returned (%t, %v), want a refusal", withdrawn, err)
 	}
@@ -745,9 +746,9 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 	item.DedupeKey = strings.TrimPrefix(item.DedupeKey, roleForwardDedupePrefix)
 	recorder := httptest.NewRecorder()
 	send := &roleSend{w: recorder, record: &requestRecord{logger: edge.logger, line: "listener publish", laneKey: "topic", item: &item},
-		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now(), form: projectAnswer{state: projectPublic}}
+		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now()}
 	send.hold(roles.Resolution{State: roles.Live, Holder: a})
-	if _, _, answered := send.standing(t.Context(), frame.seq); !answered {
+	if _, _, _, answered := send.standing(t.Context(), frame.seq); !answered {
 		t.Fatalf("the edge listener's send settled the late frame %d itself and answered nothing, want the 503 of a frame it cannot settle", frame.seq)
 	}
 	var refusal listenerwire.APIError
@@ -844,8 +845,7 @@ func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.
 func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 	t.Parallel()
 	const role, sender, idempotencyKey = "lateretry-letter", "ses_lateretry_letter_sender", "a-key-the-sender-gave"
-	kept := bus.KeptRoleSubject(role)
-	stored := bus.StoredMessage{Sequence: 7, Subject: kept, Time: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
+	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 	dropped := stored.Time.Add(time.Hour + time.Minute)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: sender, Text: "a dropped message"},
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
@@ -857,8 +857,8 @@ func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 		item  contracts.Envelope
 		msgID string
 	}{
-		{"a copy the publish route kept", item, bus.KeptMsgID(item.DedupeKey, kept)},
-		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, kept, frameSeq)},
+		{"a copy the publish route kept", item, bus.KeptMsgID(item.DedupeKey, role)},
+		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, role, frameSeq)},
 	} {
 		at := stored
 		at.MsgID = tc.msgID

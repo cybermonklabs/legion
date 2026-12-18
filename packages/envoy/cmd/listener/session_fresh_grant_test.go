@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -28,7 +27,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	register := func(t *testing.T, sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
@@ -38,12 +37,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 			t.Fatalf("connect the listener's client: %v", err)
 		}
 		t.Cleanup(client.Close)
-		sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
-		if err != nil {
-			t.Fatalf("open the session registry: %v", err)
-		}
-		t.Cleanup(sessions.StopWatch)
-		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, allPublicView(), sessions, logging.NewWithWriter("test", io.Discard))
+		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
 		if err != nil {
 			t.Fatalf("open the session-consumer connection: %v", err)
 		}

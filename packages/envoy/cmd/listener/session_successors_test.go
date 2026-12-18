@@ -107,7 +107,7 @@ func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 		bus.HandoverSubject("plain-role", unrecorded, "ses_successors_route_a"),
 	)
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, known: known, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{client: client, known: known, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
 
 	answer, recorder := readSuccessors(t, mux, replaced)
 	requireStatus(t, recorder, http.StatusOK, "the successors of "+replaced)
@@ -156,7 +156,7 @@ func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
 		bus.HandoverSubject("plain-role", stranger, beyond),
 	)
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
 
 	for session, want := range map[string][]string{
 		first: {grandheir, heir, spare},
@@ -196,7 +196,7 @@ func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 	}
 	writeHandoverRecords(t, client, subjects...)
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, known: known, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{client: client, known: known, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
 
 	for _, c := range []struct {
 		name, session string
@@ -233,9 +233,9 @@ func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
 	registerAs(t, known, "person:ada@example.com", replaced, heir)
 	writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, heir))
 	named := http.NewServeMux()
-	registerV1Routes(named, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(named, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
 	unnamed := http.NewServeMux()
-	registerV1Routes(unnamed, &listenerDeps{client: client, known: known, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(unnamed, &listenerDeps{client: client, known: known, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
 
 	for _, row := range []struct {
 		name      string
@@ -261,10 +261,9 @@ func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
 // A listener whose known-session bucket is not open can read no principal any session registered
 // as until an attempt of its own store's opens the bucket, which on a listener whose grant does not
 // carry it is not before the grant does, so its successors route names no successor, 200 with the
-// empty list, as its claim route refuses every handover: Dispatch then refuses another session's
-// reply 403 at once, as it did before successors, where a 503 would have it answer
-// ENVOY_UNAVAILABLE to every such reply for as long as the bucket stays shut. The case fails where
-// the route answers that read 503; the control is the same read through the store whose bucket is
+// empty list and, to Dispatch, read_pending: true, which Dispatch answers 503 ENVOY_UNAVAILABLE so
+// the reply is tried again rather than refused. The case fails where the route answers that read
+// 503, or does not mark it pending; the control is the same read through the store whose bucket is
 // open, which names the successor.
 func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testing.T) {
 	t.Parallel()
@@ -277,15 +276,18 @@ func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testi
 	registerAs(t, known, "example-fleet", replaced, heir)
 	writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, heir))
 	shut := http.NewServeMux()
-	registerV1Routes(shut, &listenerDeps{client: client, known: &session.KnownSessions{}, dispatchPrincipal: testDispatchPrincipal, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(shut, &listenerDeps{client: client, known: &session.KnownSessions{}, dispatchPrincipal: testDispatchPrincipal, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
 	open := http.NewServeMux()
-	registerV1Routes(open, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(open, &listenerDeps{client: client, known: known, dispatchPrincipal: testDispatchPrincipal, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
 
 	t.Run("case: the store whose bucket is not open names no successor", func(t *testing.T) {
 		answer, recorder := readSuccessors(t, shut, replaced)
 		requireStatus(t, recorder, http.StatusOK, "the successors of "+replaced+" while the bucket is not open")
 		if !strings.Contains(recorder.Body.String(), `"successors":[]`) || answer.Principal != "" {
 			t.Errorf("the successors of %s = %s; want the empty list and no principal", replaced, recorder.Body.String())
+		}
+		if !answer.ReadPending {
+			t.Errorf("a read through the unopened store must be marked pending: %s", recorder.Body.String())
 		}
 	})
 	t.Run("control: the store whose bucket is open names the successor", func(t *testing.T) {
@@ -321,7 +323,7 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	registerAs(t, known, "", replaced, "ses_successors_silent_b")
 	writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, "ses_successors_silent_b"))
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, known: known, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{client: client, known: known, clock: heldToTheGiveUp(t)}, "test-machine", logging.New("test"))
 
 	answer, recorder := readSuccessors(t, mux, replaced)
 	requireStatus(t, recorder, http.StatusOK, "control: the successors of "+replaced+" while the bus answers")

@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // inProcessPause is how long a publish waits before it is made again under a message id a
@@ -64,10 +63,10 @@ var errEarlierAttemptInProcess = errors.New("the request ended while an earlier 
 // A send of the call that went out unanswered (bus.ErrUnacknowledged) may have stored the copy
 // itself, whether it came before a refusal or after one: a stream leader change drops the ids the
 // stream holds in process, and the next send under one is stored as a new copy. So the answer
-// after such a send says so as the bus's own resend does: a duplicate comes back Resent, which may
-// name this call's own copy (contracts.StoredAck.Resent), and a failure wraps bus.ErrUnacknowledged
+// after such a send records that uncertainty: a duplicate comes back Resent, which may name this
+// call's own copy (bus.StoredAck.Resent), and a failure wraps bus.ErrUnacknowledged
 // (mayHaveStored), also when ctx's end replaces the last send's own error.
-func publishPastInProcess(ctx context.Context, clk clock.Clock, publish func() (contracts.StoredAck, error)) (contracts.StoredAck, error) {
+func publishPastInProcess(ctx context.Context, clk clock.Clock, publish func() (bus.StoredAck, error)) (bus.StoredAck, error) {
 	// refusal is the stream's last refusal of a send of this call as in process, and ownSend
 	// whether a send of this call went out unanswered (its error wraps bus.ErrUnacknowledged).
 	var refusal error
@@ -101,7 +100,7 @@ func publishPastInProcess(ctx context.Context, clk clock.Clock, publish func() (
 		if ownSend && !mayHaveStored(err) {
 			err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
 		}
-		return contracts.StoredAck{}, err
+		return bus.StoredAck{}, err
 	}
 }
 

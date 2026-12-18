@@ -124,12 +124,6 @@ const dispatchFrameSchemaJSON = `{
     "messagePayload": {
       "type": "object",
       "properties": {
-        "withheld": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "id": {
           "type": "string",
           "format": "uuid",
@@ -384,12 +378,6 @@ const dispatchFrameSchemaJSON = `{
     "commentPayload": {
       "type": "object",
       "properties": {
-        "withheld": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "id": {
           "type": "string",
           "format": "uuid",

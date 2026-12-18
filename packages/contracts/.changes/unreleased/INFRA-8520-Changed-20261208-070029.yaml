@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents (`schemas/dispatch-openapi.json` and
+  `schemas/dispatch-openapi-v2.json`) describe `GET /api/v1/credential-grants` and
+  `GET /api/v2/credential-grants` as the secrets broker now lists them: the grants whose recorded
+  approver is the caller or a group that lists the caller, and the grants of the sessions that act
+  for the caller now, not every judged grant of a shared secret or every automatic grant of a
+  service's pod. Both descriptions say that the list does not decide who may revoke a grant by its
+  id. No request or response shape changed.
+time: 2026-12-08T07:00:29Z
+custom:
+    Issue: INFRA-8520

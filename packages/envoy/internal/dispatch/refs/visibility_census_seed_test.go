@@ -77,17 +77,18 @@ func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 
 // seedReasoning writes, under the census issue, a pre-mortem lens with one finding and one risk,
 // and a constraint, as the reasoning write of api states them (writeReasoningNodes): each node
-// through the store's own writer (graphstore.Write, which runs the graphstore.QueueWrite the
-// reasoning write queues them through), with its part_of tuple to what it stands under, the
-// lens's has_kind and the finding's text, in one transaction. That write is api's, which imports
-// this package, so this external test package states the same nodes and tuples through the store
-// writer it queues; it states no author.
+// through the store's own writer (graphstore.Write), with its part_of tuple to what it stands
+// under, the lens's has_kind and the finding's text, in one transaction. That write is api's,
+// which imports this package, so this external test package states the same nodes and tuples
+// through the store write it wraps.
 func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	const (
 		lens       = "ce050000-1e45-4000-8000-000000000001"
 		risk       = "ce050000-1e45-4000-8000-000000000002"
 		constraint = "ce050000-1e45-4000-8000-000000000003"
+		resultLens = "ce050000-1e45-4000-8000-000000000004"
+		result     = "ce050000-1e45-4000-8000-000000000005"
 		issue      = "CENSUS-1"
 	)
 	finding := graphstore.KindLens + "/" + lens + "#census-finding"
@@ -108,11 +109,12 @@ func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 	nodes := []graphstore.Node{
 		node(graphstore.KindConstraint, constraint),
 		node(graphstore.KindLens, lens),
+		node(graphstore.KindLens, resultLens),
 		node(graphstore.KindRisk, risk),
 		node(refs.BlockNodeKind, finding),
 	}
-	nodes[0].Attributes = map[string]any{graphstore.AttributeStandard: "The census standard."}
-	nodes[2].Attributes = map[string]any{graphstore.AttributeHeading: "The census risk."}
+	nodes[0].Attributes = graphstore.ConstraintAttributes{Standard: "The census standard."}
+	nodes[3].Attributes = graphstore.RiskAttributes{Heading: "The census risk."}
 	tuples := []graphstore.Tuple{
 		tuple(graphstore.KindLens, lens, graphstore.TuplePartOf, graphstore.KindIssue, issue),
 		tuple(graphstore.KindLens, lens, graphstore.TupleHasKind, graphstore.KindLensKind, graphstore.LensKindPreMortem),
@@ -120,6 +122,8 @@ func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 		tuple(refs.BlockNodeKind, finding, graphstore.AttributeText, graphstore.KindValue, "The census finding."),
 		tuple(graphstore.KindRisk, risk, graphstore.TuplePartOf, graphstore.KindLens, lens),
 		tuple(graphstore.KindConstraint, constraint, graphstore.TuplePartOf, graphstore.KindIssue, issue),
+		tuple(graphstore.KindLens, resultLens, graphstore.TuplePartOf, refs.ResultNodeKind, result),
+		tuple(graphstore.KindLens, resultLens, graphstore.TupleHasKind, graphstore.KindLensKind, "botec"),
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, nodes, tuples)

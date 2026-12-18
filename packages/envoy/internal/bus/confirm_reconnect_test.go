@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -102,8 +103,8 @@ func TestConfirmPublishedRefusesADenialAReconnectCleared(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	// forgedWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
-	if err := conn.FlushWithContext(forgedWait(t)); err != nil {
+	// rowWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// nats.go queues the disconnect callback after the reconnect has cleared the last error
@@ -138,8 +139,8 @@ func TestConfirmPublishedRefusesADenialACompletedReconnectCleared(t *testing.T) 
 		t.Fatalf("publish: %v", err)
 	}
 	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	// forgedWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
-	if err := conn.FlushWithContext(forgedWait(t)); err != nil {
+	// rowWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// nats.go queues the reconnect callback once the new connection is marked connected.
@@ -256,12 +257,12 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 		if err := conn.PublishMsg(msg); err != nil {
 			return err
 		}
-		return conn.Flush()
+		return conn.FlushWithContext(testnats.Context(t))
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong. forgedWait,
+	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,
 	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
-	ctx := forgedWait(t)
+	ctx := rowWait(t)
 	err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, answered)
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a publish the server denied while it ran returned %v, want ErrPublishDenied", err)
@@ -276,7 +277,7 @@ func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 	conn := answeringServer(t, "notifications.other", storedAck)
 	client := &Client{Conn: conn}
 
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 2*time.Second)
+	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 2*time.Second, Keep{})
 	if err != nil {
 		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
 	}
@@ -292,7 +293,7 @@ func TestAnUnconfirmedForwardWithoutTheStreamsAcknowledgementIsNotStored(t *test
 	conn := answeringServer(t, "notifications.other", "")
 	client := &Client{Conn: conn}
 
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond)
+	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond, Keep{})
 	if err != nil {
 		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
 	}
@@ -317,28 +318,28 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	// window is long beside any answer's time on a loaded runner, so only a wait that does not end
 	// on the answer reaches it.
 	const window = 30 * time.Second
-	forward := func(t *testing.T, ack string) (contracts.StoredAck, bool, error) {
+	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
 		t.Helper()
 		client := &Client{Conn: answeringServer(t, "", ack)}
-		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window)
+		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window, Keep{})
 		if err != nil {
 			t.Fatalf("the forward was refused outright: %v", err)
 		}
 		got, err := pending.Wait()
 		return got, time.Now().Before(pending.deadline), err
 	}
-	if got, _, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`); err != nil || got != (contracts.StoredAck{Sequence: 7, Duplicate: true}) {
+	if got, _, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`); err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
 		t.Fatalf("a duplicate forward's wait = %+v (%v), want sequence 7 and Duplicate", got, err)
 	}
 	got, beforeDeadline, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":0,"duplicate":true}`)
-	if !errors.Is(err, ErrForwardNotStored) || !errors.Is(err, ErrDuplicateWithoutSequence) || got != (contracts.StoredAck{}) {
+	if !errors.Is(err, ErrForwardNotStored) || !errors.Is(err, ErrDuplicateWithoutSequence) || got != (StoredAck{}) {
 		t.Fatalf("a duplicate with no sequence = %+v (%v), want ErrForwardNotStored wrapping ErrDuplicateWithoutSequence", got, err)
 	}
 	if !beforeDeadline {
 		t.Fatalf("the wait for a duplicate with no sequence ended at its %s window's deadline, want it to end on that answer", window)
 	}
 	got, _, err = forward(t, `{"stream":"","seq":7,"duplicate":true}`+"\n"+`{"seq":0,"duplicate":true}`+"\n"+`{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`)
-	if err != nil || got != (contracts.StoredAck{Sequence: 7, Duplicate: true}) {
+	if err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
 		t.Fatalf("a duplicate forward's wait behind a reply that names no stream = %+v (%v), want the stream's sequence 7 and Duplicate", got, err)
 	}
 }

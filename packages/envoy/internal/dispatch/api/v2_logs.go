@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -49,8 +50,8 @@ func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // The position fields of this file's logs (R5; a post's corrections read correctionPosition,
-// v2_threads.go): an owner's events by seq, the global log by id, the references by the source_seq
-// of the event that introduced each mention, and the caller's dismissed threads by when each was
+// v2_threads.go): an owner's events by seq, the global log by id, the references by source_seq,
+// each mention's publication position, and the caller's dismissed threads by when each was
 // dismissed, ties broken by the thread's id.
 var (
 	seqPosition       = positionField{Field: "seq", Type: positionInteger}
@@ -143,7 +144,7 @@ type myThreadsV2Query struct {
 // myThreadsV2 is the body GET /api/v2/me/threads answers: the envelope, its total null under
 // state=dismissed (logPage), with the snapshot every row was read in beside it.
 type myThreadsV2 struct {
-	logPage[model.MyReplyRow]
+	logPage[displaymodel.MyReplyRow]
 	AsOf time.Time `json:"as_of"`
 }
 
@@ -262,7 +263,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.deps.Store.Pool, s.requestReader(r), statement, arguments...)
+	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -339,7 +340,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	}
 	statement := eventSelect + ` where ` + where + ` order by e.seq ` + sqlDirection(read.sort) +
 		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
-	events, err := s.readEventRows(ctx, s.deps.Store.Pool, who, statement, arguments...)
+	events, err := s.readEventRows(ctx, who, statement, arguments...)
 	if err != nil {
 		return page[model.Event]{}, err
 	}
@@ -371,9 +372,7 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 
 // listIssueEventsV2 answers GET /api/v2/issues/{key}/events: one page of an issue's event log by
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
-// (listIssueEvents), keyed apart from that feed's. A reader that does not see every project takes
-// neither (sightBound): its page is read whole and tagged by the conditional-read layer
-// (writeSightBoundListAnswer).
+// (listIssueEvents), keyed apart from that feed's.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -394,17 +393,13 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	bound := sightBound(r)
-	var kept listAnswerKey
-	if !bound {
-		etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-		if answerNotModified(w, r, etag) {
-			return
-		}
-		kept = listAnswerKeyFor(r, eventFeedV2Route, key, etag)
-		if s.listAnswers.answer(w, kept) {
-			return
-		}
+	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
+	if answerNotModified(w, r, etag) {
+		return
+	}
+	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
+	if s.listAnswers.answer(w, kept) {
+		return
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
 	if err != nil {
@@ -419,10 +414,6 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if bound {
-		s.writeSightBoundListAnswer(w, r, encoded, trees)
-		return
-	}
 	s.writeListAnswer(w, kept, encoded, true)
 }
 
@@ -433,7 +424,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -441,7 +432,8 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	var lastSeq int64
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Deleted since documentOwnerFromRequest read it: a document nothing holds (R7).
+			// Removed since documentOwnerFromRequest read it, by an earlier build's removal, which
+			// kept no row: a document nothing holds.
 			s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
 			return
 		}
@@ -484,7 +476,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since = positions.after
-	answer, ok := s.readReferences(w, r, actor.Recorded(), edgeQuery, ref, unknownKinds, human)
+	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human)
 	if !ok {
 		return
 	}
@@ -589,7 +581,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	// The dismissed threads are every thread the caller has ever dismissed, read a page at a time
 	// from a position, so their total is not counted (null), as the global event log's is not;
 	// every other state's is the exact count readMyReplies read.
-	answer := myThreadsV2{logPage: logPage[model.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
+	answer := myThreadsV2{logPage: logPage[displaymodel.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
 	if query.State != myRepliesStateDismissed {
 		answer.Total = &response.Total
 	}

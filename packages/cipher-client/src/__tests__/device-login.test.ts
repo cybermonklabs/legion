@@ -31,7 +31,7 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "../../test/device-logins";
-import { sentAs } from "../../test/refusal-corpus";
+import { sentAs, sentWithCode } from "../../test/refusal-corpus";
 import {
   DeviceLoginIdentity,
   deviceLoginHost,
@@ -246,14 +246,15 @@ test("a Dispatch sign-in's request answered 400 invalid_scope in unknown words s
   expect(signIn?.message).toBe(
     `the secrets broker refused this Dispatch sign-in: HTTP 400 invalid_scope: ${sentence}`
   );
-  for (const hint of [
-    "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off",
-    "is not consentable; a Dispatch sign-in may approve only person, p0",
+  for (const description of [
+    sentAs(
+      "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off"
+    ),
+    sentWithCode("SCOPE_NOT_CONSENTABLE"),
   ]) {
-    const description = sentAs(hint);
     const known = await refusalOf("invalid_scope", ["person"], description);
-    expect(known, hint).toBeInstanceOf(BrokerRefusedError);
-    expect(known?.message, hint).toBe(
+    expect(known, description).toBeInstanceOf(BrokerRefusedError);
+    expect(known?.message, description).toBe(
       `the secrets broker refused this Dispatch sign-in: HTTP 400 invalid_scope: ${description}`
     );
   }
@@ -1438,12 +1439,13 @@ test("a trade refused for its session or its projects is not refreshed and trade
         "belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last 30 days. Ask under a name of your own."
       ),
     ],
-    // A restricted member's machine login naming no project or several, as a broker before the
-    // release of the `person` scope for restricted members refused it (`ErrRestrictedOneProject`,
-    // since removed): no later broker sends it, so it is written out as that broker sent it.
+    // A restricted member's machine login naming no project or several, which the broker's
+    // exchange policy holds to exactly one (`exchange.ErrRestrictedOneProject`).
     [
       "invalid_request",
-      "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a restricted member's machine login names exactly one project: ada@example.com is a restricted member, who sees only the projects that name them, and the trade asked for 2; set AGENT_SECRETS_PROJECTS to the one project this session works on.",
+      sentAs(
+        "is a restricted member, who sees only the projects that name them, and the trade asked for 2; set AGENT_SECRETS_PROJECTS to the one project this session works on."
+      ),
     ],
     // A pod session no registration names yet, which a later trade cures, not a refresh.
     ["invalid_grant", `${POD_SESSION_NOT_REGISTERED}: no registration names ses-laptop-1 yet`],

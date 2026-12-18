@@ -10,15 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // personNodeTitleRunes is how much of a row's text the page shows: its first line, cut here so
 // the answer carries a title and not a whole comment, by refs.FirstLineWithin, which moves the cut
-// back before a reference that crosses it, except where text.HeadRefs says the cut by length
+// back before a reference that crosses it, except where mentions.HeadRefs says the cut by length
 // stands.
 const personNodeTitleRunes = 240
 
@@ -35,8 +37,17 @@ type personNode struct {
 	// session of theirs.
 	Relations []string `json:"relations"`
 	// Title is the first line of the node's text, cut to personNodeTitleRunes. A comment its
-	// author deleted keeps its row with the title "", the body the delete cleared.
-	Title string `json:"title"`
+	// author deleted keeps its row with the title "", the body the delete cleared. TitleTree is
+	// that title as the tree a reader is shown, for a caller that sent `Dispatch-Trees: 1`
+	// (personNodeTitleTrees), and absent otherwise and for an empty title. TitlePiece is whether
+	// Title is read as a piece of the node's text, a U+FEFF it starts with being its first
+	// character, rather than as the whole text it starts (refs.FirstLineWithin): the rule the
+	// title was cut by, carried to the read of TitleTree. The page read sends it only beside
+	// TitleTree, so the page reads the title's references by the rule the tree was read by, and a
+	// caller that asked for no trees reads the bytes it read before.
+	Title      string                   `json:"title"`
+	TitlePiece bool                     `json:"title_piece,omitempty" description:"True where title is a piece of the node's text rather than its start, so a U+FEFF it starts with is its first character, as title_tree reads it. Absent where title starts the node's text, whose one leading U+FEFF is a byte order mark. Sent only beside title_tree, for a caller that sent Dispatch-Trees: 1."`
+	TitleTree  displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:
@@ -129,15 +140,13 @@ const personNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.
 // personNodesHeld is the nodes one person holds that the reader may see (personNodeNotGone), each
 // once with every relation that ties it to them, and beside each the state and the visibility the
 // store holds for it (refs.StoredNodeJoin), stored_state and stored_visibility, which its row
-// answers. from_uuid is the node's text id read as a canonical uuid, which a comment's row is
-// joined by (personNodesQuery).
+// answers.
 var personNodesHeld = personNodeTies + `, related as (
-		select from_kind, from_id, ` + store.CanonicalUUID("from_id") + ` as from_uuid,
-		       array_agg(distinct relation order by relation) as relations
+		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
 		from (select * from authored union all select * from received) ties
 		group by from_kind, from_id
 	), held as (
-		select r.from_kind, r.from_id, r.from_uuid, r.relations, ` + relatedStoredColumns + `
+		select r.from_kind, r.from_id, r.relations, ` + relatedStoredColumns + `
 		from related r
 		` + relatedStoredJoin + `
 		where ` + refs.VisibleNode("r.from_kind", "r.from_id", "$2") + `
@@ -200,13 +209,6 @@ var personPageShownQuery = personNodeTies + `
 // delete left. An edit or a delete of a comment delivers from the comment's own node (the
 // outbox's deliveredItem), so the delivered_to tuples it writes fold into the comment's one row
 // in related, and no correction is a row of its own.
-//
-// A comment is read by its primary key, as the uuid its node's text id names in its canonical
-// spelling (related's from_uuid), the one spelling c.id::text has, so the same comments join. The
-// uuid is made where related groups the ties, so the join compares two uuids alone (uuid_eq,
-// leakproof) and comments' primary key serves it under row security (plan D6, form F1), where a
-// cast in the join's own condition, of the column to text or of the text to a uuid, calls a
-// function that is not leakproof and leaves comments to a scan.
 var personNodesQuery = personNodesHeld + `, items as (
 		select h.from_kind as kind, c.id::text as id, h.relations, c.body as text, c.created_at, h.stored_state, h.stored_visibility,
 		       case
@@ -216,7 +218,7 @@ var personNodesQuery = personNodesHeld + `, items as (
 		       h.from_kind as stored_kind, c.edited_at, c.deleted_at, c.deleted_by,
 		       coalesce(i.project_key, a.project_key) as project
 		from held h
-		join comments c on h.from_kind = '` + graphstore.KindComment + `' and c.id = h.from_uuid
+		join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
 		left join issues i on i.key = c.issue_key
 		left join artifacts a on a.id = c.artifact_id
 		where (i.key is not null or a.id is not null)
@@ -311,6 +313,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -365,7 +368,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
+		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if editedAt != nil {
 			edited := editedAt.UTC()
@@ -426,5 +429,26 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, query.pageQuery))
+}
+
+// personNodeTitleTrees gives each of rows the tree of its title for a caller that asked for the
+// trees. A title is the first line of a stored text, cut to personNodeTitleRunes, which no writer
+// stores a tree of, so it is read where it stands (shapeBuilt), as an edge's excerpt is, in the
+// mode of the row's kind (texttrees.ModeOfKind): a comment's in the body mode its body is read in,
+// every other kind's in the latest one. It is read by the rule it was cut by (TitlePiece): as the
+// whole text it starts where it starts the node's text, and as a piece of it otherwise
+// (firstLineIn).
+func personNodeTitleTrees(rows []personNode, trees bool) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range rows {
+			row := &rows[index]
+			reader.firstLineIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title, row.TitlePiece)
+		}
+	})
+	for index := range rows {
+		row := &rows[index]
+		row.TitlePiece = row.TitlePiece && len(row.TitleTree) != 0
+	}
 }

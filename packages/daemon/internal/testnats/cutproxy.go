@@ -5,6 +5,8 @@ import (
 	"net"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // CutProxy forwards every connection to its address (Addr) on to an upstream NATS server. Drop
@@ -21,7 +23,7 @@ type CutProxy struct {
 // NewCutProxy is a proxy to upstream (host:port), closed with t.
 func NewCutProxy(t testing.TB, upstream string) *CutProxy {
 	t.Helper()
-	ln, err := ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

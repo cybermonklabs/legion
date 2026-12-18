@@ -14,8 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 " +
 			"INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED " +
 			"past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, " +
-			"404 ARTIFACT_NOT_FOUND. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " " +
-			sessionSightDescription("A mention of a session, or of a role whose holder is a session,", "the document's"),
+			"404 ARTIFACT_NOT_FOUND. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
 		Handler:  s.createArtifactCommentV2,
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: commentInput{}},
@@ -23,6 +22,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Replay:   replayRecovered(s, s.replayComment),
-		Refusals: commentWriteRefusals(projectDocumentRefusals(sessionOutsideProjectRefusal, envoyUnreachableRefusal)...),
+		Refusals: commentWriteRefusals(projectDocumentRefusals()...),
 	}
 })

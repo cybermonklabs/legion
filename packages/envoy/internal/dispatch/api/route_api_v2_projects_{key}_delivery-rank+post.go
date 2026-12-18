@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
 		Resource: "delivery-rank", Kind: kindComputation,
 		NoRequestKey: true,
-		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. An input of a project the caller does not see is absent from the rank, as if it did not exist: it does not affect rank, it is not in read_set, and it does not set hidden_inputs. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
+		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      s.postDeliveryRank,
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankDecision{},
@@ -46,6 +46,7 @@ type deliveryRankDecision struct {
 	First        *string                    `json:"first"`
 	Holders      []deliveryrank.Holder      `json:"holders" nullable:"false"`
 	ReadSet      deliveryrank.ReadSet       `json:"read_set"`
+	Revisions    *deliveryrank.ReadSet      `json:"rank_revisions,omitempty"`
 	HiddenInputs bool                       `json:"hidden_inputs"`
 	ReadAt       time.Time                  `json:"read_at"`
 }
@@ -128,7 +129,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	decision := deliveryRankDecision{
 		Project: answer.Project, Setting: answer.Setting, Bands: answer.Bands, Holders: answer.Holders,
-		ReadSet: answer.ReadSet, HiddenInputs: answer.HiddenInputs, ReadAt: readAt.UTC(),
+		ReadSet: answer.ReadSet, Revisions: answer.Revisions, HiddenInputs: answer.HiddenInputs, ReadAt: readAt.UTC(),
 	}
 	if answer.First != "" {
 		decision.First = &answer.First

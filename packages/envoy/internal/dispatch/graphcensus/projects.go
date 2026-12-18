@@ -34,54 +34,39 @@ var projectKinds = []string{
 // authorParty is, for an actor stored as jsonb at column, the party graphstore.AuthorOf names it
 // as: a person by their canonical login, a session by its id, a personal token's owner by theirs,
 // or null for an actor that names nobody. The login is canonical by model.CanonicalLogin's rule,
-// spelled in SQL (CanonicalLoginSQL).
+// spelled in SQL (canonicalLoginSQL).
 func authorParty(column string) string {
 	return `case
 		when ` + column + `->>'kind' = 'user' and coalesce(` + column + `->>'id', '') <> ''
-			then '` + graphstore.KindPerson + `:' || ` + CanonicalLoginSQL(column+`->>'id'`) + `
+			then '` + graphstore.KindPerson + `:' || ` + canonicalLoginSQL(column+`->>'id'`) + `
 		when ` + column + `->>'kind' = 'session' and coalesce(` + column + `->>'id', '') <> ''
 			then '` + graphstore.KindSession + `:' || (` + column + `->>'id')
 		when coalesce(` + column + `->>'owner', '') <> ''
-			then '` + graphstore.KindPerson + `:' || ` + CanonicalLoginSQL(column+`->>'owner'`) + `
+			then '` + graphstore.KindPerson + `:' || ` + canonicalLoginSQL(column+`->>'owner'`) + `
 	end`
 }
 
-// CanonicalLoginSQL is model.CanonicalLogin spelled in SQL over the text expression login: every
+// canonicalLoginSQL is model.CanonicalLogin spelled in SQL over the text expression login: every
 // Unicode white space trimmed from both ends, as strings.TrimSpace trims it, and the ASCII letters
 // lowered and nothing else, as fold.ASCII lowers them. Postgres's lower() would fold a non-ASCII
 // letter too (U+212A KELVIN SIGN to "k"), and a btrim() with no set trims the space alone, so
-// either would name a person other than the one the writer names. It is the one spelling of that
-// rule in SQL: row security's rules compare a stored login by it too, through the migration's
-// dispatch_canonical_login, whose body is this SQL over its argument
-// (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL). The SQL is ASCII, the set it trims built
-// with chr() (whiteSpaceSQL), so creating that function does not fail in a database whose encoding
-// cannot hold those characters, such as SQL_ASCII; calling it there can still fail, as chr() raises
-// for a code point too large for the encoding (above 127, or 255 in a single-byte one).
-func CanonicalLoginSQL(login string) string {
-	return `translate(btrim(` + login + `, ` + whiteSpaceSQL + `), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
+// either would name a person other than the one the writer names.
+func canonicalLoginSQL(login string) string {
+	return `translate(btrim(` + login + `, '` + whiteSpaceSQL + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
 }
 
-// whiteSpaceSQL is every character unicode.IsSpace reports, the set strings.TrimSpace trims, as a
-// SQL text expression: chr() of each one's code point, in unicode.White_Space's order, joined by
-// ||. The SQL is ASCII, so a function whose body holds it is created even in a database whose
-// encoding cannot hold those characters (CanonicalLoginSQL says what still fails there), and
-// chr() and || are immutable, so the planner folds the expression to one constant.
+// whiteSpaceSQL is every character unicode.IsSpace reports, the set strings.TrimSpace trims, as
+// the body of a SQL string literal. None of them is a quote.
 var whiteSpaceSQL = func() string {
 	var set strings.Builder
-	add := func(r rune) {
-		if set.Len() > 0 {
-			set.WriteString(" || ")
-		}
-		set.WriteString("chr(" + strconv.Itoa(int(r)) + ")")
-	}
 	for _, span := range unicode.White_Space.R16 {
 		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			add(r)
+			set.WriteRune(r)
 		}
 	}
 	for _, span := range unicode.White_Space.R32 {
 		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			add(r)
+			set.WriteRune(r)
 		}
 	}
 	return set.String()
@@ -172,19 +157,20 @@ var scopedRowsSQL = strings.NewReplacer(
 	"RETIRED_DOCUMENT", retiredDocument("a"),
 ).Replace(scopedRows)
 
-// removableDocument is, for the artifacts row a, whether a removal can take it away: a document
-// of an issue that is not its spec, plays no role and is a document (api's artifactRowIsUntouched
-// refuses every other row, and every release that serves the removal refuses the same ones). Only
-// such a row gives up an address a later row takes again, so only its node can stand for a row
-// before it, and only its node is read by its row's own create event (ownLiveStatement). Every
-// other document - an issue's spec, a plan or a verification document, an image, a file, a
-// project's document, a conversation's file - keeps its address for as long as the store holds it,
-// so a node at that address that is not gone can stand for no other row, and that is enough. Not all of
+// removableDocument is, for the artifacts row a, whether a build's removal can have taken a row
+// away at its address: a document of an issue that is not its spec, plays no role and is a
+// document, the only rows the removal of an untouched document takes, in this build and in the
+// releases before the marked delete; a build of the marked delete kept a document's row and marked
+// it. The store holds the addresses of the documents those removals took, so the rule stays that
+// removal's. Only such a row gives up an address a later row takes again, so only its node can
+// stand for a row before
+// it, and only its node is read by its row's own create event (ownLiveStatement). Every other
+// document - an issue's spec, a plan or a verification document, an image, a file, a project's
+// document, a conversation's file - keeps its address for as long as the store holds it, so a node
+// at that address that is not gone can stand for no other row, and that is enough. Not all of
 // them record an artifact.created of their own either (issue.created records the spec, and a
-// conversation's upload appends no event), so reading them by that event would name them gone
-// for ever. A document a removal is made to take must be added here, in the same change: api's
-// TestEveryDocumentARemovalCanTakeIsReadByItsCreateEvent writes every shape of row the store
-// holds and fails on a shape the removal takes that this reads by the node's state alone, or the reverse.
+// conversation's upload appends no event), so reading them by that event would name them gone for
+// ever.
 func removableDocument(a string) string {
 	return `(` + a + `.issue_key is not null and not ` + a + `.is_primary and ` + a + `.role is null and ` + a + `.kind = 'doc')`
 }
@@ -217,13 +203,15 @@ const (
 
 // orphanKindList is the kinds the census reads the state and the node side of too, as a SQL list:
 // the kinds the backfill writes a node for from their rows (objectKinds) - an issue, a document,
-// an ask and a message - whose rows only their own creates write and only a document's removal
-// deletes. A node of one of them stands while its row does, and the removal of this build
-// states it gone as it deletes the row; a build before this one writes no node, so during a roll
-// or after a rollback it can create a row at an address whose node this build stated gone (gone),
-// or remove a row whose node this build wrote (orphaned). The store census reads both directions
-// for a comment and a block already (projections), so the project census reads them for these
-// alone. A kind added to objectKinds is read every way from that one list.
+// an ask and a message - whose rows only their own creates write and only the removal of an
+// untouched document deletes. A node of one of them stands while its row does: a build from
+// document nodes on, this one among them, states the node gone as its removal deletes the row, and
+// a build of the marked delete deleted no such row, since it kept a document's row and marked it.
+// A build before document nodes writes no node, so during a roll or after a rollback it can
+// create a row at an address whose node a later build stated gone (gone), or remove a row whose
+// node this build wrote (orphaned). The store census reads both directions for a comment and a
+// block already (projections), so the project census reads them for these alone. A kind added to
+// objectKinds is read every way from that one list.
 var orphanKindList = func() string {
 	kinds := make([]string, len(objectKinds))
 	for index, kind := range objectKinds {
@@ -322,7 +310,7 @@ var classedRows = `,
 // (partiesRefused), so the census names no command that writes it.
 func refusedPartySQL(parties string) string {
 	return `exists (select 1 from unnest(` + parties + `) as listed(party)
-		where party = '' or translate(party, ` + whiteSpaceSQL + `, '') <> party)`
+		where party = '' or translate(party, '` + whiteSpaceSQL + `', '') <> party)`
 }
 
 // ProjectKindReport is what the project census read of one kind: how many rows it holds, and how
@@ -348,7 +336,7 @@ func (r ProjectKindReport) Findings() int64 {
 // project or between other parties than the row's, how many nodes of an orphan kind not gone no row
 // stands behind, and how many rows have an address past the store's bound, in one statement over
 // q, which the store census runs in its snapshot.
-func ProjectCensus(ctx context.Context, q graphstore.Queryer) ([]ProjectKindReport, error) {
+func ProjectCensus(ctx context.Context, q store.Queryer) ([]ProjectKindReport, error) {
 	rows, err := q.Query(ctx, scopedRowsSQL+classedRows+`
 		select kind, count(*) filter (where is_row),
 		       count(*) filter (where class = '`+classMissing+`'),
@@ -408,7 +396,7 @@ func writeProjectCensus(w io.Writer, kinds []ProjectKindReport) {
 // then states gone (orphanedCure); and none for a node that names another project or
 // other parties than its row, since the backfill walks no node naming either and only a person can
 // tell which of the two is wrong (differsCure).
-func ProjectComplete(ctx context.Context, q graphstore.Queryer) ([]string, error) {
+func ProjectComplete(ctx context.Context, q store.Queryer) ([]string, error) {
 	return projectIncomplete(ctx, q, nil)
 }
 
@@ -426,7 +414,7 @@ const (
 // projectIncomplete is ProjectComplete's read, of at most limit lines in its order when limit is
 // not nil: the store census prints only its first lines (reportedDifferences), and a database an
 // earlier release left without nodes holds every row of it.
-func projectIncomplete(ctx context.Context, q graphstore.Queryer, limit *int) ([]string, error) {
+func projectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]string, error) {
 	rows, err := q.Query(ctx, scopedRowsSQL+classedRows+`
 		select kind, id, class, refused
 		from classed

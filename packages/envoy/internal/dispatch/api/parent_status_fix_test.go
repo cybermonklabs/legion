@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -18,11 +19,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fixIssue is an issue as the fix's tests load it and read it back.
@@ -193,7 +198,7 @@ func (rig fixRig) fix(t *testing.T) {
 // fixThrough is fix with the lease pool leases.
 func (rig fixRig) fixThrough(t *testing.T, leases duty.Leases) {
 	t.Helper()
-	rule, err := RunParentStatusFixAtBoot(store.WithSystemWork(t.Context()), rig.deps, leases, true)
+	rule, err := RunParentStatusFixAtBoot(t.Context(), rig.deps, leases, true)
 	if err != nil || !rule.On() {
 		t.Fatalf("the fix with the setting on answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 	}
@@ -454,11 +459,10 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 		before := databaseFingerprint(t, rig.database)
 		counter := &storetest.StatementCounter{}
 		deps := rig.deps
-		traced := storetest.TracedStore(t, rig.database, counter)
-		deps.Store, deps.System = testDeps(t, traced).Store, traced
-		leases := storetest.Leases(t, traced.Pool)
+		deps.Store = storetest.TracedStore(t, rig.database, counter)
+		leases := storetest.Leases(t, deps.Store.Pool)
 		sent := counter.Count()
-		rule, err := RunParentStatusFixAtBoot(store.WithSystemWork(t.Context()), deps, leases, false)
+		rule, err := RunParentStatusFixAtBoot(t.Context(), deps, leases, false)
 		if err != nil || rule.On() {
 			t.Fatalf("the fix with the setting off answered the rule on=%t and %v, want the rule off and no error", rule.On(), err)
 		}
@@ -470,7 +474,7 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 	})
 
 	t.Run("on", func(t *testing.T) {
-		rule, err := RunParentStatusFixAtBoot(store.WithSystemWork(t.Context()), rig.deps, storetest.Leases(t, rig.database.Pool), true)
+		rule, err := RunParentStatusFixAtBoot(t.Context(), rig.deps, storetest.Leases(t, rig.database.Pool), true)
 		if err != nil || !rule.On() {
 			t.Fatalf("the fix with the setting on answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 		}
@@ -484,7 +488,7 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 		deps.ParentStatusRule = rule
 		mux := http.NewServeMux()
 		served := register(mux, t.Context(), deps)
-		t.Cleanup(func() { waitBackgroundOf(t, served) })
+		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		// ZETA-1638 is in work now, over ZETA-1672 in needs_review: its move back to backlog
 		// breaks the rule.
 		write := patchOf("ZETA-1638", map[string]any{"status": "backlog"})
@@ -536,8 +540,7 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
 	second := rig.deps
-	second.System = storetest.SecondProcess(t, rig.database)
-	second.Store = testDeps(t, second.System).Store
+	second.Store = storetest.SecondProcess(t, rig.database)
 
 	type boot struct {
 		name     string
@@ -550,13 +553,13 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 	start := make(chan struct{})
 	var booted sync.WaitGroup
 	for _, process := range boots {
-		pool := storetest.Leases(t, process.deps.System.Pool)
+		pool := storetest.Leases(t, process.deps.Store.Pool)
 		booted.Go(func() {
 			<-start
-			rule, err := RunParentStatusFixAtBoot(store.WithSystemWork(t.Context()), process.deps, pool, true)
+			rule, err := RunParentStatusFixAtBoot(t.Context(), process.deps, pool, true)
 			process.on, process.err = rule.On(), err
 			// What the process reads the moment it answers: the record is there.
-			process.recorded, process.err = readRecorded(process.deps.System, process.err)
+			process.recorded, process.err = readRecorded(process.deps.Store, process.err)
 		})
 	}
 	close(start)
@@ -578,6 +581,98 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 	rig.requireRecord(t, len(fixUnlinks), len(fixMoves))
 	rig.requireIssues(t, rig.fixed())
 	requireComments(t, rig.database, rig.keys, fixComments()...)
+}
+
+// TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists: a boot that finds another
+// process holding the fix's lease reads the fix's record again parentStatusFixWait later, and that
+// wait runs on the server's poll clock (Deps.PollClock). A second process holds the lease in a
+// pass of the fix that waits at a stand-in before it runs (parentStatusFixPass.run). A boot whose
+// Deps carry a fake arms its wait on it; the stand-in lets the pass go, and once the pass has
+// written the record the boot has still not answered, since the fake stands still and it reads
+// the record only after the wait; the test moves the fake that second, and the boot answers the
+// rule on. The fix ran once, in the second process's pass. A boot whose context ends during the
+// wait answers the context's error.
+func TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists(t *testing.T) {
+	t.Parallel()
+	rig := newFixRig(t)
+	second := rig.deps
+	second.Store = storetest.SecondProcess(t, rig.database)
+	// The fix writes with the rule on, as RunParentStatusFixAtBoot's own pass does.
+	second.ParentStatusRule = parentStatusRuleOn()
+	pass := &parentStatusFixPass{server: &server{deps: second}}
+	secondLeases := storetest.Leases(t, second.Store.Pool)
+	holding, release := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	passed := make(chan struct{})
+	var ran bool
+	go func() {
+		defer close(passed)
+		ran = duty.Exclusive(t.Context(), nil, secondLeases, parentStatusFixLease, time.Time{}, 0, func(ctx context.Context) {
+			close(holding)
+			<-release
+			pass.run(ctx)
+		})
+	}()
+	// Cleanups run last first, so a test that fails while the pass is held lets it go, and waits
+	// for it, before its database closes.
+	testcleanup.Add(t, func() {
+		letGo()
+		testwait.Receive(t, "the second process's pass of the fix to return", passed)
+	})
+	testwait.Receive(t, "the second process's pass of the fix at its stand-in, under the lease", holding)
+
+	type answer struct {
+		rule ParentStatusRule
+		err  error
+	}
+	boot := func(ctx context.Context, polls *clocktest.Fake) <-chan answer {
+		deps := rig.deps
+		deps.PollClock = polls
+		leases := storetest.Leases(t, rig.database.Pool)
+		answered := make(chan answer, 1)
+		go func() {
+			rule, err := RunParentStatusFixAtBoot(ctx, deps, leases, true)
+			answered <- answer{rule: rule, err: err}
+		}()
+		return answered
+	}
+
+	ended := clocktest.New(time.Now())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancelled := boot(ctx, ended)
+	ended.AwaitArmedAt(t, "the wait of a boot whose context the test ends", ended.Now().Add(parentStatusFixWait))
+	cancel()
+	if got := testwait.Receive(t, "the answer of the boot whose context ended", cancelled); !errors.Is(got.err, context.Canceled) || got.rule.On() {
+		t.Errorf("the boot whose context ended during its wait answered the rule on=%t and %v, want the rule off and context.Canceled", got.rule.On(), got.err)
+	}
+
+	polls := clocktest.New(time.Now())
+	answered := boot(t.Context(), polls)
+	wait := polls.Now().Add(parentStatusFixWait)
+	polls.AwaitArmedAt(t, "the boot's wait while the second process holds the lease", wait)
+	letGo()
+	testwait.Receive(t, "the second process's pass of the fix to return", passed)
+	if !ran || pass.err != nil {
+		t.Fatalf("the second process's pass ran=%t with %v, want it run under the lease and no error", ran, pass.err)
+	}
+	if recorded, err := parentStatusFixRecorded(t.Context(), rig.database.Pool); err != nil || !recorded {
+		t.Fatalf("the record of the fix after the second process's pass: recorded=%t, %v; want it written", recorded, err)
+	}
+	select {
+	case got := <-answered:
+		t.Fatalf("the boot answered the rule on=%t and %v with its wait armed and the fake standing still, want no answer until the fake passes the wait", got.rule.On(), got.err)
+	default:
+	}
+	polls.Set(wait)
+	if got := testwait.Receive(t, "the boot's answer once the fake passed its wait", answered); got.err != nil || !got.rule.On() {
+		t.Fatalf("the boot answered the rule on=%t and %v, want the rule on and no error", got.rule.On(), got.err)
+	}
+	if got := rig.fixWrites(t, "parent"); len(got) != len(fixUnlinks) {
+		t.Errorf("the fix unlinked %q, want each issue of fixUnlinks once", got)
+	}
+	if got := rig.fixWrites(t, "status"); len(got) != len(fixMoves) {
+		t.Errorf("the fix moved %q, want each issue of fixMoves once", got)
+	}
 }
 
 // readRecorded reads whether database holds the fix's record, after a boot that answered err: a

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -135,12 +136,12 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	_, _, deps := newTestServer(t, testServerOptions{})
 	srv := directServer(deps)
 
-	expired, cancel := context.WithTimeout(asPerson(t, srv, "alice"), 0)
+	expired, cancel := context.WithTimeout(context.Background(), 0)
 	defer cancel()
 	<-expired.Done()
 
 	suggestions := srv.relatedCheck(expired, relatedInput{
-		project: "ANY", text: "a title that would otherwise search",
+		project: "ANY", text: "a title that would otherwise search", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: "ANY-1"},
 	})
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the request that ran it ended before the check finished" || suggestions.Search != "" {
@@ -261,7 +262,7 @@ func suggestionsBehindLock(
 	t *testing.T, deps Deps, table, project, text string, source suggestionSource,
 ) *model.Suggestions {
 	t.Helper()
-	config := deps.System.Pool.Config()
+	config := deps.Store.Pool.Config()
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0
@@ -269,40 +270,37 @@ func suggestionsBehindLock(
 	if err != nil {
 		t.Fatalf("open the call's one-connection pool: %v", err)
 	}
-	oneConnection := &store.Store{Pool: store.NewPool(opened)}
+	callStore := &store.Store{Pool: store.NewPool(opened)}
 	// Registered before the lock's rollback, so the rollback runs first and this closes after.
-	t.Cleanup(oneConnection.Pool.Close)
-	// The call's request store holds one connection of its own too (storetest.Request opens it no
-	// larger than the pool beside it), and its backend is the one the call's statements queue on.
-	callStore := testDeps(t, oneConnection).Store
-	var backend int32
-	if err := callStore.Pool.QueryRow(store.WithViewer(context.Background(), model.Viewer{}), `select pg_backend_pid()`).Scan(&backend); err != nil {
-		t.Fatalf("read the call's backend: %v", err)
+	testcleanup.Add(t, callStore.Pool.Close)
+	conn, err := callStore.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("acquire the call's connection: %v", err)
 	}
-	callPID := uint32(backend)
+	callPID := conn.Conn().PgConn().PID()
+	conn.Release()
 
 	callDeps := deps
-	callDeps.Store, callDeps.System = callStore, oneConnection
+	callDeps.Store = callStore
 	clock := clocktest.New(lockedCheckStart)
 	callDeps.Clock = clock
 	srv := directServer(callDeps)
 
-	lockTx, err := deps.System.Pool.Begin(context.Background())
+	lockTx, err := deps.Store.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	// The call below ends once its allowance does, which the move past it reaches, so the receive
 	// that answers it returns before this rollback releases the lock.
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	// table is a literal from this file's callers, never input.
 	if _, err := lockTx.Exec(context.Background(), "lock table "+table+" in access exclusive mode"); err != nil {
 		t.Fatalf("lock %s: %v", table, err)
 	}
 
 	answered := make(chan *model.Suggestions, 1)
-	asked := asPerson(t, srv, "alice")
 	go func() {
-		answered <- srv.relatedCheck(asked, relatedInput{project: project, text: text, source: source})
+		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
 	}()
 	// The wait ends on one of two facts: the call's backend queued behind the lock, which takes
 	// milliseconds, or the call's answer arriving first, which fails the row; the call's allowance
@@ -631,7 +629,7 @@ func seedWriteSuggestion(
 	if suggestedIssueKey != "" {
 		issueKey = suggestedIssueKey
 	}
-	if _, err := srv.deps.System.Pool.Exec(context.Background(), `
+	if _, err := srv.deps.Store.Pool.Exec(context.Background(), `
 		insert into write_suggestions
 			(source_kind, source_issue_key, source_ask_id, actor_kind, actor_id, role, rank,
 			 suggested_kind, suggested_id, suggested_issue_key)
@@ -643,7 +641,7 @@ func seedWriteSuggestion(
 	// sweep compares (created_at > ws.created_at): the wait ends once that clock reads past it.
 	waitUntil(t, "the database's clock to read past the seeded suggestion's created_at", func() bool {
 		var past bool
-		if err := srv.deps.System.Pool.QueryRow(context.Background(),
+		if err := srv.deps.Store.Pool.QueryRow(context.Background(),
 			`select clock_timestamp() > (select max(created_at) from write_suggestions)`).Scan(&past); err != nil {
 			t.Fatalf("read the database's clock against the seeded suggestion: %v", err)
 		}
@@ -659,7 +657,7 @@ type suggestionOutcomeRow struct {
 func readSuggestionOutcome(t *testing.T, srv *server, sourceIssueKey, suggestedID string) suggestionOutcomeRow {
 	t.Helper()
 	var row suggestionOutcomeRow
-	if err := srv.deps.System.Pool.QueryRow(context.Background(), `
+	if err := srv.deps.Store.Pool.QueryRow(context.Background(), `
 		select outcome, coalesce(outcome_detail, '') from write_suggestions
 		 where source_issue_key = $1 and suggested_id = $2
 	`, sourceIssueKey, suggestedID).Scan(&row.Outcome, &row.Detail); err != nil {

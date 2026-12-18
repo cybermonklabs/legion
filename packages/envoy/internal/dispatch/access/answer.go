@@ -10,19 +10,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-// Answer reads the membership answer for one project and one person (K3). The secrets broker
-// reads it with a token of its own. The answer includes the person's member kind, whether they
-// can see the project, the project's Slack channels, when that list last changed, and whether
-// the project is closed to developer boxes: the broker refuses developer-box tokens that list a
-// closing or private project.
-// It names no repositories. A person without a people row reads as a full member, as at the
-// broker, which signs in only people of its own domain. The answer still names their kind none.
-// Without a person, the rule makes visible true only for a public project, as the broker reads it
+// Answer is the membership answer for one project and one person (K3), which the secrets broker is
+// to read with a token of its own, outside any transaction, through a route a later slice adds: the
+// person's member kind as the answer spells it, whether the rule lets that person see the project,
+// and the project's Slack channels with when that list last changed. It names no repositories. A
+// person no people row holds reads as the broker reads them, a full member, since the broker signs
+// in only people of its own sign-in domain; the answer still names their kind none. A question
+// naming no person reads as the rule reads a viewer with no person: it sees the project only when
+// the project is public, so visible says whether it is, as the broker reads it
 // (projectaccess.Client.States). An unknown project is ErrProjectNotFound; a project the person
 // cannot see still answers, with visible false.
-func Answer(ctx context.Context, q Querier, key, person string) (model.AccessAnswer, error) {
+func Answer(ctx context.Context, q store.Queryer, key, person string) (model.AccessAnswer, error) {
 	login := model.CanonicalLogin(person)
 	answer := model.AccessAnswer{Person: login}
 	err := q.QueryRow(ctx, `
@@ -31,12 +32,12 @@ func Answer(ctx context.Context, q Querier, key, person string) (model.AccessAns
 		)
 		select p.key, p.visibility, coalesce(p.owner, ''), coalesce(person.member_kind, 'none'),
 			case when $2 = '' then p.visibility = 'public'
-			else coalesce(`+store.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
-			p.slack_channels, p.slack_channels_changed_at, `+ClosedToDeveloperBoxesSQL("p")+`
+			else coalesce(`+accessrule.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
+			p.slack_channels, p.slack_channels_changed_at
 		from projects p, person
 		where p.key = $1
 	`, key, login).Scan(&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,
-		&answer.SlackChannels, &answer.SlackChannelsChangedAt, &answer.ClosedToDeveloperBoxes)
+		&answer.SlackChannels, &answer.SlackChannelsChangedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.AccessAnswer{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
@@ -50,7 +51,7 @@ func Answer(ctx context.Context, q Querier, key, person string) (model.AccessAns
 // database's now() read in the same statement: the time the answer rests on. Held and NotHeldUntil
 // are left for the later slice that holds a person's credentials. Its error names the read that
 // failed and never the person, as MemberKind's does.
-func PersonAnswer(ctx context.Context, q Querier, person string) (model.PersonAnswer, error) {
+func PersonAnswer(ctx context.Context, q store.Queryer, person string) (model.PersonAnswer, error) {
 	login := model.CanonicalLogin(person)
 	var kind string
 	var asOf time.Time

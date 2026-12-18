@@ -14,9 +14,9 @@
 #   * PRIV's pod, the production path: the pod of legion-priv-worker, whose exchange entry maps it
 #     to PRIV for carol. Its trade of its exchange token is project scope "named" with ["PRIV"];
 #     it enrols itself (agent-secrets enroll --pod --service legion-priv) and is granted both.
-#   * carol's session listing PRIV on the stack's unregistered machine: the trade is refused by
-#     the developer-box check or avenue F's machine check. Before F's check, the session's
-#     enrollment still grants both secrets. With F's check, enrollment is refused.
+#   * carol's session listing PRIV, the refusal case: a session on the stack's machine, which no
+#     machine registration names, started with AGENT_SECRETS_PROJECTS=PRIV. It reads avenue F's
+#     machine check (see the row).
 #   * alice's session listing PRIV: her person cannot see PRIV, so her trade and her session's
 #     enrollment are both refused, with or without F's check.
 #   * carol's session naming nothing: PUB_KEY granted, PRIV_KEY denied project-not-named.
@@ -61,6 +61,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "$SCRIPT_DIR/lib/rig-banner.sh"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 PRINT_TRADE="$REPO_ROOT/packages/cipher-client/scripts/print-trade.ts"
 # psql is given a database URL without its password, and the password in PGPASSWORD.
@@ -323,18 +325,25 @@ expect_f_refusal() { # <caller> <secret>
   fi
 }
 
-# expect_listing_trade passes only when the trade is refused by F's machine check or by the
-# developer-box check for this project. BRANCH selects which enrollment answer to expect.
+# expect_listing_trade is the refusal case's trade, which reads avenue F's machine check, and sets
+# BRANCH to the branch that ran: "f" when F refused it, "before-f" otherwise.
+#
+# Before F's check exists (#t-f-9 of dispatch://INFRA-3894/artifact/plan-md), the broker mints, and
+# the trade passes only on D1's answer: a token of the person scope carrying [project] for a person
+# who may see it. When F's check is in the broker under test, F's task deletes this before-F branch,
+# so the row expects F's refusal alone. Any other answer fails: another refusal, a token with
+# another list, or a token for another person.
 BRANCH=""
-expect_listing_trade() { # <caller> <project>
-  BRANCH=devbox
+expect_listing_trade() { # <caller> <project> <person>
+  BRANCH=before-f
   if [ "$RC" = 3 ] && grep -qF -- "$F_TRADE_REFUSAL" "$ERR"; then
     BRANCH=f
     row_pass "$1: its trade: refused by F's check ($F_TRADE_REFUSAL)"
-  elif [ "$RC" = 3 ] && [[ "$(said)" == *" invalid_target: "*"the project $2,"* ]]; then
-    row_pass "$1: its trade: refused by the developer-box check (invalid_target for $2)"
+  elif [ "$RC" = 0 ] && [ "$(trade_field '.active')" = true ] && [ "$(trade_field '.project_scope')" = person ] &&
+    [ "$(trade_field '.projects | tojson')" = "[\"$2\"]" ] && [ "$(trade_field '.person')" = "$3" ]; then
+    row_pass "$1: its trade: before F's check: project scope person, [\"$2\"] (D1's rule)"
   else
-    row_fail "$1: its trade: want F's refusal ($F_TRADE_REFUSAL) or the developer-box refusal (invalid_target for $2); got $(describe_trade)"
+    row_fail "$1: its trade: want F's refusal ($F_TRADE_REFUSAL) or, before F's check, project scope person with [\"$2\"] for $3; got $(describe_trade)"
   fi
   note "the refusal case ran the ${BRANCH} branch"
 }
@@ -398,7 +407,7 @@ start_stack() {
   local waited=0
   # A first run builds every binary, so the wait is long: 20 minutes.
   while [ "$waited" -lt 2400 ]; do
-    grep -q 'dev-stack: ready\.' "$STACK_LOG" 2>/dev/null && return 0
+    rig_banner_complete "$STACK_LOG" "${DEV_STACK_BANNER[@]}" && return 0
     kill -0 "${PIDS[0]}" 2>/dev/null || break
     sleep 0.5
     waited=$((waited + 1))
@@ -408,8 +417,14 @@ start_stack() {
   setup_fail "dev-stack.sh --project-access did not start"
 }
 
-# exported reads one "export NAME=..." line of the stack's banner, as a person copies it.
-exported() { sed -n "s/^ *export $1=//p" "$STACK_LOG" | head -n1; }
+# exported reads one "export NAME=..." line of the stack's banner, from the banner's own block of the
+# log alone (lib/rig-banner.sh): the log holds the stack's processes' output too, and a line there
+# that looks like an export runs nothing. Each value is decoded without eval, undoing the printf %q
+# escapes the banner prints on paths. A line whose value cannot be decoded reads as no value, which
+# the caller names as unread.
+exported() {
+  rig_banner_value "$STACK_LOG" "${DEV_STACK_BANNER[@]}" "$1"
+}
 
 start_stack
 declare -A banner=()
@@ -420,7 +435,7 @@ for name in AGENT_SECRETS_URL AGENT_SECRETS_ACCOUNT_TOKEN_FILE DISPATCH_URL DEV_
   DEV_STACK_PRIV_PROJECT DEV_STACK_PRIV_OWNER DEV_STACK_PRIV_SERVICE DEV_STACK_PRIV_SESSION \
   DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE DEV_STACK_PRIV_POD_TOKEN_FILE DEV_STACK_PRIV_SECRET \
   DEV_STACK_AIRLOCK_KIND DEV_STACK_AIRLOCK_PROXY_URL DEV_STACK_AIRLOCK_BOUND_URL DEV_STACK_AIRLOCK_CA_CERT_FILE; do
-  banner[$name]="$(exported "$name")"
+  banner[$name]="$(exported "$name")" || setup_fail "the banner of $STACK_LOG was not read"
   [ -n "${banner[$name]}" ] || unread+=("$name")
 done
 for name in "${unread[@]}"; do
@@ -659,16 +674,15 @@ for secret in "$PRIV_SECRET" "$PUB_SECRET"; do
   expect_granted "$POD" "$secret"
 done
 
-# --- carol's session listing PRIV: the trade must be refused by the developer-box check
-# or F's machine check (dispatch://INFRA-3894/artifact/plan-md, #t-f-9).
-# The secret requests use the helper's enrollment, not the traded token. Without F's check,
-# enrollment still grants both secrets. With F's check, enrollment is refused.
-# F's task deletes what #t-f-9 calls the before-F branch: the developer-box branch of
-# expect_listing_trade and the granted branch of the secret requests below. ---
+# --- carol's session listing PRIV: the refusal case. It reads avenue F's machine check
+# (dispatch://INFRA-3894/artifact/plan-md, #t-f-9): F's refusal passes the row, and before F's check
+# exists the row passes only on D1's answer, a person-scope token carrying ["PRIV"]. When F's check
+# lands, F's task deletes the before-F branch of expect_listing_trade and the granted branch below,
+# so the row expects F's refusal alone. ---
 CAROL_LISTING="carol's session listing $PRIV_PROJECT"
 mapfile -t carol_trade_env < <(person_trade_env "$CAROL_BOX")
 trade carol-listing-trade "${carol_trade_env[@]}" AGENT_SECRETS_PROJECTS="$PRIV_PROJECT"
-expect_listing_trade "$CAROL_LISTING" "$PRIV_PROJECT"
+expect_listing_trade "$CAROL_LISTING" "$PRIV_PROJECT" "$PRIV_OWNER"
 for secret in "$PRIV_SECRET" "$PUB_SECRET"; do
   session_request "carol-listing-$secret" "$CAROL_BOX" "$PRIV_PROJECT" "$secret"
   if [ "$BRANCH" = f ]; then

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -169,16 +168,18 @@ func putBackOldestReplies(t *testing.T, shape *dismissedScaleShape, count int) {
 	}
 }
 
-// Explain both page statements exactly as sent, under the person's request viewer. The Reply
-// half reads the partial Dismissed index under either plan; sum the actual rows of the two
-// generic plans as scanRowsOf counts them.
+// Explain both page statements exactly as sent. The Reply half reads the partial Dismissed
+// index under either plan; sum the actual rows of the two generic plans as scanRowsOf counts them.
 func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name string) float64 {
 	t.Helper()
 	ctx := context.Background()
 	runDismissedScaleFirstPage(context.WithValue(ctx, dismissedScaleTraced{}, true), t, shape)
 	sent := shape.trace.take()
-	viewer := personViewer(t, shape.database, dismissedScaleLogin)
-	requests := storetest.Request(t, shape.database)
+	connection, err := shape.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for %s: %v", name, err)
+	}
+	defer connection.Release()
 
 	var rows float64
 	for _, arm := range []struct{ name, sql string }{
@@ -201,7 +202,7 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 			{"generic", true},
 		} {
 			label := name + " / " + arm.name + " / " + plan.name
-			work, explained := countDismissedScale(t, requests, viewer, label, statement.sql, statement.args, plan.generic)
+			work, explained := countDismissedScale(t, connection.Conn(), label, statement.sql, statement.args, plan.generic)
 			if int64(work.answered) != statement.rows {
 				t.Fatalf("%s answers %.0f rows, want %d from the route's trace", label, work.answered, statement.rows)
 			}

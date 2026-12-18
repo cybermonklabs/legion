@@ -1,4 +1,4 @@
-// Package decisionread answers a decision node of the store in model.Decision's shape. A
+// Package decisionread answers a decision node of the store in displaymodel.Decision's shape. A
 // decision is one node: an agent's is a
 // `decision` block node, and a person's is the answered ask's own `ask` node. This package is the
 // one reader of what every read of a decision answers about it - its words, their text sum, the
@@ -28,8 +28,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -51,15 +51,11 @@ func TextSum(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Decisions answers each of nodes the store holds as a decision, in model.Decision's shape and in
+// Decisions answers each of nodes the store holds as a decision, in displaymodel.Decision's shape and in
 // the order of nodes, reading for the person or session who: every statement binds the
 // visibility predicate of the registry (refs.VisibleRow, refs.VisibleKind), so a node, or a spec
 // node a decision shaped, that who may not see is absent. Each answer names its node in NodeKind
 // and NodeID, which no wire shape carries, so a caller that asked for several finds each one.
-// The explicit credential predicate is still required: refs.VisibleRow/VisibleKind enforce
-// visibility=author against made_by (refs/visibility.go), while dispatch_node_visible enforces
-// project/party access, not author reservation. The request-role transaction enforces the latter
-// independently, including when those author predicates are removed in the regression control.
 //
 // A node is read as a decision when it is a block node of the `decision` supertag the store holds
 // present, at any state but gone (the spec's R12), or an ask node with an `asks` row.
@@ -111,8 +107,8 @@ func TextSum(text string) string {
 // A node whose stored value does not parse - an uncertainty or a replaced outside its type, or
 // words that do not read back - is left out and logged, and the read goes on with the others. A
 // failure of the store fails the read. TextTree is left for the caller's own reader.
-func Decisions(ctx context.Context, q graphstore.Queryer, who model.Actor, nodes []Node) ([]model.Decision, error) {
-	decisions := []model.Decision{}
+func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []Node) ([]displaymodel.Decision, error) {
+	decisions := []displaymodel.Decision{}
 	if len(nodes) == 0 {
 		return decisions, nil
 	}
@@ -189,7 +185,7 @@ type staleBasis struct {
 // each leave the link as it is: the read marks nothing it cannot read. A version that holds no
 // such block gives no words, which differ from those the block holds now. stood[i] is
 // decisions[i]'s basis.
-func markStale(ctx context.Context, q graphstore.Queryer, versions *walker, decisions []model.Decision, stood []staleBasis) error {
+func markStale(ctx context.Context, q store.Queryer, versions *walker, decisions []displaymodel.Decision, stood []staleBasis) error {
 	type waiting struct{ decision, link int }
 	var asked []waiting
 	var documents []string
@@ -216,8 +212,8 @@ func markStale(ctx context.Context, q graphstore.Queryer, versions *walker, deci
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select w.n, (select max(v.number) from (select w.artifact_id::uuid as artifact_id offset 0) document
-		             join artifact_versions v on v.artifact_id = document.artifact_id where v.created_at <= w.at)
+		select w.n, (select max(v.number) from artifact_versions v
+		             where v.artifact_id = w.artifact_id::uuid and v.created_at <= w.at)
 		from unnest($1::text[], $2::timestamptz[]) with ordinality as w (artifact_id, at, n)
 	`, documents, times)
 	if err != nil {
@@ -279,9 +275,10 @@ type heldNode struct {
 // (pmdoc.WaitingTypes). The block's texts are every
 // text the block index recorded of it (document_block_texts), newest first, each beside its
 // version's created_at; the document's indexed versions are document_indexed_versions', newest
-// first; and the document owes its block index where document_block_versions holds no version.
-func nodesRead() string {
-	return `
+// first; and the document owes its block index where document_block_versions holds no version. It
+// is a variable, not a function, so the keyed-write guard (api's keyed_write_guard_test.go) reads
+// its text where readNodes sends it.
+var nodesRead = `
 	select w.n, g.kind, g.id, g.supertag, g.state,
 	       doc.id is not null, coalesce(doc.id::text, ''), coalesce(doc.ref_key, ''), coalesce(doc.slug, ''),
 	       coalesce(doc.kind, ''), doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
@@ -299,14 +296,12 @@ func nodesRead() string {
 	        where g.kind = '` + refs.BlockNodeKind + `' and k.artifact_id = doc.id and k.block_id = place.block_id)
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
-	left join lateral (select ` + store.CanonicalUUID("g.id") + ` as id offset 0) ask_address on true
-	left join asks q on g.kind = '` + graphstore.KindAsk + `' and q.id = ask_address.id
+	left join asks q on g.kind = '` + graphstore.KindAsk + `'
+		and q.id = case when g.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then g.id::uuid end
 	left join lateral (
 		select a.* from artifacts a where g.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 		union all
-		select a.* from (select split_part(g.id, '#', 1) as ref_key offset 0) addressed
-		join artifacts a on a.ref_key = addressed.ref_key
-		where g.kind = '` + refs.BlockNodeKind + `'
+		select a.* from artifacts a where g.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(g.id, '#', 1)
 	) doc on true
 	left join lateral (
 		select b.artifact_id, b.block_id, b.changed_version from document_blocks b
@@ -320,7 +315,6 @@ func nodesRead() string {
 		                                   else substr(g.id, length(doc.ref_key) + 2) end) as block_id
 	) place on doc.id is not null
 	order by w.n`
-}
 
 // storedText is one text the block index recorded of a block: the version it stands from, the
 // block's text (nil where that version deleted the block), and when that version was written.
@@ -331,8 +325,8 @@ type storedText struct {
 }
 
 // readNodes reads each node of the two arrays (nodesRead), keyed by its index among them, for who.
-func readNodes(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds, ids []string) (map[int]heldNode, error) {
-	rows, err := q.Query(ctx, nodesRead(), kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
+func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int]heldNode, error) {
+	rows, err := q.Query(ctx, nodesRead, kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes: %w", err)
 	}
@@ -374,17 +368,15 @@ var factKinds = []string{graphstore.TupleDecidedBy, refs.TupleFromAsk, refs.Tupl
 // readFacts reads, for each node, the relations and values of factKinds it holds now, in one
 // statement: the newest tuple of each relation (kind and far end) and of each value (kind alone),
 // answered while it asserts (graphstore.CurrentTupleRead's rule, CurrentOut's and CurrentValue's).
-func readFacts(ctx context.Context, q graphstore.Queryer, kinds, ids []string) (map[int][]fact, error) {
+func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[int][]fact, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, f.kind, f.to_kind, f.to_id, f.at, f.seq
 		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
-		cross join lateral ((`+graphstore.CurrentTupleRead(
+		cross join lateral (`+graphstore.CurrentTupleRead(
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
 		`t.kind, t.to_kind, t.to_id, t.at, t.seq, t.asserted`,
-		`t.from_kind = w.kind and t.from_id = w.id and t.kind = any($3::text[]) and t.kind <> '`+graphstore.TupleDecidedBy+`'`)+`)
-		  union all
-		  select '`+graphstore.TupleDecidedBy+`', actor.kind, actor.id, null::timestamptz, null::bigint, true
-		  from public.dispatch_decision_actor_relations(w.kind, w.id, '`+graphstore.TupleDecidedBy+`') actor) f
+		`t.from_kind = w.kind and t.from_id = w.id and t.kind = any($3::text[])`)+`
+		) f
 		where f.asserted
 		order by w.n, f.kind, f.seq
 	`, kinds, ids, factKinds)
@@ -396,20 +388,9 @@ func readFacts(ctx context.Context, q graphstore.Queryer, kinds, ids []string) (
 	for rows.Next() {
 		var n int64
 		var held fact
-		// The identity lookup already selects the newest standing decider and returns only its
-		// kind/id. Its unused ordering metadata is null; ordinary facts keep their real at/seq.
-		var at pgtype.Timestamptz
-		var seq pgtype.Int8
-		if err := rows.Scan(&n, &held.kind, &held.toKind, &held.toID, &at, &seq); err != nil {
+		if err := rows.Scan(&n, &held.kind, &held.toKind, &held.toID, &held.at, &held.seq); err != nil {
 			return nil, fmt.Errorf("read a decision node's value: %w", err)
 		}
-		if at.Valid {
-			if at.InfinityModifier != pgtype.Finite {
-				return nil, fmt.Errorf("read a decision node's value: infinite tuple time")
-			}
-			held.at = at.Time
-		}
-		held.seq = seq.Int64
 		facts[int(n)-1] = append(facts[int(n)-1], held)
 	}
 	return facts, rows.Err()
@@ -419,9 +400,11 @@ func readFacts(ctx context.Context, q graphstore.Queryer, kinds, ids []string) (
 // may see (refs.VisibleKind), in one statement, with the times a link's two facts compare: the
 // tuple's own event and time, and the event and time that wrote the version the target's text
 // last changed in (versionEventRead). A target whose document holds no row for it - one that still
-// owes its block index - has no such version. It sets each link's ChangedSinceTie; its Stale waits
-// on the decision's own change, which the walk answers (markStale).
-func readLinks(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
+// owes its block index - has no such version. A target in a document an earlier build's delete
+// marked (its row of artifact_deletions) is left out and its tuple kept; this build marks and
+// restores no document. It sets each link's ChangedSinceTie; its Stale waits on the decision's own
+// change, which the walk answers (markStale).
+func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
@@ -437,14 +420,12 @@ func readLinks(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds
 		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
 		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+refs.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 		) s
-		left join lateral (
-			select d.* from (select split_part(s.to_id, '#', 1) as ref_key offset 0) addressed
-			join artifacts d on d.ref_key = addressed.ref_key
-		) doc on true
+		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
 		where s.asserted and s.to_kind = '`+refs.BlockNodeKind+`' and `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$3")+`
+		  and not exists (select 1 from artifact_deletions doc_deletion where doc_deletion.artifact_id = doc.id and doc_deletion.deleted_at is not null)
 		order by w.n, s.to_id
 	`, kinds, ids, refs.VisibilityArg(who))
 	if err != nil {
@@ -498,7 +479,13 @@ func readLinks(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds
 // 1 the document's artifact.created or the issue.created that seeded the issue's spec, the newest
 // where more than one matches, and null where none does.
 func versionEventRead(doc, number string) string {
-	return `(select found.id from public.dispatch_document_version_event(` + doc + `.id, ` + number + `) found)`
+	return `(select e.id from events e
+		        where (e.issue_key = ` + doc + `.issue_key or e.artifact_id = ` + doc + `.id)
+		          and (e.type = 'artifact.version' and e.payload->>'artifact_id' = ` + doc + `.id::text
+		               and e.payload->'version'->>'number' = ` + number + `::text
+		               or ` + number + ` = 1 and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = ` + doc + `.id::text
+		               or ` + number + ` = 1 and e.type = 'issue.created' and e.issue_key = ` + doc + `.issue_key and ` + doc + `.is_primary)
+		        order by e.id desc limit 1)`
 }
 
 // textChangedAfterTie is R5's rule for one link (H1), its ChangedSinceTie: the target's text
@@ -523,12 +510,12 @@ func (node heldNode) isDecision() bool {
 		node.kind == refs.BlockNodeKind && node.supertag == refs.DecisionSupertag && node.state != graphstore.StateGone
 }
 
-// decision is node, a decision (isDecision), in model.Decision's shape, with the values it holds
+// decision is node, a decision (isDecision), in displaymodel.Decision's shape, with the values it holds
 // (facts) and its links, or the error that says which stored value of it does not parse. Its
 // words and the version they last changed in come from one walk (walker.changed), whose words
 // as they stand are the basis its links' Stale compares (markStale).
-func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (model.Decision, staleBasis, error) {
-	decision := model.Decision{
+func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (displaymodel.Decision, staleBasis, error) {
+	decision := displaymodel.Decision{
 		NodeKind: node.kind, NodeID: node.id,
 		BlockID: node.blockID, Asks: []string{}, Links: links,
 	}
@@ -561,7 +548,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		changed, err := versions.changed(ctx, node, pmdoc.TypeWaitsOnPerson)
 		switch {
 		case err != nil && !errors.Is(err, errUnreadable):
-			return model.Decision{}, staleBasis{}, err
+			return displaymodel.Decision{}, staleBasis{}, err
 		case err != nil && node.rowVersion != nil:
 			decision.ChangedVersion = *node.rowVersion
 		case err == nil:
@@ -574,7 +561,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		basis.isType = isDecisionType
 		changed, err := versions.changed(ctx, node, isDecisionType)
 		if err != nil {
-			return model.Decision{}, staleBasis{}, err
+			return displaymodel.Decision{}, staleBasis{}, err
 		}
 		if changed.block != nil {
 			decision.Text = changed.words
@@ -614,7 +601,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 				decision.Replaced = true
 			case "false":
 			default:
-				return model.Decision{}, staleBasis{}, fmt.Errorf("replaced holds %q, which is no bool", held.toID)
+				return displaymodel.Decision{}, staleBasis{}, fmt.Errorf("replaced holds %q, which is no bool", held.toID)
 			}
 		case refs.ValueUncertainty:
 			switch held.toID {
@@ -622,7 +609,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 			case "high":
 				decision.Unsure = true
 			default:
-				return model.Decision{}, staleBasis{}, fmt.Errorf("uncertainty holds %q, which is none of low, medium and high", held.toID)
+				return displaymodel.Decision{}, staleBasis{}, fmt.Errorf("uncertainty holds %q, which is none of low, medium and high", held.toID)
 			}
 		}
 	}
@@ -655,7 +642,7 @@ var errUnreadable = errors.New("the text does not read back")
 // caller holding one transaction reads one snapshot. err is the first failure of the store,
 // which ends the call.
 type walker struct {
-	q        graphstore.Queryer
+	q        store.Queryer
 	versions map[versionKey]versionRead
 	err      error
 }
@@ -776,13 +763,16 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 		words, block, held := blockWords(read.tree, isType, node.blockID)
 		return words, block, held, read.at, false
 	}
-	// fromRow is the block's words in the text row records, and whether it holds the block.
+	// fromRow is the block's words in the text row records, and whether it holds the block. The
+	// text is the block's, cut from inside its version's markdown, so a U+FEFF it starts with is
+	// read as the character it is there (pmdoc.PieceMarkdown), as the read of that markdown whole
+	// reads it.
 	fromRow := func(row int) (string, *pmdoc.Node, bool, bool) {
 		text := node.texts[row].Text
 		if text == nil {
 			return "", nil, false, false
 		}
-		tree, err := pmdoc.ParseRendering(*text)
+		tree, err := pmdoc.ParseRendering(pmdoc.PieceMarkdown(*text))
 		if err != nil {
 			return "", nil, false, true
 		}

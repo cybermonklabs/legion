@@ -25,9 +25,7 @@ import (
 const intakeFailuresVersion = 20261120144241
 
 // intakeGiveUpRelease names the release whose way back the header of intakeFailuresVersion
-// carries, as a failure to read that block names it. docs/kubernetes.md carries the same block
-// under "Rolling back the release that gives up on intake messages", and internal/textcheck holds
-// the two to one text; this file reads the header alone, as plan_ratings_way_back_test.go does.
+// carries, as a failure to read that block names it.
 const intakeGiveUpRelease = "the release that gives up on intake messages"
 
 // The two predicates that scope each delete of the way back to the project that rolls back: the
@@ -207,25 +205,26 @@ func TestMigration20261120144241KeepsEachIntakeFailureToItsRules(t *testing.T) {
 	}
 	for _, row := range []struct {
 		shape            string
-		issue, kind      string
+		repo, kind       string
+		number           int
 		position         int
 		head             string
 		code, constraint string
 	}{
-		{shape: "the pull request's own fence of h1", issue: "LEGION-208", kind: "pull_request", position: 0, head: "h1"},
-		{shape: "the pull request's own fence of h2", issue: "LEGION-208", kind: "pull_request", position: 1, head: "h2"},
-		{shape: "its head run's fence of h1", issue: "LEGION-208", kind: "head_run", position: 0, head: "h1"},
-		{shape: "a second fence of h1 of the pull request's own", issue: "LEGION-208", kind: "pull_request", position: 2, head: "h1",
+		{shape: "the pull request's own fence of h1", repo: "acme/widgets", number: 1208, kind: "pull_request", position: 0, head: "h1"},
+		{shape: "the pull request's own fence of h2", repo: "acme/widgets", number: 1208, kind: "pull_request", position: 1, head: "h2"},
+		{shape: "its head run's fence of h1", repo: "acme/widgets", number: 1208, kind: "head_run", position: 0, head: "h1"},
+		{shape: "a second fence of h1 of the pull request's own", repo: "acme/widgets", number: 1208, kind: "pull_request", position: 2, head: "h1",
 			code: "23505", constraint: "pull_request_settled_heads_pkey"},
-		{shape: "a fence of no known kind", issue: "LEGION-208", kind: "pull_requests", position: 2, head: "h3",
+		{shape: "a fence of no known kind", repo: "acme/widgets", number: 1208, kind: "pull_requests", position: 2, head: "h3",
 			code: "23514", constraint: "pull_request_settled_heads_kind_check"},
-		{shape: "a fence of an issue with no pull request recorded", issue: "LEGION-209", kind: "pull_request", position: 0, head: "h1",
-			code: "23503", constraint: "pull_request_settled_heads_issue_fkey"},
+		{shape: "a fence of a pull request that is not recorded", repo: "acme/widgets", number: 1209, kind: "pull_request", position: 0, head: "h1",
+			code: "23503", constraint: "pull_request_settled_heads_pull_request_fkey"},
 	} {
-		// The migration that keys pull_requests by the issue and the branch (20261202072700) keys
-		// these rows by the branch too, so each is written on its pull request's branch.
-		_, err := store.Pool().Exec(ctx, `insert into pull_request_settled_heads (issue, branch, kind, position, head, fence)
-			values ($1, 'legion/' || $1, $2, $3, $4, '{"checkRuns": []}'::jsonb)`, row.issue, row.kind, row.position, row.head)
+		// Store.Migrate runs through 20261204192929, which keys what a pull request remembers by
+		// its repository and its number, so each row names the pull request it is of.
+		_, err := store.Pool().Exec(ctx, `insert into pull_request_settled_heads (repo, number, kind, position, head, fence)
+			values ($1, $2, $3, $4, $5, '{"checkRuns": []}'::jsonb)`, row.repo, row.number, row.kind, row.position, row.head)
 		switch {
 		case row.code == "" && err != nil:
 			t.Errorf("%s is refused: %v; the store writes it", row.shape, err)

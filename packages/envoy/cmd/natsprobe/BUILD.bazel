@@ -30,6 +30,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipherclient",
@@ -39,7 +40,6 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/natsgrant",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",

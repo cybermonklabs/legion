@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -88,20 +89,25 @@ type storeAttributeRead struct {
 // lensKindRead is one kind of the lens catalogue (refs.LensCatalogue): its id, its address, the
 // words a person reads for it, and the constraint each of its constrained_by tuples reaches, which
 // for a kind of the catalogue is the one that holds its primary source as standard and that
-// source's reference.
+// source's reference. Its words, and each source's standard and reference, carry their display
+// tree beside them for a caller that sent `Dispatch-Trees: 1`; every tree field is omitempty, so
+// an answer without the header keeps its bytes.
 type lensKindRead struct {
-	ID      string               `json:"id"`
-	Ref     string               `json:"ref"`
-	Words   string               `json:"words"`
-	Sources []lensKindSourceRead `json:"sources"`
+	ID        string                   `json:"id"`
+	Ref       string                   `json:"ref"`
+	Words     string                   `json:"words"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
+	Sources   []lensKindSourceRead     `json:"sources"`
 }
 
 // lensKindSourceRead is one constraint a lens kind is held to.
 type lensKindSourceRead struct {
-	ID        string `json:"id"`
-	Ref       string `json:"ref"`
-	Standard  string `json:"standard"`
-	Reference string `json:"reference"`
+	ID            string                   `json:"id"`
+	Ref           string                   `json:"ref"`
+	Standard      string                   `json:"standard"`
+	StandardTree  displaymodel.DisplayTree `json:"standard_tree,omitempty"`
+	Reference     string                   `json:"reference"`
+	ReferenceTree displaymodel.DisplayTree `json:"reference_tree,omitempty"`
 }
 
 // getBlockSchema answers the installed block schema and, read from the store on this request, the
@@ -110,13 +116,7 @@ type lensKindSourceRead struct {
 // between the reads is read whole or not at all, and the store's types in one round trip
 // (schemanodes.StoreTypesIn). The catalogue is read through the predicate with no credential, as
 // the route takes none: a lens kind and its source are project-visible and in no project, so every
-// caller reads them. The store's types and the catalogue are nodes of no project, which row
-// security (dispatch_node_visible, migration 20261207104632) shows to every viewer that is set;
-// an anonymous caller of this public route is served the viewer that sees nothing
-// (model.Viewer{}), for which the request store answers none of them. So both are read on the
-// system store, and the catalogue reads nodes of no project alone (refs.LensCatalogue), so the
-// route answers every caller what a signed-in viewer reads and no row of a project. Nothing here
-// is cached, so a type or a kind a migration or
+// caller reads them. Nothing here is cached, so a type or a kind a migration or
 // `envoy-dispatch lens-kind-add` writes is answered by the next request of every process.
 func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	var answer blockSchemaRead
@@ -125,11 +125,7 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	pool := s.deps.Store.Pool
-	if s.deps.System != nil && s.deps.System.Pool != nil {
-		pool = s.deps.System.Pool
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("begin the read of the store's types and the lens catalogue: %w", err))
 		return
@@ -154,21 +150,39 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer.LensKinds = make([]lensKindRead, len(catalogue))
+	// Each kind's words and each source's texts are registered with the request's reader against
+	// the fields of the answer itself, whose lists nothing appends to afterwards.
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	answer.LensKinds = readLensKinds(catalogue, reader)
+	// The reader reads the table and stores what it did not hold on connections of its own, which
+	// the pool refuses a caller still holding the transaction's, so the read ends here, ahead of
+	// the deferred rollback.
+	_ = tx.Rollback(ctx)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// readLensKinds builds both catalogue answers from the same recorded kinds and source fields.
+func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []lensKindRead {
+	answer := make([]lensKindRead, len(catalogue))
 	for index, kind := range catalogue {
-		read := lensKindRead{
+		read := &answer[index]
+		*read = lensKindRead{
 			ID: kind.ID, Ref: refs.StoreRef(graphstore.KindLensKind, kind.ID), Words: kind.Words,
 			Sources: make([]lensKindSourceRead, len(kind.Sources)),
 		}
+		reader.text(&read.WordsTree, read.Words)
 		for at, source := range kind.Sources {
-			read.Sources[at] = lensKindSourceRead{
+			held := &read.Sources[at]
+			*held = lensKindSourceRead{
 				ID: source.ID, Ref: refs.StoreRef(graphstore.KindConstraint, source.ID),
 				Standard: source.Standard, Reference: source.Reference,
 			}
+			reader.text(&held.StandardTree, held.Standard)
+			reader.text(&held.ReferenceTree, held.Reference)
 		}
-		answer.LensKinds[index] = read
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	return answer
 }
 
 // getBlockSchemaBytes answers GET /api/v2/block-schema: the block schema this process installed,

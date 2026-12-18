@@ -73,18 +73,17 @@ const handoverRecordLife = contracts.DeliveryDuplicateWindow
 var errHandoverUnrecorded = errors.New("the claim landed, but the handover record of the session it replaces did not store, so claim again")
 
 // publishHandover writes the handover record of a claim of role that landed for successor and
-// named previous as the session it replaces (bus.HandoverSubject), in the form of role's project as
-// the view reads it (roleForm), with the claim's time on the listener's clock, so the record's
-// passes (runTakeoverPass) copy what previous did not read to successor and to the kept lane of
-// each role it is a message of. The record's subject is the same for every such claim in one form,
-// and a write that finds the subject already holds a record is an earlier claim's (or its own first
-// send's), whose passes go on from where they stopped: that is no error, and no second record is
-// written (bus.Client.WriteHandoverRecord), so a session that claims its role again at every
-// registration costs one record. A successor id no session consumer can be named for
-// (bus.SessionConsumerName) has no subject to copy to, so it gets none; the claim route refuses a
-// previous_session_id of that kind before it writes anything (roleSetHandler), and calls this only
-// on a listener that is no edge (claimHandover), whose grant publishes no takeover lane
-// (natsgrant.Edge).
+// named previous as the session it replaces (bus.HandoverSubject), with the claim's time on the
+// listener's clock, so the record's passes (runTakeoverPass) copy what previous did not read to
+// successor and to the kept lane of each role it is a message of. The record's subject is the same
+// for every such claim, and a write that finds the subject already holds a record is an earlier
+// claim's (or its own first send's), whose passes go on from where they stopped: that is no error,
+// and no second record is written (bus.Client.WriteHandoverRecord), so a session that claims its
+// role again at every registration costs one record. A successor id no session consumer can be
+// named for (bus.SessionConsumerName) has no subject to copy to, so it gets none; the claim route
+// refuses a previous_session_id of that kind before it writes anything (roleSetHandler), and
+// calls this only on a listener that is no edge (claimHandover), whose grant publishes no takeover
+// lane (natsgrant.Edge).
 func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string) error {
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
@@ -97,7 +96,7 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
-	if err := cfg.client.WriteHandoverRecord(writeCtx, cfg.roleForm(role, bus.HandoverSubject(role, previous, successor)), record); err != nil {
+	if err := cfg.client.WriteHandoverRecord(writeCtx, bus.HandoverSubject(role, previous, successor), record); err != nil {
 		return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
 	}
 	return nil
@@ -123,11 +122,9 @@ func requestPrincipal(r *http.Request) string {
 // known-session bucket's leader did not answer, or the claimant's own registration is not
 // recorded with its principal yet. The claim stands, and the claim route answers 503 with
 // Retry-After: 1, as for a handover record that did not store, so the client claims again and the
-// handover is judged then, rather than refused on a read that did not answer. A bucket that is
-// not open is no such read: it opens only once an attempt of the store's own succeeds
-// (session.KnownSessions says how often it attempts), which on a listener whose NATS grant
-// does not carry the bucket is not before the grant does, so the claim is refused instead
-// (handoverRefusal) rather than answered a 503 its client would retry for as long as that lasts.
+// handover is judged then, rather than refused on a read that did not answer. While the bucket
+// is not open (session.KnownSessions), every claim is refused its handover (handoverRefusal),
+// rather than answered a 503 its client would retry.
 var errHandoverUnjudged = errors.New("the claim landed, but whether this claim may hand over the messages of the session it replaces could not be read, so claim again")
 
 // handoverReadBound bounds each read of a known-session record a handover is judged by
@@ -172,14 +169,10 @@ const handoverReadBound = roleHolderReadTimeout
 // through a listener whose bucket was not open), and a store that cannot answer
 // (principalUnavailable: its bucket is not open, a listener with no known-session store at all
 // among them). The refused claim is answered 200 with a warning, and its client does not name
-// replaced again, so replaced's messages stay on its own subject. On a listener with a store, a
-// bucket that is not open is no lasting state: the store attempts it again on its own
-// (session.KnownSessions says how often), and picks up a grant that lands later with no restart,
-// so a claim refused in the window before an attempt opens it loses a handover a later claim
-// would have made. What only a later claim can read is the error, wrapping errHandoverUnjudged: a
-// read the leader did not answer, and a claimant whose own registration is not recorded with its
-// principal - a registration whose record did not store, or one an earlier build took - which its
-// next registration writes.
+// replaced again, so replaced's messages stay on its own subject. Every claim is refused its
+// handover while the bucket is not open (session.KnownSessions). What only a later claim can read
+// is the error, wrapping errHandoverUnjudged: a read the leader did not answer, and a claimant
+// whose own registration is not recorded with its principal, which its next registration writes.
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
 // handover record names it and the two still register as one principal (sessionSuccessorsHandler),
 // so that reply rule is held to this one too.
@@ -225,9 +218,8 @@ const knownBucketNotOpenRefusal = "this listener's known-session bucket (envoy_k
 const knownBucketNotOpenWarning = "this registration's principal is not recorded, since this listener's known-session bucket (envoy_known_sessions) is not open: until it opens, no claim through this listener is handed the unread messages of the session it replaces"
 
 // knownBucketNotOpenWarnings holds back warnKnownBucketNotOpen's line for a minute after each one,
-// counting what it held back: the bucket stays shut until an attempt of the store's own opens it,
-// which on a listener whose NATS grant does not carry the bucket is not before the grant does, and
-// every registration and heartbeat meets it meanwhile.
+// counting what it held back. While the bucket is not open (session.KnownSessions), every
+// registration and heartbeat meets the closed bucket, and every claim is refused its handover.
 var knownBucketNotOpenWarnings struct {
 	mu   sync.Mutex
 	last time.Time
@@ -385,10 +377,9 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 type principalRecord uint8
 
 const (
-	// principalUnavailable: the store cannot answer, since its bucket is not open
-	// (session.ErrKnownSessionsUnavailable), a nil store among them: whether the bucket holds a
-	// record of the session was not read. It lasts until an attempt of the store's own opens the
-	// bucket (session.KnownSessions), and on a nil store for good.
+	// principalUnavailable: while the bucket is not open (session.KnownSessions), the store
+	// cannot read whether it holds a record of the session (session.ErrKnownSessionsUnavailable),
+	// so every claim is refused its handover. A nil store never opens the bucket.
 	principalUnavailable principalRecord = iota
 	// principalAbsent: the bucket holds no record of the session, none registered within the
 	// retention.
@@ -468,13 +459,7 @@ func messageToSession(frame roleFrame, session string) bool {
 // replaced the other - and its answer is no error. A clustered stream's refusal of an id still in
 // process under another publish (bus.ErrDuplicateInProcess) is published again until the answer
 // names that publish's copy (publishPastInProcess).
-//
-// form is the view's answer for the project of the message, which the subject it was stored on
-// names (the private form's project, none for the public form): the copy is stored in that
-// answer's form, on private.<P>.notifications.agent.<successor> for a closing or private project's
-// message, its envelope's topic still the public subject. The pass that calls it makes no copy
-// while the view cannot tell that project (runTakeoverPass), so form is public or private.
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64, form projectAnswer) error {
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64) error {
 	item := frame.envelope()
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
@@ -482,24 +467,22 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, seq)
 	}
-	subject := form.form(handed.Topic)
-	msgID := handedOverMsgID(subject, handed.EventID)
-	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (contracts.StoredAck, error) {
-		return cfg.keepPublish(ctx, subject, handed, msgID)
+	msgID := handedOverMsgID(successor, handed.EventID)
+	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, bus.Keep{})
 	}); err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}
 	return nil
 }
 
-// handedOverMsgID is the message id a copy of the message eventID names goes to subject, its
-// successor's agent subject in the form the copy is stored in, under (handOverDirectFrame): that
-// subject, `:handover:` and the event id, so the stream keeps one copy of a message for a session
-// however many passes, records and hops make it. Two sessions that each replaced the other copy a
-// message to and fro once each and no more: the copy that comes back is a new frame of the same
-// event, which the id the first copy took drops.
-func handedOverMsgID(subject, eventID string) string {
-	return subject + ":handover:" + eventID
+// handedOverMsgID is the message id a copy of the message eventID names goes to successor's agent
+// subject under (handOverDirectFrame): successor's subject, `:handover:` and the event id, so the
+// stream keeps one copy of a message for a session however many passes, records and hops make it.
+// Two sessions that each replaced the other copy a message to and fro once each and no more: the
+// copy that comes back is a new frame of the same event, which the id the first copy took drops.
+func handedOverMsgID(successor, eventID string) string {
+	return contracts.LegacyAgentSubject(successor) + ":handover:" + eventID
 }
 
 // handedOverEventID is the event id the first copy of a message that names none takes

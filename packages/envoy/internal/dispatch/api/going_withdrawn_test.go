@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -256,7 +257,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 		stored:   make(chan error, 1),
 	}
 	rig := newGoingRoutesRig(t, answerer)
-	ctx := rig.asker
+	ctx := context.Background()
 	issue := createInteractionIssue(t, rig.handler, "GWH", "Where the answer reads", "The issue the comment is on.")
 	comment := createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "The " + phrase + " drifted."}, "alice")
 	answerer.rest = quotingFrames("comment", comment.ID, phrase)
@@ -266,7 +267,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	}
 	run := decodeBody[askedRun](t, response)
 	release := sync.OnceFunc(func() { close(answerer.release) })
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 
 	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
@@ -350,7 +351,7 @@ func streamedFrames(t *testing.T, stream string) []model.GraphFrame {
 // line it answers is decoded as graphFrameOf decodes a frame.
 func (rig goingRoutesRig) storedFrames(t *testing.T, id string) []model.GraphFrame {
 	t.Helper()
-	lines := goingRig{server: rig.server, asker: rig.asker, database: rig.database}.frames(t, id)
+	lines := goingRig{server: rig.server, database: rig.database}.frames(t, id)
 	frames := make([]model.GraphFrame, 0, len(lines))
 	for _, line := range lines {
 		sequence, rest, _ := strings.Cut(line, " ")
@@ -436,8 +437,7 @@ func TestTheGraphReadOfAWithdrawnRunAnswersWhatItsStreamAnswers(t *testing.T) {
 func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	// alice, the run's asker, under her viewer, as the routes record and read the run (goingRoutesRig.asker).
-	ctx := rig.asker
+	ctx := context.Background()
 	issue := createInteractionIssue(t, rig.handler, "GWE", "Where the answer reads", "The issue the comment is on.")
 	const phrase = "zarquonunendedcomment"
 	body := "The " + phrase + " drifted."

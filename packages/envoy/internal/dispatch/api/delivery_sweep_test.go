@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -239,7 +240,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			path := route.path(issue, document)
 			server := httptest.NewServer(handler)
 			// The hold first: closing the server waits for the held handler.
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				listener.release()
 				testwait.Returns(t, "the test server's requests to end once the held send was released", server.Close)
 			})
@@ -250,7 +251,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// clock past every timer armed on it and past the take-over window of every sender's
 			// first try: a held send's call window runs out, and a try that fails after the move
 			// starts no backoff (takeoverRetry.again). A row that passed leaves no sender waiting.
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
 					past := start.Add(listenerTakeoverWindow)
 					if n := len(armed); n > 0 && armed[n-1].After(past) {
@@ -330,7 +331,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				t.Fatalf("lapse the attempt's claim: %v", err)
 			}
 			for pass := range 2 {
-				if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+				if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 					t.Fatalf("sweep pass %d: %v", pass+1, err)
 				}
 				if sent := listener.answered(key); sent != 1 {
@@ -353,7 +354,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// the row writes nothing more. Each join waits on work whose windows run on the clock,
 			// which nothing moves past the backoff, so a sender that armed a second backoff, or
 			// waits on a window, fails the row naming the join.
-			testwait.Returns(t, "the dead sender's detached work to end once its take-over backoff passed", served.detached.wait)
+			testwait.Returns(t, "the dead sender's detached work to end once its take-over backoff passed", served.detached.Wait)
 			testwait.Returns(t, "the dead sender's mention lanes to end once its take-over backoff passed", served.mentions.wait)
 			if sent := listener.answered(key); sent != 1 {
 				t.Fatalf("after the dead sender's late outcome the listener answered %d sends under %s, want the one resume", sent, key)
@@ -416,7 +417,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 			issue := createTestIssue(t, handler, "GONE", "Clients that give up")
 			document := createProjectDocument(t, handler, "GONE", "Runbook", "# Runbook\n\nStep one.\n").ID
 			server := httptest.NewServer(handler)
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				letProceed()
 				testwait.Returns(t, "the test server's requests to end once the held send was let go", server.Close)
 			})
@@ -456,7 +457,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 				return state, state == "sent"
 			})
 			testwait.Returns(t, "the test server's requests to end once the mention's attempt settled", server.Close)
-			testwait.Returns(t, "the server's detached work to end once the mention's attempt settled", served.detached.wait)
+			testwait.Returns(t, "the server's detached work to end once the mention's attempt settled", served.detached.Wait)
 			if state != "sent" || len(keysOf(sends)) != 1 {
 				t.Fatalf("the mention's attempt is %q after %d sends, want it sent once though the client gave up", state, len(keysOf(sends)))
 			}
@@ -526,7 +527,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		`, live, overtaken, unclaimed)
 		return tag.RowsAffected(), err
 	})
-	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	at.requireRestamped(t, "the sweep's pass", 3)
@@ -567,7 +568,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(store.WithSystemWork(ctx), ticks, database.Pool, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
+		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
 	}()
 	// The loop's first pass is one interval after its start, on the clock the test moves.
 	first := start.Add(MaintenanceSweepInterval)
@@ -579,7 +580,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	})
 	stop()
 	testwait.Receive(t, "the maintenance loop's return once its context ended", done)
-	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.wait)
+	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.Wait)
 	if keys := keysOf(sends); !equalStrings(keys, []string{id + ":steer"}) {
 		t.Fatalf("the loop sent %v, want the owed attempt of %s", keys, id)
 	}
@@ -817,7 +818,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		"attempts left pending":          unsendable,
 	}
 	for pass := range 2 {
-		if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 			t.Fatalf("sweep pass %d: %v", pass+1, err)
 		}
 		if keys := keysOf(sends); !slices.Equal(keys, want) {
@@ -828,7 +829,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			t.Fatalf("after sweep pass %d: %v, want %v", pass+1, got, wantSettled)
 		}
 	}
-	undeliverable, full, err := served.undeliverableDeliveries(store.WithSystemWork(context.Background()))
+	undeliverable, full, err := served.undeliverableDeliveries(context.Background())
 	if err != nil {
 		t.Fatalf("read what the pass cannot send: %v", err)
 	}
@@ -880,7 +881,7 @@ func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
 			values ($1, 'session:s1', 2, 'btw', 's1', 'pending', now() - interval '5 minutes', now() - interval '5 minutes')
 		`, comment)
 		before := keysOf(sends)
-		if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		// Every attempt of one mention sends under its one key - the mention's target and the
@@ -922,7 +923,7 @@ func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
 			values ($1, 1, 'steer', 's1', 'pending', now() - interval '10 minutes', now() - interval '10 minutes', '{"kind":"user","id":"alice"}'),
 			       ($1, 2, 'steer', 's2', 'pending', now() - interval '5 minutes', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')
 		`, message)
-		if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if targets := sends.targets(); !slices.Equal(targets, []string{"s2"}) {
@@ -996,10 +997,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	issue := createTestIssue(t, handler, "STUCK", "A mention that is gone")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
 	ctx := context.Background()
-	// The pass is the maintenance sweep's, on the context cmd/dispatch marks as the server's own
-	// work (RunMaintenanceSweep).
-	sweep := store.WithSystemWork(ctx)
-	owed, _, err := served.undeliverableDeliveries(sweep)
+	owed, _, err := served.undeliverableDeliveries(ctx)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
 	}
@@ -1018,7 +1016,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	}
 	settled := make(chan settle, 1)
 	go func() {
-		ok, err := served.settleUndeliverableMention(sweep, owed[0])
+		ok, err := served.settleUndeliverableMention(ctx, owed[0])
 		settled <- settle{settled: ok, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the sweep's settle", settled); answered {

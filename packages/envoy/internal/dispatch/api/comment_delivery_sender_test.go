@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -230,7 +232,7 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, state
 }
 
@@ -645,7 +647,7 @@ func TestMentionLookupsOfOneCommentRunAtOnce(t *testing.T) {
 		}
 	}))
 	// A cleanup, not a defer: it runs once the test's context has ended, which lets a held lookup go.
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	issue := createInteractionIssue(t, handler, "TEST", "Concurrent lookups", "before")
 
@@ -1090,7 +1092,7 @@ func TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone(t *tes
 	ageAttempts(t, database, stranded.ID, held.ID)
 	next, stopNext := context.WithCancel(t.Context())
 	restarted := register(http.NewServeMux(), next, deps)
-	if err := restarted.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+	if err := restarted.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, stranded.ID, "the owed attempt sent", allSent)
@@ -1143,7 +1145,7 @@ func TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraini
 	// one has waited that long once the test moves its creation back a lease.
 	ageAttempts(t, database, drained.ID)
 
-	if err := successor.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+	if err := successor.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, drained.ID, "the attempt sent by the successor", allSent)
@@ -1195,7 +1197,7 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	}
 	comments := append([]string{sending}, queued...)
 	ageAttempts(t, database, comments...)
-	owed, err := served.owedDeliveries(store.WithSystemWork(context.Background()))
+	owed, err := served.owedDeliveries(context.Background())
 	if err != nil {
 		t.Fatalf("read the owed deliveries: %v", err)
 	}
@@ -1207,7 +1209,7 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	}
 	var resumed error
 	testwait.Returns(t, "the sweep pass to return while the lane's first send is held: it takes none of the busy sender's sends, so it waits on none of them",
-		func() { resumed = served.resumeOwedDeliveries(store.WithSystemWork(context.Background())) })
+		func() { resumed = served.resumeOwedDeliveries(context.Background()) })
 	if resumed != nil {
 		t.Fatalf("resume the owed deliveries: %v", resumed)
 	}
@@ -1268,7 +1270,7 @@ func TestAMentionPastTheQueueBoundIsSentOnceTheQueueDrains(t *testing.T) {
 		t.Fatal("the attempt past the bound was taken before it waited a claim lease")
 	}
 	ageAttempts(t, database, refused)
-	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	if settled := settledCommentDeliveries(t, database, refused); !allSent(settled) {
@@ -1323,7 +1325,7 @@ func TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight(t *testing.T) {
 		t.Fatal("the attempt past the bound was taken before it waited a claim lease")
 	}
 	ageAttempts(t, database, refused)
-	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	if settled := settledCommentDeliveries(t, database, refused); !allSent(settled) {
@@ -1335,7 +1337,8 @@ func TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight(t *testing.T) {
 }
 
 // runOutboxBeside runs the outbox beside the test, as a Dispatch process runs it beside its API,
-// publishing through publisher every event it decides on, until the test ends.
+// publishing through publisher every event it decides on and writing its lines to the server's
+// logger (deps.Logger), until the test ends.
 func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1343,11 +1346,11 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.System, Publisher: publisher, Broker: events.NewBroker(),
-			Listen: deps.System.Pool.Listener,
+			Store: deps.Store, Publisher: publisher, Broker: events.NewBroker(),
+			Listen: deps.Store.Pool.Listener, Logger: deps.Logger,
 		}).Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		testwait.Receive(t, "the outbox beside the test to return once cancelled", stopped)
 	})
@@ -1355,13 +1358,13 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 
 // withMentionClaimRefresh gives served a mention sender that writes the claims of its queued sends
 // again every period on the real clock, in place of the one register built, which uses
-// mentionClaimRefresh (a third of a claim lease). A test calls it before its first comment, while
-// the sender it replaces holds nothing (joinRegisteredMentions), and the server's background wait
-// waits the replacement out.
+// mentionClaimRefresh (a third of a claim lease), and writes its lines to the server's logger as
+// that one does. A test calls it before its first comment, while the sender it replaces holds
+// nothing (joinRegisteredMentions), and the server's background wait waits the replacement out.
 func withMentionClaimRefresh(t *testing.T, served *server, period time.Duration) {
 	t.Helper()
 	joinRegisteredMentions(t, served)
-	served.mentions = newMentionSender(served.lifetime, nil, period, served.sendCommentMention,
+	served.mentions = newMentionSender(served.lifetime, served.deps.Logger, period, served.sendCommentMention,
 		served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 }
 
@@ -1374,7 +1377,7 @@ func withMentionClaimRefresh(t *testing.T, served *server, period time.Duration)
 func withMentionClaimRefreshOn(t *testing.T, served *server, refreshes *clocktest.Fake) {
 	t.Helper()
 	joinRegisteredMentions(t, served)
-	served.mentions = newMentionSenderOn(served.lifetime, nil, mentionClaimRefresh, refreshes, served.sendCommentMention,
+	served.mentions = newMentionSenderOn(served.lifetime, served.deps.Logger, mentionClaimRefresh, refreshes, served.sendCommentMention,
 		served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 }
 
@@ -1400,17 +1403,19 @@ func fakeMentionClock() *clocktest.Fake {
 }
 
 // newMentionSenderOnHeld is a mention sender with the test's stand-ins for its four statements,
-// whose claim refreshes tick every mentionClaimRefresh on a held fake no test moves
-// (newMentionSenderOn, clocktest.Held): none runs but the ones a test makes itself
-// (refreshHeldClaims), and none arms a timer on a fake the test moves the sender's parks on.
+// writing its lines to logs (nil is the default logger), whose claim refreshes tick every
+// mentionClaimRefresh on a held fake no test moves (newMentionSenderOn, clocktest.Held): none runs
+// but the ones a test makes itself (refreshHeldClaims), and none arms a timer on a fake the test
+// moves the sender's parks on.
 func newMentionSenderOnHeld(
 	lifetime context.Context,
+	logs *slog.Logger,
 	send func(context.Context, mentionSend) (mentionSend, bool),
 	refresh func(context.Context, []mentionClaim) ([]mentionClaim, error),
 	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
 	release func(context.Context, []mentionClaim) error,
 ) *mentionSender {
-	return newMentionSenderOn(lifetime, nil, mentionClaimRefresh, clocktest.Held(), send, refresh, reread, release)
+	return newMentionSenderOn(lifetime, logs, mentionClaimRefresh, clocktest.Held(), send, refresh, reread, release)
 }
 
 // stopMentionSender ends sender's lifetime with stop and waits, through the shared wait, for its
@@ -1578,7 +1583,7 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	}
 	refreshes.Set(refresh[0])
 	awaitRefreshedClaims(t, database, queued, "session:s1", since)
-	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 
@@ -1620,7 +1625,7 @@ func TestASweepTakesTheQueuedMentionsOfALaneWhoseClaimsLapsed(t *testing.T) {
 	}
 	ageAttempts(t, database, append([]string{sending}, queued...)...)
 	ageQueuedClaims(t, database, served.mentions, model.DeliveryClaimLapse+time.Second)
-	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 
@@ -1690,8 +1695,7 @@ func TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim(t *testin
 	}
 	claimed := attemptClaimedAt(t, database, queued, "session:s1")
 
-	// The refresh the sender's own loop runs (keepClaims), on its system-work mark.
-	served.mentions.refreshHeldClaims(store.WithSystemWork(context.Background()))
+	served.mentions.refreshHeldClaims(context.Background())
 	if again := attemptClaimedAt(t, database, queued, "session:s1"); !again.After(claimed) {
 		t.Fatalf("the claim on the queued attempt is %v, want it written again past the repeat's %v: "+
 			"the sender is holding a claim the repeat replaced", again, claimed)
@@ -1782,7 +1786,7 @@ func TestTheMentionDrainGivesBackItsClaimsAfterItsSendContextIsCancelled(t *test
 	var released []mentionClaim
 	var releaseErr error
 	// The sender's claim refresh runs on a fake no one moves, so none runs beside the drain.
-	sender := newMentionSenderOnHeld(lifetime,
+	sender := newMentionSenderOnHeld(lifetime, nil,
 		func(context.Context, mentionSend) (mentionSend, bool) {
 			close(started)
 			<-finish

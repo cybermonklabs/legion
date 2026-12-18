@@ -90,9 +90,9 @@ const movedParents = "block_parent_moved"
 //     parent moved, the retraction of the old parent and the assertion of the new; and a block
 //     reference, the pair's assertion and, at most, the retraction that ends it, which no table
 //     records once the pair is gone;
-//   - the node and three base attributes of an issue, an artifact, an ask and a message, and the
-//     gone state a document's removal states of its node, each written by this build's own create
-//     or removal;
+//   - the node and three base attributes of an issue, an artifact, an ask and a message, each
+//     written by this build's own create, and the gone state of the node of a document a removal
+//     took away, which the build that removed it or this build's block-index tick states;
 //   - the blocks child's text value and rank value of each block whose text a version wrote;
 //   - the inbox child's delivered_to of a message, and one tuple for each read mark, clear,
 //     dismissal and snooze. Each of the tables those four are written to keeps the newest mark of
@@ -335,10 +335,13 @@ func storeKinds() []StoreKind {
 		count:  `(select count(*) from artifacts where created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "artifact_removed", MovedBy: movedHere, Tuples: 1,
-		Driver: "artifact.removed and " + model.DocumentRetiredEventType + " events in the window: the removed or retired" +
-			" document's node stated gone (api's removeArtifact, docs' RetireDocument)",
-		count: `(select count(*) from events where type in ('artifact.removed', '` + model.DocumentRetiredEventType + `')
-			and created_at > ` + sizingWindow + `)`,
+		Driver: "artifact.removed events in the window whose document's row is gone, and " + model.DocumentRetiredEventType +
+			" events: the removed or retired document's node stated gone, by the release that removed it, by the" +
+			" block-index tick's orphan sweep (StateOrphanedGone), or by docs' RetireDocument; a delete that keeps" +
+			" the row and marks it states nothing of the node",
+		count: `(select count(*) from events e where e.created_at > ` + sizingWindow + `
+			and (e.type = '` + model.DocumentRetiredEventType + `' or (e.type = 'artifact.removed'
+				and not exists (select 1 from artifacts a where a.id::text = e.payload->'artifact'->>'id'))))`,
 	}, {
 		Name: "document_version", MovedBy: movedWithBlocks, Nodes: 1, Tuples: 2,
 		Driver: "artifact_versions.created_at: the document version node each accepted write appends, and its visibility" +
@@ -479,21 +482,21 @@ func storeKinds() []StoreKind {
 		Driver: "assumed at 50 for each assumed run, 500 a day, since a run's going_events rows go with its" +
 			" going_requests row an hour after it was asked: one frame value each",
 	}, {
-		// Counted off api's invokeLens and writeReasoningNodes: graphstore.QueueWrite's visibility,
-		// state and project, the issue's; the part_of, the has_kind and, where the body names them,
-		// the verdict value and the triggered_by; the artifact_id value of a lens placed on a document
-		// or on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names
-		// a writer of its made_by, graphstore.AuthorFacts' authored_by and the author's aliases,
-		// stated once a write, in the write that follows (graphstore.PlanAuthored).
+		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
+		// and project, the issue's; the part_of, the has_kind and, where the body names them, the
+		// verdict value and the triggered_by; the artifact_id value of a lens placed on a document or
+		// on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names a
+		// writer of its made_by, graphstore.AuthorFacts' authored_by and the author's aliases, stated
+		// once a write.
 		Name: "lens", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 2 * sizingWindowDays,
 		Driver: "assumed at 2 a day, a pre-mortem and one other, since production writes no lens before" +
 			" this release: its node, its visibility, state and project, its part_of the node it analyses," +
 			" its has_kind, at most its verdict value, its artifact_id value and its triggered_by, its authored_by" +
 			" and at most two aliases of its author",
 	}, {
-		// Counted off api's ConvertPremortem, the one writer of a moved_to out of a document's
-		// address. It appends the incoming tuple through writeReasoningNodes with the destination
-		// lens, after retireConvertedDocument retires the pre-mortem document.
+		// Counted off api's retireConvertedDocument, the one writer of a moved_to out of a document's
+		// address, which appends one through writeReasoningPointer each time the pre-mortem conversion
+		// (api.ConvertPremortem) retires a document.
 		Name: "document_move", MovedBy: movedWithLenses, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, the pre-mortem the lens term assumes a day, since the one writer of a moved_to" +
 			" out of a document's address is the pre-mortem conversion, which moves the address of each pre-mortem" +

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -33,34 +34,35 @@ const discardReasonRunes = storetext.FarSideErrorRunes
 
 // Records is what the replay and the discard of give-ups read of the intake (Consumers.Records):
 // the pool the records and every fact are kept in, the consumers' spec, the repositories GitHub
-// intake hears now, which a replay decodes a GitHub event against as a delivery is decoded, and
-// the projects beside the daemon's own whose updates the intake applies now (SetRankProjects),
-// which a replay decodes a project update against as a delivery is decoded.
+// intake hears now, the decoder's index of the pull requests the issues link (linkIndex), which
+// a replay decodes a GitHub event against as a delivery is decoded, and when the notification
+// stream the consumers opened was made, the first part of a replayed message's stream position
+// (kept.go). Records built by hand hold no index, and a replay through them decodes as one of a
+// project whose issues link no pull request; with no stream time, a replayed message's position
+// orders before every message of the stream.
 type Records struct {
 	Pool         store.TxPool
 	Spec         ConsumerSpec
 	Repositories func() []ghrepo.Repository
-	RankProjects func() []string
+	links        *linkIndex
+	created      time.Time
 }
 
 // GiveUps replays and discards a project's give-ups, the messages the intake gave up and keeps
 // whole (record.IntakeFailure). A replay applies the stored message through the handling a live
 // delivery takes, with the handlers a live delivery runs, and publishes nothing to the stream, so
-// GiveUps needs no NATS. dropped is the replay's own memory of the checks settlements whose drop
-// it logged (droppedSettlements), as a consumer keeps one, so a settlement replayed again names
-// its drop once.
+// GiveUps needs no NATS.
 type GiveUps struct {
 	pool         store.TxPool
 	spec         ConsumerSpec
 	repositories func() []ghrepo.Repository
-	rankProjects func() []string
+	links        *linkIndex
+	created      time.Time
 	handlers     []Handler
-	dropped      *droppedSettlements
 }
 
 // NewGiveUps is the replay and the discard of the give-ups of records' project, a replay applying
-// each fact with handlers. It refuses records that name no pool, no Repositories or no
-// RankProjects.
+// each fact with handlers. It refuses records that name no pool or no Repositories.
 func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if records.Pool == nil {
 		return nil, errors.New("a replay of give-ups needs the Postgres pool they and every fact are kept in")
@@ -68,15 +70,12 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if records.Repositories == nil {
 		return nil, errors.New("a replay of give-ups needs the repositories GitHub intake hears, which it decodes a GitHub event against")
 	}
-	if records.RankProjects == nil {
-		return nil, errors.New("a replay of give-ups needs the rank projects whose updates the intake applies, which it decodes a project update against")
-	}
 	spec, err := normalizedSpec(records.Spec)
 	if err != nil {
 		return nil, err
 	}
-	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, rankProjects: records.RankProjects, handlers: handlers,
-		dropped: newDroppedSettlements()}, nil
+	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, links: records.links, created: records.created,
+		handlers: handlers}, nil
 }
 
 // RequestError is a replay or a discard refused for what it asks, before any statement: a
@@ -135,7 +134,7 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 	}
 	// A replay is one entry point of the daemon's pool, with a hold mark of its own, as one
 	// message's handling is (consumeMessage).
-	ctx = store.ForConcurrentWorker(context.WithoutCancel(ctx))
+	ctx = pg.Worker(context.WithoutCancel(ctx), pg.ClassSupervise)
 	var claim record.IntakeReplayClaim
 	if err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -156,18 +155,20 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 }
 
 // replayOne replays given, which this replay claimed, within HandlerLimit, and answers how it
-// ended. The message is decoded against the repositories GitHub intake hears now and the rank
-// projects whose updates it applies now, then handled as a live delivery is (handleMessage), with
-// no message and no stream position: the read of whether
-// a review's or a settlement's pull request is recorded, the preparations, each with the view of
-// Dispatch it reads now, and the review's reads all run as they do live, so a late fact is judged
-// against the present. An applied fact and a duplicate
-// close the record inside ApplyFact's own transaction (withReplayClose); a message the handling
-// acknowledges with no transaction, or one that decodes to no fact, closes it in a statement of
-// its own (noFact). A failure keeps its error (failed).
+// ended. The message is decoded against the repositories GitHub intake hears now and the pull
+// requests the issues link now, then handled as a live delivery is (handleMessage), with no
+// message and no stream position: a Dispatch fact's read-back of the event Dispatch stores
+// (readDispatchFact), the read of whether a review's or a settlement's pull request is recorded,
+// the preparations, each with the view of Dispatch it reads now, and the review's reads all run as
+// they do live, so a late fact is judged against the present. An applied fact and a duplicate
+// close the record inside the fact's own transaction (withReplayClose: ApplyFact's, or
+// recordDuplicate's for a Dispatch fact recorded already, which is not read back); a message the
+// handling acknowledges with no transaction, one that decodes to no fact, and a Dispatch fact whose
+// event Dispatch does not store close it in a statement of its own (noFact). A failure, a
+// read-back that failed among them, keeps its error (failed).
 func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
-	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.rankProjects(), given.Payload, g.spec.RankWatch)
+	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
@@ -181,7 +182,24 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
-	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+	// The replayed message keeps its stream position, so a kept fact keeps its place in stream
+	// order and an opened records its pull request at its own place: the creation time of the
+	// stream that stored it, as its record holds it (record.IntakeMessage.StreamCreated), so a
+	// message of an earlier stream orders against that stream's kept facts by its sequence. A
+	// record that holds none (one written before the column) is ordered as before: a message
+	// stored before the stream the consumers opened was made is of an earlier stream, before all of
+	// this one, and any other is on this one. A fact it keeps holds the record's message, so a kept
+	// review GitHub later reports gone is given up whole again.
+	created := given.StreamCreated
+	if created.IsZero() {
+		created = g.created
+		if given.StoredAt.Before(created) {
+			created = time.Time{}
+		}
+	}
+	work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
+		renames: g.spec.Renames, at: g.spec.Now(), message: func() record.IntakeMessage { return given.IntakeMessage }})
+	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	switch outcome.kind {
 	case outcomeNak:
 		return g.failed(ctx, replayed, outcome.err)
@@ -190,7 +208,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	case outcomeDuplicate:
 		logDuplicate(log, decoded, given.Consumer, uint64(given.Deliveries))
 		replayed.Outcome = ReplayAlreadyApplied
-	case outcomeAcked:
+	case outcomeAcked, outcomeNotStored:
 		return g.noFact(ctx, replayed, caller)
 	}
 	return replayed
@@ -252,7 +270,7 @@ func (g *GiveUps) Discard(ctx context.Context, selector record.IntakeSelector, c
 		return nil, &RequestError{Err: fmt.Errorf("a discard's reason is at most %d characters, and this one has %d", discardReasonRunes, runes)}
 	}
 	var ids []int64
-	if err := g.write(store.ForConcurrentWorker(ctx), func(ctx context.Context, tx pgx.Tx) error {
+	if err := g.write(pg.Worker(ctx, pg.ClassSupervise), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		ids, err = record.NewStore().DiscardIntakeGiveUps(ctx, tx, g.spec.Project, selector, caller, reason, g.spec.HandlerLimit, g.spec.Now())
 		return err
@@ -285,7 +303,7 @@ type replayCloseKey struct{}
 // withReplayClose is ctx carrying replay, for ApplyFact to close the replayed give-up in the
 // fact's own transaction (closeReplayed). The close cannot be a transaction of its own held open
 // across the apply, since the daemon's pool refuses a second connection under the hold mark the
-// replay takes (store.ErrNestedAcquire), and one after the commit, which can fail, would leave the
+// replay takes (poolguard.ErrNestedAcquire), and one after the commit, which can fail, would leave the
 // fact applied and its record open.
 func withReplayClose(ctx context.Context, replay replayClose) context.Context {
 	return context.WithValue(ctx, replayCloseKey{}, replay)

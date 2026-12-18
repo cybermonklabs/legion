@@ -18,12 +18,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A broadcast is one human's message to many sessions. It is a grouping over the targeted
@@ -48,7 +51,7 @@ import (
 
 // broadcastDeliveryWorkers is how many recipients are delivered to at once, once the create
 // request has already answered. Each worker takes a tracking context of its own
-// (store.ForConcurrentRead): the pool's one-connection guard is per context, so workers sharing
+// (poolguard.ForConcurrentRead): the pool's one-connection guard is per context, so workers sharing
 // one would both trip it and race on its flag. Four keeps a large send's wall time down without
 // holding more than four of the shared pool's connections for one broadcast.
 const broadcastDeliveryWorkers = 4
@@ -88,9 +91,9 @@ type broadcast struct {
 	Body   string      `json:"body"`
 	// BodyTree is the ProseMirror tree Body is shown as, present only for a caller that sent
 	// `Dispatch-Trees: 1`.
-	BodyTree  model.DisplayTree `json:"body_tree,omitempty"`
-	Delivery  string            `json:"delivery"`
-	CreatedAt time.Time         `json:"created_at"`
+	BodyTree  displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Delivery  string                   `json:"delivery"`
+	CreatedAt time.Time                `json:"created_at"`
 }
 
 // attachTrees registers the broadcast's body with the request's reader, which fills the tree
@@ -183,6 +186,8 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 // POST /api/v2/broadcasts. It answers 201 the broadcast once it is committed, each recipient's
 // delivery running behind the answer, with the sessions it left out; or the refusal.
 func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+	body = pmdoc.LineFeeds(body)
+	warnOfALoneCR(r, "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -216,15 +221,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A session the writer does not see is no recipient, as a session id that does not exist is
-	// none (resolveBroadcastTargets), so neither the answer, its refusal nor the broadcast's later
-	// reads show that it exists.
-	hidden, err := hiddenDeliverySessions(r.Context(), s.maskPool(), requested)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	targets := resolveBroadcastTargets(requested, delivery, sessions, hidden)
+	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	recipients := make([]broadcastTarget, 0, len(targets))
 	excluded := make([]broadcastExclusion, 0)
 	for _, target := range targets {
@@ -269,9 +266,9 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		sends = append(sends, broadcastSend{message: recipient.Message.Message, attempt: 1})
 	}
 	sending := detachedFrom(r.Context())
-	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
-	// The send's own answer carries the body it has just stored the tree of, so it is read where
-	// it stands rather than from the table.
+	s.detached.Go(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
+	// The send's own answer carries the body whose tree it stores, so it is read where it stands
+	// rather than from the table.
 	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
@@ -434,20 +431,15 @@ func (s *server) resolveBroadcastSessions(
 // record alone (advertisesDelivery judges its mode): the listener stores its copy for it and
 // hands it over when it runs again. Only a record the registry itself calls gone is no session
 // to send to, as a missing record is.
-//
-// A session of hidden, those the writer does not see (hiddenDeliverySessions), is left out as a
-// session id that does not exist is, with "no live session" and no title, and sent nothing: a
-// copy to it would be a direct message to a session its writer cannot see, which row security
-// refuses its writer, and BroadcastClause hides every broadcast with such a copy from her.
 func resolveBroadcastTargets(
-	requested []string, delivery string, live map[string]dispatchenvoy.Session, hidden map[string]bool,
+	requested []string, delivery string, live map[string]dispatchenvoy.Session,
 ) []broadcastTarget {
 	targets := make([]broadcastTarget, 0, len(requested))
 	for _, sessionID := range requested {
 		session, ok := live[sessionID]
 		switch {
-		case !ok, hidden[sessionID], session.State == dispatchenvoy.StateGone:
-			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: "no live session"})
+		case !ok, session.State == dispatchenvoy.StateGone:
+			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: contracts.NoLiveSession})
 		case !advertisesDelivery(session, delivery):
 			targets = append(targets, broadcastTarget{
 				sessionID: sessionID, title: session.Title, reason: "does not advertise " + delivery,
@@ -602,7 +594,7 @@ func (s *server) writeBroadcast(
 // resumeOwedDeliveries), or a repeat under the send's key (sendOwedBroadcastRecipients), resumes
 // once the claim lease has passed.
 func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, delivery string, actor model.Actor) {
-	// A hold mark of this delivery's own (store.ForConcurrentWorker), as hardening: nothing sets
+	// A hold mark of this delivery's own (poolguard.ForConcurrentWorker), as hardening: nothing sets
 	// the request's mark during a delivery today. ctx is the request's, detached from its
 	// cancellation but not from its mark, and the request goroutine lives on past the hand-off -
 	// it writes its JSON, records the answer and releases the key (settleRequestKey,
@@ -610,11 +602,11 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 	// never sets it; only Pool.Query, whose cursor holds its connection, and Pool.Begin do. Were
 	// that bookkeeping to move into a transaction, or a handler to read through Pool.Query after
 	// the hand-off, the shared mark would refuse a worker's ForConcurrentRead below
-	// (store.ErrNestedAcquire) and leave that recipient's send to the delivery sweep. Both callers
+	// (poolguard.ErrNestedAcquire) and leave that recipient's send to the delivery sweep. Both callers
 	// hand the delivery over with no connection of their own held - the create's transaction
 	// committed before it detached, and a repeat's reads are closed before it resumes anyone -
 	// which is what a mark of its own needs.
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = poolguard.ForConcurrentWorker(ctx)
 	workers := min(broadcastDeliveryWorkers, len(sends))
 	pending := make(chan broadcastSend)
 	var wait sync.WaitGroup
@@ -624,9 +616,9 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 			defer wait.Done()
 			for send := range pending {
 				// A mark of this worker's own: workers sharing one would refuse each other a
-				// connection (store.ErrNestedAcquire), and nothing but this delivery's own
+				// connection (poolguard.ErrNestedAcquire), and nothing but this delivery's own
 				// workers holds the mark it runs on.
-				sending, err := store.ForConcurrentRead(ctx)
+				sending, err := poolguard.ForConcurrentRead(ctx)
 				if err != nil {
 					slog.Error("dispatch: broadcast delivery",
 						"message", send.message.ID, "target", messageTarget(send.message.Target), "error", err)
@@ -637,7 +629,7 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 				// own; the worker must then send nothing, because an attempt of its own would
 				// put a second frame on the session's subject. Of two senders that both found
 				// the attempt owed, the one that claims it sends and the other stops here.
-				_, err = s.deliverMessageWith(sending, send.message, delivery, actor, nil, send.attempt, nil)
+				_, err = s.deliverMessageResuming(sending, send.message, delivery, actor, nil, send.attempt)
 				if errors.Is(err, errAttemptNotPending) {
 					continue
 				}
@@ -680,7 +672,7 @@ func (s *server) sendOwedBroadcastRecipients(ctx context.Context, read broadcast
 	// Detached from the request and counted in the server's background wait, as the original
 	// send's delivery is; the listener client's receipt timeout bounds each recipient's send.
 	sending := detachedFrom(ctx)
-	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
+	s.detached.Go(func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
 	return nil
 }
 
@@ -838,9 +830,6 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	if err := s.attachMessageDeliveries(ctx, s.maskPool(), deliveries, pointersOf(messages)...); err != nil {
-		return nil, err
-	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
 	if err != nil {
 		return nil, err
@@ -850,6 +839,7 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {
+		message.Deliveries = deliveries[message.ID]
 		recipients[index].SessionID = strings.TrimPrefix(messageTarget(message.Target), "session:")
 		recipients[index].Message.Message = message
 		recipients[index].Message.shape(reader)

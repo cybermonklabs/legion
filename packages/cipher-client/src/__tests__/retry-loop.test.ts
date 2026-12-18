@@ -57,7 +57,7 @@ const READY = { waitForReady: true } as const;
  *  member the login's approver is (`approverUnreachable`,
  *  packages/envoy/internal/cipher/oauth/exchange.go), as through a restart of Dispatch. */
 const APPROVER_UNREACHABLE =
-  "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell how long the token may live; try again.";
+  "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.";
 
 /** The broker's answer to a trade whose subject token it could not check, because the key set of
  *  the token's issuer could not be read: 503 with `Retry-After: 5`, as its real server wrote it. */
@@ -177,9 +177,10 @@ async function rig(
 }
 
 /** Turns of the event loop until `ready()` holds, the fake clock moving a millisecond at each, so
- *  a trade's attempt runs out as the client set it; a wait that would not end names `what`. */
+ *  a trade's attempt runs out as the client set it; a wait that would not end fails at the row's
+ *  deadline, naming `what`. */
 function until(ready: () => boolean, what: string): Promise<void> {
-  return turnsUntil(ready, what, { boundMs: 10_000, each: () => jest.advanceTimersByTime(1) });
+  return turnsUntil(what, ready, { each: () => jest.advanceTimersByTime(1) });
 }
 
 /** How `call` settled, once it has: its value, or what it rejected with. */
@@ -245,7 +246,7 @@ function waitsOut(outage: StubAnswer, waitMs: number): Row {
       expect(waits).toEqual([waitMs]);
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain(
-        "could not check a pod's projected service-account token, because its issuer's key set could not be read: HTTP 503 temporarily_unavailable"
+        "could not check a pod's projected service-account token, because its issuer's discovery document or key set could not be read: HTTP 503 temporarily_unavailable"
       );
       expect(lines[0]).toContain(`trading again in ${waitMs / 1000} s`);
       advance();
@@ -596,16 +597,12 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test.each(ROWS)(
-  "%s",
-  async (_name, row) => {
-    jest.useFakeTimers();
-    const one = await rig(row.answer, row.budget, row.attemptMs ?? TRADE_ATTEMPT_MS);
-    try {
-      await row.drive(one);
-    } finally {
-      one.client.close();
-    }
-  },
-  20_000
-);
+test.each(ROWS)("%s", async (_name, row) => {
+  jest.useFakeTimers();
+  const one = await rig(row.answer, row.budget, row.attemptMs ?? TRADE_ATTEMPT_MS);
+  try {
+    await row.drive(one);
+  } finally {
+    one.client.close();
+  }
+});

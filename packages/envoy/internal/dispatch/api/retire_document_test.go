@@ -22,8 +22,7 @@ import (
 // as alice, and answers what the retirement reports.
 func retireTestDocument(t *testing.T, database *store.Store, artifactID string) docs.Retirement {
 	t.Helper()
-	// Retirement is background owner work even when a caller handed this fixture a request store.
-	ctx := store.WithSystemWork(context.Background())
+	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the retirement: %v", err)
@@ -112,7 +111,7 @@ func TestRetireDocument(t *testing.T) {
 	if got := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != "" {
 		t.Fatalf("after the retirement the issue names Verification document %q, want none: its slug gives it the role back", got)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, verification.RefKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, verification.RefKey)
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("the retired document's node is held %t in state %q (%v), want it gone", held, node.State, err)
 	}

@@ -87,7 +87,7 @@ func (s *server) lockedMessageForCorrection(
 	// The author is compared as a writer and not field by field, as the comment edit compares:
 	// a person's actor carries the credential that acted beside them (model.ActorAct).
 	if !message.Author.SameAs(actor) {
-		writeError(w, r, apicode.NotAuthor, "only the message author may "+verb+" it")
+		refuseNotTheAuthor(w, r, "message", verb, message.Author, actor)
 		return model.Message{}, time.Time{}, false
 	}
 	if message.IssueKey == nil {
@@ -295,9 +295,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	// queued below, so the attempts it settles are set in the answer as it leaves them, and each
 	// one's receipt is built from that. The settle refuses should a row no longer stand as this
 	// read found it (queueDeletedPostSettlement).
-	// They are read as stored, since the settle and its receipts keep the true state; the answer is
-	// then masked as every read of the message is (maskMessageDeliveryReads).
-	if err := s.hydrateStoredWrittenMessage(r.Context(), tx, &message); err != nil {
+	if err := s.hydrateWrittenMessage(r.Context(), tx, &message); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -311,10 +309,6 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		pending = append(pending, *attempt)
 		attempt.State, attempt.Error = deliveryOutcome(deletedPostDeliveryError, false)
 		receipts = append(receipts, messageDeliveryReceipt(message, message.Author, *attempt, ""))
-	}
-	if err := s.maskMessageDeliveryReads(r.Context(), tx, &message); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	// The clear, the settle, the message's node, the receipts, the event, its stamp and what the
 	// node states go in one batch, in the order the delete makes them: the node after the rows

@@ -17,7 +17,6 @@ import {
  */
 
 const NOTIFICATIONS = "notifications.";
-const PRIVATE_PREFIX = "private.";
 const EXCEPTION_PREFIX = "notifications.envoy.exceptions.";
 const KEPT_PREFIX = "notifications.envoy.kept.";
 
@@ -134,10 +133,12 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   {
     family: "notifications.envoy.kept.>",
-    read: (rest) =>
-      rest[0] === "role" || rest[0] === "cursor"
-        ? { project: roleLaneProject(rest.slice(1)) }
-        : { project: NO_PROJECT },
+    read: (rest) => {
+      const start = rest[0] === "for" && rest.length >= 4 ? 2 : 0;
+      return rest[start] === "role" || rest[start] === "cursor"
+        ? { project: roleLaneProject(rest.slice(start + 1)) }
+        : { project: NO_PROJECT };
+    },
   },
   // Where a deleted session consumer stopped, which names a session and no project.
   { family: "notifications.envoy.resume.>", read: none },
@@ -159,46 +160,12 @@ export function subjectProjectFamilies(): string[] {
 }
 
 /**
- * The private form of a notification subject, `private.<project>.<subject>`: the one name a
- * message of a private project travels under, `project` a project key as Dispatch writes it and
- * `subject` the whole notification subject the message has while the project is public.
- */
-export function privateSubject(project: string, subject: string): string {
-  return `${PRIVATE_PREFIX}${project}.${subject}`;
-}
-
-/**
- * A name in the private form (`privateSubject`) read back to its project and the notification
- * subject it wraps, or undefined for a name in no private form: one that does not begin
- * `private.`, one whose project is no project key (`PROJECT_KEY_PATTERN`; a lower-case key or a
- * wildcard is none), and one whose rest does not begin `notifications.`. Every other reader here
- * reads the subject it wraps, never the private name.
- */
-export function splitPrivate(name: string): { project: string; subject: string } | undefined {
-  if (!name.startsWith(PRIVATE_PREFIX)) return undefined;
-  const rest = name.slice(PRIVATE_PREFIX.length);
-  const dot = rest.indexOf(".");
-  if (dot < 0) return undefined;
-  const project = rest.slice(0, dot);
-  const subject = rest.slice(dot + 1);
-  return PROJECT_KEY_PATTERN.test(project) && subject.startsWith(NOTIFICATIONS)
-    ? { project, subject }
-    : undefined;
-}
-
-/**
  * The project a message name belongs to. Every family the stream carries, and the role lanes,
  * have a row (`subjectProjectFamilies`); a family with none, and a wildcard where a project
- * would be, answer `NO_PROJECT`. A name in the private form (`splitPrivate`) is its project's,
- * whatever the subject it wraps reads as, with that subject's repository. `ok` is false only for
- * a name that neither begins `notifications.` nor is in the private form, which no delivery
- * carries.
+ * would be, answer `NO_PROJECT`. `ok` is false only for a name that does not begin
+ * `notifications.`, which no delivery carries.
  */
 export function subjectProject(subject: string): SubjectProject {
-  const wrapped = splitPrivate(subject);
-  if (wrapped !== undefined) {
-    return { project: wrapped.project, repo: subjectProject(wrapped.subject).repo, ok: true };
-  }
   if (!subject.startsWith(NOTIFICATIONS)) return { project: "", repo: "", ok: false };
   for (const row of SUBJECT_PROJECT_ROWS) {
     const prefix = row.family.slice(0, -1);
@@ -210,6 +177,8 @@ export function subjectProject(subject: string): SubjectProject {
   return { project: NO_PROJECT, repo: "", ok: true };
 }
 
+/** The kept lane names with a canonical or legacy twin. No earlier listener read or wrote
+ * keep-time lanes, and the role's spelling is part of their address. */
 function keptLane(topic: string): { kind: string; rest: string[] } | undefined {
   if (!topic.startsWith(KEPT_PREFIX)) return undefined;
   const [kind, ...rest] = topic.slice(KEPT_PREFIX.length).split(".");

@@ -12,11 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The delivery hub's side of GET /ws/live (LEGION-690). The socket keeps no view state of its own.
@@ -33,17 +33,11 @@ type deliveryLiveConn interface {
 }
 
 // deliverySubscription is a subscribe frame for a delivery view as the socket hands it to the hub,
-// its resume decoded as a delivery view's, with the viewer of the socket's caller as it subscribes.
-// The viewer keys the view, so a view is shared only by subscribers who see alike, and its
-// recompute reads under it, so the delivery tables' policies decide what it holds
-// (deliveryLiveSpec.sighted). A viewer that sees every project, and a subscription that names
-// none, which only the hub's own callers make, share the view every such reader shares and read it
-// as the server's own work, as every view was read before a project could be private.
+// its resume decoded as a delivery view's.
 type deliverySubscription struct {
 	Sub    string
 	View   DeliveryLiveView
 	Resume *DeliveryLiveResume
-	Viewer *model.Viewer
 }
 
 // Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
@@ -65,9 +59,6 @@ type deliverySubscription struct {
 // and the settings' first save answers its snapshot. A sub id conn already holds is replaced. The
 // first sub of a hub with none starts a generation (deliveryHub); once the server's lifetime has
 // ended no generation starts and the frame is answered nothing, as the socket closes with 1012.
-// The view is the one subscribers of the frame's sight share (deliveryLiveSpec.sighted): a view
-// naming a project or an issue its viewer does not see answers as one naming a missing one, since
-// its read finds neither.
 func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
 	if refusal != nil {
@@ -75,7 +66,6 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		conn.Send(*refusal)
 		return false
 	}
-	spec = spec.sighted(frame.Viewer)
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
@@ -84,7 +74,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 			return false
 		}
 		// Read before the hub's lock, which no database read is made under.
-		oldest, err := delivery.OldestChangeSeq(store.WithTransactionTracking(h.lifetime), h.server.deps.Store.Pool)
+		oldest, err := delivery.OldestChangeSeq(poolguard.WithTransactionTracking(h.lifetime), h.server.deps.Store.Pool)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
@@ -100,10 +90,12 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	defer h.mu.Unlock()
 	g := h.generation
 	if g == nil {
-		if h.closed || h.lifetime.Err() != nil {
+		if h.lifetime.Err() != nil {
 			return false
 		}
-		g = h.startLocked()
+		if g = h.startLocked(); g == nil {
+			return false
+		}
 	}
 	subs := g.conns[conn]
 	if subs == nil {
@@ -153,23 +145,6 @@ func (h *deliveryHub) Close(conn deliveryLiveConn) {
 	}
 	for id := range h.generation.conns[conn] {
 		h.dropLocked(conn, id)
-	}
-}
-
-// End drops every sub conn holds and sends each its ended frame, for reason: the socket's caller
-// came to see otherwise (refreshSight), so each view it held was keyed and read by a sight it no
-// longer has. The socket then lets go of those subs (liveSocket.letGoOfHubEnded). The page
-// subscribes each again, and the subscribe keys it by the sight the socket holds then. Nothing
-// more of a view a sub held reaches conn: the hub sends under the lock this takes.
-func (h *deliveryHub) End(conn deliveryLiveConn, reason string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.generation == nil {
-		return
-	}
-	for id := range h.generation.conns[conn] {
-		h.dropLocked(conn, id)
-		conn.Send(liveEnded(id, reason))
 	}
 }
 
@@ -258,13 +233,12 @@ type deliveryHub struct {
 	// observe, when set, is told of each recompute, connection and event; tests set it.
 	observe func(deliveryHubNote)
 
-	// running counts every generation's goroutines. Add runs under mu and only while closed is
-	// false, so no Add can follow the Wait in wait.
-	running sync.WaitGroup
+	// running counts every generation's goroutines, and refuses once wait has stopped it, so no
+	// generation and no seed worker starts after. startLocked begins a generation's workers under
+	// mu, the lock wait stops it under, so a generation either starts whole or not at all.
+	running duty.Work
 
 	mu sync.Mutex
-	// closed is set by wait: the lifetime has ended and no generation starts again.
-	closed bool
 	// generation is the running generation, nil while no conn holds a sub.
 	generation *hubGeneration
 }
@@ -424,11 +398,7 @@ type deliveryLiveSpec struct {
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
 	issue string
-	// viewer is the viewer the view's recompute reads under (deliveryHub.read), whose sight its key
-	// holds (sighted); nil for a view every reader that sees every project shares, which the hub
-	// reads as the server's own work.
-	viewer *model.Viewer
-	key    string
+	key   string
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's
@@ -507,20 +477,22 @@ var deliveryLivePresets = []int{7, 14, 28, 84}
 var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 
 // newDeliveryHub is the hub of s's open pages, on s's event stream relay. Nothing runs until the
-// first Subscribe, which starts a generation on lifetime. Its listening connection is the system
-// store's (plan D3).
+// first Subscribe, which starts a generation on lifetime.
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
 	return &deliveryHub{
 		server: s, clock: clock, lifetime: lifetime,
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.System.Pool.Listener(ctx)
+			return s.deps.Store.Pool.Listener(ctx)
 		},
 	}
 }
 
 // startLocked runs a new generation's listener, intake, worker and first relay subscribe, with mu
-// held.
+// held, and answers nil, starting nothing, once wait has stopped the hub's count.
 func (h *deliveryHub) startLocked() *hubGeneration {
+	if !h.running.Begin(3) {
+		return nil
+	}
 	ctx, stop := context.WithCancel(h.lifetime)
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
@@ -542,7 +514,6 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 		OnConnected: func() { signal(g.connected) },
 		OnNotify:    func(channel, payload string) { h.onNotify(g, channel, payload) },
 	}
-	h.running.Add(3)
 	go func() { defer h.running.Done(); listener.Run(ctx) }()
 	go func() { defer h.running.Done(); h.intake(g) }()
 	go func() { defer h.running.Done(); h.work(g) }()
@@ -551,11 +522,13 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 	return g
 }
 
-// wait marks the hub closed, so no generation starts again, then returns once every generation's
-// goroutines have. It is called after the lifetime ended, which ends them all.
+// wait stops the hub's count, so no generation and no seed worker starts again, then returns once
+// every generation's goroutines have. It stops the count under mu and waits after releasing it: a
+// generation's last subscriber takes mu to stop it. It is called after the lifetime ended, which
+// ends them all.
 func (h *deliveryHub) wait() {
 	h.mu.Lock()
-	h.closed = true
+	h.running.Stop()
 	h.mu.Unlock()
 	h.running.Wait()
 }
@@ -571,7 +544,7 @@ func signal(wake chan struct{}) {
 // readContext is a context for one of g's reads of the shared pool, which ends with g and is marked
 // so the pool refuses it a second connection.
 func (g *hubGeneration) readContext() context.Context {
-	return store.WithTransactionTracking(g.ctx)
+	return poolguard.WithTransactionTracking(g.ctx)
 }
 
 func (h *deliveryHub) note(n deliveryHubNote) {

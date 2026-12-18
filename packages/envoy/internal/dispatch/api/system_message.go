@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // postSystemMessage posts message as an untargeted message on its issue under its own id, written
@@ -26,12 +26,7 @@ import (
 // stored under that id by this actor on this issue is answered as posted, whether this call found
 // it first or lost the insert to it. One stored under that id by anyone else, or on another issue,
 // is refused.
-//
-// It is the server's own work, which the outbox calls on its own context, so it marks that
-// context as system work (store.WithSystemWork) and its statements on the request store run on
-// the system pool (plan D3).
 func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
-	ctx = store.WithSystemWork(ctx)
 	if actor.Kind != "system" || actor.ID == "" {
 		return "", fmt.Errorf("a system message's author must be a system actor, not %q %q", actor.Kind, actor.ID)
 	}
@@ -47,7 +42,7 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 		return "", err
 	}
 	issueKey := message.IssueKey
-	stored, _, err := s.createStoredMessage(store.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
+	stored, _, err := s.createStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
 	if isUniqueViolation(err) {
 		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr

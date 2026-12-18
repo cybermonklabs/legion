@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -79,16 +80,10 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	if err != nil {
 		return fmt.Errorf("open the memory seed people store: %w", err)
 	}
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	identity := requestIdentityFor(boot, signingKey, people, sessions, nil)
-	requestPool, err := store.OpenRequestPool(context.Background(), database.Pool)
-	if err != nil {
-		return fmt.Errorf("open the memory seed request pool: %w", err)
-	}
-	defer requestPool.Close()
-	request := &store.Store{Pool: requestPool}
 	broker := events.NewBroker()
-	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Request: request, Events: broker, Identity: identity})
+	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Events: broker, Identity: identity})
 	lifetime, cancel := context.WithCancel(context.Background())
 	var waitBackground func()
 	defer func() {
@@ -108,7 +103,7 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	}()
 
 	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
-		Store: request, System: database, People: people, Sessions: sessions, SigningKey: signingKey,
+		Store: database, People: people, Sessions: sessions, SigningKey: signingKey,
 		Identity: identity, Events: broker, Docs: documents, Lifetime: lifetime,
 	}))
 	if err != nil {

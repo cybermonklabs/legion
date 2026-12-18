@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,9 +31,8 @@ func blockAskHandlerWithDocuments(t *testing.T, adjust ...func(*DepsInput)) (htt
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond,
-			Request: storetest.Request(t, database),
 		})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	}, adjust...)
 	return handler, database, documentService
@@ -616,7 +616,7 @@ func TestResolveBlockAskRefusesTheSettlementReason(t *testing.T) {
 func removeBlockAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, blockID string) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		kept := make([]*pmdoc.Node, 0, len(tree.Children))
 		for _, child := range tree.Children {
@@ -1074,9 +1074,8 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store: database, Settle: 20 * time.Millisecond, Identity: headerIdentity(database),
-			Request: storetest.Request(t, database),
 		})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue, askID := seedBlockAsk(t, handler, "Block ask second list", "decision", transportAsk, "Which transport?")
@@ -1088,7 +1087,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 		t.Fatalf("parse the second list: %v", err)
 	}
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
 			if child.ID() != "decision" {

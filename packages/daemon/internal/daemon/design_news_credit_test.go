@@ -52,11 +52,14 @@ func newCreditRig(t *testing.T) *creditRig {
 // claim is the implementer's claim as the store holds it.
 func (r *creditRig) claim() supervise.Claim {
 	r.t.Helper()
-	claims, err := r.store.Claims(r.ctx)
+	c, found, err := r.store.ReadClaim(r.ctx, r.token)
 	if err != nil {
 		r.t.Fatalf("read the claims: %v", err)
 	}
-	return storedOf(r.t, claims, r.token)
+	if !found {
+		r.t.Fatalf("the store holds no claim %s", r.token)
+	}
+	return c
 }
 
 // confirmedTask writes the implementer's task id, whose prompt carried version to of the spec

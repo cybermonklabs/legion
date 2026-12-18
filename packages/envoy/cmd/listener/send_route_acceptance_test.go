@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -73,7 +74,7 @@ func budgetRouteDeps(t *testing.T, client *bus.Client, fake *clocktest.Fake, liv
 	for _, id := range live {
 		rig.register(t, id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id})
 	}
-	return &listenerDeps{client: client, registry: rig.registry, sessions: rig.sessions, clock: fake, delivery: allPublicDelivery()}
+	return &listenerDeps{client: client, registry: rig.registry, sessions: rig.sessions, clock: fake}
 }
 
 // serveRecorded serves one request through a handler built over a logger of its own and returns
@@ -226,6 +227,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	state := budgetRouteDeps(t, client, fake, target)
 	handler := sendHandler(state, logging.New("test"))
@@ -302,6 +304,7 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
+			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			state := budgetRouteDeps(t, client, fake)
 			entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + target, Title: "frozen target"}
@@ -363,6 +366,7 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
+			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			rig := openStampRig(t, client)
 			if row.interest {

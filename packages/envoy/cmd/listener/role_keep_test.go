@@ -117,26 +117,29 @@ func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, rol
 }
 
 // keptRoleDeps is the publish route and the role-claim route over one listener's stores, as main
-// wires them.
+// wires them, with the routes' bounds (holdRouteBounds) and the delivery configuration's bounds
+// (holdDeliveryBounds) held.
 func keptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client
 }
 
-// heldSessionHarness is newListenerDeliveryHarnessOn over client with its session registry on a
-// fake clock of its own (session.WithSessionClock over a clocktest fake), and hands that fake back
-// to the row. The registry stamps each registration with the fake and judges it by the fake, live
-// for session.LiveWindow; the fake reads the moment the harness was built until the row moves it,
-// so a holder registered live stays live however long the row takes. The harness's own
-// sessionClock then stamps and judges nothing: a heartbeat the row writes itself
-// (storeSessionHeartbeat) is stamped from the returned fake, and the row moves that fake to age a
-// session.
+// heldSessionHarness is the delivery harness over client with both of its registries on a fake
+// clock of its own (newListenerDeliveryHarnessAt), and hands that fake back to the row. The session
+// registry stamps each registration with the fake and judges it by the fake, live for
+// session.LiveWindow; the fake reads the moment the harness was built until the row moves it, so a
+// holder registered live stays live however long the row takes, and a claim the routes stamp with a
+// registration time is judged on the clock that stamped it. The harness's own sessionClock then
+// stamps and judges nothing: a heartbeat the row writes itself (storeSessionHeartbeat) is stamped
+// from the returned fake, and the row moves that fake to age a session.
 func heldSessionHarness(t *testing.T, client *bus.Client) (listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	held := clocktest.New(time.Now())
-	return newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(held.Now)), held
+	return newListenerDeliveryHarnessAt(t, client, held.Now, nil), held
 }
 
 // heldSessionKeptRoleDeps is keptRoleDeps with its session registry on a clock the row holds
@@ -148,7 +151,9 @@ func heldSessionKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client, *clockte
 	t.Helper()
 	client := setupPublishTestClient(t)
 	stores, held := heldSessionHarness(t, setupPublishTestClient(t))
-	return withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}), client, held
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client, held
 }
 
 // publishToRole sends message to role's topic through the publish route and returns its answer.
@@ -383,11 +388,11 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-stored")
 		var ids []string
 		refused := make(chan int, 2)
-		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (contracts.StoredAck, error) {
+		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 			ids = append(ids, msgID)
 			if len(ids) <= 2 {
 				refused <- len(ids)
-				return contracts.StoredAck{}, inProcess
+				return bus.StoredAck{}, inProcess
 			}
 			return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 		}
@@ -400,7 +405,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		}
 		done := make(chan keepResult, 1)
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, "", item, publish)
+			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, publish, bus.Keep{})
 			done <- keepResult{kept: kept, err: err}
 		}()
 		// After each refusal the keep pauses inProcessPause on its clock before it publishes again:
@@ -425,7 +430,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a keep whose first two publishes were refused as in process: %v; want it kept by the third", err)
 		}
-		msgID := bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role))
+		msgID := bus.KeptMsgID(item.DedupeKey, role)
 		if !slices.Equal(ids, []string{msgID, msgID, msgID}) {
 			t.Fatalf("the keep published under %v, want %s three times: the in-process refusal is retried under the id it refused", ids, msgID)
 		}
@@ -444,10 +449,10 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-refused")
 		publishes := 0
 		refused := make(chan int, 8)
-		publish := func(context.Context, string, contracts.Envelope, string) (contracts.StoredAck, error) {
+		publish := func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 			publishes++
 			refused <- publishes
-			return contracts.StoredAck{}, inProcess
+			return bus.StoredAck{}, inProcess
 		}
 		clk := clocktest.New(time.Now())
 		cfg := harness.config
@@ -462,7 +467,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := storeKeptRoleCopy(ctx, cfg, role, "", item, publish)
+			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish, bus.Keep{})
 			done <- err
 		}()
 		// Each refusal is followed by a pause on the keep's clock while its window is open. The
@@ -511,15 +516,15 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		const ownRole = role + "-own-send"
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+ownRole, "kept-in-process-own-send")
 		sends := 0
-		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (contracts.StoredAck, error) {
+		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 			sends++
 			ack, err := harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 			if sends == 1 && err == nil {
-				return contracts.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, inProcess)
+				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, inProcess)
 			}
 			return ack, err
 		}
-		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, "", item, publish)
+		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, publish, bus.Keep{})
 		if err != nil {
 			t.Fatalf("a keep whose first send stored the copy unanswered: %v; want the copy", err)
 		}
@@ -718,7 +723,7 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 		return nil
 	}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-expired-1")
-	kept, err := keepRoleMessage(cfg, role, "", item)
+	kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
 	if err != nil {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
@@ -802,7 +807,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
 			delivered := make(chan contracts.Envelope, 8)
 			consumer := "listener-kept-" + id.New()
-			durable, err := startListenerSubscription(harness.client, consumer, func(message *natsgo.Msg) {
+			durable, err := startListenerSubscription(t.Context(), harness.client, consumer, func(message *natsgo.Msg) {
 				var item contracts.Envelope
 				if err := json.Unmarshal(message.Data, &item); err == nil {
 					delivered <- item
@@ -935,7 +940,7 @@ func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) 
 	var fresh []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-budget-%02d", i))
-		if _, err := keepRoleMessage(cfg, role, "", item); err != nil {
+		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 		if !expired(i + 1) {
@@ -975,7 +980,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	var keys []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-two-drains-%02d", i))
-		if _, err := keepRoleMessage(harness.config, role, "", item); err != nil {
+		if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 		keys = append(keys, roleForwardDedupePrefix+item.DedupeKey)
@@ -1014,7 +1019,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	// (bus.KeptRoleCursor.ClaimOutstanding), however long the row takes. On the real clock that
 	// claim would read as one no drain can still be forwarding once a minute had passed, and the
 	// second drain would take it over and forward the copy the first is holding.
-	clk := clocktest.New(time.Now())
+	clk := newClaimPauseClock()
 	second := harness.config
 	second.clock = clk
 	second.roleKeepDrains = newRoleKeepGuards()
@@ -1026,13 +1031,13 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	testwait.Receive(t, "the first listener's drain to hold its first forward", started)
 	// The second listener's handover reads the claim the first is holding and leaves the lane to
 	// it, pausing bus.KeptRoleClaimWindow before it walks the lane again. That pause, waited on the
-	// handover's clock, is armed only once its walk has returned, and the handover is ended there,
+	// handover's clock, begins only once its walk has returned, and the handover is ended there,
 	// since what the test is about has happened by then. A handover that returned with no pause
 	// armed is judged by the error it returned, as one its pause ended.
 	secondCtx, cancelSecond := context.WithCancel(ctx)
 	defer cancelSecond()
 	ended := startDrain(secondCtx, second, role, clk.Now)
-	end := endedOrPaused(t, clk, bus.KeptRoleClaimWindow, ended)
+	end := endedOrClaimPaused(t, clk, ended)
 	err := end.err
 	if end.paused {
 		cancelSecond()
@@ -1103,7 +1108,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 			})
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+tc.role, tc.role+"-1")
 			tc.prepare(&item, holder)
-			if _, err := keepRoleMessage(cfg, tc.role, "", item); err != nil {
+			if _, err := keepRoleMessage(cfg, tc.role, item, bus.Keep{}); err != nil {
 				t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 			}
 			claimRoleWith(t, harness, holder, tc.role, tc.entry)
@@ -1229,7 +1234,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, "", item, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	// No second claim comes, so the keep's own handover is what hands the copy over.
@@ -1339,53 +1344,5 @@ func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)
 			}
 		})
-	}
-}
-
-// The kept-role sweep's walk (walkKeptCopies) reads the kept copies in both forms of the kept
-// lanes, the public one and a closing or private project's (private.<P>.<kept subject>): a role
-// whose copies are kept in a private project's form is walked as its
-// own role, and a role with copies in both forms has every copy under its one role, in stream
-// order. The walk's last copy, which the next pass's start rests on when no lane holds it
-// (keptRoleSweep.advance), is the newest copy of either form.
-func TestTheSweepsWalkReadsTheKeptCopiesOfBothForms(t *testing.T) {
-	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	const public, private, mixed = "sweep-forms-public", "legion-PRIV-sweep-forms", "sweep-forms-mixed"
-	keep := func(role, project string) uint64 {
-		t.Helper()
-		subject := contracts.InProjectForm(project, bus.KeptRoleSubject(role))
-		item := listenerCopy(role, "", "a copy kept on "+subject)
-		ack, err := harness.client.PublishStoredAck(ctx, subject, item, bus.KeptMsgID(item.DedupeKey, subject))
-		if err != nil {
-			t.Fatalf("keep a copy on %s: %v", subject, err)
-		}
-		return ack.Sequence
-	}
-	want := map[string][]uint64{}
-	want[mixed] = append(want[mixed], keep(mixed, "PRIV"))
-	want[public] = append(want[public], keep(public, ""))
-	want[private] = append(want[private], keep(private, "PRIV"))
-	want[mixed] = append(want[mixed], keep(mixed, ""))
-	newest := keep(mixed, "PRIV")
-	want[mixed] = append(want[mixed], newest)
-
-	walk, err := walkKeptCopies(ctx, harness.client, 0)
-	if err != nil {
-		t.Fatalf("walk the kept copies: %v", err)
-	}
-	got := map[string][]uint64{}
-	for role, copies := range walk.lanes {
-		for _, copied := range copies {
-			got[role] = append(got[role], copied.seq)
-		}
-	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("the walk read the lanes %v, want %v: each role's copies of either form, in stream order", got, want)
-	}
-	if walk.copies != 5 || walk.last.seq != newest {
-		t.Fatalf("the walk read %d copies, the last at %d; want 5, the last at %d, the newest of either form", walk.copies, walk.last.seq, newest)
 	}
 }

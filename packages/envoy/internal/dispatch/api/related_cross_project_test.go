@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -153,7 +154,7 @@ func seedAnsweredQuestion(
 
 // crossProjectInput is the input of one check whose write is a question, as an ask create runs it.
 func crossProjectInput(project string) relatedInput {
-	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true}
+	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true, viewer: fixedRelatedViewer(everyProjectViewer)}
 }
 
 // crossProjectCheckOnTheSide runs one check whose write is a question (crossProjectInput) on ctx,
@@ -168,14 +169,12 @@ func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string
 // crossProjectCheckHeld runs one check whose write is a question (crossProjectInput) on a direct
 // server on deps, whose clock the case holds (clocktest.Held through testServerOptions.clock), so
 // no bound of the check ends on its own and the meaning stage's answer decides what the check
-// offers. It runs under alice's viewer, as the create's request runs it. It reads the answer
-// through the shared wait: a check that never answers fails the case by name short of the test
-// binary's deadline (testwait.Receive).
+// offers. It reads the answer through the shared wait: a check that never answers fails the case
+// by name short of the test binary's deadline (testwait.Receive).
 func crossProjectCheckHeld(t *testing.T, deps Deps, project string) *model.Suggestions {
 	t.Helper()
-	srv := directServer(deps)
 	return testwait.Receive(t, "the related-item check of "+project+" to answer",
-		crossProjectCheckOnTheSide(asPerson(t, srv, "alice"), srv, project))
+		crossProjectCheckOnTheSide(context.Background(), directServer(deps), project))
 }
 
 // checkStart is where the fake clock of a case that moves the check's clock stands when the check
@@ -716,20 +715,20 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	var reads atomic.Int64
 	silent := directServer(deps)
 	silent.deps.Clock = clocktest.WithNow(clock, func() time.Time {
+		// Capture the time before the counter lets the test advance the clock.
+		at := clock.Now()
 		reads.Add(1)
-		return clock.Now()
+		return at
 	})
 	called, release := embedder.hold()
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	type checked struct {
 		suggestions *model.Suggestions
 		record      relatedRecord
 	}
 	answered := make(chan checked, 1)
-	// The check a create of alice's runs, under the viewer she resolves to.
-	viewed := asPerson(t, silent, "alice")
 	go func() {
-		suggestions, record := silent.runRelatedCheck(viewed, crossProjectInput("XQUIET"), checkStart)
+		suggestions, record := silent.runRelatedCheck(context.Background(), crossProjectInput("XQUIET"), checkStart)
 		answered <- checked{suggestions: suggestions, record: record}
 	}()
 	testwait.Receive(t, "the check's call of the embedder", called)
@@ -915,7 +914,7 @@ type heldCrossProjectRead struct {
 // before it releases the leg leaves no goroutine held.
 func newHeldCrossProjectRead(t *testing.T) *heldCrossProjectRead {
 	held := &heldCrossProjectRead{reads: make(chan heldRead, 1), released: make(chan struct{})}
-	t.Cleanup(held.release)
+	testcleanup.Add(t, held.release)
 	return held
 }
 
@@ -971,9 +970,8 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	called, release := embedder.hold()
-	t.Cleanup(release)
-	// The check a create of alice's runs, under the viewer she resolves to.
-	marked := context.WithValue(asPerson(t, srv, "alice"), heldReadKey{}, true)
+	testcleanup.Add(t, release)
+	marked := context.WithValue(context.Background(), heldReadKey{}, true)
 	answered := crossProjectCheckOnTheSide(marked, srv, "XEDGE")
 	testwait.Receive(t, "the check's call of the embedder", called)
 	// The check arms its meaning deadline before it starts the stage that calls the embedder, so

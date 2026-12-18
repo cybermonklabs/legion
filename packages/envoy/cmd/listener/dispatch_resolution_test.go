@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/id"
@@ -235,7 +236,7 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 // exactly as the listener relays it, so a delivery is observed where the agent would receive it
 // rather than in a log line. It answers the delivery log, for a test that reads its lines, and
 // names the durable in d.consumer, as main does, for a test that reads what it acknowledged.
-func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer {
+func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
 	dedupeCache := dedupe.New(10 * time.Minute)
 	attemptCache := dedupe.New(5 * time.Minute)
@@ -278,12 +279,10 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		now:                 time.Now,
 		publishDeadLetter:   d.client.PublishStoredAs,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
-		keepPublish:         d.client.PublishStoredAck,
+		keepPublish:         d.client.PublishStoredAckKeptFor,
 		// Whether the rig's NATS user holds the session consumers' calls: the answer of the
 		// session delivery opened below, set there as main.go sets it.
 		consumerGrant: &consumerGrantAnswer{},
-		// The view of envoy_private_projects of a listener over no bucket of its own.
-		privateProjects: allPublicView(),
 	}
 	// The role lane's forwards run off the handler, as main.go wires them (wireRoleForwarder).
 	config = wireTestRoleForwarder(t, config)
@@ -291,7 +290,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 	// (inactiveThresholdFor): nothing here waits one out, but no rig creates a consumer under a
 	// threshold the deployment would not.
 	delivery, err := connectSessionDelivery([]string{testnats.URL(t)},
-		inactiveThresholdFor(d.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), d.client, config.privateProjects, d.sessions, config.logger)
+		inactiveThresholdFor(d.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), d.client, config.logger)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -310,12 +309,16 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 	// The relays stop within the shared wait's bound: a relay still running there is warned of
 	// in the delivery log, which a failed test prints.
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	// Configure before ownership can start relay runs: they read these fields without locks.
+	for _, configure := range configureRelay {
+		configure(relays)
+	}
 	// This listener holds the machine's durable binding, which is what makes it relay the
 	// sessions it registered (sessionRelays.setOwned).
 	relays.setOwned(true)
 	d.consumers = delivery
 	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(d.client, durable, jetStreamDeliveryHandler(config))
+	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config))
 	if err != nil {
 		t.Fatalf("bind the listener's durable consumer: %v", err)
 	}
@@ -331,12 +334,13 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 // every process on the machine before any test of this binary runs (internal/testpg/testdb), and
 // every leg that runs this package would pay it.
 // Without the variable the row skips, as every Postgres-backed Dispatch test does, and storetest's
-// skip says what to set; CI's envoy-go-race job sets it for the step that runs this package.
+// skip says what to set; the postgres service that listener_test and listener_group1_test start
+// (services, BUILD.bazel) sets it.
 func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 	t.Helper()
 	ctx := context.Background()
 	database := dispatchstoretest.Open(t)
-	people := dispatchstore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	if err := people.Record(ctx, rigHuman); err != nil {
 		t.Fatalf("record %s as having signed in: %v", rigHuman, err)
 	}
@@ -357,7 +361,7 @@ func queueingDispatchMux(
 	if err != nil {
 		t.Fatalf("parse the shared agent token: %v", err)
 	}
-	people := dispatchstore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	broker := events.NewBroker()
 	caller := identity.HeaderIdentity{People: people}
 	// The test shuts the document service NewDeps requires down: an issue's spec schedules a
@@ -375,10 +379,8 @@ func queueingDispatchMux(
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
-	request, system := dispatchStores(t, database)
 	input := dispatchapi.DepsInput{
-		Store:       request,
-		System:      system,
+		Store:       database,
 		Identity:    caller,
 		AgentTokens: tokens,
 		ServerURL:   "https://dispatch.example",
@@ -1113,13 +1115,4 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			t.Fatalf("the session %s that came back was handed %q, want the queued copy %s", tc.session, frame, queued.EventID)
 		}
 	}
-}
-
-// dispatchStores is the twin of the Dispatch API package's testDeps: database's request store
-// (storetest.Request), whose statements run as dispatch_app under the viewer each request
-// resolves, as the API's routes run in production, and database itself, the system store the
-// work before the viewer and the API's own work run on.
-func dispatchStores(t testing.TB, database *dispatchstore.Store) (request, system *dispatchstore.Store) {
-	t.Helper()
-	return dispatchstoretest.Request(t, database), database
 }

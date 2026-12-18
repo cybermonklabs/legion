@@ -7,16 +7,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,6 +44,10 @@ type limitedAnswer struct {
 }
 
 func (a *limitedAnswer) handle(w http.ResponseWriter, _ *http.Request) {
+	if a.status == http.StatusForbidden && a.header.Get("X-RateLimit-Remaining") != "0" {
+		githubtest.WriteSecondaryLimit(w, a.header.Get("Retry-After"))
+		return
+	}
 	for name, values := range a.header {
 		w.Header()[name] = values
 	}
@@ -115,7 +120,7 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 	t.Helper()
 	fake := &fakeGitHub{installations: map[string]int64{"acme/web": 11}, expiresIn: time.Hour}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.proxy", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("githubapp.New: %v", err)
@@ -123,15 +128,9 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 	return client, fake
 }
 
-// seesEveryRepository is the gate of a person who sees every repository of a deployment with no
-// private project, whose reads are not held.
-func seesEveryRepository(string, string) (Gate, error) { return Gate{}, nil }
-
-// proxy answers a request through ProxyREST for a person who sees every repository
-// (seesEveryRepository).
 func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ProxyREST(response, httptest.NewRequest(method, target, nil), client, seesEveryRepository)
+	ProxyREST(response, httptest.NewRequest(method, target, nil), client)
 	return response
 }
 
@@ -342,8 +341,8 @@ func TestProxyRefusesAPathTheWebAppDoesNotRead(t *testing.T) {
 func TestProxyWithoutTheAppIsUnavailable(t *testing.T) {
 	client, _ := newProxyRig(t)
 	response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/elsewhere/pulls/1")
-	if response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "GITHUB_TOKEN_UNAVAILABLE" {
-		t.Fatalf("uninstalled repository: status %d body %s, want 503 GITHUB_TOKEN_UNAVAILABLE", response.Code, response.Body.String())
+	if response.Code != http.StatusNotFound || errorCode(t, response) != "GITHUB_APP_NOT_INSTALLED" {
+		t.Fatalf("uninstalled repository: status %d body %s, want 404 GITHUB_APP_NOT_INSTALLED", response.Code, response.Body.String())
 	}
 	response = proxy(nil, http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1")
 	if response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "GITHUB_TOKEN_UNAVAILABLE" {
@@ -352,25 +351,37 @@ func TestProxyWithoutTheAppIsUnavailable(t *testing.T) {
 }
 
 // A rate limit, met minting the installation token or answered to the read itself, is 503
-// GITHUB_RATE_LIMITED with GitHub's wait as Retry-After, which a client that honours the header
-// waits out before it asks again: never a 502 that reads as GitHub failing, and never GitHub's own
-// 403, which reads as a refusal.
+// GITHUB_RATE_LIMITED. Retry-After and the error message both give the wait in whole seconds
+// using ratelimit.RetryAfterSeconds, and the client's own reader holds a wait past an hour to
+// the hour (internal/serverwait). The proxy never answers with a 502 that reads as GitHub
+// failing, or GitHub's own 403, which reads as a refusal.
 func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
+	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	for _, tc := range []struct {
 		name       string
 		mint, read *limitedAnswer
 		retryAfter string
+		waitText   string
 	}{
 		{"the read answered 403 with no requests remaining", nil, &limitedAnswer{http.StatusForbidden, http.Header{
 			"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"30"},
-		}}, "30"},
-		{"the read answered 429", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}}, "7"},
-		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45"},
+		}}, "30", "30s"},
+		{"the read answered 429", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}}, "7", "7s"},
+		{"the read answered with no wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"0"}}}, "1", "1s"},
+		{"the token mint reset is 74.75 seconds away", &limitedAnswer{http.StatusForbidden, http.Header{
+			"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(75*time.Second).Unix(), 10)},
+		}}, nil, "75", "75s"},
+		{"the token mint reset is beyond the largest wait", &limitedAnswer{http.StatusForbidden, http.Header{
+			"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.AddDate(300, 0, 0).Unix(), 10)},
+		}}, nil, "3600", "3600s"},
+		{"the read asked for more than the largest wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}}, "3600", "3600s"},
+		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
+		{"the token mint answered 403 with a secondary limit and Retry-After", &limitedAnswer{http.StatusForbidden, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
 		// With no header GitHub asks for a minute.
-		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60"},
+		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60", "60s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, fake := newProxyRig(t)
+			client, fake := newProxyRig(t, githubapp.WithRateLimitClock(clocktest.New(now)))
 			if tc.mint != nil {
 				fake.mint = tc.mint.handle
 			}
@@ -383,6 +394,10 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 			}
 			if got := response.Header().Get("Retry-After"); got != tc.retryAfter {
 				t.Fatalf("Retry-After %q, want %q", got, tc.retryAfter)
+			}
+			_, message := errorBody(t, response)
+			if want := "GitHub rate-limited the App; retry after " + tc.waitText; message != want {
+				t.Errorf("error message = %q, want %q", message, want)
 			}
 		})
 	}
@@ -406,7 +421,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
-		proxyREST(w, r, client, seesEveryRepository, cache)
+		proxyREST(w, r, client, cache)
 	})
 }
 
@@ -527,7 +542,7 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	}
 }
 
-// A repository the App is not installed on is answered 503 GITHUB_TOKEN_UNAVAILABLE without a
+// A repository the App is not installed on is answered 404 GITHUB_APP_NOT_INSTALLED without a
 // second installation lookup for proxyAbsentWindow, however often it is read, and is looked up
 // again once the window has passed, so an installation a person adds shows within it. A
 // repository the App is installed on is read as before.
@@ -537,8 +552,8 @@ func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	cache := clockedCache(&now)
 	absent := func(read string) {
 		t.Helper()
-		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusServiceUnavailable || errorCode(t, got) != codeTokenUnavailable {
-			t.Fatalf("%s: status %d body %s, want 503 %s", read, got.Code, got.Body.String(), codeTokenUnavailable)
+		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusNotFound || errorCode(t, got) != codeAppNotInstalled {
+			t.Fatalf("%s: status %d body %s, want 404 %s", read, got.Code, got.Body.String(), codeAppNotInstalled)
 		}
 	}
 	absent("first read")
@@ -559,42 +574,5 @@ func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	}
 	if got := cacheRequest(client, cache, "repos/acme/web/pulls/1"); got.Code != http.StatusOK {
 		t.Fatalf("installed repository beside it: status %d body %s, want 200", got.Code, got.Body.String())
-	}
-}
-
-// A read held to its repository takes nothing a read that is not held kept: GitHub redirects an
-// old name to the repository as it is now, a read that is not held follows that redirect and keeps
-// the redirected repository's answer under the old name's path, and a held read of that path in
-// the same fresh window asks GitHub itself, refuses the redirect and answers as a repository the
-// App is not installed on (responseKey.held).
-func TestProxyHeldReadTakesNoAnswerARedirectedReadKept(t *testing.T) {
-	client, fake := newProxyRig(t)
-	fake.installations["acme/old"] = 11
-	fake.read = func(w http.ResponseWriter, r *http.Request) {
-		if rest, renamed := strings.CutPrefix(r.URL.Path, "/repos/acme/old/"); renamed {
-			http.Redirect(w, r, "/repos/acme/new/"+rest, http.StatusMovedPermanently)
-			return
-		}
-		answering(`{"state":"open","title":"Read at acme/new"}`)(w, r)
-	}
-	now := time.Now()
-	cache := clockedCache(&now)
-	read := func(gate func(string, string) (Gate, error)) *httptest.ResponseRecorder {
-		response := httptest.NewRecorder()
-		proxyREST(response, httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/old/pulls/1", nil), client, gate, cache)
-		return response
-	}
-	if followed := read(seesEveryRepository); followed.Code != http.StatusOK || !strings.Contains(followed.Body.String(), "Read at acme/new") {
-		t.Fatalf("a read of acme/old that is not held: status %d body %s, want acme/new's 200 through the redirect: the row proves nothing", followed.Code, followed.Body.String())
-	}
-	before := len(fake.seen())
-	held := read(func(string, string) (Gate, error) { return Gate{Held: true}, nil })
-	code, message := errorBody(t, held)
-	if held.Code != http.StatusServiceUnavailable || code != codeTokenUnavailable || !strings.Contains(message, "not installed on acme/old") {
-		t.Errorf("a held read of acme/old in the fresh window: status %d body %s, want 503 %s, the App not installed on acme/old", held.Code, held.Body.String(), codeTokenUnavailable)
-	}
-	reads := fake.seen()[before:]
-	if len(reads) != 1 || !strings.HasPrefix(reads[0], "GET /repos/acme/old/pulls/1 ") {
-		t.Errorf("the held read sent GitHub %q, want its own read of acme/old alone, whose redirect it does not follow", reads)
 	}
 }

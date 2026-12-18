@@ -18,7 +18,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
@@ -52,10 +52,12 @@ type routeTour struct {
 	secrets *tourSecretsBroker
 	// brokerTokens decides a broker-issued token a step presents (ciphertokentest).
 	brokerTokens *ciphertokentest.StubBroker
+	// serviceTokens signs the service-account tokens the server verifies, among them the
+	// projectRepositoryReader's, which the server lists as a project repository reader.
+	serviceTokens *serviceTokenIssuer
 	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
-	accessToken                 string
 	// rewriteModel is the stand-in model of Rewrite and Define's group, which rewrites the tour's
 	// ask as it stands and defines `tour`.
 	rewriteModel *modeltest.Model
@@ -69,13 +71,6 @@ type routeTour struct {
 // dashboard builds' files faked.
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
-	return newRouteTourTraced(t, nil)
-}
-
-// newRouteTourTraced is newRouteTour on a database whose every statement tracer sees, the request
-// store's among them (testServerOptions.tracer); nil traces none.
-func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
-	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
@@ -87,28 +82,30 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		t.Fatalf("generate the App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	issuer := newServiceTokenIssuer(t)
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
+	serviceTokens := newServiceTokenIssuer(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks:       true,
-		envoyURL:        listenerURL,
-		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
-		githubAPIBase:   githubURL,
-		agentSecretsURL: secrets.server.URL,
-		brokerTokens:    stubBrokerTokens(t, brokerTokens),
-		tracer:          tracer,
-		admins:          []string{"alice"},
-		oidc:            issuer.verifier(t),
-		accessAccounts:  []string{serviceTokenSubject},
-		agentStream:     agentStream,
-		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		dashboardAssets: holdingSourceMap(tourSourceMap),
+		testHooks:                true,
+		envoyURL:                 listenerURL,
+		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		githubAPIBase:            githubURL,
+		agentSecretsURL:          secrets.server.URL,
+		brokerTokens:             stubBrokerTokens(t, brokerTokens),
+		oidc:                     serviceTokens.verifier(t),
+		projectRepositoryReaders: []string{projectRepositoryReader},
+		agentStream:              agentStream,
+		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		dashboardAssets:          holdingSourceMap(tourSourceMap),
+		identity:                 principals,
 	})
+	// The database exists once the server does, and no request has been sent yet.
+	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
 		if route.v2Bound() {
@@ -118,10 +115,10 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 	return &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
-		accessToken:    issuer.mint(t, serviceTokenAudience),
 		rewriteModel:   stand,
 	}
 }
@@ -228,41 +225,16 @@ func (tour *routeTour) eventCount(t *testing.T, issue, eventType string) int {
 	return count
 }
 
-// tourRecipient is the session the tour's fixtures deliver to (tourDeliveryListener): live,
+// tourRecipient is the one session the tour's listener delivers to (tourDeliveryListener): live,
 // advertising every mode, so a message, a mention or a broadcast sent to it settles sent, and the
 // replies and the accept it writes as a bearer answer the attempts it was sent.
 const tourRecipient = "session-tour-recipient"
 
-// tourTakenSessions, tourFailedSessions and tourRetriedSessions begin the ids of the other sessions
-// the tour's listener holds live, as many as a test names, each advertising every mode: every send
-// to the first is taken; every send to the second fails with the listener's 500, which settles its
-// attempt failed at once (retryableDeliveryFailure); the first send to each of the third fails so,
-// and every later one is taken. A test names a session of its own under one of them, which no
-// write names before the test's own: the store holds no node of it, and nothing ties it to a
-// project.
-const (
-	tourTakenSessions   = "session-tour-taken-"
-	tourFailedSessions  = "session-tour-failed-"
-	tourRetriedSessions = "session-tour-retried-"
-)
-
-// tourHeldSession reports whether session is one of the listener's sessions under
-// tourTakenSessions, tourFailedSessions or tourRetriedSessions.
-func tourHeldSession(session string) bool {
-	for _, prefix := range []string{tourTakenSessions, tourFailedSessions, tourRetriedSessions} {
-		if strings.HasPrefix(session, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 // tourDeliveryListener is the Envoy listener the tour's server is pointed at: the fake listener at
 // upstream (newFakeListener), which answers the interests and the session list, with the
 // routes a delivery takes answered in front of it - GET /v1/registry/<id>, which holds
-// tourRecipient and the sessions tourHeldSession names and answers every other session 404 "no
-// live session", and POST /v1/messages/send, which takes every send but those the held sessions'
-// names fail.
+// tourRecipient alone and answers every other session 404 "no live session", and POST
+// /v1/messages/send, which takes every send.
 func tourDeliveryListener(t *testing.T, upstream string) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
@@ -270,49 +242,19 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 		t.Fatalf("read the fake listener's URL: %v", err)
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
-	record := func(session string) string {
-		return `[{"session_id":"` + session + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
-			`"roles":[],"capabilities":["aside","btw","steer"]}]`
-	}
-	var retried sync.Map
+	recipients := `[{"session_id":"` + tourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
+		`"roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-			held := record(tourRecipient)
-			if tourHeldSession(session) {
-				held = record(session)
-			}
-			writeSessionRecord(t, w, held, session)
+			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var send struct {
-				TargetSession string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-				t.Errorf("decode a send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			fails := strings.HasPrefix(send.TargetSession, tourFailedSessions)
-			if strings.HasPrefix(send.TargetSession, tourRetriedSessions) {
-				_, again := retried.LoadOrStore(send.TargetSession, true)
-				fails = !again
-			}
-			if fails {
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"error":"the listener fell over before it took the message"}`))
-				return
-			}
-			recipient := tourRecipient
-			if tourHeldSession(send.TargetSession) {
-				recipient = send.TargetSession
-			}
-			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": recipient})
+			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": tourRecipient})
 		default:
 			forward.ServeHTTP(w, r)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL
 }
 
@@ -374,7 +316,7 @@ func newTourSecretsBroker(t *testing.T) *tourSecretsBroker {
 		w.WriteHeader(answer.Status)
 		_, _ = io.WriteString(w, answer.Body)
 	}))
-	t.Cleanup(broker.server.Close)
+	testcleanup.Add(t, broker.server.Close)
 	return broker
 }
 

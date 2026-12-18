@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -29,8 +28,9 @@ type Broker struct {
 }
 
 // brokerBuffer is how far behind a Broker subscriber may fall before the stream drops it: 64
-// events, more than any one request commits. A dropped subscriber (the outbox's wake) subscribes
-// again and catches up from the database.
+// events, more than one request commits. A reconcile pass can commit more (the walk of the stored
+// pull requests appends two events for each pull request it moves, delivery.AttributePullRequests);
+// a dropped subscriber (the outbox's wake) subscribes again and catches up from the database.
 const brokerBuffer = 64
 
 // NewBroker creates an empty in-process broker.
@@ -141,6 +141,16 @@ type ownerLastSeqPayload interface {
 	WithOwnerLastSeq(seq int) any
 }
 
+// ownerRankRevisionPayload is an event payload that carries its owner's delivery-rank revision:
+// an issue event's (model.IssueEventPayload), a project event's row (model.Project) and a
+// project.access_changed (model.ProjectAccessEventPayload). The insert stores the revision the
+// owner holds as the statement runs (store.IssueRankRevisionOf, store.ProjectRankRevisionOf),
+// which the triggers of the transaction's earlier writes have advanced, and the appended event
+// carries the value its stored payload records.
+type ownerRankRevisionPayload interface {
+	WithRankRevision(revision *int64) any
+}
+
 // ownerClosedAtPayload is an issue.closed payload that carries its issue's row
 // (model.IssueEventPayload). A close stamps the row's closed_at again in its write phase, after it
 // read the row back and so after its payload was built (api/issue_patch.go). That stamp is the
@@ -171,11 +181,7 @@ const ownerClosedAtJSON = `coalesce((
 // appended receives the event as written - its id, sequence, time, the owner's project and the
 // payload as stored - once the batch has read those statements' results, before any statement
 // queued after them is read. A statement queued right after these may name the event's id as
-// store.LatestEventID. An event whose actor, or the act of whose actor, names a session a
-// credential proved then records the project that session acted in (queueSessionProject), which
-// draws no id, in the same round trip: one statement more, or up to three with the switch to the
-// owner and back that store.QueueAsOwner queues around it, which store.WriteBatch.Send sends only
-// where the transaction's policies do not pass every row (the store package's switchesToOwner).
+// store.LatestEventID.
 //
 // A caller with several events to write queues each of them here: the batch sends them all in one
 // round trip, so the transaction's statements grow with the events but its round trips do not.
@@ -244,6 +250,15 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	if _, carriesOwnerSeq := e.Payload.(ownerLastSeqPayload); carriesOwnerSeq {
 		storedPayload = `jsonb_set(` + storedPayload + `, '{last_seq}', to_jsonb(` + nextOwnerSeq + `))`
 	}
+	storedRankRevision := `null::bigint`
+	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
+		ownerRevision := store.ProjectRankRevisionOf("$3")
+		if e.IssueKey != nil {
+			ownerRevision = store.IssueRankRevisionOf("$1")
+		}
+		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
+		storedRankRevision = `(payload->>'rank_revision')::bigint`
+	}
 	_, takesClosedAt := e.Payload.(ownerClosedAtPayload)
 	takesClosedAt = takesClosedAt && e.Type == "issue.closed"
 	if takesClosedAt {
@@ -257,7 +272,8 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
 				case when $4 = 'message.withdrawn' then now() end)
-			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
+			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
+				`+storedRankRevision+` as rank_revision
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
@@ -267,11 +283,12 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		), project as (
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
-		select id, seq, created_at, thread_logins, closed_at from appended
+		select id, seq, created_at, thread_logins, closed_at, rank_revision from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt); err != nil {
+		var rankRevision *int64
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
 		if logins != nil {
@@ -287,6 +304,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		// the payload's type, so it is read here after it.
 		if carrier, ok := event.Payload.(ownerLastSeqPayload); ok {
 			event.Payload = carrier.WithOwnerLastSeq(event.Seq)
+		}
+		if carrier, ok := event.Payload.(ownerRankRevisionPayload); ok {
+			event.Payload = carrier.WithRankRevision(rankRevision)
 		}
 		// And an issue.closed carries the closed_at its stored payload records, read back from
 		// that payload (ownerClosedAtPayload), after the two swaps above, which keep its type.
@@ -309,91 +329,18 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			return nil
 		})
 	}
-	queueSessionProject(batch, e)
 	return nil
-}
-
-// queueSessionProject queues, after e's insert, the record that each session a credential proved
-// for e's actor acted in e's project (session_projects, provenSessions), where e has an owner. It
-// is one statement, which takes the project from the owner row as it stands when the statement
-// runs - the issue's, the document's, or the project the event names - and inserts each pair only
-// where no committed row holds it, announcing SessionAccessChannel where it wrote one. A session
-// that a shared or a personal token names in a request body or in `?session=` is not proven, so
-// its acts record nothing, and neither does an ownerless event (a session-addressed message, a
-// priority's or a group's write), which belongs to no project. The table has no unique key
-// (migration 20261116015736_project_access): two transactions open at once may both record a
-// pair, and every reader asks whether a row exists, so the statement takes no lock, and no
-// process keeps a memory of what it recorded: the project is read inside the batch, so no memory
-// could decide before it.
-//
-// It runs as the owner (store.QueueAsOwner): an event can carry a proven session other than the
-// request's own, as a restored plan version's carried plan review does (docs' writeCarriedReview),
-// and under the request role the not-exists read would miss that session's rows and the insert's
-// check would refuse the whole write where the writer does not see that session. Nothing of it is
-// read back.
-func queueSessionProject(batch *store.WriteBatch, e model.Event) {
-	if e.IssueKey == nil && e.ArtifactID == nil && e.ProjectKey == nil {
-		return
-	}
-	sessions := provenSessions(e.Actor)
-	if len(sessions) == 0 {
-		return
-	}
-	store.QueueAsOwner(batch, func(batch *store.WriteBatch) {
-		batch.Queue("record the project a session acted in", `
-			with acted as (
-				select coalesce(
-					(select project_key from issues where key = $2),
-					(select project_key from artifacts where id = $3),
-					$4::text) as project_key
-			), written as (
-				insert into session_projects (session_id, project_key)
-				select named.session_id, acted.project_key
-				from acted cross join unnest($1::text[]) as named (session_id)
-				where acted.project_key <> ''
-					and not exists (
-						select 1 from session_projects held
-						where held.session_id = named.session_id and held.project_key = acted.project_key)
-				returning 1
-			)
-			select (select `+AnnounceSessionAccess+` from written limit 1)
-		`, sessions, e.IssueKey, e.ArtifactID, e.ProjectKey)
-	})
-}
-
-// provenSessions is each session with a non-blank id that a credential proved for actor, once
-// each, and none where it proved none: the actor itself, where it is a session and carries the
-// proven mark (model.Actor.Proven: a broker-issued token that names the session), and the session
-// of its act, where the act carries the mark (model.ActorAct.SessionProven): a person's act made
-// through a broker-issued token, which names the token's session (api's actingPerson), whatever
-// kind the actor is. A proven session's own act names that session again, and it is taken once.
-func provenSessions(actor model.Actor) []string {
-	var sessions []string
-	if actor.Kind == "session" && actor.Proven && strings.TrimSpace(actor.ID) != "" {
-		sessions = append(sessions, actor.ID)
-	}
-	if act := actor.Act; act != nil && act.SessionProven && strings.TrimSpace(act.Session) != "" && !slices.Contains(sessions, act.Session) {
-		sessions = append(sessions, act.Session)
-	}
-	return sessions
 }
 
 // SessionAccessChannel is the Postgres channel each write of what the session content rule reads
 // (access.SessionContentClause) notifies inside its own statement, when the statement wrote a row,
 // so every Dispatch process hears it once the write commits and none hears a write that did not:
-// the tie a broker-issued token records (access.TieSession, which the API writes for each token
-// that names a session and a person), the reached projects it records (access.RecordListedReach,
-// which the API writes for each non-approve-only broker-issued token, whether or not it names an
-// expiry, api's recordSessionToken), each project a proven session acts in, as itself or for its
-// person (session_projects, which the append of each such event records, queueSessionProject),
-// the marker the backfill writes once it has filled those records from the stored events
-// (access.FillSessionProjects), and the writes later slices add, of a session's tie to a person
-// its writes acted for and of a stored listener answer. It carries no payload.
-// cmd/dispatch hears it, beside store.AccessChangedChannel, on the process's shared listener:
-// each open document socket reads its room again under its person's viewer, and each live socket
-// resolves its caller's viewer again; a live agent view also asks its session's rule again before
-// each batch of frames, whatever it heard. A project's owner, visibility or access list and a
-// group announce on store.AccessChangedChannel instead.
+// the tie and the reached projects a broker-issued token is to record (access.TieSession,
+// access.RecordListedReach, which no code in this tree calls yet), and the writes later slices
+// add, of a session's tie to a person or a project it wrote in and of a stored listener answer. It
+// carries no payload. A later slice moves each process's document access epoch on it, so a
+// document socket asks its rule again before its next frame; a project's owner, visibility or
+// access list and a group announce on store.AccessChangedChannel instead.
 const SessionAccessChannel = "dispatch_session_access_changed"
 
 // AnnounceSessionAccess is the notification on SessionAccessChannel as an SQL expression, for the
@@ -402,14 +349,14 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 // commit.
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
-// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey, and an event naming none
-// of them is one of exactly three kinds, each told by its payload: a session-addressed message or
-// viewer state (agentEventSessionID), keyed "agent:<session>"; a priority's write
-// (model.PriorityEventPayload, `priority.updated`), keyed "priority:<id>"; and a group's write
-// (model.AccessGroupEventPayload, `access_group.changed`), keyed "access_group:<name>", since a
-// group belongs to no project. Any other ownerless event is refused, so there is still no
-// ownerless event for a plain configuration change: a cross-project singleton settings table (no
-// project, issue, or artifact of its own) has nothing valid to pass here. See
+// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey. An event naming none
+// is a session-addressed message or viewer state (agentEventSessionID), keyed "agent:<session>";
+// a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; a
+// late document index's publication, keyed "references:<artifact>"; or a GitHub event's end of
+// repositories' authority, keyed "github_repository:<ids>", since a repository belongs to no
+// project. Their typed payloads supply their keys. Any other ownerless event is refused, so there
+// is still no ownerless event for a plain configuration change: a cross-project singleton settings
+// table (no project, issue, or artifact of its own) has nothing valid to pass here. See
 // api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
 // checked this directly and deliberately skips appending an event rather than inventing an owner.
 //
@@ -419,7 +366,8 @@ const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 // priority is the priority_nodes row each wrote before it appended (Append's doc). Two writes of
 // different priorities share no row, so the broker adds no wait between them; they wait on each
 // other only where their own writes do, as a create and a rank move both take the order's
-// allocation lock (prioritystore.RankAt).
+// allocation lock (prioritystore.RankAt). A repository event is ordered by the generation rows
+// its transaction moved before it appended (store.EndGitHubAuthority).
 func eventOwnerKey(e model.Event) (string, error) {
 	owners := 0
 	if e.IssueKey != nil {
@@ -443,6 +391,19 @@ func eventOwnerKey(e model.Event) (string, error) {
 				return "", fmt.Errorf("ownerless group event requires type access_group.changed and a group name")
 			}
 			return "access_group:" + payload.Name, nil
+		case model.ReferencesPublishedEventPayload:
+			if e.Type != "references.published" || payload.ArtifactID == "" {
+				return "", fmt.Errorf("ownerless references event requires type references.published and an artifact id")
+			}
+			return "references:" + payload.ArtifactID, nil
+		case model.GitHubRepositoryInvalidatedEventPayload:
+			if e.Type != model.GitHubRepositoryInvalidatedEvent || (len(payload.RepositoryIDs) == 0 && !payload.EveryRepository) {
+				return "", fmt.Errorf("ownerless repository event requires type %s and a repository", model.GitHubRepositoryInvalidatedEvent)
+			}
+			if payload.EveryRepository {
+				return "github_repository:*", nil
+			}
+			return "github_repository:" + strings.Join(payload.RepositoryIDs, ","), nil
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -549,18 +510,16 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // Quiet reports whether an event carries nothing for a reader that follows its owner topic: a
 // delivery receipt, an anchor refresh, settings or per-viewer bookkeeping, a targeted message the
 // session it names already had through the synchronous listener send, an ask edit that only moved
-// the version it names, a document version nobody named, or an issue update that moved only the
-// priority the issue resolves to or the issue that priority comes from: a write to another issue
-// above it appends that one, which asks nobody anything and which one write appends on every issue
-// under it that takes its priority from it.
+// the version it names, a rewrite of an already closed ask's resolution, a document version nobody
+// named, or an issue update that moved only the priority the issue resolves to or the issue that
+// priority comes from: a write to another issue above it appends that one, which asks nobody
+// anything and which one write appends on every issue under it that takes its priority from it.
 //
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
 // the route, the claimant and the authors, so an agent's own comment is not a wake. Quiet answers
-// whether the event is worth showing at all, so an agent's comment, document or ask is not quiet:
-// a session that subscribed to `notifications.dispatch.issue.<KEY>.>` asked for exactly that
-// activity (skills/dispatch/SKILL.md), and a reader that skipped every non-notifying frame saw
-// none of it.
+// whether the event is worth showing at all. An issue subscriber needs agents' activity even
+// when that activity does not wake the issue's route.
 func Quiet(e model.Event) bool {
 	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
 		return true
@@ -571,6 +530,9 @@ func Quiet(e model.Event) bool {
 		}
 	}
 	switch e.Type {
+	case "references.published":
+		// A late index publishes positions for cursor readers, not an owner's activity.
+		return true
 	case "issue.updated":
 		// A write to one issue that moves what it passes down to the issues under it that take
 		// their priority from it - a change or a clear of its own priority, a move, a detach -
@@ -599,7 +561,8 @@ func Quiet(e model.Event) bool {
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
-		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed":
+		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
+		model.GitHubRepositoryInvalidatedEvent:
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
 		// the event feed, but nobody is woken by them. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
@@ -608,9 +571,10 @@ func Quiet(e model.Event) bool {
 		// visibility, or of a group, is who may see what: every reader resolves its viewer again
 		// on it, and nobody is asked anything by it. A change of an issue's role holders is the
 		// Legion daemon's own record of which session it gave each role: a reader of the issue's
-		// log reads it to learn who held a role at a past time, and it asks nobody anything. This
-		// build writes no settings.repo_project.updated; the case stays for the events and outbox
-		// rows an earlier build wrote (outbox/publisher.go).
+		// log reads it to learn who held a role at a past time, and it asks nobody anything. A
+		// repository's invalidation withdraws an open page's snippets of those repositories, and it
+		// asks nobody anything. This build writes no settings.repo_project.updated; the case stays for
+		// the events and outbox rows an earlier build wrote (outbox/publisher.go).
 		return true
 	case "ask.edited":
 		// A version move of an approval request that an earlier version already moved since it was
@@ -620,6 +584,15 @@ func Quiet(e model.Event) bool {
 		// stored under. A rewrite's edit (model.AskEditEventPayload.Rewrite) asks no agent anything
 		// either.
 		if quietAskEdit(e.Payload) {
+			return true
+		}
+	case "ask.resolved":
+		// On a closed issue, a document's delete rewrites each ask the close withdrew to
+		// document_deleted, and its restore rewrites each such ask back to withdrawn, each with an
+		// ask.resolved marked quiet (model.AskEventPayload.Quiet) so that the read at a past time
+		// reads the resolution the live read does. The ask was closed before the event and stays
+		// closed after it, so nobody is told again that it closed.
+		if quietAskResolution(e.Payload) {
 			return true
 		}
 	case "artifact.version":
@@ -671,8 +644,8 @@ func namedVersion(payload any) bool {
 // Quiet is asked of one event from two payload shapes, and must answer the same for both: at
 // append time (Broker.Notify) the payload is the typed value the caller built, and at publish
 // time it is the event the outbox scanned out of Postgres, whose payload JSON decodes into a
-// map[string]any (outbox/batch_read.go, readRows). quietAskEdit, namedVersion and
-// resolvedPriorityOnly read their field the same way.
+// map[string]any (outbox/batch_read.go, readRows). quietAskEdit, quietAskResolution, namedVersion
+// and resolvedPriorityOnly read their field the same way.
 func targetedMessage(payload any) bool {
 	switch message := payload.(type) {
 	case model.MessageEventPayload:
@@ -696,6 +669,21 @@ func quietAskEdit(payload any) bool {
 	case map[string]any:
 		// Quiet is omitempty, so the decoded field is absent unless the edit set it.
 		quiet, _ := edit["quiet"].(bool)
+		return quiet
+	default:
+		return false
+	}
+}
+
+// quietAskResolution reports whether an ask resolution marks itself a rewrite of an already closed
+// ask's resolution (model.AskEventPayload.Quiet), from either payload shape.
+func quietAskResolution(payload any) bool {
+	switch resolution := payload.(type) {
+	case model.AskEventPayload:
+		return resolution.Quiet
+	case map[string]any:
+		// Quiet is omitempty, so the decoded field is absent unless the rewrite set it.
+		quiet, _ := resolution["quiet"].(bool)
 		return quiet
 	default:
 		return false

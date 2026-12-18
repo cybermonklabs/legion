@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // suggestionOutcomePage is the most events, and separately the most newly recorded suggestions,
@@ -470,15 +471,12 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 // a suggestion that commits after every pass its own write's event earned stays unswept until the
 // next event wakes the loop, which is no later than anything could resolve it, and is judged then
 // against all its events.
-//
-// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}) {
-	runSuggestionOutcomeSweep(store.WithSystemWork(ctx), pool, horizon, wake, suggestionOutcomeSchedule)
+	runSuggestionOutcomeSweep(ctx, pool, horizon, wake, suggestionOutcomeSchedule)
 }
 
 func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, schedule suggestionSchedule) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:    wake,
 		MinGap:  schedule.minGap,

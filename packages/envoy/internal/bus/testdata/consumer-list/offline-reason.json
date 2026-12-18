@@ -1,0 +1,12 @@
+{
+  "source": "source-built",
+  "command": "go test -count=1 -run '^TestCaptureConsumerListFixtures/offline-reason$' ./internal/bus/ -args -capture-consumer-list-dir testdata/consumer-list",
+  "server_version": "v2.15.1",
+  "topology": "Not captured: a server reports a consumer offline only when the consumer's config, read from the server's store or from the meta group's assignment, requires a newer JetStream API level than the server's own or does not decode (nats-server v2.15.1 server/jetstream.go:1354-1367, server/jetstream_cluster.go:12793-12809), and a client cannot write such a config, since the server sets the required level on a create from the features the config uses (server/jetstream_versioning.go:141-172); it takes a newer server's store or assignment, so the answer is json.Marshal of nats-server's own JSApiConsumerListResponse, filled as that branch fills it for one such consumer.",
+  "producer": "nats-server v2.15.1 server/jetstream_cluster.go:12042-12045 (consumers begins as an empty array), 12125-12135 (an info reply with an offline reason puts the name in offline and missing), 12144-12148 (total, limit, offset and missing); the lone server's branch is server/jetstream_api.go:5522-5531 and the reason's form server/jetstream.go:1361",
+  "request": {
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+    "data": "{\"offset\":0}"
+  },
+  "answer": "{\"type\":\"io.nats.jetstream.api.v1.consumer_list_response\",\"total\":1,\"offset\":0,\"limit\":256,\"consumers\":[],\"missing\":[\"s-ses_offline\"],\"offline\":{\"s-ses_offline\":\"unsupported - required API level: 99, current API level: 5\"}}"
+}

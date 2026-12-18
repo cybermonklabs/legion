@@ -135,9 +135,7 @@ func (held runHeld) empty() bool {
 }
 
 // readRunHeld reads, in one select on q, what the store and the two tables hold of run.
-func readRunHeld(t *testing.T, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, run string) runHeld {
+func readRunHeld(t *testing.T, q store.Queryer, run string) runHeld {
 	t.Helper()
 	var held runHeld
 	if err := q.QueryRow(context.Background(), `
@@ -280,9 +278,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 	pool := database.Pool
 	installInteractionWriteProbes(t, database)
 	asker := model.Actor{Kind: "user", ID: "alice"}
-	record := func(words string) (goingRequest, error) {
-		return server.recordGoingRequest(store.WithSystemWork(ctx), asker, "TEST", words)
-	}
+	record := func(words string) (goingRequest, error) { return server.recordGoingRequest(ctx, asker, "TEST", words) }
 
 	// The record, failed before its row and after it.
 	for _, moment := range []string{"before", "after"} {
@@ -387,9 +383,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 		"graph_tuples "+graphstore.KindInteraction+"/"+heldOlder+" "+graphstore.AttributeFrame, "going_events going_events 1")
 
 	// A record held open: a second connection reads no run more than it read before.
-	count := func(q interface {
-		QueryRow(context.Context, string, ...any) pgx.Row
-	}) [3]int {
+	count := func(q store.Queryer) [3]int {
 		t.Helper()
 		var counts [3]int
 		if err := q.QueryRow(ctx, `
@@ -435,7 +429,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 // the other, with no gap, each held as a frame value.
 func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, database *store.Store) {
 	ctx := context.Background()
-	run, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "alice"}, "TEST", "Which writer takes which frame?")
+	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "TEST", "Which writer takes which frame?")
 	if err != nil {
 		t.Fatalf("record the run two writers append to: %v", err)
 	}

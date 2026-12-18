@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // An issue's own PATCH made for a run names the issue as changed by the run only where it changed
@@ -37,7 +36,7 @@ func TestAPatchForARunThatChangesNoFieldNamesNoChange(t *testing.T) {
 		t.Fatalf("label the issue: status=%d body=%s", labelled.Code, labelled.Body.String())
 	}
 	sequence := decodeBody[model.Issue](t, labelled).LastSeq
-	run, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "alice"}, "", "Label the issue as it is labelled.")
+	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Label the issue as it is labelled.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
@@ -87,7 +86,7 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 	ctx := context.Background()
 	issue := createTestIssue(t, handler, "RON", "The issue an older pod wrote")
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
-	run, err := server.recordGoingRequest(store.WithSystemWork(ctx), bob, "", "Label the issue an older pod wrote.")
+	run, err := server.recordGoingRequest(ctx, bob, "", "Label the issue an older pod wrote.")
 	if err != nil {
 		t.Fatalf("record bob's run: %v", err)
 	}
@@ -109,7 +108,7 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 	// those there are.
 	shape := func(what string) (graphstore.Node, string, int) {
 		t.Helper()
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindIssue, issue)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, issue)
 		if err != nil || !found {
 			t.Fatalf("read the issue's node %s: found %t, %v", what, found, err)
 		}

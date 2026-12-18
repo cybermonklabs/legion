@@ -8,8 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -51,7 +53,7 @@ func tokenlessStorage(t *testing.T, answer http.HandlerFunc) (location string, c
 func artifactAPI(t *testing.T, handler http.HandlerFunc) (string, *Client) {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -108,49 +110,28 @@ func TestArtifactZipCarriesTheTokenToGitHubAndNoneToStorage(t *testing.T) {
 	}
 }
 
-// ArtifactZip refuses a context held to a repository (HoldToRepository) with
-// ErrHeldArtifactDownload and asks neither GitHub nor storage anything, since its download follows
-// GitHub's redirect itself and no redirect policy would hold it; on a context that is not held,
-// the same client reads the zip as before.
-func TestArtifactZipRefusesAHeldContextAndSendsNothing(t *testing.T) {
-	zip := []byte("PK\x05\x06 a zip's bytes")
-	var mu sync.Mutex
-	asked := map[string]int{}
-	count := func(side string) {
-		mu.Lock()
-		defer mu.Unlock()
-		asked[side]++
-	}
-	counts := func() (github, storage int) {
-		mu.Lock()
-		defer mu.Unlock()
-		return asked["github"], asked["storage"]
-	}
+func TestArtifactZipCountsGitHubButNotStorage(t *testing.T) {
+	var downloads atomic.Int64
 	location, _ := tokenlessStorage(t, func(w http.ResponseWriter, _ *http.Request) {
-		count("storage")
-		w.Write(zip)
+		downloads.Add(1)
+		_, _ = w.Write([]byte("zip"))
 	})
-	redirect := redirectTo(t, location)
-	_, client := artifactAPI(t, func(w http.ResponseWriter, r *http.Request) {
-		count("github")
-		redirect(w, r)
-	})
-
-	held := HoldToRepository(t.Context(), "acme", "web")
-	body, status, header, err := client.ArtifactZip(held, "ghs_installation", "acme", "web", 7, 1<<20)
-	if !errors.Is(err, ErrHeldArtifactDownload) || body != nil || status != 0 || header != nil {
-		t.Fatalf("ArtifactZip on a held context = %q, %d, %v, %v; want ErrHeldArtifactDownload and nothing else", body, status, header, err)
+	base := githubtest.Server(t, githubtest.Spec{Handle: redirectTo(t, location)})
+	counter := githubrate.NewCounter()
+	counter.Register("ghs_installation", "7")
+	var calls []githubrate.Call
+	counter.SetRecorder(func(call githubrate.Call) { calls = append(calls, call) })
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, WithRateCounter(counter))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if github, storage := counts(); github != 0 || storage != 0 {
-		t.Fatalf("ArtifactZip on a held context asked GitHub %d times and storage %d times, want neither", github, storage)
+	body, status, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
+	if err != nil || status != http.StatusOK || string(body) != "zip" || downloads.Load() != 1 {
+		t.Fatalf("ArtifactZip = %q, %d, %v; storage downloads = %d", body, status, err, downloads.Load())
 	}
-
-	body, status, _, err = client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
-	if err != nil || status != http.StatusOK || !bytes.Equal(body, zip) {
-		t.Fatalf("ArtifactZip on a context that is not held = %q, %d, %v; want the zip storage answered at 200", body, status, err)
-	}
-	if github, storage := counts(); github != 1 || storage != 1 {
-		t.Fatalf("ArtifactZip on a context that is not held asked GitHub %d times and storage %d times, want once each", github, storage)
+	if len(calls) != 1 || calls[0].Installation != "7" || calls[0].StatusClass != "3xx" {
+		t.Fatalf("recorded calls = %+v; want only GitHub's installation 7 redirect", calls)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -510,7 +511,7 @@ func TestPadTablesBoundsShortRowsBeforeAllocation(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	padded, err := PadTables(doc, 0, 0, NewWriteBudget())
+	padded, err := PadTables(doc, 0, 0, CutRows{}, NewWriteBudget())
 	runtime.ReadMemStats(&after)
 	allocated := after.TotalAlloc - before.TotalAlloc
 	t.Logf("allocated=%d", allocated)
@@ -531,10 +532,291 @@ func TestPadTablesSharesThePaddingBudgetAcrossTables(t *testing.T) {
 	doc.Children = append(doc.Children, shortTableForPadding(70, 70).Children...)
 	doc.Children = append(doc.Children, shortTableForPadding(70, 70).Children...)
 
-	_, err := PadTables(doc, 0, 2, NewWriteBudget())
+	_, err := PadTables(doc, 0, 2, CutRows{}, NewWriteBudget())
 	if !errors.Is(err, ErrTablePadding) || !strings.Contains(err.Error(), "table 3") {
 		t.Fatalf("PadTables error = %v, want ErrTablePadding naming table 3", err)
 	}
+}
+
+// Only rows that lose cells use bite placement: the remainders of the rows a splice cut, and the
+// empty header row it gives a table whose header row it removed, which keeps the cells after its
+// range over their columns. Pre-existing short rows keep their cells in place, even with
+// identical text and missing or repeated ids, and a row the document holds empty, which the splice
+// keeps whole, stays and is padded at its end. Each range is replaced with an empty paragraph, as
+// rejecting an insert does.
+func TestPadTablesPlacesOnlyTheCellsOfTheRowsTheSpliceCut(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown string
+		// short are the rows, the header row 0, that keep only their first cell before the
+		// splice, as rows a live document holds short.
+		short, empty []int
+		duplicateIDs bool
+		from, to     string
+		want         [][]string
+	}{
+		{
+			name:     "a paragraph into the header row, above two rows already short",
+			markdown: "Intro QQ\n\n| ZZH1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n| X | x |\n| C | D |\n",
+			short:    []int{2, 3},
+			from:     "QQ",
+			to:       "ZZ",
+			want:     [][]string{{"", "H2"}, {"A", "B"}, {"X", ""}, {"X", ""}, {"C", "D"}},
+		},
+		{
+			name:     "one body row into the next, above a row already short",
+			markdown: "| H1 | H2 | H3 |\n| --- | --- | --- |\n| A | BQQ | E |\n| ZZC | D | F |\n| X | x | x |\n",
+			short:    []int{3},
+			from:     "QQ",
+			to:       "ZZ",
+			want:     [][]string{{"H1", "H2", "H3"}, {"A", "BC", ""}, {"", "D", "F"}, {"X", "", ""}},
+		},
+		{
+			name:     "text inside a row already short, below another",
+			markdown: "| H1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n| YQ | y |\n| C | D |\n",
+			short:    []int{2, 3},
+			from:     "Q",
+			to:       "Q",
+			want:     [][]string{{"H1", "H2"}, {"A", "B"}, {"X", ""}, {"Y", ""}, {"C", "D"}},
+		},
+		{
+			name:         "a paragraph into the header row, above an empty row, with repeated ids",
+			markdown:     "Intro QQ\n\n| ZZH1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n| C | D |\n",
+			short:        []int{2},
+			empty:        []int{1},
+			duplicateIDs: true,
+			from:         "QQ",
+			to:           "ZZ",
+			want:         [][]string{{"", "H2"}, {"", ""}, {"X", ""}, {"C", "D"}},
+		},
+		{
+			name:     "a paragraph into the first body row",
+			markdown: "Intro QQ\n\n| H1 | H2 |\n| --- | --- |\n| ZZC | D |\n| E | F |\n",
+			from:     "QQ",
+			to:       "ZZ",
+			want:     [][]string{{"", ""}, {"", "D"}, {"E", "F"}},
+		},
+		{
+			name:     "a paragraph into the first body row, above a row already short",
+			markdown: "Intro QQ\n\n| H1 | H2 |\n| --- | --- |\n| ZZC | D |\n| E | F |\n| G | g |\n",
+			short:    []int{3},
+			from:     "QQ",
+			to:       "ZZ",
+			want:     [][]string{{"", ""}, {"", "D"}, {"E", "F"}, {"G", ""}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := parseFixture(t, test.markdown)
+			Walk(doc, func(node *Node) bool {
+				if node.Type != "table" {
+					return true
+				}
+				for _, index := range test.short {
+					node.Children[index].Children = node.Children[index].Children[:1]
+				}
+				for _, index := range test.empty {
+					node.Children[index].Children = nil
+				}
+				Walk(node, func(inside *Node) bool {
+					inside.Attrs = inside.Attrs.withoutID()
+					if test.duplicateIDs && inside.Type != "text" {
+						inside.SetID("same")
+					}
+					return true
+				})
+				return false
+			})
+			start, err := FindQuote(doc, test.from, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end, err := FindQuote(doc, test.to, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cut := Range{From: start.From, To: end.To}
+			valid, err := ValidateDocument(doc, "Splice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spliced, rows, err := valid.SpliceCut(cut, &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, last, err := valid.BlockIndexes(cut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unpadded := tableCellTexts(t, spliced)
+			padded, err := PadTables(spliced, first, last+len(spliced.Children)-len(doc.Children), rows, NewWriteBudget())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := tableCellTexts(t, padded); !slices.EqualFunc(got, test.want, slices.Equal[[]string]) {
+				t.Fatalf("padded rows = %q, want %q", got, test.want)
+			}
+			if got := tableCellTexts(t, spliced); !slices.EqualFunc(got, unpadded, slices.Equal[[]string]) {
+				t.Fatalf("PadTables changed the tree it padded from %q to %q", unpadded, got)
+			}
+		})
+	}
+}
+
+// Paragraph attributes can prevent a join and make Splice fit the replacement at the document.
+// Removing the first table and the paragraph after it then moves a later table into their place.
+// Its short header is not a remainder of the removed header, and takes its cells at its end.
+func TestPadTablesDoesNotTreatAFollowingTableAsCutAfterAnAttributeFallback(t *testing.T) {
+	t.Parallel()
+	doc := parseFixture(t, "| H1 | H2 |\n| --- | --- |\n| A | B |\n\nEnd\n\n| L | M |\n| --- | --- |\n| P | Q |\n")
+	doc.Children[2].Children[0].Children = doc.Children[2].Children[0].Children[:1]
+	left, right := doc.Children[0].Children[0].Children[0].Children[0], doc.Children[1]
+	left.Attrs.carried = carriedAttrs{"alignment": "left"}
+	right.Attrs.carried = carriedAttrs{"alignment": "right"}
+	start, err := FindQuote(doc, "H1", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := FindQuote(doc, "End", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := ValidateDocument(doc, "Splice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, cut, err := valid.SpliceCut(Range{From: start.From, To: end.To}, &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Children) != 1 || after.Children[0].Type != "table" {
+		t.Fatalf("the splice left %v, want the following table alone", after)
+	}
+	if got, want := tableCellTexts(t, after), [][]string{{"L"}, {"P", "Q"}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Fatalf("after the splice the following table holds %q, want %q", got, want)
+	}
+	padded, err := PadTables(after, 0, 0, cut, NewWriteBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tableCellTexts(t, padded), [][]string{{"L", ""}, {"P", "Q"}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Fatalf("the following table's padded rows = %q, want %q", got, want)
+	}
+}
+
+// A splice normalizes only the nodes it cuts. A table it keeps whole beside the cut, here after
+// the quote's paragraph the range ends in, keeps its empty body row, which the schema allows, so
+// the table stays valid, and padding gives that row its cell at its end.
+func TestSpliceKeepsTheEmptyRowOfATableItKeepsWhole(t *testing.T) {
+	t.Parallel()
+	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
+	paragraph := func(value string) *Node { return &Node{Type: "paragraph", Children: []*Node{text(value)}} }
+	table := &Node{Type: "table", Children: []*Node{
+		{Type: "table_header_row", Children: []*Node{{Type: "table_header", Children: []*Node{paragraph("a")}}}},
+		{Type: "table_row"},
+	}}
+	doc := &Node{Type: "doc", Children: []*Node{
+		paragraph("Intro QQ"),
+		{Type: "blockquote", Children: []*Node{paragraph("ZZx"), table}},
+	}}
+	start, err := FindQuote(doc, "QQ", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := FindQuote(doc, "ZZ", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := ValidateDocument(doc, "Splice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, cut, err := valid.SpliceCut(Range{From: start.From, To: end.To}, &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}}})
+	if err != nil {
+		t.Fatalf("splicing beside a table whose body row is empty: %v", err)
+	}
+	if got, want := tableCellTexts(t, after), [][]string{{"a"}, {}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Fatalf("after the splice the kept table holds %q, want %q", got, want)
+	}
+	padded, err := PadTables(after, 0, len(after.Children)-1, cut, NewWriteBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tableCellTexts(t, padded), [][]string{{"a"}, {""}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Fatalf("the kept table's padded rows = %q, want %q", got, want)
+	}
+}
+
+// A container's first table does not end the padding walk: every table inside the changed block
+// is padded, and the blocks beside it stay shared with the input tree.
+func TestPadTablesPadsEveryTableInsideAChangedBlock(t *testing.T) {
+	t.Parallel()
+	first := shortTableForPadding(2, 1).Children[0]
+	second := shortTableForPadding(3, 1).Children[0]
+	untouched := &Node{Type: "paragraph"}
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "blockquote", Children: []*Node{first, second}}, untouched}}
+	padded, err := PadTables(doc, 0, 0, CutRows{}, NewWriteBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, width := range []int{2, 3} {
+		table := padded.Children[0].Children[index]
+		if got := len(table.Children[1].Children); got != width {
+			t.Errorf("nested table %d's body row holds %d cells, want %d", index, got, width)
+		}
+		if got := len(doc.Children[0].Children[index].Children[1].Children); got != 1 {
+			t.Errorf("padding changed nested input table %d's body row to %d cells", index, got)
+		}
+	}
+	if padded.Children[1] != untouched {
+		t.Fatal("padding copied a document-level block outside the changed range")
+	}
+}
+
+// A refusal in the second nested table stops the walk there, before charging the third table,
+// and answers no tree, without changing the input. All tables share the write's padding budget.
+func TestPadTablesStopsAtTheFirstNestedTablePastTheBudget(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "blockquote", Children: []*Node{
+		shortTableForPadding(70, 70).Children[0],
+		shortTableForPadding(80, 80).Children[0],
+		shortTableForPadding(2, 1).Children[0],
+	}}}}
+	budget := NewWriteBudget()
+	padded, err := PadTables(doc, 0, 0, CutRows{}, budget)
+	if !errors.Is(err, ErrTablePadding) || !strings.Contains(err.Error(), "table 2") || padded != nil {
+		t.Fatalf("padding nested tables = %v, %v, want nil and ErrTablePadding naming table 2", padded, err)
+	}
+	if budget.tables != 2 {
+		t.Fatalf("padding charged %d tables, want 2, stopping at the refused table", budget.tables)
+	}
+	for index, table := range doc.Children[0].Children {
+		if got := len(table.Children[1].Children); got != 1 {
+			t.Errorf("padding changed nested input table %d's body row to %d cells", index, got)
+		}
+	}
+}
+
+// tableCellTexts is the text of each cell of doc's first table, row by row.
+func tableCellTexts(t *testing.T, doc *Node) [][]string {
+	t.Helper()
+	var rows [][]string
+	Walk(doc, func(node *Node) bool {
+		if node.Type != "table" {
+			return true
+		}
+		for _, row := range node.Children {
+			cells := make([]string, 0, len(row.Children))
+			for _, cell := range row.Children {
+				cells = append(cells, TextContent(cell))
+			}
+			rows = append(rows, cells)
+		}
+		return false
+	})
+	if rows == nil {
+		t.Fatal("the document holds no table")
+	}
+	return rows
 }
 
 func shortTableForPadding(width, bodyRows int) *Node {

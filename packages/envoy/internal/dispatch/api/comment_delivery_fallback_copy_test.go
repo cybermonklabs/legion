@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -169,7 +170,7 @@ func TestAClaimantWhoseResentMentionFailsStillHearsTheComment(t *testing.T) {
 		t.Fatalf("comment.created deliveries = %#v, want the one event's, its claimant copy left to the resend", published)
 	}
 
-	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, claimed.ID, "the resend settled", func(attempts []model.CommentDelivery) bool {
@@ -193,7 +194,7 @@ func TestAClaimantWhoseResentMentionFailsStillHearsTheComment(t *testing.T) {
 func publishedFallbackCopies(t *testing.T, deps Deps, issueKey, commentID string) []string {
 	t.Helper()
 	runOutboxUntilSettled(t, deps, acceptingPublisher{}, issueKey, commentID)
-	rows, err := deps.System.Pool.Query(context.Background(), `
+	rows, err := deps.Store.Pool.Query(context.Background(), `
 		select destination from comment_fallback_copies where comment_id = $1 and published order by destination
 	`, commentID)
 	if err != nil {
@@ -246,8 +247,8 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.System, Publisher: publisher, Broker: events.NewBroker(),
-			Listen:     deps.System.Pool.Listener,
+			Store: deps.Store, Publisher: publisher, Broker: events.NewBroker(),
+			Listen:     deps.Store.Pool.Listener,
 			RoleClaims: claimedRole{}, Sessions: claimedRole{},
 		}).Run(ctx)
 	}()
@@ -255,7 +256,7 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 		cancel()
 		<-stopped
 	}()
-	awaitOutboxSettled(t, deps.System, issueKey, commentID)
+	awaitOutboxSettled(t, deps.Store, issueKey, commentID)
 }
 
 // awaitOutboxSettled waits until the outbox running beside the test has published every event of
@@ -530,7 +531,7 @@ func aMentionQueuedOn(t *testing.T, route string, options testServerOptions) que
 		}
 	}
 	reached, release := state.stall("s1")
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	sending := postMentionOfS1(t, handler, issue.Key, "first")
 	<-reached
 	queued := postMentionOfS1(t, handler, issue.Key, "second")

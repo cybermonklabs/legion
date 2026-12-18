@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 // durableBindInterval is how often an intake that does not deliver tries for its durable's hold,
@@ -59,6 +60,17 @@ const (
 )
 
 func intakeHoldName(durable string) string { return "delivery-intake-" + durable }
+
+// PushIntakeHold is the name of the hold (duty_holds) of the delivery intake's durable, under which
+// the one process that delivers from it hands each push of a branch to its importer (PushImports).
+// The intake takes the row before its NATS client has connected (attempt takes the hold before its
+// first call to NATS), renews it every intakeHoldRenew while the database answers, whether NATS
+// answers or not, and releases it when it stops; a dead holder's row lapses intakeHoldTTL after its
+// last renewal. A live row so says that a process runs the intake that would hand a push over, not
+// that pushes are arriving: while that process's NATS is out of reach, a source a recent sync
+// covers waits for the importer's one-hour cover, which bounds the lag
+// (architecture.Importer.ListDue).
+func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
 
 // intakeHoldToken is what an intake's hold records as its token:
 //
@@ -215,6 +227,11 @@ type heldDurable struct {
 	// it arrived on: that is what carries the handler's context and what says whether an answer
 	// of the handler's own is still the hold's to make (intakeDelivery.mayAnswer).
 	handle func(delivery *intakeDelivery, message intakeMessage)
+	// beforeTakeOver, when not nil, runs in each take-over under this intake's hold, before the
+	// take-over changes the durable, and a take-over it fails does not go on: the delivery
+	// intake's mark of every issue with an open head (markOpenHeadsOwed). Nil for the job intake
+	// and for a held durable outside this package.
+	beforeTakeOver func(ctx context.Context) error
 
 	// hold is the durable's hold while this intake holds it.
 	hold *duty.Hold
@@ -242,15 +259,14 @@ type heldDurable struct {
 	// bound, when not nil, is the owner's take-over callback: it runs on the run loop once each
 	// take-over has bound the durable, with the subject recorded and the subscription delivering,
 	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. The
-	// two intakes of this package set none; a held durable outside it names one (NewHeldDurable).
+	// delivery intake starts its CI record watch there (heldRecordWatch.start), which must not
+	// block the run loop; the job intake sets none; a held durable outside this package names one
+	// (NewHeldDurable).
 	bound func()
 	// boundHook, when not nil, runs once a take-over has bound the durable, before the take-over
 	// returns. It is nil outside tests: a test sets it to hold a take-over that has bound the
 	// durable until past Run's ctx's end.
 	boundHook func()
-	// refusals, when not nil, is how this durable waits out its grant's refusal of a take-over
-	// call (WithRefusalWait, refused). It is nil for the two intakes here.
-	refusals *refusalWait
 	// bindEvery, when not zero, is how often run polls in place of durableBindInterval. It is zero
 	// outside tests; worstPhasePoll (intake_takeover_lost_test.go) says why a row sets it.
 	bindEvery time.Duration
@@ -332,6 +348,10 @@ const intakeHoldLost = "dispatch delivery: the intake's hold is lost; it stops d
 // takeOverStepRetried is the line of a take-over step retryHeld tries again.
 const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it again"
 
+// takeOverBackoff is retryHeld's schedule of waits between the tries of one step, read by the wait
+// it last used (Next): takeOverFirstRetry doubling up to takeOverLastRetry, with no jitter.
+var takeOverBackoff = retry.Backoff{Base: takeOverFirstRetry, Cap: takeOverLastRetry}
+
 // run delivers from the durable while this intake holds its hold, and stands by for it otherwise,
 // until ctx ends; then it stops delivering and releases the hold (stop), under the one stop
 // deadline armed on the intake's clock (stopContext), so a take-over under way at that moment spends
@@ -343,10 +363,9 @@ const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it
 //
 // At once and each durableBindInterval while it delivers nothing, it tries for the hold and the
 // durable (attempt), and again the moment a hold an attempt found held live lapses, by the time
-// that attempt's read left it, unless WithRefusalWait is waiting out its grant's refusal
-// (waitsOutRefusal); each intakeHoldRenew while it delivers, it checks the durable still delivers
-// to it (check); and the moment its hold is lost it stops delivering. The tries, the lapse timer
-// and the checks run on the hold's clock (holdClock): the tries and the checks each on a
+// that attempt's read left it; each intakeHoldRenew while it delivers, it checks the durable still
+// delivers to it (check); and the moment its hold is lost it stops delivering. The tries, the lapse
+// timer and the checks run on the hold's clock (holdClock): the tries and the checks each on a
 // clock.Ticker whose next tick is armed once the work for the one before is done.
 //
 // A test's hook on the tuning, when one is set, runs once a try (attempted) or a check (checked) has
@@ -387,7 +406,7 @@ func (d *heldDurable) run(ctx context.Context) {
 	// attempt tries for the hold and the durable while this intake delivers nothing, arming or
 	// stopping the lapse timer by what the try found, and reports whether it tried.
 	attempt := func() bool {
-		if d.subject != "" || d.waitsOutRefusal() {
+		if d.subject != "" {
 			return false
 		}
 		if d.attemptHook != nil {
@@ -473,9 +492,6 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 		}
 	}
 	info, err := d.lookupDurable(ctx)
-	if d.refused("look up NATS consumer", err) {
-		return
-	}
 	if err == nil && d.boundElsewhere(info) {
 		return 0
 	}
@@ -485,14 +501,28 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	return 0
 }
 
-// lookupDurable reads the durable's state from the server, bounded by intakeHoldRenew on the hold's
-// clock (holdClock), the clock the try or the check that reads it runs on, and by the connection it
-// goes out on (onConnection).
+// lookupDurable reads the durable's state from the server, bounded by intakeHoldRenew and the current
+// hold's loss deadline on the hold's clock (holdClock), by ctx, and by the connection it goes out on
+// (onConnection).
 func (d *heldDurable) lookupDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-	// nats.go is shown a deadline it can read: a fake's is its own (clock.WithShownTimeout).
-	lookup, cancel := clock.WithShownTimeout(d.holdClock, ctx, intakeHoldRenew)
+	bounded, cancel := d.withinHold(ctx, intakeHoldRenew)
 	defer cancel()
+	// nats.go is shown a deadline it can read; the view arms no timer of its own.
+	lookup, _ := clock.WithShownDeadline(bounded)
 	return onConnection(lookup, d.nats, d.consumerInfo)
+}
+
+// withinHold bounds parent by within from now on the hold's clock (holdClock) and by the current
+// hold's loss deadline (duty.Hold.Deadline), whichever comes first: a call on the hold's clock
+// ends no later than the hold's loss deadline. With no hold, within alone bounds it.
+func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (context.Context, context.CancelFunc) {
+	deadline := d.holdClock.Now().Add(within)
+	if d.hold != nil {
+		if lost := d.hold.Deadline(); lost.Before(deadline) {
+			deadline = lost
+		}
+	}
+	return d.holdClock.WithDeadline(parent, deadline)
 }
 
 // heldElsewhere is the standby line of an intake whose durable's hold another process holds live.
@@ -554,48 +584,6 @@ func (d *heldDurable) boundElsewhere(info *natsgo.ConsumerInfo) bool {
 // not passed (duty.Hold.Deadline), read on the hold's clock (holdClock).
 func (d *heldDurable) holds() bool {
 	return d.hold != nil && d.holdClock.Now().Before(d.hold.Deadline())
-}
-
-// refusalWaitFor is how long a held durable built WithRefusalWait waits after its grant refused a
-// take-over call before its next attempt, and how often at most it logs RefusedDurableLine. A
-// grant changes when its hub's operator renders it again, not from one minute to the next.
-const refusalWaitFor = time.Minute
-
-// RefusedDurableLine is the line of a held durable built WithRefusalWait whose grant refused a
-// take-over call, at WARN, at once and then at most once per refusalWaitFor (refused). It names
-// the durable, the call refused (step), the wait (retry_in) and the server's refusal (error).
-const RefusedDurableLine = "dispatch delivery: the NATS user may not use this durable; its next attempt waits a minute"
-
-// refusalWait is a held durable's wait after its grant's refusal (WithRefusalWait): until, the
-// moment on now before which it makes no attempt, and logged, when it last logged
-// RefusedDurableLine. The run loop owns both, since the attempt, its take-over and each step of
-// that take-over run on it.
-type refusalWait struct {
-	now           func() time.Time
-	until, logged time.Time
-}
-
-// refused reports whether err is the grant's refusal (bus.ErrPublishDenied) of the take-over call
-// step, for a durable built WithRefusalWait, and records it: the next attempt waits refusalWaitFor
-// (waitsOutRefusal), and the refusal is logged at WARN unless one was logged within
-// refusalWaitFor. For any other durable or error it reports false and records nothing.
-func (d *heldDurable) refused(step string, err error) bool {
-	if d.refusals == nil || !errors.Is(err, bus.ErrPublishDenied) {
-		return false
-	}
-	now := d.refusals.now()
-	d.refusals.until = now.Add(refusalWaitFor)
-	if d.refusals.logged.IsZero() || !now.Before(d.refusals.logged.Add(refusalWaitFor)) {
-		d.refusals.logged = now
-		d.tuning.log.Warn(RefusedDurableLine, "name", d.name, "step", step, "retry_in", refusalWaitFor, "error", err)
-	}
-	return true
-}
-
-// waitsOutRefusal reports whether this durable's next attempt is not due yet: it was built
-// WithRefusalWait and its grant refused a take-over call less than refusalWaitFor ago (refused).
-func (d *heldDurable) waitsOutRefusal() bool {
-	return d.refusals != nil && d.refusals.now().Before(d.refusals.until)
 }
 
 // durableDeliversElsewhere is the line of an intake whose durable no longer delivers to its

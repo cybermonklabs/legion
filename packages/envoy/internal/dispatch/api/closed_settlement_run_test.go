@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // runCloseSpec is the spec of TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun: a paragraph
@@ -128,7 +129,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		t.Fatalf("parse the browser's paragraph: %v", err)
 	}
 	peer := connectBrowserPeer(t, documentService, spec.id)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	stored := storedUpdateCount(t, database, spec.id)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		kept := slices.DeleteFunc(slices.Clone(tree.Children), func(child *pmdoc.Node) bool {
@@ -147,7 +148,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		t.Fatalf("the decision whose block the browser deleted reads %s before the close, want open: no settlement may have run yet", before.State)
 	}
 
-	run, err := directServer(deps).recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "alice"}, "", "Close the issue for me.")
+	run, err := directServer(deps).recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Close the issue for me.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}

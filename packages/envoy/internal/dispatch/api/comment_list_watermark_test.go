@@ -75,9 +75,7 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 	before := commentListValidator(t, handler, target, "GET "+target)
 	lastSeq := issueLastSeq(t, database, issue.Key)
 
-	// The claim the comment's own delivery makes, on a copy of its author's request: under the
-	// viewer of alice, who wrote the comment.
-	ctx := asPerson(t, served, "alice")
+	ctx := context.Background()
 	tx, err := served.begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
@@ -111,9 +109,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment whose delivery is about to be resolved.")
 	target := commentListOf(issue.Key)
 
-	// The claim and the resolution the comment's delivery writes, on a copy of its author's
-	// request: under the viewer of alice, who wrote the comment.
-	ctx := asPerson(t, served, "alice")
+	ctx := context.Background()
 	tx, err := served.begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
@@ -223,8 +219,6 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the read's own
 		// statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
-		// The request's viewer is resolved on the untraced system store too (access.Resolve).
-		system: database,
 		// A settlement of the issue's spec is database work of its own on the same pool; a delay
 		// no test run reaches keeps it out of the count.
 		settle: time.Hour,
@@ -400,15 +394,12 @@ func TestTwoWritersCommittingAtOnceEachKeepTheirBump(t *testing.T) {
 		t.Fatalf("write the second comment: %v", err)
 	}
 
-	// A new attempt is opened only by a person's or an agent's Retry (claimCommentDeliveryAttempt),
-	// a request that runs under its caller's viewer: here alice's.
-	retry := asPerson(t, served, "alice")
-	claimer, err := served.begin(retry)
+	claimer, err := served.begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = claimer.Rollback(ctx) }()
-	if _, err := openCommentDeliveryAttempt(retry, claimer, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}); err != nil {
+	if _, err := openCommentDeliveryAttempt(ctx, claimer, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
 	}
 

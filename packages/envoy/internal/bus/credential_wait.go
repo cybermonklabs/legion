@@ -148,7 +148,7 @@ func withLastRefusal(err, refusal error) error {
 // or a token: nats.Nkey keeps the public key in the options it sets, which is all this reads of
 // the seed's option.
 func CredentialName(environment func(string) (string, bool)) string {
-	option, _, err := credential(environment)
+	option, err := credential(environment)
 	switch {
 	case err != nil:
 		return "an unusable credential (" + err.Error() + ")"

@@ -13,14 +13,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Dispatch's grants alone reach the room subjects: the set a hub renders for it (Dispatch) and the
-// auth service's answer built on that set (DispatchAnswer).
 func TestOnlyDispatchsGrantReachesTheRoomSubjects(t *testing.T) {
 	require.Equal(t, "dispatch.rooms.", bus.RoomSubjectPrefix)
 	for name, grant := range grantTable(t) {
 		t.Run(name, func(t *testing.T) {
-			dispatch := strings.HasPrefix(name, "Dispatch(") || strings.HasPrefix(name, "DispatchAnswer(")
-			require.NoError(t, roomGrantProblem(name, grant, dispatch))
+			require.NoError(t, roomGrantProblem(name, grant, strings.HasPrefix(name, "Dispatch(")))
 		})
 	}
 

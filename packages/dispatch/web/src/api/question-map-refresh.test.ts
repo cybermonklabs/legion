@@ -12,7 +12,9 @@ import type { DispatchEvent, EventType, ReferenceQuestions } from "./types";
  * which the page draws every `#id` bound to that document from. Each event type has one rule
  * (`QUESTION_MAP_RULES`), and `questionMapTargets` applies it: a version reads its document's
  * map, an ask event the map of its document and of each document that holds the ask, a change
- * of project access every question-map read, and any other event none.
+ * of project access every question-map read, a document's delete and its restore the maps of that
+ * document and of its texts (held by `artifact-way-back-refresh.test.ts`), and any other event
+ * none.
  */
 
 /** An event of `type`, with the payload its rule reads; the feed's union is wider than this test
@@ -191,16 +193,6 @@ test("a change of project access reads every question-map read again, each sourc
   expect(QUESTION_MAP_RULES["project.access_changed"]).toBe("access");
   const targets = questionMapTargets(
     eventOf("project.access_changed", { change: "visibility", project: "CORE" }, { issue: null })
-  );
-  expect(targets.map(shapeOf)).toEqual([
-    { exact: false, queryKey: ["references", "questions"], tested: false },
-  ]);
-});
-
-test("a change of an access group reads every question-map read again", () => {
-  expect(QUESTION_MAP_RULES["access_group.changed"]).toBe("access");
-  const targets = questionMapTargets(
-    eventOf("access_group.changed", { change: "updated", name: "crew" }, { issue: null })
   );
   expect(targets.map(shapeOf)).toEqual([
     { exact: false, queryKey: ["references", "questions"], tested: false },

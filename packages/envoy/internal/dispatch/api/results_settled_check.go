@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -24,12 +25,12 @@ import (
 // Verification document of the set holds — or one that is not a `check` block — is 400
 // UNKNOWN_CHECK.
 //
-// The scope is the recording issue and every issue above it, read as the owner
-// (refs.IssueAncestors), and the checks are read under the request's viewer. A check of an issue
-// whose project the viewer does not see is left out before the matches are counted (seenBy),
-// whatever the credential lists: such a check alone is 400 UNKNOWN_CHECK, the answer of a check
-// that does not exist, and a 409 CHECK_AMBIGUOUS names no issue that the viewer does not see.
-func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, value string) (resolvedCheck, error) {
+// caller is the one project the request's credential names, empty for a credential that names
+// none. Such a caller does not see a check of an issue of a private project that the credential
+// does not name, so resolveCheck leaves out each such check before it counts the matches (seenBy):
+// a private check alone is 400 UNKNOWN_CHECK, the answer of a check that does not exist, and a
+// 409 CHECK_AMBIGUOUS names no issue that the caller does not see.
+func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return resolvedCheck{}, err
@@ -85,7 +86,9 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, value st
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	found = seenBy(ctx, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
+	if caller != "" {
+		found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
+	}
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
 	}
@@ -117,15 +120,15 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, value st
 // which is a property of the artifacts row and not of a block row, so a Verification document
 // whose blocks the index does not hold yet still answers a reference every check can be
 // addressed by.
-func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, trees *displayTreeReader) ([]model.CheckBlock, error) {
+func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	checks, err := s.checkBlocksIn(ctx, artifact.ID, trees)
 	if err != nil {
 		return nil, err
 	}
 	if len(checks) == 0 {
-		return []model.CheckBlock{}, nil
+		return []displaymodel.CheckBlock{}, nil
 	}
-	indexed := make(map[string]model.CheckBlock, len(checks))
+	indexed := make(map[string]displaymodel.CheckBlock, len(checks))
 	rows, err := q.Query(ctx, `
 		select block_id, changed_version, text_sha256
 		from document_blocks where artifact_id = $1 and type = 'check'
@@ -135,7 +138,7 @@ func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Ar
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var block model.CheckBlock
+		var block displaymodel.CheckBlock
 		if err := rows.Scan(&block.BlockID, &block.Version, &block.SHA256); err != nil {
 			return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 		}

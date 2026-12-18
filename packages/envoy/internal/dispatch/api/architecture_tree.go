@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -131,7 +132,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 // renderer, from this tree.
 type architectureTreeNoneRead struct {
 	model.ArchitectureTreeNone
-	ReasonTree model.DisplayTree `json:"reason_tree,omitempty"`
+	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
 }
 
 // loadTreeComponents reads the project's current model — every source's components — in id
@@ -190,9 +191,7 @@ var treeIssuesQuery = `
 	`
 
 // loadTreeIssues reads every issue of the project — icebox and closed included — with its
-// effective attachment resolved, in the issue list's order (lifecycle status, then rank). An
-// issue's parent of another project that the request's viewer does not see reads null
-// (maskHiddenIssues), as the issue's own read answers it.
+// effective attachment resolved, in the issue list's order (lifecycle status, then rank).
 func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue, error) {
 	rows, err := q.Query(ctx, treeIssuesQuery, project)
 	if err != nil {
@@ -214,18 +213,7 @@ func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue
 		issue.Components = components.resolve(issue.Key)
 		issues = append(issues, issue)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
-	parents := make([]**string, len(issues))
-	for index := range issues {
-		parents[index] = &issues[index].Parent
-	}
-	if err := maskHiddenIssues(ctx, q, parents...); err != nil {
-		return nil, err
-	}
-	return issues, nil
+	return issues, rows.Err()
 }
 
 // attachTreeIssues joins every issue's effective set to the component containment closure

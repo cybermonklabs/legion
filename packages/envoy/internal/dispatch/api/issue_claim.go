@@ -84,34 +84,6 @@ func claimHolder(actor model.Actor, liveTitle string) string {
 	return "session " + actor.ID + " (" + title + ")"
 }
 
-// unseenHolder is actor as a reader reads it who does not see its session: its kind and its id
-// alone (deliverymask.ReduceActor), which claimHolder names with no title.
-func unseenHolder(actor model.Actor) model.Actor {
-	return model.Actor{Kind: actor.Kind, ID: actor.ID}
-}
-
-// holderWords is what a refusal that names a claim's holder says, worded for each reader before
-// the answer is written, so no reader's words are ever cut out of another's: whole for a reader
-// who sees the holder, named as claimHolder names it, and unseen for a reader who does not see the
-// holder's session, which names it by its kind and id alone and says nothing a lookup of that
-// session would add: its title, its state, when it was last seen or when its claim comes free
-// (dispatch://INFRA-6168/comment/bd918176-efa2-475e-9823-adfabe3417b0). The answer's walk gives
-// each reader its words (actorWalk.worded). Only a session holder has unseen words, since no other
-// holder is hidden from anyone, and a refusal whose words name no holder carries none.
-type holderWords struct {
-	holder        model.Actor
-	whole, unseen string
-}
-
-// claimAlternative is what a claim refusal offers its caller beside asking the holder: the force
-// of a route that has it (personRule.forcible), and any human's release on one that does not.
-func claimAlternative(forcible bool) string {
-	if forcible {
-		return "or a human can force the claim"
-	}
-	return "or any human can"
-}
-
 // claimConflict refuses to take or clear a claim its holder still holds. It carries the claim
 // so the 409 names the holder, its title and when it claimed, and so a caller that wants the
 // claim itself has it without a second read.
@@ -135,57 +107,41 @@ type claimConflict struct {
 	forcible bool
 }
 
-// words is the refusal a caller reads, and it never says more than was established. A live
+// Error is the refusal a caller reads, and it never says more than was established. A live
 // session is named with the title it is running under and can be asked to release the issue;
 // an unresponsive one is named with the state it is in and when it was last seen, because the
 // caller's question is whether to wait and this answers it; a human holder had no liveness to
-// check and no session to message, so the text names the person to ask instead. A reader who
-// does not see the holder's session reads unseenClaimedWords, which holds none of that.
-func (c *claimConflict) words() holderWords {
+// check and no session to message, so the text names the person to ask instead.
+func (c *claimConflict) Error() string {
 	at := c.claim.At.UTC().Format(time.RFC3339)
-	alternative := claimAlternative(c.forcible)
-	words := holderWords{holder: c.claim.Actor}
-	if c.claim.Actor.Kind != "session" {
-		words.whole = fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
-			claimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
-		return words
+	alternative := "or any human can"
+	if c.forcible {
+		alternative = "or a human can force the claim"
 	}
-	words.unseen = unseenClaimedWords(c.claim, c.forcible)
-	holder := claimHolder(c.claim.Actor, c.liveTitle)
+	if c.claim.Actor.Kind != "session" {
+		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
+			claimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
+	}
 	switch {
 	case c.state == envoy.StateUnresponsive && c.lastSeen.IsZero():
 		// The listener named the state but no heartbeat behind it, so nothing dates the
 		// silence and the refusal names no instant it cannot stand behind.
-		words.whole = fmt.Sprintf(
+		return fmt.Sprintf(
 			"%s claimed this issue at %s and is unresponsive, not gone; ask that session to release it, %s",
-			holder, at, alternative,
+			claimHolder(c.claim.Actor, c.liveTitle), at, alternative,
 		)
 	case c.state == envoy.StateUnresponsive:
-		words.whole = fmt.Sprintf(
+		return fmt.Sprintf(
 			"%s claimed this issue at %s and is unresponsive since %s, not gone: it keeps the claim until %s; "+
 				"ask that session to release it, %s",
-			holder, at, c.lastSeen.UTC().Format(time.RFC3339), c.takeableAt.UTC().Format(time.RFC3339), alternative,
-		)
-	default:
-		words.whole = fmt.Sprintf(
-			"%s claimed this issue at %s and is still running; ask that session to release it, %s",
-			holder, at, alternative,
+			claimHolder(c.claim.Actor, c.liveTitle), at,
+			c.lastSeen.UTC().Format(time.RFC3339), c.takeableAt.UTC().Format(time.RFC3339), alternative,
 		)
 	}
-	return words
-}
-
-// Error is the refusal as a reader reads it who sees its holder.
-func (c *claimConflict) Error() string { return c.words().whole }
-
-// unseenClaimedWords is the ISSUE_CLAIMED refusal of claim, a session's, as a reader reads it who
-// does not see that session, on a route whose refusal offers force when forcible: the session by
-// its kind and id, when it claimed the issue, and what the caller can do. It holds nothing a
-// lookup of the session would add, so a fresh refusal (claimConflict.words) and a replay of a kept
-// one (unseenKeptRefusal) word it from the same typed facts, and read alike.
-func unseenClaimedWords(claim model.IssueClaim, forcible bool) string {
-	return fmt.Sprintf("%s claimed this issue at %s; ask that session to release it, %s",
-		claimHolder(unseenHolder(claim.Actor), ""), claim.At.UTC().Format(time.RFC3339), claimAlternative(forcible))
+	return fmt.Sprintf(
+		"%s claimed this issue at %s and is still running; ask that session to release it, %s",
+		claimHolder(c.claim.Actor, c.liveTitle), at, alternative,
+	)
 }
 
 // issueClaimedError is the 409 body POST and DELETE /api/v1/issues/{key}/claim, and PUT and DELETE
@@ -195,63 +151,22 @@ type issueClaimedError struct {
 	Claim *model.IssueClaim `json:"claim"`
 	Code  string            `json:"code"`
 	Error string            `json:"error"`
-	// words is Error worded for each reader (holderWords), which the answer's walk reads and no
-	// encoding writes.
-	words holderWords
 }
 
-// writeClaimError answers a claim refusal: the 409 ISSUE_CLAIMED body carries the claim itself,
-// the 503 ENVOY_UNAVAILABLE of a holder Dispatch cannot ask about names that holder, and every
-// other failure follows the usual handler mapping. Each body that names the holder carries its
-// words for each reader (holderWords), so WriteJSON gives a reader who does not see the holder's
-// session the claim's actor and the words that name it by its kind and id alone.
+// writeClaimError answers a claim refusal: the 409 ISSUE_CLAIMED body carries the claim
+// itself, and every other failure follows the usual handler mapping.
 func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.IssueClaimed)
-		words := conflict.words()
-		WriteJSON(w, status, issueClaimedError{Claim: &conflict.claim, Code: code, Error: words.whole, words: words})
-		return
-	}
-	var unavailable *holderUnavailable
-	if errors.As(err, &unavailable) {
-		code, status := refusalPair(r, apicode.EnvoyUnavailable)
-		words := unavailable.words()
-		WriteJSON(w, status, holderUnavailableError{Code: code, Error: words.whole, words: words})
+		WriteJSON(w, status, issueClaimedError{
+			Claim: &conflict.claim,
+			Code:  code,
+			Error: conflict.Error(),
+		})
 		return
 	}
 	s.writeHandlerError(w, r, err)
-}
-
-// holderUnavailable is the 503 ENVOY_UNAVAILABLE refusal of a claim write whose holder Dispatch
-// cannot ask about, because ENVOY_URL is not configured (fetchHolderLiveness). Its words name the
-// holder, so it carries the holder rather than words formatted for one reader, and
-// writeClaimError answers it as a holderUnavailableError.
-type holderUnavailable struct {
-	holder model.Actor
-}
-
-// words is the refusal for each reader (holderWords). Nothing asked the listener, so neither form
-// names a title the listener answered.
-func (e *holderUnavailable) words() holderWords {
-	const before, after = "ENVOY_URL is not configured, so Dispatch cannot tell whether ", " is still working"
-	words := holderWords{holder: e.holder, whole: before + claimHolder(e.holder, "") + after}
-	if e.holder.Kind == "session" {
-		words.unseen = before + claimHolder(unseenHolder(e.holder), "") + after
-	}
-	return words
-}
-
-// Error is the refusal as a reader reads it who sees its holder.
-func (e *holderUnavailable) Error() string { return e.words().whole }
-
-// holderUnavailableError is the body of a holderUnavailable refusal: the code and the words every
-// refusal's body holds (errorBody), and beside them the words for each reader (holderWords), which
-// the answer's walk reads and no encoding writes.
-type holderUnavailableError struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-	words holderWords
 }
 
 // holderLiveness is what the listener answered about the claim's holder, read with no
@@ -277,8 +192,8 @@ var errHolderUnjudged = errors.New("claim holder was not covered by the liveness
 // ago, so the two can disagree by that much and only this one decides a write.
 //
 // It must be called with nothing held: it is a cross-service HTTP call of up to five seconds,
-// and each process's request pool is bounded (store.requestPoolSize), so a connection held across
-// it is one fewer for that process's other requests, and a row lock held across it stalls every
+// and each process's pool is bounded (store.sharedPoolSize), so a connection held across it is
+// one fewer for that process's other requests, and a row lock held across it stalls every
 // process that writes the issue. An unreachable or unconfigured listener is a 503, never
 // "unknown, therefore free" — Dispatch does not hand one session's work to another on a
 // transport error, which is also why only the read answers "unknown" and goes on. Only a
@@ -286,7 +201,8 @@ var errHolderUnjudged = errors.New("claim holder was not covered by the liveness
 // which a holder of any other kind never produces, so no read is made for a human's claim.
 func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
 	if s.deps.Envoy == nil {
-		return holderLiveness{}, &holderUnavailable{holder: holder.Actor}
+		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
+			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
 	}
 	session, err := s.deps.Envoy.Session(ctx, holder.Actor.ID)
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -550,10 +466,11 @@ func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at ti
 }
 
 // claimEvent is the issue.claimed or issue.released record: what the claim became, whose claim
-// it replaced or cleared, and why.
+// it replaced or cleared, why, and the issue's ancestors, which the caller read in the write's
+// own transaction with issueAncestors.
 func claimEvent(
 	eventType string, key string, actor model.Actor, after model.Issue,
-	previous *model.IssueClaim, reason string,
+	previous *model.IssueClaim, reason string, ancestors []string,
 ) model.Event {
 	return issueOwner(key).event(eventType, actor, model.IssueClaimEventPayload{
 		Key:          key,
@@ -563,6 +480,7 @@ func claimEvent(
 		Claim:        after.Claim,
 		Previous:     previous,
 		Reason:       reason,
+		Ancestors:    ancestors,
 	})
 }
 
@@ -689,10 +607,10 @@ func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key st
 // held across one. A decision the judgement cannot make is errHolderUnjudged, which this
 // reports as errStaleResolution once the rollback has run, for the cycle to redo.
 //
-// Everything it reads - the issue, the Legion-managed walk, the moment the claim is stamped
-// with - is read before its first write, so the transaction holds a transaction id only for the
-// claim's update, the event's append and the commit, which go to the server as one batch
-// (INFRA-636). The issue the answer and the event's payload carry is the read issue with the
+// Everything it reads - the issue, the Legion-managed walk, the issue's ancestors, the moment the
+// claim is stamped with - is read before its first write, so the transaction holds a transaction
+// id only for the claim's update, the event's append and the commit, which go to the server as one
+// batch. The issue the answer and the event's payload carry is the read issue with the
 // claim this write gives it, not a second read of the row: a claim change moves nothing else in
 // the row, and every other writer of the row takes the issue's owner lock, which this
 // transaction holds. Only updated_at can move under a writer that takes the row alone, so it
@@ -750,6 +668,13 @@ func (s *server) claimWrite(
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 			return claimApplied{}, err
 		}
+		// The event names the issue's ancestors, as issue.created, issue.updated and issue.closed do
+		// (newIssueEventPayload). A claim moves no parent_key, and the walk reads the chain as it
+		// stands in this transaction, before the write, so it takes no transaction id either.
+		ancestors, err := issueAncestors(ctx, tx, before)
+		if err != nil {
+			return claimApplied{}, err
+		}
 		var claim *model.IssueClaim
 		if change.holder != nil {
 			claim = &model.IssueClaim{Actor: *change.holder, At: now}
@@ -758,7 +683,7 @@ func (s *server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason)
+		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err
@@ -814,9 +739,6 @@ func (s *server) claimCycle(
 	if applied.event.ID != 0 {
 		s.publish(r.Context(), applied.event)
 	}
-	// The answer reads the issue's parent as every read of it does: null where the caller does not
-	// see it.
-	maskHiddenIssuesOfAnswer(r.Context(), s.maskPool(), &applied.issue.Parent)
 	WriteJSON(w, http.StatusOK, claimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 
@@ -841,12 +763,6 @@ func (s *server) claimIssue(w http.ResponseWriter, r *http.Request) {
 // /api/v1/issues/{key}/claim and PUT /api/v2/issues/{key}/claim. A claim its holder sends again
 // keeps the claim as it stands and writes nothing, which is the no-op rule of the /api/v2 PUT
 // (dispatch://INFRA-4071/spec R8: a claim's holder is the caller who set it).
-//
-// A claim made in a session's name is refused, 403 SESSION_OUTSIDE_PROJECT, when that session does
-// not see the issue's project (refuseSessionOutsideIssue): the claimant is sent what a person tells
-// the issue (the outbox's addClaimantRoute). It is read before the claim's cycle, which writes
-// nothing until it decides; an issue the caller does not see answers no project here and is the
-// missing issue that cycle answers.
 func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input claimIssueInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -859,12 +775,6 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
-	if actor.Kind == "session" {
-		if err := s.refuseSessionOutsideIssue(r.Context(), key, actor.ID, "claim this issue"); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.ClosedAt != nil {
@@ -907,44 +817,17 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueClaimedError{
-		Claim: current,
-		Error: "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again",
-	}
+	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
-		answer.words = contendedWords(key, current.Actor)
-		answer.Error = answer.words.whole
+		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
+			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
 	code, status := refusalPair(r, apicode.ClaimContended)
-	answer.Code = code
-	WriteJSON(w, status, answer)
-}
-
-// contendedWords is the CLAIM_CONTENDED refusal's words for each reader (holderWords), naming
-// holder, the holder of key's claim as the cycle's last read showed it. Nothing on that path asked
-// the listener, so neither form names a title the listener answered.
-func contendedWords(key string, holder model.Actor) holderWords {
-	const rest = " as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
-	words := holderWords{holder: holder, whole: claimHolder(holder, "") + " holds the claim on " + key + rest}
-	if holder.Kind == "session" {
-		words.unseen = claimHolder(unseenHolder(holder), "") + " holds the claim on " + key + rest
-	}
-	return words
-}
-
-// unseenKeptRefusal is kept, a claim refusal of r's route that a key kept and whose claim is a
-// session's, as a reader reads it who does not see that session: worded again from the typed facts
-// the kept answer holds and from the route, as a fresh refusal is worded for that reader, and never
-// cut out of the kept words, which the key's row keeps whole. A CLAIM_CONTENDED refusal names the
-// holder of the route's issue that its claim holds (contendedWords). Every other refusal of the
-// route that carries a claim is ISSUE_CLAIMED, whose alternative is the route's own force: the
-// claim, POST /api/v1/issues/{key}/claim and PUT /api/v2/issues/{key}/claim, has one, and the
-// release, DELETE in either version, none (claimIssueAs, releaseIssueClaimAs).
-func unseenKeptRefusal(r *http.Request, kept issueClaimedError) string {
-	if contended, _ := refusalPair(r, apicode.ClaimContended); kept.Code == contended {
-		return contendedWords(r.PathValue("key"), kept.Claim.Actor).unseen
-	}
-	return unseenClaimedWords(*kept.Claim, r.Method != http.MethodDelete)
+	WriteJSON(w, status, issueClaimedError{
+		Claim: current,
+		Code:  code,
+		Error: message,
+	})
 }
 
 // releaseIssueClaim is DELETE /api/v1/issues/{key}/claim: the holder gives the issue up, a

@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -138,7 +138,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	t.Parallel()
 	statements := &markedStatements{}
 	handler, github, served := newPastResultsRig(t, statements)
-	database := served.deps.System
+	database := served.deps.Store
 	issue := issueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept))
 	for _, result := range []struct{ check, commit string }{{"k1", newHeadCommit}, {"k2", mergeCommit}} {
@@ -267,7 +267,7 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
 	writeHead(t, database, "acme/widgets", 65, headCommit, "open", issue.Key)
 	respellVerification(t, database, uploaded.Artifact.ID, uploaded.Version.Number)
-	record := func(what string) model.CheckResult {
+	record := func(what string) displaymodel.CheckResult {
 		t.Helper()
 		recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil))
 		if recorded.Code != http.StatusCreated {

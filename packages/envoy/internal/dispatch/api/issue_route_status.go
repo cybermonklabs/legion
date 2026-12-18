@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // An issue's route says where its messages go; whether that reaches anyone is a separate fact,
@@ -45,9 +44,8 @@ import (
 // roster: GET /v1/roles/{role} does report a lapsed holder's last_seen, and takes nothing from
 // that holder to do it (its claim_released is always false), but it answers for one role per
 // call, which is the lookup per issue this file's whole design refuses, and the last-seen memory
-// behind it is the answering listener's own process cache, not the shared registry. The owner
-// audit (skills/legion-controller/references/backlog-stewardship.md) and
-// `dispatch issues --help` (route_status) ask for two reads ten minutes apart instead.
+// behind it is the answering listener's own process cache, not the shared registry.
+// `dispatch issues --help` (route_status) asks for two reads ten minutes apart instead.
 
 // routeRoster is one listener answer about who is running. answered is false when the listener
 // is unconfigured or gave no list; every route then reads unknown, and reason says why:
@@ -121,8 +119,9 @@ var errListenerRefill = fmt.Errorf("%w: the listener was refilling its sessions 
 const routeRosterTimeout = 2 * time.Second
 
 // routeRosterTTL is how long one listener answer serves every process's issue reads and agents
-// lists. A route that reads no_holder already means only "nobody right now" (above), and the
-// owner audit reads ten minutes apart, so five seconds of age changes no decision, nor does it
+// lists. A route that reads no_holder already means only "nobody right now" (above), and
+// `dispatch issues` counts an issue unowned only when a read ten minutes later agrees, so five
+// seconds of age changes no decision, nor does it
 // for an agents list a human or a session reads to pick a target; it takes the listener call off
 // every read but one in five seconds, and the decode of the whole fleet's list off every read but
 // one per process. A test process may set another (Deps.RouteRosterTTL).
@@ -270,38 +269,6 @@ func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
 		roster.reason = model.RouteReasonUnreachable
 	}
 	return roster
-}
-
-// refreshListenerRecord asks the listener again where the stored listener answer (route_roster)
-// has passed its expires_at, in this process's one fetch, and stores what it answers for every
-// process (readRouteRoster): it is Background.RefreshListenerRecord, which the outbox runs before
-// it judges a session's sight by the list of a record that had expired
-// (outbox.Deps.RefreshListenerRecord), since the sight rule reads a listener list only from a
-// stored answer that has not passed its expires_at (access.SessionSeesProjectClause). It is the
-// server's own work, which the outbox calls on its own context, so it marks that context as system
-// work (store.WithSystemWork) and its statements on the request store run on the system pool. An
-// end-to-end test process, whose reads keep no stored answer (Deps.ListenerRosterUncached), asks
-// the listener and stores its answer here all the same, as a fetch stores it. A listener that does
-// not answer is stored as the silence it is, which lists no session; a read of the stored answer
-// that fails leaves it as it was, and is logged. A server with no listener or no database
-// refreshes nothing.
-func (s *server) refreshListenerRecord(ctx context.Context) {
-	if s.deps.Envoy == nil || s.deps.Store == nil {
-		return
-	}
-	ctx = store.WithSystemWork(ctx)
-	var err error
-	if s.deps.ListenerRosterUncached {
-		var sent time.Time
-		if err = s.deps.Store.Pool.QueryRow(ctx, `select now()`).Scan(&sent); err == nil {
-			s.storeRouteRoster(ctx, sent, s.listRouteRoster(ctx))
-		}
-	} else {
-		_, err = s.readRouteRoster(ctx)
-	}
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("dispatch: refresh the listener's stored answer before a session's sight is judged by it; a session whose sight depends on its list is judged later", "error", err)
-	}
 }
 
 // routeRosterQuery reads the stored answer and the database's now() in one statement, which

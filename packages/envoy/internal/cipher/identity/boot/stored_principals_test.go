@@ -220,9 +220,8 @@ func decided(t *testing.T, row recordedRow, registry *identity.Registry) exchang
 	var kind identity.Kind
 	switch c.Kind {
 	case "devbox":
-		// Every recorded row was a full member's (exchange.ApproverUnrestricted): a restricted
-		// member's machine differs only in its lifetime (exchange.RestrictedLifetime), and the
-		// principal does not depend on it.
+		// Every recorded row was a full member's: a restricted member's machine is held to one
+		// named project (exchange.ApproverRestricted), which no row here carries.
 		claims, err := registry.Policy().Machine("00000000-0000-4000-8000-000000000001", c.Person, c.Session, nil, exchange.ApproverUnrestricted, nil)
 		if err != nil {
 			t.Fatalf("the set's decision of a dev box session: %v", err)
@@ -302,7 +301,7 @@ func subjectStaysValid(t *testing.T, row recordedRow) {
 	// A Kubernetes token login's subject is the account itself, held to BROKER_SERVICE_LOGINS; a
 	// machine's and a sign-in's are held to the fleet its entry lists (the policy above).
 	if c.Kind == "kubernetes" {
-		svc.ServiceLogins = map[string]string{c.Account: c.Service}
+		svc.ServiceLogins = map[string]enroll.ServiceLogin{c.Account: {Service: c.Service}}
 	}
 	cred := enrolltest.TokenLogin(t, svc, enroll.TokenLogin{
 		Subject: row.Value, Service: c.Service, Operator: c.Person, Host: "example-host", PodUID: c.PodUID,
@@ -414,12 +413,9 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 	// launcher, exactly as the recorder's rig did.
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "cluster-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatal(err)
-	}
+	issuers := []oidc.NamedIssuer{{URL: issuer.URL()}}
 	pods, err := kubernetes.New(kubernetes.Config{
-		Issuer: issuer.URL(), Keys: keys,
+		Issuers:  issuers,
 		Accounts: []kubernetes.AccountEntry{{Account: c.Account, Project: storedProject, Person: storedPerson}},
 	})
 	if err != nil {
@@ -430,7 +426,8 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}
 	svc := enrolltest.NewService(t, registry, registry.Policy(), pods.PodVerifier([]string{storedPodAudience}))
-	svc.ServiceLogins = map[string]string{c.LauncherAccount: c.Service}
+	svc.Issuers = issuers
+	svc.ServiceLogins = map[string]enroll.ServiceLogin{c.LauncherAccount: {Service: c.Service}}
 	svc.ServicesByAccount = map[string]string{c.Account: c.Service}
 	cred := enrolltest.TokenLogin(t, svc, enroll.TokenLogin{
 		Subject: c.LauncherAccount, Service: c.Service, Host: "legion/" + c.LauncherAccount,

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -41,6 +42,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			t.Fatalf("connect the listener through the relay: %v", err)
 		}
 		t.Cleanup(client.Close)
+		bustest.Fixture(client.Conn)
 		return budgetRouteDeps(t, client, fake), relay, fake
 	}
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {
@@ -162,9 +164,9 @@ func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target
 // the stream refused as in process under an earlier publish until its request ended, which
 // publishHeld publishes again past each refusal (publishPastInProcess), since the stream may store
 // that earlier publish yet, and one whose resend the stream answered a duplicate
-// (contracts.StoredAck.Resent) whose copy could not be read back: that copy may be this request's
-// own, stored by the first send. The controls are a full stream that sent nothing, a keep that
-// stored nothing, and a first send's duplicate whose copy could not be read, which carry no code.
+// (bus.StoredAck.Resent) whose copy could not be read back: that copy may be this request's own,
+// stored by the first send. The controls are a full stream that sent nothing, a keep that stored
+// nothing, and a first send's duplicate whose copy could not be read, which carry no code.
 func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T) {
 	t.Parallel()
 	unacknowledged := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed"))
@@ -179,13 +181,13 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			sends := 0
-			_, err = publishHeld(ctx, nil, func(context.Context, string, contracts.Envelope) (contracts.StoredAck, error) {
+			_, err = publishHeld(ctx, nil, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 				sends++
 				if sends == 2 {
 					cancel()
 				}
-				return contracts.StoredAck{}, inProcess
-			}, item.Topic, &requestRecord{}, requestSender{}, &item)
+				return bus.StoredAck{}, inProcess
+			}, &requestRecord{}, requestSender{}, &item)
 		})
 		return err
 	}
@@ -194,9 +196,9 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
-		_, err := publishHeld(context.Background(), reader, func(context.Context, string, contracts.Envelope) (contracts.StoredAck, error) {
-			return contracts.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil
-		}, item.Topic, &requestRecord{}, requestSender{}, &item)
+		_, err := publishHeld(context.Background(), reader, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+			return bus.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil
+		}, &requestRecord{}, requestSender{}, &item)
 		return err
 	}
 	for _, row := range []struct {

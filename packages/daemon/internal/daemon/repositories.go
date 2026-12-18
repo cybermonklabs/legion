@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -99,6 +100,9 @@ type repositories struct {
 	// entries: a restart empties them while the records still name the repositories their trees
 	// work in, and an entry holds a read for the repository of an issue Legion never records.
 	live map[string]ghrepo.Repository
+	// liveRead is closed, once (liveOnce), by the first setLive (liveReadDone).
+	liveRead chan struct{}
+	liveOnce sync.Once
 }
 
 // repositoryEntry is what GitHub, and Dispatch of its webhook App, last answered for one name.
@@ -164,7 +168,8 @@ func (a appInstallations) missing() []appauth.AppRole {
 }
 
 func newRepositories(project string, renames ghrepo.Renames) *repositories {
-	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{}}
+	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{},
+		liveRead: make(chan struct{})}
 }
 
 // entry is key's entry, a lowercased <owner>/<name>, made empty where none is held. Its caller
@@ -276,7 +281,7 @@ func (r *repositories) servesLocked(repo ghrepo.Repository) bool {
 // under the name resolved carries and then the other name of the configured pair that names it
 // (ghrepo.Under), so an issue resolved to the repository as it was is recorded on the one GitHub
 // holds now, under one name: Resolution.Repo and Resolution.GitHubRepo agree, as a record demands
-// (record.Store.PutIssue). A name no preparation has recorded a read for answers false: the
+// (record.Store.PutStanding). A name no preparation has recorded a read for answers false: the
 // preparation of an issue admission would record on it reads GitHub (prepareRead), or, in the
 // boot's listing, leaves it for the recovery to read (leaveForRecovery), and the issue is
 // recorded or refused on what GitHub says then.
@@ -352,11 +357,19 @@ func (r *repositories) servedEntryLocked(repo ghrepo.Repository) (ghrepo.Reposit
 
 // setLive replaces the repositories the project's live issue records name (live) with repos, by
 // their lowercased <owner>/<name>, as a read of the records found them. The set owns repos from
-// here on.
+// here on. The first one closes liveReadDone's channel.
 func (r *repositories) setLive(repos map[string]ghrepo.Repository) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.live = repos
+	r.liveOnce.Do(func() { close(r.liveRead) })
+}
+
+// liveReadDone is closed once the first read of the live records has set the live set (setLive):
+// what the rate reading waits for before its first pass, whose read leases name the project's
+// repositories.
+func (r *repositories) liveReadDone() <-chan struct{} {
+	return r.liveRead
 }
 
 // addLive adds repo to the repositories the project's live issue records name (live), for a
@@ -377,6 +390,30 @@ func (r *repositories) liveNames() map[string]ghrepo.Repository {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return maps.Clone(r.live)
+}
+
+// liveRepositories is the repositories the project's live records name (live), sorted by their
+// lowercased <owner>/<name>: the repositories the controller's gh bundle names
+// (appauth.ControllerCredential) and the drift check reads the controller's pod against
+// (appauth.GitHubDirs), each of which turns a name through the renames itself. A nil repository
+// state names none.
+func (r *repositories) liveRepositories() []ghrepo.Repository {
+	if r == nil {
+		return nil
+	}
+	return sortedRepositories(r.liveNames())
+}
+
+// servedLiveRepositories is liveRepositories each under the name GitHub holds it by now
+// (serving), sorted by that name: what the rate reading names in each installation's read lease
+// (rateReader.readCounters), which mints on the installation GitHub lists the owner under.
+func (r *repositories) servedLiveRepositories() []ghrepo.Repository {
+	served := map[string]ghrepo.Repository{}
+	for _, repo := range r.liveRepositories() {
+		serving := r.serving(repo)
+		served[strings.ToLower(serving.String())] = serving
+	}
+	return sortedRepositories(served)
 }
 
 // isLive is whether a live record of the project names repo, compared without case (live).
@@ -525,32 +562,35 @@ func cacheView(cache sandbox.CacheStatus) api.CacheView {
 
 // checkWebhookApp is why Dispatch's GitHub App, the one GitHub sends repo's webhook events through
 // to Envoy, is not known to be installed on repo, "" when Dispatch answers that it is: not
-// installed, the check failed, or a Dispatch older than the check answers its route 404.
-func checkWebhookApp(ctx context.Context, client dispatch.Client, repo ghrepo.Repository) string {
+// installed, the check failed, or a Dispatch older than the check answers its route 404. Only a
+// failed lookup returns an error: a confirmed missing App and an older route are refusals.
+func checkWebhookApp(ctx context.Context, client dispatch.Client, repo ghrepo.Repository) (string, error) {
 	installed, err := client.WebhookAppInstalled(ctx, repo.String())
 	switch {
 	case dispatch.Missing(err):
-		return "this Dispatch does not answer the webhook App check"
+		return "this Dispatch does not answer the webhook App check", nil
 	case err != nil:
 		// legion state serves the gap's reason, so Dispatch's error is kept as any far side's
 		// error text is.
-		return "the webhook App check failed: " + storetext.FarSideError(err.Error())
+		return "the webhook App check failed: " + storetext.FarSideError(err.Error()), err
 	case !installed:
-		return fmt.Sprintf("Dispatch's GitHub App is not installed on %s: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed", repo)
+		return fmt.Sprintf("Dispatch's GitHub App is not installed on %s: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed", repo), nil
 	}
-	return ""
+	return "", nil
 }
 
 // checkWebhookAppOn asks Dispatch whether its webhook App is installed on repo (checkWebhookApp),
-// bounded by reads().attempt, and keeps the answer for repo (repositories.keepWebhookAnswer). A
-// check ctx's end cut short answered for the stop, not for Dispatch, so it keeps nothing.
-func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Repository) {
+// bounded by reads().attempt, and keeps its diagnostic for repo (repositories.keepWebhookAnswer).
+// It returns that same lookup's diagnostic and error. A check ctx's end cut short answered for the
+// stop, not for Dispatch, so it keeps nothing.
+func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Repository) (string, error) {
 	check, cancel := context.WithTimeout(ctx, w.reads().attempt)
-	gap := checkWebhookApp(check, w.dispatch, repo)
+	gap, err := checkWebhookApp(check, w.dispatch, repo)
 	cancel()
 	if ctx.Err() == nil {
 		w.repositories.keepWebhookAnswer(repo, gap)
 	}
+	return gap, err
 }
 
 // repositoryReadBounds are the bounds of the runtime's reads of GitHub and Dispatch for a
@@ -611,7 +651,9 @@ const repositoryReads = 8
 // per repository, since an owner's installation may cover only some of its repositories), one after
 // the other, each bounded by reads().attempt, and reads on past a read that fails: apps holds
 // each read that answered, and unread is why the reads did not answer for name, naming the first
-// role App whose read failed, "" when every one answered.
+// role App whose read failed, "" when every one answered. Under github_apps.one_app_for_both_roles
+// (oneApp) both roles are one App, whose one installation covers name or not for both, so it reads
+// the implement App's alone (distinctApps) and answers the review role with that read.
 //
 // A name a configured pair holds is read under that name alone, following no redirect
 // (InstalledUnder): GitHub redirects the name a transfer moved a repository away from to where the
@@ -625,7 +667,7 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 	if _, paired := w.repositories.renames.Partner(name.String()); paired {
 		installed = w.installs.InstalledUnder
 	}
-	for _, role := range appauth.Roles {
+	for _, role := range distinctApps(w.oneApp) {
 		read, cancel := context.WithTimeout(ctx, w.reads().attempt)
 		answered, err := installed(read, role, name)
 		cancel()
@@ -639,6 +681,9 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 			unread = fmt.Sprintf("the %s App's installation on %s could not be read: %s", role, name, storetext.FarSideError(err.Error()))
 		}
 	}
+	if w.oneApp {
+		apps.review = apps.implement
+	}
 	return apps, unread
 }
 
@@ -647,15 +692,19 @@ func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Rep
 // installation reads answered; read, GitHub's name and default branch of the repository read, where
 // that read answered or a record's branch was served in its place; limited, the read GitHub's rate
 // limit refused with no branch served in its place, nil for any other answer; and readError, why
-// the reads did not answer for the name, "" where every read made answered. changed is whether the
-// name's entry changed (keepRead), so a bad answer is logged once and not at every read again.
+// GitHub reads did not answer for the name, "" where every read made answered. changed is whether
+// the name's entry changed (keepRead), so a bad answer is logged once and not at every read again.
+// webhookApp and webhookError are the diagnostic and error from this preparation's own webhook
+// lookup, separate from readError because the webhook check never refuses repository admission.
 type nameAnswer struct {
-	under     ghrepo.Repository
-	missing   []appauth.AppRole
-	read      ghbranch.Repository
-	limited   *limitedRead
-	readError string
-	changed   bool
+	under        ghrepo.Repository
+	missing      []appauth.AppRole
+	read         ghbranch.Repository
+	limited      *limitedRead
+	readError    string
+	changed      bool
+	webhookApp   string
+	webhookError error
 }
 
 // refusal is why the name cannot be worked now, "" where it can: each role App GitHub answered is
@@ -718,7 +767,7 @@ func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.R
 				if strings.EqualFold(read.Name.String(), under.String()) {
 					checked = read.Name
 				}
-				w.checkWebhookAppOn(ctx, checked)
+				answer.webhookApp, answer.webhookError = w.checkWebhookAppOn(ctx, checked)
 			}
 		}
 	}
@@ -911,7 +960,7 @@ func (w *workflowRuntime) rereadBadAnswers(ctx context.Context) {
 	reread, recheck, _ := w.repositories.badLive()
 	branches := w.onceRecordedBranches(ctx)
 	eachRepository(reread, func(repo ghrepo.Repository) { _, _ = w.prepareLive(ctx, repo, branches) })
-	eachRepository(recheck, func(served ghrepo.Repository) { w.checkWebhookAppOn(ctx, served) })
+	eachRepository(recheck, func(served ghrepo.Repository) { _, _ = w.checkWebhookAppOn(ctx, served) })
 	if w.backfillPending.Load() {
 		w.backfillLater(ctx)
 	}
@@ -974,7 +1023,7 @@ func (r *retrying) ran(retry bootprobe.Retry) {
 // isDue is whether at, a job's due time, has come by now; a zero at never does.
 func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 
-// refreshRepositories is the refresher: one goroutine that runs seven jobs until ctx ends, each
+// refreshRepositories is the refresher: one goroutine that runs nine jobs until ctx ends, each
 // started by its own cause, and none of them a read of a repository mapping, which Dispatch
 // keeps for no daemon any longer.
 //
@@ -992,17 +1041,23 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 //     recovery has release waits to tell, the wait is cut to the time left to reads().holdBound,
 //     or to none once that time is up, until a run begins past the bound; recoveryHoldLeft's doc
 //     has the rule. Such a cut wait does not move the backoff on.
-//  4. A held default branch read again (rereadHeldBranches), at the end of each rate limit a
+//  4. The heard set published again (republishHeard), at once when a record's own consumer update
+//     was refused (hearRecorded, heardWake), and on reads().retry while it fails (heardPending).
+//  5. A held default branch read again (rereadHeldBranches), at the end of each rate limit a
 //     default branch was held through (heldThroughLimit, heldWake).
-//  5. The live records read again (refreshLive), at the commit of each write that can change them
+//  6. The live records read again (refreshLive), at the commit of each write that can change them
 //     (projectRecords, liveWake), and on reads().retry while that read fails.
-//  6. The recorded issues' follow of Dispatch's resolution (followRecorded), at once when a
+//  7. The recorded issues' follow of Dispatch's resolution (followRecorded), at once when a
 //     request wakes it (followWake; requestFollowOf says which requests do), and on
 //     reads().retry while one is owed (followReasons).
-//  7. The retry after the boot of each recorded issue a listing left out of admission on a read of
+//  8. The retry after the boot of each recorded issue a listing left out of admission on a read of
 //     the write of its listed status that failed on Dispatch's side (retryListedWritesOnce), on
 //     reads().retry while any is owed (owesListedWrites). Only the boot's listing, before the
 //     refresher starts, and the job's own passes change what is owed, so no wake asks for it.
+//  9. The issue reconcile (reconcileOwed), at once when the intake asks for it
+//     (issueReconcileWake): the issue whose Dispatch event it gave up, or every issue of the
+//     project once the Dispatch consumer was created past a gap; and on reads().retry while a pass
+//     left a read owed (owesIssueReconcile). No clock runs it otherwise.
 //
 // Each job's clock is its own (retrying), so a wake of one never moves another's wait. The jobs
 // share the goroutine, so one waits while another runs: a recovery woken during the first job's
@@ -1015,7 +1070,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}
 	w.prepareAtStart(ctx)
 	retry := w.reads().retry
-	var reread, recovery, live, follow, listedWrites retrying
+	var reread, recovery, heard, live, follow, listedWrites, issueReconcile retrying
 	liveFailed := false
 	for {
 		now := time.Now()
@@ -1023,6 +1078,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		reread.stand(len(bad) != 0, now, retry)
 		unread := append(w.recoveringReasons(), w.unreadReasons()...)
 		recovery.stand(len(unread) != 0, now, retry)
+		heard.stand(w.heardPending.Load(), now, retry)
 		live.stand(liveFailed, now, retry)
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
@@ -1033,7 +1089,8 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due} {
+		issueReconcile.stand(w.owesIssueReconcile(), now, retry)
+		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due, issueReconcile.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -1048,13 +1105,17 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		case <-w.rereadWake:
 			// A bad answer was kept outside the refresher: the next turn arms job 2's clock.
 		case <-w.heldWake:
-			// A default branch was held through a rate limit: the next turn arms job 4's clock.
+			// A default branch was held through a rate limit: the next turn arms job 5's clock.
 		case <-w.recoverWake:
 			w.recoverRepositories(ctx)
+		case <-w.heardWake:
+			_ = w.republishHeard(ctx)
 		case <-w.liveWake:
 			liveFailed = w.refreshLive(ctx) != nil
 		case <-w.followWake:
 			w.followRecorded(ctx)
+		case <-w.issueReconcileWake:
+			w.reconcileOwed(ctx)
 		case <-timer:
 			now := time.Now()
 			if isDue(reread.due, now) {
@@ -1073,6 +1134,10 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 					recovery.ran(retry)
 				}
 			}
+			if isDue(heard.due, now) {
+				_ = w.republishHeard(ctx)
+				heard.ran(retry)
+			}
 			if isDue(live.due, now) {
 				liveFailed = w.refreshLive(ctx) != nil
 				live.ran(retry)
@@ -1090,8 +1155,71 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 				w.retryListedWritesOnce(ctx)
 				listedWrites.ran(retry)
 			}
+			if isDue(issueReconcile.due, now) {
+				w.reconcileOwed(ctx)
+				issueReconcile.ran(retry)
+			}
 		}
 	}
+}
+
+// republishHeard is the refresher's fourth job: it publishes the whole heard set again after
+// JetStream refused an update a repository the daemon works asked for (heardPending, hearOrPend).
+// The set is every repository the records name (heardRepositories), read in a read-only
+// transaction of its own, with every repository the held set names and every one whose own update
+// was refused (heardMissed), so a publication adds and never takes away: the records are never
+// deleted, and a launch's repository is heard as a record's is (workLaunched). It tells GitHub
+// intake of the set under no transaction of the pool (updateSubscription): the update is a stream
+// call, and a missing durable consumer has it create one, which reads the same pool for the
+// stream's stored position, so a transaction waiting on it asks the pool for a second connection
+// while holding one, and every connection of the pool sat idle in a transaction of that shape once
+// the stream answered slowly (INFRA-3169). It holds heardMu for both steps, the lock every write of
+// the held set takes (hearRepository), so a recording whose repository the snapshot missed adds it
+// after this publication and is never narrowed away by it. It clears heardPending once the
+// publication applies, and a failure is logged and left pending, for the refresher to run it again
+// on reads().retry.
+func (w *workflowRuntime) republishHeard(ctx context.Context) error {
+	w.heardMu.Lock()
+	defer w.heardMu.Unlock()
+	publish, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
+	var recorded []ghrepo.Repository
+	err := store.TransactWith(publish, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		recorded, err = w.heardRepositories(ctx, tx)
+		return err
+	})
+	var heard []ghrepo.Repository
+	if err == nil {
+		named := map[string]ghrepo.Repository{}
+		if held := w.heard.Load(); held != nil {
+			for _, repo := range *held {
+				named[strings.ToLower(repo.String())] = repo
+			}
+		}
+		for _, repo := range slices.Concat(w.heardMissed, recorded) {
+			// A spelling with no capital says nothing GitHub's own spelling, held already, does not
+			// (a link's, lowercased), so it replaces none.
+			if _, held := named[strings.ToLower(repo.String())]; held && repo.String() == strings.ToLower(repo.String()) {
+				continue
+			}
+			named[strings.ToLower(repo.String())] = repo
+		}
+		heard = sortedRepositories(named)
+		err = w.updateSubscription(publish, heard)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			w.log.Warn("workflow: the repositories GitHub intake hears were not published again; publishing them again",
+				"retryIn", w.reads().retry.Initial.String(), "error", err)
+		}
+		return err
+	}
+	w.heard.Store(&heard)
+	w.heardMissed = nil
+	w.heardPending.Store(false)
+	w.log.Info("legion workflow published again the repositories GitHub intake hears", "heard", repositoryNames(heard))
+	return nil
 }
 
 // heldDue is when the first default branch held through a rate limit is to be read again
@@ -1108,7 +1236,7 @@ func (w *workflowRuntime) heldDue() time.Time {
 	return due
 }
 
-// rereadHeldBranches is the refresher's fourth job: each default branch held through a rate limit
+// rereadHeldBranches is the refresher's fifth job: each default branch held through a rate limit
 // whose limit has ended by now (heldThroughLimit) is read again (defaultBranches.Named, bounded by
 // the App-call attempt bound, callBounds), and one GitHub's limit refuses again is held again, which names it once more
 // (Named, onHold).
@@ -1133,7 +1261,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 	}
 }
 
-// refreshLive is the refresher's fifth job, the live records read again: the cache set and the
+// refreshLive is the refresher's sixth job, the live records read again: the cache set and the
 // repositories the live records name (refreshCacheRepositories), read in one transaction under the
 // lock every fact applies under (intake.SerializeFacts), so a record committed meanwhile is either
 // in the read or names its repository after it (hearRecorded), and then Dispatch's webhook App
@@ -1155,7 +1283,7 @@ func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 		}
 		return err
 	}
-	eachRepository(w.repositories.uncheckedLive(before), func(repo ghrepo.Repository) { w.checkWebhookAppOn(ctx, repo) })
+	eachRepository(w.repositories.uncheckedLive(before), func(repo ghrepo.Repository) { _, _ = w.checkWebhookAppOn(ctx, repo) })
 	return nil
 }
 
@@ -1334,7 +1462,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				return false
 			}
 			return true
-		}, false)
+		}, false, nil)
 	}
 	if err != nil {
 		w.putBackSilenced(taken)
@@ -2067,14 +2195,24 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 	return heard, nil
 }
 
-// hearRecorded adds the repository a record names to GitHub intake's in-memory decoder set,
-// the live repository set and the cache set. The workflow calls it inside the transaction
-// that writes the record (workflow.Config.HearRepository). It changes the sets only after
-// that transaction commits (store.OnCommit), so a rolled-back admission changes none of them.
-// A write outside a commit scope changes nothing here. The boot reads the records itself
-// (heardAtBoot).
+// hearRecorded has GitHub intake hear the repository an issue has just been recorded on, the
+// runtime keep a repository cache of it, and legion state report it, from the moment a record
+// first names it, with no restart. The workflow calls it inside the transaction that writes the
+// record (workflow.Config.HearRepository), and the consumer's filters change once that
+// transaction has committed and never before (pg.OnCommit), so an admission rolled back
+// subscribes to nothing. That is what keeps the stream call out of the transaction and out of the
+// fact serializer as well (INFRA-3169): a commit hook runs after the commit returned the
+// connection to the pool and released the advisory lock the serializer holds for the
+// transaction's life (intake.ApplyFact, intake.SerializeFacts), so the call waits on JetStream
+// holding neither. A write outside any commit scope — a test applying a record of its own —
+// changes nothing here; the boot's own set covers it (heardAtBoot).
+//
+// A consumer update JetStream refuses leaves the record as it is, marks the heard set pending
+// (heardPending) and wakes the refresher's fourth job, which publishes the set whole
+// (republishHeard): nothing inside the transaction can fail on it, so no JetStream trouble rolls
+// an admission back.
 func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
-	if recorded == "" || !store.CommitScoped(ctx) {
+	if recorded == "" || !pg.CommitScoped(ctx) {
 		return
 	}
 	repo, err := ghrepo.Parse("GitHub's spelling of the repository an issue was recorded on", recorded)
@@ -2082,27 +2220,46 @@ func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 		w.log.Warn("workflow: a record names a repository GitHub intake cannot hear", "repo", recorded, "error", err)
 		return
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		w.repositories.addLive(repo)
 		w.cacheRepository(repo)
-		w.hearOrLog(repo, "workflow: GitHub intake could not hear the recorded repository")
+		w.hearOrPend(ctx, repo)
 	})
 }
 
-// hearOrLog adds repo to GitHub intake and logs message if intake cannot hear it.
-func (w *workflowRuntime) hearOrLog(repo ghrepo.Repository, message string) {
-	if err := w.hearRepository(repo); err != nil {
-		w.log.Error(message, "repo", repo.String(), "error", err)
+// hearOrPend has GitHub intake hear repo (hearRepository), and where JetStream refuses the update,
+// keeps repo for the next publication of the whole set (heardMissed), marks the set pending
+// (heardPending) and wakes the refresher's fourth job, which publishes it (republishHeard).
+func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository) {
+	if err := w.hearRepository(ctx, repo); err != nil {
+		w.heardMu.Lock()
+		w.heardMissed = append(w.heardMissed, repo)
+		w.heardMu.Unlock()
+		w.heardPending.Store(true)
+		wake(w.heardWake)
+		w.log.Warn("workflow: GitHub intake was not told of a repository the daemon works, so the refresher publishes the whole heard set again",
+			"repo", repo.String(), "error", err)
 	}
 }
 
-// hearRepository adds repo to the GitHub decoder's in-memory repository set. If the set
-// already names repo, a case-insensitive comparison after one atomic load is enough.
+// hearRepository adds repo to what GitHub intake hears, through the one route the runtime
+// reaches that call by (updateSubscription). A repository the held set already names (heard)
+// costs one atomic load of the set and a comparison of owner and name, without case, against each
+// repository in it: no lock, no allocation and no call. So the ordinary recording, on a
+// repository another record already named, waits on nothing and asks JetStream nothing; a
+// recording runs on the Dispatch consumer's goroutine or in release_children's handler, so a lock
+// taken first would have intake stand still behind every publication of the set.
 //
-// After boot, this set only grows. Additions take heardMu and check the set again under the
-// lock so concurrent additions do not overwrite each other. The runtime stores the new set
-// only after the decoder accepts it.
-func (w *workflowRuntime) hearRepository(repo ghrepo.Repository) error {
+// Answering from the held set without the lock is sound because that set is what intake was last
+// told and it only grows: every write of it holds heardMu — the boot's (heardAtBoot), the whole
+// set published again (republishHeard, which adds the records' repositories to the set it holds
+// and drops none) and an addition here — and stores the set only once intake has taken it. Adding
+// a repository takes heardMu, so an addition and a publication never overwrite one another's set:
+// the held set is read again under the lock, since a publication that ran while this call waited
+// may hold the repository by then, and a publication whose read of the records missed a record
+// committed meanwhile is followed by that record's own call here, which finds its repository
+// missing and adds it.
+func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Repository) error {
 	if heardNames(w.heard.Load(), repo) {
 		return nil
 	}
@@ -2120,7 +2277,9 @@ func (w *workflowRuntime) hearRepository(repo ghrepo.Repository) error {
 	slices.SortFunc(heard, func(a, b ghrepo.Repository) int {
 		return strings.Compare(strings.ToLower(a.String()), strings.ToLower(b.String()))
 	})
-	if err := w.setDecoderRepositories(heard); err != nil {
+	update, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.callBounds().attempt)
+	defer cancel()
+	if err := w.updateSubscription(update, heard); err != nil {
 		return err
 	}
 	w.heard.Store(&heard)
@@ -2128,13 +2287,17 @@ func (w *workflowRuntime) hearRepository(repo ghrepo.Repository) error {
 	return nil
 }
 
-// setDecoderRepositories replaces the GitHub decoder's in-memory repository set without changing
-// the JetStream consumer. Tests that open no consumers can supply setRepositories instead.
-func (w *workflowRuntime) setDecoderRepositories(repositories []ghrepo.Repository) error {
+// updateSubscription has GitHub intake hear repositories: the one route the runtime reaches
+// intake's SetRepositories by — the whole set published again (republishHeard) and a repository
+// added (hearRepository) both publish through it — so no caller escapes the stand-in a test puts in
+// its place (setRepositories, which the boot leaves nil because the daemon's own answer is the
+// consumers it opened). It is called under no transaction of the pool: the call reaches JetStream
+// and, for a durable consumer that is missing, the pool itself (INFRA-3169).
+func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories []ghrepo.Repository) error {
 	if w.setRepositories != nil {
-		return w.setRepositories(repositories)
+		return w.setRepositories(ctx, repositories)
 	}
-	return w.consumers.SetRepositories(repositories)
+	return w.consumers.SetRepositories(ctx, repositories)
 }
 
 // heardNames is whether held, a set the daemon publishes to its readers — the one GitHub intake
@@ -2266,12 +2429,14 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 // the repository it keeps, with no refresh between; a fact from a repository an issue is recorded
 // on reaches only that issue (workflow's issueForBranch and ownPullRequest). A record that keeps
 // no GitHub spelling of its repository, which its backfill has not filled yet (backfillLater), is
-// skipped. The decoder accepts both names of a configured rename, so it can match events under
-// the new name while the records keep the old one. The set keeps the spelling in
-// record.Issue.GitHubRepo, or the configured spelling for a partner no record names. This lets
-// intake start without reading GitHub.
-//
-// The GitHub consumer's one filter does not depend on this set.
+// passed by, so it stops nothing. A rename's partner is heard in both directions, so the
+// consumer's FilterSubjects carry both subjects over a transfer: the events arrive under the name
+// GitHub now has while the records keep the name they were written under, and neither side may
+// be deaf. Each is spelled as GitHub spells it, which Envoy's subjects carry and NATS matches
+// case-sensitively, whatever spelling a record keeps for its workspace (a backfilled record keeps
+// its clone's): a record's repository as it keeps GitHub's spelling (record.Issue.GitHubRepo), and
+// a partner, for a name no record names, as the pair configures it, so a restart subscribes with
+// no read of GitHub.
 func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]ghrepo.Repository, error) {
 	issues, err := w.records.Issues(ctx, tx)
 	if err != nil {
@@ -2281,9 +2446,19 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 	if err != nil {
 		return nil, err
 	}
-	// One pass over the configured pairs, not over everything heard: a deployment configures no
-	// pair at all nearly always, and this runs at boot. A partner is added only when no record
-	// already names it. A record's GitHub spelling takes precedence over the pair's spelling.
+	linked, err := w.linkRepositories(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for name, repo := range linked {
+		if _, held := heard[name]; !held {
+			heard[name] = repo
+		}
+	}
+	// pair at all nearly always, and this runs at every boot and consumer re-open. A partner is
+	// added only when nothing heard already names it, so the spelling GitHub itself gave — a
+	// record's — always wins over the pair's, which NATS would otherwise match against no
+	// published subject at all; the pair's spelling is used only for a name nothing else names.
 	// Both sides are read before either is added, so neither addition is seen by the other's test.
 	for _, pair := range w.repositories.renames.Pairs() {
 		from, to := strings.ToLower(pair.From.String()), strings.ToLower(pair.To.String())
@@ -2320,12 +2495,14 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 // correction, as an issue no correction has reached carries none: neither has a repository the
 // issue left (record.Issue.RepoCorrection).
 //
-// A record that holds a correction has its pull request read too, in the same transaction: the
-// correction moved the issue's record alone, so a pull request opened before it keeps the
-// repository it was opened on (record.PullRequest.Repo), and one still open there is work on a
-// repository the issue no longer hears from (LeftPullRequest). The read is made for a corrected
-// record alone, which is a few issues of a project: every other launch makes the one read it
-// always made.
+// A record that holds a correction has the pull requests it left read too, in the same
+// transaction: the correction moved the issue's record alone, so a pull request opened before it
+// keeps the repository it was opened on (record.PullRequest.Repo), and one still open there is
+// work on a repository the issue no longer hears from (LeftPullRequest). It is in neither the
+// issue's tasks' pull requests nor its set, which are of the issue's own repository and its links
+// (record.Store.LeftPullRequests), so the state serves none of it and the next task is where a role
+// reads it. The read is made for a corrected record alone, which is a few issues of a project:
+// every other launch makes the one read it always made.
 //
 // The identity a launch commits as is not minted for this repository's own owner: identity maps
 // it through serving first, so a tree recorded before a transfer is authored by the App on the
@@ -2349,7 +2526,7 @@ func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghre
 
 // repositoryOf is issueRepository, and issueLaunchRepository with launch set.
 func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch bool) (launchRepository, error) {
-	issue, pull, err := w.recordWithPullRequest(ctx, key, launch)
+	issue, left, err := w.recordWithLeftPullRequests(ctx, key, launch)
 	if err != nil {
 		return launchRepository{}, err
 	}
@@ -2370,41 +2547,44 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 			w.log.Warn("workflow: a launch's preparation of its record's repository did not answer, so the launch works the record's repository on what the record holds",
 				"issue", key, "repo", repo.String(), "reason", err)
 		}
-		w.workLaunched(repo)
+		w.workLaunched(ctx, repo)
 	}
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
-		if pull != nil && pull.State == record.PullRequestOpen && !w.repositories.same(pull.Repo, issue.Repo) {
-			read.Corrected.PullRequest = &LeftPullRequest{Repo: pull.Repo, Number: pull.Number}
+		for _, pull := range left {
+			if !w.repositories.same(pull.Repo, issue.Repo) {
+				read.Corrected.PullRequests = append(read.Corrected.PullRequests, LeftPullRequest{Repo: pull.Repo, Number: pull.Number})
+			}
 		}
 	}
 	return read, nil
 }
 
-// recordWithPullRequest is key's issue record and, where withPull is set and that record holds a
-// correction of its repository, the pull request the record holds for the issue, both nil when
-// the workflow does not record the issue and the pull request nil when no row holds one. The two
-// are read in one transaction, which is what the launch read asks for (issueLaunchRepository): a
-// correction committing between two reads would name a pull request of the repository the launch
-// works. A record no correction has reached reads no pull request at all: nothing of it is
-// rendered, and the launch costs the one read it always cost.
-func (w *workflowRuntime) recordWithPullRequest(ctx context.Context, key string, withPull bool) (*record.Issue, *record.PullRequest, error) {
+// recordWithLeftPullRequests is key's issue record and, where withLeft is set and that record holds
+// a correction of its repository, each open pull request the record holds for the issue on a
+// repository other than its own that it does not link (record.Store.LeftPullRequests), the record
+// nil when the workflow does not record the issue and the pull requests none when no row is such.
+// The two are read in one transaction, which is what the launch read asks for
+// (issueLaunchRepository): a correction committing between two reads would name a pull request of
+// the repository the launch works. A record no correction has reached reads no pull request at
+// all: nothing of it is rendered, and the launch costs the one read it always cost.
+func (w *workflowRuntime) recordWithLeftPullRequests(ctx context.Context, key string, withLeft bool) (*record.Issue, []record.PullRequest, error) {
 	var issue *record.Issue
-	var pull *record.PullRequest
+	var left []record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if issue, err = w.records.Issue(ctx, tx, key); err != nil || issue == nil {
 			return err
 		}
-		if !withPull || issue.RepoCorrection == nil {
+		if !withLeft || issue.RepoCorrection == nil {
 			return nil
 		}
-		pull, err = w.records.PullRequest(ctx, tx, key)
+		left, err = w.records.LeftPullRequests(ctx, tx, key)
 		return err
 	}); err != nil {
 		return nil, nil, fmt.Errorf("read the record of %s: %w", key, err)
 	}
-	return issue, pull, nil
+	return issue, left, nil
 }
 
 // unrecordedRepository is the repository an issue the workflow does not record works, and its
@@ -2426,7 +2606,7 @@ func (w *workflowRuntime) recordWithPullRequest(ctx context.Context, key string,
 // repository, and a read of GitHub that did not answer.
 func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	if kept, held := w.keptRepository(key); held {
-		w.workLaunched(kept.Name)
+		w.workLaunched(ctx, kept.Name)
 		return kept.Name, kept.DefaultBranch, nil
 	}
 	issue, err := w.dispatch.IssueRow(ctx, key)
@@ -2444,7 +2624,7 @@ func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) 
 	if err != nil {
 		return ghrepo.Repository{}, "", fmt.Errorf("prepare %s, the repository Dispatch resolves %s to: %w", repo, key, err)
 	}
-	w.workLaunched(read.Name)
+	w.workLaunched(ctx, read.Name)
 	w.launchedMu.Lock()
 	defer w.launchedMu.Unlock()
 	if w.launched == nil {
@@ -2486,9 +2666,9 @@ func (w *workflowRuntime) dropLaunchedRepository(issue string) {
 // workLaunched has the runtime keep a repository cache of repo and GitHub intake hear it, for a
 // launch that works it (issueLaunchRepository, unrecordedRepository), until the next read of the
 // live records replaces the cache set (refreshLive).
-func (w *workflowRuntime) workLaunched(repo ghrepo.Repository) {
+func (w *workflowRuntime) workLaunched(ctx context.Context, repo ghrepo.Repository) {
 	w.cacheRepository(repo)
-	w.hearOrLog(repo, "workflow: GitHub intake could not hear the launched repository")
+	w.hearOrPend(ctx, repo)
 }
 
 // recordOf is key's issue record, nil when the workflow does not record it.
@@ -2540,11 +2720,14 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // An unrecorded root in triage that carries the label also has its Dispatch event log read, from
 // its start, for who set the label (labelSetter, intake.DispatchIssue.LabelSetter): a person's
 // label queues the root through the outbox, a session's wakes the controller as today, and the
-// event that reaches the daemon says the label is there, not who put it there. It is one paged
-// read per such event, outside the fact lock as the rest of the preparation reads. A failed read
-// fails the preparation, so the event is delivered again; a log that does not decode fails it at
-// every delivery, so the intake gives the event up at its bound. A recorded root a person moved
-// back to triage is never queued again, so its log is not read.
+// event that reaches the daemon says the label is there, not who put it there. So does an
+// admission event whose current view shows such a root: the view stands for the event of the move
+// back to triage, which then arrives outdated and changes nothing
+// (intake.DispatchIssue.OutdatedBy). It is one paged read per such event, outside the fact lock as
+// the rest of the preparation reads. A failed read fails the preparation, so the event is
+// delivered again; a log that does not decode fails it at every delivery, so the intake gives the
+// event up at its bound. A recorded root a person moved back to triage is never queued again, so
+// its log is not read.
 func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	return w.prepareIssue(ctx, issue, true)
 }
@@ -2558,12 +2741,39 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 
 // prepareIssue is prepareRepository, preparing an admission event from Dispatch's current view, and
 // reading other roots' chains again, only when observe is set: release_children's child is that
-// view already.
+// view already. It first applies, in order, the Dispatch events of an earlier status write a
+// caller asked for that the event would pass over (catchUpOwnWrites), so the event comes after
+// them as it did in Dispatch.
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
-	recorded, err := w.recordOf(ctx, issue.Key)
-	if err != nil {
-		return issue, err
+	var recorded *record.Issue
+	var pending *intake.OwnWritePending
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if recorded, err = w.records.Issue(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+		pending, err = intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
+		return err
+	}); err != nil {
+		return issue, fmt.Errorf("read the record of %s: %w", issue.Key, err)
 	}
+	if pending != nil {
+		if err := w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
+			return intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
+		}); err != nil {
+			return issue, err
+		}
+		var err error
+		if recorded, err = w.recordOf(ctx, issue.Key); err != nil {
+			return issue, err
+		}
+	}
+	return w.prepareIssueOn(ctx, issue, recorded, observe)
+}
+
+// prepareIssueOn is prepareIssue's preparation of issue once recorded is its record as it stands.
+func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
+	var err error
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
@@ -2592,6 +2802,16 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		event := issue
 		issue = intake.ObservedIssue(now)
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
+		// The view may show the root back in triage with the label, a person's move after the
+		// event: it is then the labelled triage root an event of that move would be, so it carries
+		// who set the label as such an event does, and a person's label queues the handover from the
+		// view. The move's own event comes at the view's sequence or below it, and intake marks it
+		// outdated (intake.DispatchIssue.OutdatedBy), so it queues nothing.
+		if issue.LabelledTriageRoot() {
+			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
+				return issue, err
+			}
+		}
 	}
 	prepared, err := w.prepareUnrecorded(ctx, issue, false)
 	if err != nil {
@@ -2624,11 +2844,13 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // ConsumerSpec.PrepareArtifact), and is the event to apply. The workflow performs no I/O, and
 // decides from Dispatch's view of the issue the review is on whether a person's approval of a
 // parked labelled root's primary document queues that root (intake.DispatchArtifact.Issue), so for
-// an approval a person made that is not Dispatch's carry of an earlier one (CarriedApproval) the
-// view is read from Dispatch, one read per such event, a read that fails leaving the event to be
-// retried. Every other review or version event — a session's or Dispatch's own review, a changes
-// request, a carried approval, a version — asks Dispatch nothing and is applied as decoded, with no
-// view, which queues nothing.
+// a person's own approval that is no carry of an earlier one (intake.DispatchArtifact.PersonApproval:
+// Dispatch records it as a person's and its carries_version is unset) the view is read from
+// Dispatch, one read per such event, a read that fails leaving the event to be retried. Every other
+// review or version event — an approval Dispatch does not record as a person's, a changes request,
+// Dispatch's carry of an approval, a version — asks Dispatch nothing and is applied as decoded,
+// with no view, which queues nothing. An approval that is no person's is logged once, by the
+// workflow that applies it, so the preparation writes no line of it.
 //
 // The view is the issue's row in the listing of its project's parked labelled issues
 // (dispatch.Client.ParkedLabelled), the issues among which such an approval can queue a root, and
@@ -2999,7 +3221,7 @@ func (w *workflowRuntime) requestFollowOf(key string) {
 	}
 }
 
-// followRecorded is the refresher's sixth job: once a follow is owed (followRequested above
+// followRecorded is the refresher's seventh job: once a follow is owed (followRequested above
 // followApplied), one pass over Dispatch's listing (followListing) has the recorded issues the
 // owed follows are of follow what Dispatch resolves them to: every recorded issue once a boot's
 // listing asked for it (followEvery), and otherwise each issue followOwed names. It takes them,
@@ -3167,7 +3389,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	}
 	writing, cancelWrite := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelWrite()
-	if err := store.Transact(writing, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(writing, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the follow of Dispatch's resolution with every fact: %w", err)
 		}

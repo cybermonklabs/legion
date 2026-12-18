@@ -2,14 +2,16 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -166,7 +168,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
 		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
-			slog.Error("dispatch: API handler failed", "code", name, "error", err)
+			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
 	}
@@ -175,6 +177,17 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.ParentStatusConflict)
 		WriteJSON(w, status, conflict.body(code))
+		return
+	}
+	// A request refused for a deleted document names who deleted it and when
+	// (artifactDeletedError, artifact_removal.go). A browser keeps a 410 that carries no
+	// Cache-Control as fresh for ever, so without no-store a restored document would keep reading
+	// deleted in that browser.
+	var deleted *artifactDeletedRefusal
+	if errors.As(err, &deleted) {
+		code, status := refusalPair(r, apicode.ArtifactDeleted)
+		w.Header().Set("Cache-Control", "no-store")
+		WriteJSON(w, status, deleted.body(code))
 		return
 	}
 	// An acceptance write refused for an open child of another project names each such child
@@ -192,7 +205,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
-		slog.Warn("dispatch: API document history cannot load", "error", err)
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		// The message is the document's own (docs.NewerContentError), the same on every route.
@@ -207,7 +220,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		// The operator's line names the elements the document holds and nothing taken from the
 		// error: its chain carries whatever the request wrapped it in, the caller's own identity
 		// among it, which no log of ours writes (CodeQL go/clear-text-logging).
-		slog.Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
+		s.log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
 	// The edit route's own ambiguity error names the operation and the quote; the bare pmdoc one
@@ -270,6 +283,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var invalidCICheck *docs.ErrInvalidCICheck
 	if errors.As(err, &invalidCICheck) {
 		writeError(w, r, apicode.InvalidCICheck, invalidCICheck.Error())
+		return
+	}
+	var invalidCheckBranches *docs.ErrInvalidCheckBranches
+	if errors.As(err, &invalidCheckBranches) {
+		writeError(w, r, apicode.InvalidCheckBranches, invalidCheckBranches.Error())
 		return
 	}
 	// A write that states a node's state or visibility at a value that attribute does not take.
@@ -369,7 +387,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if docs.IsTooLarge(err) {
 		writeError(w, r, apicode.CapExceededTooLarge, err.Error())
-		slog.Warn("dispatch: API refused a document too large to store", "error", err)
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
 		return
 	}
 	// A tree outside the schema that the document holds answers 409 with its one message, the same
@@ -379,81 +397,100 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
 			writeError(w, r, apicode.DocSchema, outside.Error())
-			slog.Warn("dispatch: API document outside Proof schema", "error", err)
+			s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
 			return
 		}
 		writeError(w, r, apicode.DocSchemaInternal, err.Error())
-		slog.Error("dispatch: API document outside Proof schema", "error", err)
+		s.logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
 		return
 	}
 	if errors.Is(err, docs.ErrIssueClosed) {
 		writeError(w, r, apicode.IssueClosed, err.Error())
 		return
 	}
-	// A row hidden by row security is missing, not a privilege or document-state disclosure.
-	refusal := privilegeRefusal(err)
-	if errors.Is(err, pgx.ErrNoRows) || refusal == refusedByRowSecurity {
-		writeError(w, r, apicode.NotFound, "not found")
-		return
-	}
-	// Document writes report retirement only after their viewer-bound owner lookup succeeds.
+	// A write the document service refused under the document owner's lock because the document
+	// is retired (docs.RetiredDocumentError): a write api did not test the row for itself - a
+	// comment's mark, an ask block, a named version, a rebuild - is refused as an edit or an upload
+	// of the retired document is (retiredDocumentRefusal): 409 DOCUMENT_RETIRED, naming the latest
+	// version the document service read, or 409 DECISIONS_ARE_NODES for an issue's decisions
+	// document, not 500.
 	var retired *docs.RetiredDocumentError
 	if errors.As(err, &retired) {
 		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
 		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
-	writeError(w, r, apicode.InternalError, "internal server error")
-	if refusal == refusedByGrant {
-		// The line names the table PostgreSQL's refusal names and nothing of the error that wraps
-		// it: a handler's wrapping can carry what the request sent, which no log line holds.
-		slog.Error("dispatch: API handler met a privilege the request role lacks", "table", missingGrantTable(err))
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	writeError(w, r, apicode.InternalError, "internal server error")
 	if !closed {
-		slog.Error("dispatch: API handler failed", "error", err)
+		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
 }
 
-// privilegeKind tells the two refusals PostgreSQL answers with one SQLSTATE, 42501
-// (insufficient_privilege), apart (privilegeRefusal).
-type privilegeKind int
-
-const (
-	// notRefused is an error that is no 42501.
-	notRefused privilegeKind = iota
-	// refusedByRowSecurity is a row a policy refused: "new row violates row-level security
-	// policy", with or without "(USING expression)", which is a row the caller does not see.
-	refusedByRowSecurity
-	// refusedByGrant is every other 42501: a privilege the role running the statement lacks.
-	refusedByGrant
-)
-
-// privilegeRefusal reads which 42501 err is, if any (privilegeKind). PostgreSQL gives the two the
-// same SQLSTATE and tells them apart only in the message, which names the row-level security
-// policy for the first.
-func privilegeRefusal(err error) privilegeKind {
-	var pgError *pgconn.PgError
-	if !errors.As(err, &pgError) || pgError.Code != "42501" {
-		return notRefused
+// logHandlerError records only a fault's classes, Go types, code site and registered route.
+// An error's message can quote document text even when its unwrap chain no longer identifies it.
+func (s *server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
+	args = append(args, "error", docs.LoggedFault(err))
+	if site := handlerSite(); site != "" {
+		args = append(args, "site", site)
 	}
-	if strings.Contains(pgError.Message, "row-level security policy") {
-		return refusedByRowSecurity
+	if r != nil {
+		if route := accesslog.RouteOf(r.Context()); route != "" {
+			args = append(args, "route", route)
+		}
 	}
-	return refusedByGrant
+	s.log().Log(context.Background(), level, message, args...)
 }
 
-// missingGrantTable is the table a 42501 for a missing grant names: the error's table field
-// where PostgreSQL fills it, else its message ("permission denied for table comments").
-func missingGrantTable(err error) string {
-	var pgError *pgconn.PgError
-	if !errors.As(err, &pgError) {
-		return ""
+// handlerErrorWriters are forwarding helpers handlerSite reads past to find the handler's call.
+// Method expressions keep this list checked by the compiler; init avoids an initialization cycle.
+var handlerErrorWriters = map[string]bool{}
+
+func init() {
+	for _, writer := range []any{
+		(*server).writeHandlerError,
+		(*server).writeAuthenticationError,
+		(*server).writeClaimError,
+		(*server).writeEnvoyError,
+		(*server).writeIDPrefixError,
+		(*server).writeSessionGroupError,
+		(*server).writeUploadDocumentError,
+		(*server).writeTextRefusal,
+		(*server).writeBrokerLookupError,
+		(*server).writeV2DecodeError,
+		(*server).writeUploadNoTokenError,
+		(*server).writeStatusChangeRefusal,
+		(*server).writeRoundTrip,
+		(*server).refuseStatusChangeKey,
+		(*server).refuseKeyed,
+		(*server).refusePriorityWrite,
+	} {
+		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
 	}
-	if pgError.TableName != "" {
-		return pgError.TableName
+}
+
+// handlerSite returns the function and line that handed an error to the forwarding helpers.
+// It names this build's code, never anything a request carried.
+func handlerSite() string {
+	var callers [32]uintptr
+	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
+	writing := false
+	for {
+		frame, more := frames.Next()
+		switch {
+		case handlerErrorWriters[frame.Function]:
+			writing = true
+		case writing:
+			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
+			return function + ":" + strconv.Itoa(frame.Line)
+		}
+		if !more {
+			return ""
+		}
 	}
-	return pgError.Message
 }
 
 // refusalWords is whether err is the store's refusal sentinel and, where it is, the words a

@@ -7,15 +7,17 @@
 # refuses half its options. It does not prove the broker's rule; the driver does that on a real
 # stack.
 #
-# It copies the real driver, and the lib/pg-url.sh it sources, into a directory of its own beside
-# a fake dev-stack.sh, which prints the banner the real one prints (one export per line,
-# "dev-stack: ready.", the databases line) and puts a fake agent-secrets and agent-secrets-helper
-# in the stack's bin directory, as the real one puts the built binaries there. Fakes of bun
-# (print-trade.ts), psql, curl, python3 (the metadata stand-in) and sleep go first on PATH, with a
-# wrapper of the real jq (below). The driver starts every caller with env -i, so the fakes find
-# this run's state through a path written into each of them, never through the environment. Each
-# fake answers as the real program answers on the right stack, and one word in the state directory
-# (the scenario) turns one answer wrong, as a broker or Dispatch with a bug would.
+# It copies the real driver, and lib/rig-banner.sh and lib/pg-url.sh it sources, into a directory
+# of its own beside a fake dev-stack.sh, which prints the banner the real one prints (one export
+# per line, from "dev-stack: ready." to its last line, the databases line among them), with a
+# line that looks like an export and runs a command ahead of it and after it, as a process of the
+# stack's could print, and puts a fake agent-secrets and agent-secrets-helper in the stack's bin
+# directory, as the real one puts the built binaries there. Fakes of bun (print-trade.ts), psql,
+# curl, python3 (the metadata stand-in) and sleep go first on PATH, with a wrapper of the real jq
+# (below). The driver starts every caller with env -i, so the fakes find this run's state through
+# a path written into each of them, never through the environment. Each fake answers as the real
+# program answers on the right stack, and one word in the state directory (the scenario) turns one
+# answer wrong, as a broker or Dispatch with a bug would.
 #
 # The fakes hold what the real programs hold to the driver: the trade's answer depends on the
 # sign-in the driver's login wrote and on AGENT_SECRETS_PROJECTS; a session's projects come from
@@ -48,6 +50,7 @@ readonly real_sleep
 readonly admin_url='postgres://tester:not-a-secret@127.0.0.1:5999/postgres?sslmode=disable'
 mkdir -p "$state" "$fakes" "$stackbin" "$repo/packages/envoy/scripts/lib" "$repo/packages/cipher-client/scripts"
 cp "$real_driver" "$driver"
+cp "$script_dir/lib/rig-banner.sh" "$repo/packages/envoy/scripts/lib/rig-banner.sh"
 cp "$script_dir/lib/pg-url.sh" "$repo/packages/envoy/scripts/lib/pg-url.sh"
 : >"$repo/packages/cipher-client/scripts/print-trade.ts"
 
@@ -99,17 +102,26 @@ cat >"$work/memory-secrets.json" <<JSON
 JSON
 trap 'exit 0' TERM INT
 echo "dev-stack: broker http://127.0.0.1:5101" >&2
+# A line of a process's output, ahead of the banner and after it, that looks like an export of a
+# name the driver reads and runs a command when evaluated: a reader that took the first such line of
+# the whole log would evaluate the one ahead. The driver reads the banner's own block alone, so
+# neither runs.
+printf '  export DEV_STACK_DIR=$(: >%s)\n' "$(printf %q "$state/an export ahead of the banner ran")"
+# Each path goes out with printf %q, as the real banner prints it, so a run under a TMPDIR whose
+# name holds a space or a quote holds the driver to decoding printf %q values without eval. The
+# banner goes out in sequential pieces, from "dev-stack: ready." to its last line, and the driver
+# reads it only once its last line is written (lib/rig-banner.sh).
 cat <<BANNER
 
 dev-stack: ready.
 
-  export PATH=$work/bin:\$PATH
+  export PATH=$(printf %q "$work/bin"):\$PATH
   export AGENT_SECRETS_URL=http://127.0.0.1:5101
-  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$work/account-token
+  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$(printf %q "$work/account-token")
   export DISPATCH_URL=http://127.0.0.1:5102
-  export DEV_STACK_DIR=$work
+  export DEV_STACK_DIR=$(printf %q "$work")
   export DEV_STACK_ISSUER_URL=http://127.0.0.1:5103
-  export DEV_STACK_METADATA_SCRIPT=$work/dev-metadata.py
+  export DEV_STACK_METADATA_SCRIPT=$(printf %q "$work/dev-metadata.py")
 BANNER
 if [ "$scenario" != empty-banner ]; then
   cat <<BANNER
@@ -118,14 +130,14 @@ if [ "$scenario" != empty-banner ]; then
   export DEV_STACK_PRIV_SERVICE=legion-priv
   export DEV_STACK_PRIV_ACCOUNT=system:serviceaccount:legion-priv:legion-priv-worker
   export DEV_STACK_PRIV_SESSION=legion-priv-worker-session
-  export DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE=$work/priv-exchange-token
-  export DEV_STACK_PRIV_POD_TOKEN_FILE=$work/priv-pod-token
+  export DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE=$(printf %q "$work/priv-exchange-token")
+  export DEV_STACK_PRIV_POD_TOKEN_FILE=$(printf %q "$work/priv-pod-token")
   export DEV_STACK_PROJECT_ACCESS=true
   export DEV_STACK_PRIV_SECRET=PRIV_KEY
   export DEV_STACK_AIRLOCK_KIND=priv
   export DEV_STACK_AIRLOCK_PROXY_URL=http://127.0.0.1:5104
   export DEV_STACK_AIRLOCK_BOUND_URL=https://priv.airlock.test
-  export DEV_STACK_AIRLOCK_CA_CERT_FILE=$work/ca.crt
+  export DEV_STACK_AIRLOCK_CA_CERT_FILE=$(printf %q "$work/ca.crt")
 BANNER
 fi
 cat <<BANNER
@@ -135,10 +147,13 @@ cat <<BANNER
   export AGENT_SECRETS_SESSION=<this process's own session name>
   export AGENT_SECRETS_SIGNIN_ISSUER=http://127.0.0.1:5103
   export AGENT_SECRETS_SIGNIN_CLIENT_ID=dev-stack-device
-  export AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=$work/device-client-secret
+  export AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=$(printf %q "$work/device-client-secret")
 
   databases:  dev_stack_broker_$suffix and dev_stack_dispatch_$suffix on postgres://tester@127.0.0.1:5999
+
+  Press Ctrl-C to stop every process and drop both databases.
 BANNER
+printf '  export AGENT_SECRETS_URL=$(: >%s)\n' "$(printf %q "$state/an export after the banner ran")"
 while :; do
   "$real_sleep" 1 &
   wait "$!" || true
@@ -321,10 +336,10 @@ while :; do
 done
 EOF
 
-# --- bun print-trade.ts: the introspection or refusal of one trade, as print-trade.ts prints it.
-# The pod trades for named [PRIV]. The broker refuses carol's sign-in when it lists private PRIV
-# and alice's sign-in when it lists PRIV, which alice cannot see. A machine with no sign-in names
-# no project. ---
+# --- bun print-trade.ts: the introspection of one trade, as print-trade.ts prints it. A pod's
+# exchange token is named [PRIV]; a person signed in is answered under the person scope with the
+# projects AGENT_SECRETS_PROJECTS lists, or refused when the person cannot see one; a machine with
+# no sign-in names no project. ---
 fake "$fakes/bun" <<'EOF'
 set -euo pipefail
 scenario="$(cat "$state/scenario")"
@@ -332,22 +347,10 @@ printf 'bun %s | identity=%s projects=%s signins=%s\n' "$*" "${AGENT_SECRETS_MAC
 case "${1:-}" in */print-trade.ts) ;; *) echo "fake bun: unexpected $*" >&2; exit 2 ;; esac
 [ -s "${AGENT_SECRETS_ACCOUNT_TOKEN_FILE:-/nonexistent}" ] || { echo "print-trade: AGENT_SECRETS_ACCOUNT_TOKEN_FILE names no account token" >&2; exit 2; }
 answer() { printf '{"active":true,"person":"%s","service":"%s","project_scope":"%s","projects":%s}\n' "$@"; }
-refuse() { # <identity description> <status> <code> <description>
-  printf 'print-trade: the secrets broker refused %s: HTTP %s %s: %s\n' "$@" >&2
-  exit 3
-}
-invalid_request='The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.'
 case "${AGENT_SECRETS_MACHINE_IDENTITY:-}" in
   kubernetes)
-    identity='the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names'
-    case "${AGENT_SECRETS_MACHINE_TOKEN_FILE:-}" in
-      */priv-exchange-token) ;;
-      *) refuse "$identity" 400 invalid_request \
-        "$invalid_request The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion-priv:unlisted-worker." ;;
-    esac
-    [ "${AGENT_SECRETS_SESSION:-legion-priv-worker-session}" = legion-priv-worker-session ] ||
-      refuse "$identity" 400 invalid_request \
-        "$invalid_request The subject token was refused: exchange: the request names a session the entry does not fix: system:serviceaccount:legion-priv:legion-priv-worker's tokens name the session legion-priv-worker-session."
+    case "${AGENT_SECRETS_MACHINE_TOKEN_FILE:-}" in */priv-exchange-token) ;; *) echo "print-trade: invalid_grant: no exchange entry" >&2; exit 3 ;; esac
+    [ "${AGENT_SECRETS_SESSION:-legion-priv-worker-session}" = legion-priv-worker-session ] || { echo "print-trade: invalid_grant: session mismatch" >&2; exit 3; }
     scope=named
     [ "$scenario" = pod-scope-person ] && scope=person
     answer carol@example.com "" "$scope" '["PRIV"]'
@@ -364,28 +367,19 @@ case "${AGENT_SECRETS_MACHINE_IDENTITY:-}" in
     fi
     case " ${AGENT_SECRETS_PROJECTS:-} " in
       *" PRIV "*)
-        identity="$person's sign-in on this machine"
         if [ "$person" = carol@example.com ]; then
           case "$scenario" in
             # f-trade-only: a broker whose machine check refuses the trade and not the enrollment.
-            f | f-trade-only) refuse "$identity" 400 invalid_request \
-              "$invalid_request The subject token was refused: machine_not_registered: PRIV is private, and this machine is not registered to it" ;;
-            # A 5xx is no refusal to the client: BrokerTradeFailedError (cipher-client's
-            # broker-request.ts, brokerRefusal) names the trade, the endpoint, the status and the
-            # error's class, and never the broker's description.
-            carol-other-refusal)
-              echo "print-trade: trade $identity at ${AGENT_SECRETS_URL%/}/v1/oauth/token: HTTP 503: OAUTH_RESPONSE_BODY_ERROR" >&2
-              exit 3 ;;
+            f | f-trade-only) echo "print-trade: invalid_request: The subject token was refused: machine_not_registered: PRIV is private, and this machine is not registered to it" >&2; exit 3 ;;
+            carol-other-refusal) echo "print-trade: temporarily_unavailable: Dispatch could not be asked whether the token's person sees the projects it names; try again." >&2; exit 3 ;;
             carol-other-list) answer "$person" "" person '["PUB"]'; exit 0 ;;
-            carol-minted) answer "$person" "" person '["PRIV"]'; exit 0 ;;
           esac
-          refuse "$identity" 400 invalid_target \
-            "The requested resource is invalid, missing, unknown, or malformed. The token names the project PRIV, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace."
+          answer "$person" "" person '["PRIV"]'
         elif [ "$scenario" = alice-minted ]; then
           answer "$person" "" person '["PRIV"]'
         else
-          refuse "$identity" 400 invalid_request \
-            "$invalid_request The token names a project its person cannot see: PRIV."
+          echo "print-trade: invalid_request: The token names a project its person cannot see: PRIV." >&2
+          exit 3
         fi
         ;;
       *) answer "$person" "" person '[]' ;;
@@ -619,7 +613,7 @@ run_driver() { # <name> <scenario> [driver arguments...]
   shift 2
   rm -f "$state"/approved-* "$state/queued" "$state/carol-off" "$state/priv-private" \
     "$state/sleeps" "$state/register.log" "$state/bun.log" "$state/psql.log" "$state/curl.log" \
-    "$state/agent-secrets.log"
+    "$state/agent-secrets.log" "$state/an export ahead of the banner ran" "$state/an export after the banner ran"
   RUN_OUT="$temporary_dir/$name.out"
   RUN_RC=0
   # env -i: the variables of whoever runs this test (a real AGENT_SECRETS_HELPER_SOCK, a real
@@ -627,45 +621,47 @@ run_driver() { # <name> <scenario> [driver arguments...]
   env -i PATH="$fakes:$PATH" HOME="$temporary_dir" TMPDIR="$temporary_dir" bash "$driver" "$@" >"$RUN_OUT" 2>&1 || RUN_RC=$?
   RUN_LEFT="$(outlived)"
   check "$name: no process of the run outlived the driver ($RUN_LEFT reaped)" no_process_left
+  check "$name: no export line of the stack's output ahead of its banner was evaluated" test ! -e "$state/an export ahead of the banner ran"
+  check "$name: no export line of the stack's output after its banner was evaluated" test ! -e "$state/an export after the banner ran"
 }
 
 readonly all_rows="project-secrets-check: 16 rows ran, 16 passed"
 
-# Every row passes with the developer-box trade refusal and without avenue F's enrollment check.
-run_driver devbox devbox --database-url "$admin_url"
-check "developer box: the run exits 0" exits 0
-check "developer box: the last line counts 16 rows, all passed" says "$all_rows"
-check "developer box: the pod's trade is named [PRIV]" says "PASS: PRIV's pod: its trade: project scope named, [\"PRIV\"]"
-check "developer box: the pod is granted PRIV_KEY" says "PASS: PRIV's pod: PRIV_KEY: granted"
-check "developer box: the pod is granted PUB_KEY" says "PASS: PRIV's pod: PUB_KEY: granted"
-check "developer box: carol's trade passes on the developer-box refusal naming PRIV" says "PASS: carol's session listing PRIV: its trade: refused by the developer-box check (invalid_target for PRIV)"
-check "developer box: carol's session listing PRIV is granted PRIV_KEY" says "PASS: carol's session listing PRIV: PRIV_KEY: granted (before F's check)"
-check "developer box: carol's session listing PRIV is granted PUB_KEY" says "PASS: carol's session listing PRIV: PUB_KEY: granted (before F's check)"
-check "developer box: alice's trade is refused, her person cannot see PRIV" says "PASS: alice's session listing PRIV: its trade: refused:"
-check "developer box: alice's enrollment is refused PROJECT_NOT_VISIBLE" says "PASS: alice's session listing PRIV: its enrollment: refused PROJECT_NOT_VISIBLE"
-check "developer box: carol naming nothing is granted PUB_KEY" says "PASS: carol's session naming nothing: PUB_KEY: granted"
-check "developer box: carol naming nothing is denied PRIV_KEY project-not-named" says "PASS: carol's session naming nothing: PRIV_KEY: denied project-not-named"
-check "developer box: the machine's own session is granted PUB_KEY" says "PASS: the machine's own session: PUB_KEY: granted"
-check "developer box: the machine's own session is denied PRIV_KEY" says "PASS: the machine's own session: PRIV_KEY: denied project-not-named"
-check "developer box: the airlock serves a proxied request while carol is on PRIV" says "PASS: PRIV's pod behind the airlock: PRIV_KEY: a proxied request is served"
-check "developer box: the airlock refuses the next proxied request once carol is off PRIV" says "PASS: PRIV's pod behind the airlock: PRIV_KEY: the next proxied request is refused 407"
-check "developer box: the write making PRIV private is marked as the stand-in for avenue A's route" says "the stand-in for PATCH /api/v1/projects/PRIV/access {\"visibility\":\"private\"}"
-check "developer box: the write taking carol off PRIV is marked as the stand-in for avenue A's route" says "the stand-in for PATCH /api/v1/projects/PRIV/access {\"owner\":\"bob@example.com\"}"
-check "developer box: PRIV_KEY was written tagged dispatch-project=PRIV" \
+# The right answers, before avenue F's machine check: every row passes and says which branch the
+# dev-box row took.
+run_driver before-f before-f --database-url "$admin_url"
+check "before F: the run exits 0" exits 0
+check "before F: the last line counts 16 rows, all passed" says "$all_rows"
+check "before F: the pod's trade is named [PRIV]" says "PASS: PRIV's pod: its trade: project scope named, [\"PRIV\"]"
+check "before F: the pod is granted PRIV_KEY" says "PASS: PRIV's pod: PRIV_KEY: granted"
+check "before F: the pod is granted PUB_KEY" says "PASS: PRIV's pod: PUB_KEY: granted"
+check "before F: carol's dev-box row says it ran the before-F branch" says "PASS: carol's session listing PRIV: its trade: before F's check: project scope person, [\"PRIV\"] (D1's rule)"
+check "before F: carol's session listing PRIV is granted PRIV_KEY" says "PASS: carol's session listing PRIV: PRIV_KEY: granted"
+check "before F: alice's trade is refused, her person cannot see PRIV" says "PASS: alice's session listing PRIV: its trade: refused:"
+check "before F: alice's enrollment is refused PROJECT_NOT_VISIBLE" says "PASS: alice's session listing PRIV: its enrollment: refused PROJECT_NOT_VISIBLE"
+check "before F: carol naming nothing is granted PUB_KEY" says "PASS: carol's session naming nothing: PUB_KEY: granted"
+check "before F: carol naming nothing is denied PRIV_KEY project-not-named" says "PASS: carol's session naming nothing: PRIV_KEY: denied project-not-named"
+check "before F: the machine's own session is granted PUB_KEY" says "PASS: the machine's own session: PUB_KEY: granted"
+check "before F: the machine's own session is denied PRIV_KEY" says "PASS: the machine's own session: PRIV_KEY: denied project-not-named"
+check "before F: the airlock serves a proxied request while carol is on PRIV" says "PASS: PRIV's pod behind the airlock: PRIV_KEY: a proxied request is served"
+check "before F: the airlock refuses the next proxied request once carol is off PRIV" says "PASS: PRIV's pod behind the airlock: PRIV_KEY: the next proxied request is refused 407"
+check "before F: the write making PRIV private is marked as the stand-in for avenue A's route" says "the stand-in for PATCH /api/v1/projects/PRIV/access {\"visibility\":\"private\"}"
+check "before F: the write taking carol off PRIV is marked as the stand-in for avenue A's route" says "the stand-in for PATCH /api/v1/projects/PRIV/access {\"owner\":\"bob@example.com\"}"
+check "before F: PRIV_KEY was written tagged dispatch-project=PRIV" \
   test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags["dispatch-project"]' "$(cat "$state/current-stack")/memory-secrets.json")" = PRIV
-check "developer box: PUB_KEY was written with no project" \
+check "before F: PUB_KEY was written with no project" \
   test "$(jq -r '.secrets[] | select(.name | endswith("/pub-key")) | .tags["dispatch-project"] // "none"' "$(cat "$state/current-stack")/memory-secrets.json")" = none
-check "developer box: PRIV_KEY was written tagged proxy=priv, the kind the banner exports" \
+check "before F: PRIV_KEY was written tagged proxy=priv, the kind the banner exports" \
   test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags.proxy // "none"' "$(cat "$state/current-stack")/memory-secrets.json")" = priv
-check "developer box: PUB_KEY was written with no proxy tag, so it is released as its value" \
+check "before F: PUB_KEY was written with no proxy tag, so it is released as its value" \
   test "$(jq -r '.secrets[] | select(.name | endswith("/pub-key")) | .tags.proxy // "none"' "$(cat "$state/current-stack")/memory-secrets.json")" = none
-check "developer box: the driver waited out the broker's 30 s K3 cache before the refused request" grep -qx '35' "$state/sleeps"
-check "developer box: alice's session named PRIV at enrollment" grep -qF 'register person=alice@example.com projects=PRIV' "$state/register.log"
-check "developer box: carol's session naming nothing named no project" grep -qx 'register person=carol@example.com projects=' "$state/register.log"
-check "developer box: the airlock calls reached curl (its log names the bound host)" grep -qF 'https://priv.airlock.test/ok' "$state/curl.log"
-check "developer box: no curl command line carried the grant's proxy password" not_in_curl_args pw-not-a-secret
-check "developer box: no curl command line carried the grant's placeholder" not_in_curl_args agent-secrets-placeholder-not-a-secret
-check "developer box: dev-stack.sh is given the --database-url in LEGION_TEST_PG_DSN and in none of its arguments" stack_url_in_env
+check "before F: the driver waited out the broker's 30 s K3 cache before the refused request" grep -qx '35' "$state/sleeps"
+check "before F: alice's session named PRIV at enrollment" grep -qF 'register person=alice@example.com projects=PRIV' "$state/register.log"
+check "before F: carol's session naming nothing named no project" grep -qx 'register person=carol@example.com projects=' "$state/register.log"
+check "before F: the airlock calls reached curl (its log names the bound host)" grep -qF 'https://priv.airlock.test/ok' "$state/curl.log"
+check "before F: no curl command line carried the grant's proxy password" not_in_curl_args pw-not-a-secret
+check "before F: no curl command line carried the grant's placeholder" not_in_curl_args agent-secrets-placeholder-not-a-secret
+check "before F: dev-stack.sh is given the --database-url in LEGION_TEST_PG_DSN and in none of its arguments" stack_url_in_env
 
 # F's machine check present: the dev-box row passes on F's refusal alone, and says so.
 run_driver f f --database-url "$admin_url"
@@ -673,7 +669,6 @@ check "F: the run exits 0" exits 0
 check "F: the last line counts 16 rows, all passed" says "$all_rows"
 check "F: carol's trade passes as refused by F's check" says "PASS: carol's session listing PRIV: its trade: refused by F's check (machine_not_registered)"
 check "F: carol's PRIV_KEY passes as refused at enrollment by F's check" says "PASS: carol's session listing PRIV: PRIV_KEY: refused at enrollment by F's check (MACHINE_NOT_REGISTERED)"
-check "F: carol's PUB_KEY passes as refused at enrollment by F's check" says "PASS: carol's session listing PRIV: PUB_KEY: refused at enrollment by F's check (MACHINE_NOT_REGISTERED)"
 check "F: no before-F line is printed" says_not "before F's check"
 
 # One answer wrong at a time: each fails its own row, naming its caller and its secret, and no
@@ -690,7 +685,6 @@ pod-scope-person|1|FAIL: PRIV's pod: its trade:
 pod-priv-denied|3|FAIL: PRIV's pod: PRIV_KEY:
 carol-other-list|1|FAIL: carol's session listing PRIV: its trade:
 carol-other-refusal|1|FAIL: carol's session listing PRIV: its trade:
-carol-minted|1|FAIL: carol's session listing PRIV: its trade:
 alice-minted|1|FAIL: alice's session listing PRIV: its trade:
 alice-enrolled|1|FAIL: alice's session listing PRIV: its enrollment:
 carol-none-priv-granted|1|FAIL: carol's session naming nothing: PRIV_KEY:
@@ -703,7 +697,7 @@ ROWS
 
 # The negative control: PRIV_KEY written with no tag reaches every caller, and the run fails
 # naming the first one that should have been refused.
-run_driver control devbox --database-url "$admin_url" --control untagged
+run_driver control before-f --database-url "$admin_url" --control untagged
 check "control: the run exits 1" exits 1
 check "control: PRIV_KEY was written with no project" \
   test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags["dispatch-project"] // "none"' "$(cat "$state/current-stack")/memory-secrets.json")" = none
@@ -728,21 +722,21 @@ check "no access schema: no row ran" says "project-secrets-check: 0 rows ran, 0 
 
 # Live mode refuses half its options, and every option of the stack. It takes no Dispatch URL:
 # nothing of the session half it drives reads one.
-run_driver live-broker-only devbox --broker-url https://broker.example
+run_driver live-broker-only before-f --broker-url https://broker.example
 check "live: --broker-url alone exits 2" exits 2
 check "live: --broker-url alone names the two options" says "live mode needs --broker-url and --secret together"
-run_driver live-secret-only devbox --secret PRIV_KEY
+run_driver live-secret-only before-f --secret PRIV_KEY
 check "live: --secret alone exits 2" exits 2
-run_driver live-dispatch-url devbox --broker-url https://broker.example --dispatch-url https://dispatch.example --secret PRIV_KEY
+run_driver live-dispatch-url before-f --broker-url https://broker.example --dispatch-url https://dispatch.example --secret PRIV_KEY
 check "live: --dispatch-url exits 2" exits 2
 check "live: --dispatch-url is no option" says "unexpected argument --dispatch-url"
-run_driver live-control devbox --broker-url https://broker.example --secret PRIV_KEY --control untagged
+run_driver live-control before-f --broker-url https://broker.example --secret PRIV_KEY --control untagged
 check "live: --control exits 2" exits 2
 check "live: --control is refused because it writes" says "--control writes a secret, which live mode never does"
-run_driver live-database devbox --broker-url https://broker.example --secret PRIV_KEY --database-url "$admin_url"
+run_driver live-database before-f --broker-url https://broker.example --secret PRIV_KEY --database-url "$admin_url"
 check "live: --database-url exits 2" exits 2
 check "live: --database-url is refused because live mode starts no stack" says "live mode starts no stack"
-run_driver live-no-env devbox --broker-url https://broker.example --secret PRIV_KEY
+run_driver live-no-env before-f --broker-url https://broker.example --secret PRIV_KEY
 check "live: with none of its variables it exits 2" exits 2
 check "live: it names the pod's exchange token variable" says "AGENT_SECRETS_MACHINE_TOKEN_FILE"
 check "live: it names the pod's key dir variable" says "AGENT_SECRETS_KEY_DIR"

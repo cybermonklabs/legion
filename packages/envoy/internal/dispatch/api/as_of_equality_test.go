@@ -6,8 +6,8 @@
 // be the first one, but for the exceptions the plan's decisions 5, 12 and 14 and the Verification
 // document's negative control name (asOfComparison): the fields the answer names absent, the
 // posts deleted after the cut, which read as deleted, the document removed after the cut, which is
-// absent, the clocks of a window, which count from the cut, and a search that broadened at the
-// cut, which answers no results at it.
+// absent, and the clocks of a window, which count from the cut. A search route's two bodies are not
+// held equal (asOfSearchRoutes says why), only the rest of the comparison.
 //
 // The rows are one per route of kind answers (asOfEqualityRows), and
 // TestEveryAnswersRouteHasAnEqualityRow holds them to the routes' declarations (routeDecl.Read),
@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -40,11 +41,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,13 +67,13 @@ const (
 	// it; asOfAddedPriority is the one it starts to advance after the cut.
 	asOfKeptPriority  = "asof-keep-the-record"
 	asOfAddedPriority = "asof-answer-the-past"
-	// asOfSearchWord is a word the world's text holds at the cut. asOfBroadenedQuery is two words
+	// asOfSearchWord is a word the world's text holds at the cut. asOfTwoWordQuery is two words
 	// that no item holds together at the cut, the first held at the cut and the second only by
-	// text written after it: at the cut the search broadens to the first word.
+	// text written after it.
 	// asOfEditedMessageWord is a word only the text the edited message had at the cut holds: its
 	// first body and its body after the cut hold others.
 	asOfSearchWord        = "lighthouse"
-	asOfBroadenedQuery    = "lighthouse marmalade"
+	asOfTwoWordQuery      = "lighthouse marmalade"
 	asOfEditedMessageWord = "plover"
 	// asOfResolvedQuestionWord is a word only the question of the ask answered and then resolved
 	// before the cut holds (asOfWorld.resolved), and asOfResolvedAnswerWord a word only its answer
@@ -327,7 +330,7 @@ func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
+		node, found, err := graphstore.ReadAnyNode(ctx, tx, kind, id)
 		if err != nil {
 			return err
 		}
@@ -393,7 +396,7 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 		map[string]any{"body": "The " + asOfSearchWord + " keeps its log, corrected after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.longComment, map[string]any{"body": "The long comment, cut short after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
-		map[string]any{"body": "A " + asOfBroadenedQuery + " note written after the cut."}, "alice")
+		map[string]any{"body": "A " + asOfTwoWordQuery + " note written after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
 		map[string]any{"body": "Bob adds to the thread after the cut.", "reply_to": w.threadRoot}, "bob")
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+w.deletedComment, nil, "alice")
@@ -418,6 +421,10 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.handbookAsk+"/answer", map[string]any{"text": "It does now."}, "alice")
 
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"status": "in_progress"}, "alice")
+	// A move between two unfinished statuses advances no rank revision, so the child's priority
+	// changes after the cut too: the child's rank_revision differs at the cut and now, and a read at
+	// the cut must answer the one it held then (deliveryRankIssueRevisionsShadow).
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"priority": 2}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"title": "Read the past as it was, retitled after the cut"}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"advances": []string{asOfKeptPriority, asOfAddedPriority}}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"advances": []string{asOfAddedPriority}}, "alice")
@@ -482,7 +489,7 @@ func asOfOne(target func(w *asOfWorld) string) func(w *asOfWorld) []asOfRead {
 
 // asOfSearchReads is a search route's four reads: a query the world's text matched at the cut,
 // the comment reserved for its author among it (asOfWorld.hidden); two words that matched nothing
-// together at the cut, which the read at the cut broadened; a word only the edited message's text
+// together at the cut; a word only the edited message's text
 // at the cut holds, which the fill reads from its edit (message.edited); and a word only the
 // question of the ask answered and then resolved before the cut holds (asOfWorld.resolved), whose
 // keyword table version at the cut, the answer's, holds its answer's words.
@@ -490,7 +497,7 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 	return func(*asOfWorld) []asOfRead {
 		return []asOfRead{
 			{target: path + "?" + url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(), hidden: true},
-			{target: path + "?" + url.Values{"q": {asOfBroadenedQuery}, "keywords_only": {"true"}}.Encode()},
+			{target: path + "?" + url.Values{"q": {asOfTwoWordQuery}, "keywords_only": {"true"}}.Encode()},
 			{target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode()},
 			{target: path + "?" + url.Values{"q": {asOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(), resolved: true},
 		}
@@ -600,7 +607,7 @@ func newAsOfListener(t *testing.T) string {
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL
 }
 
@@ -608,8 +615,15 @@ func newAsOfListener(t *testing.T) string {
 // records the statements of each read the harness marks.
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
+	return newAsOfRigLoggingTo(t, nil)
+}
+
+// newAsOfRigLoggingTo is newAsOfRig on a server that writes its lines to logger
+// (testServerOptions.logger; nil is the default logger), for a test that reads them.
+func newAsOfRigLoggingTo(t *testing.T, logger *slog.Logger) *asOfRig {
+	t.Helper()
 	statements := &markedStatements{}
-	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	rig := newAsOfRigOnLoggingTo(t, storetest.TracedStore(t, storetest.Open(t), statements), logger)
 	rig.statements = statements
 	return rig
 }
@@ -619,12 +633,20 @@ func newAsOfRig(t *testing.T) *asOfRig {
 // TextVersionsReachMargin to asOfReachMargin before it builds the server, which reads it.
 func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
 	t.Helper()
+	return newAsOfRigOnLoggingTo(t, database, nil)
+}
+
+// newAsOfRigOnLoggingTo is newAsOfRigOn on a server that writes its lines to logger
+// (testServerOptions.logger; nil is the default logger).
+func newAsOfRigOnLoggingTo(t *testing.T, database *store.Store, logger *slog.Logger) *asOfRig {
+	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
 	listener := newAsOfListener(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		store:     database,
 		envoyURL:  listener,
 		testHooks: true,
+		logger:    logger,
 	})
 	return &asOfRig{brokerTokenRig: rig, key: newBrokerCaller(t)}
 }
@@ -730,16 +752,13 @@ func databaseClock(t *testing.T, database *store.Store) time.Time {
 
 // awaitDatabasePast waits until the database's clock_timestamp() is past at, so every write that
 // starts once it returns is stamped later than at: a write the test sends after a cut is stamped
-// after the cut. The clock is no row a viewer decides, so the read runs as the server's own work
-// (store.WithSystemWork): handed a request store, its pool runs it on the system pool it holds,
-// and handed the system store, the read is the owner's as before.
+// after the cut.
 func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
 	t.Helper()
-	ctx := store.WithSystemWork(t.Context())
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
 		var clock time.Time
 		var past bool
-		if err := database.Pool.QueryRow(ctx, `select clock, clock > $1 from clock_timestamp() as database_clock(clock)`, at).Scan(&clock, &past); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select clock, clock > $1 from clock_timestamp() as database_clock(clock)`, at).Scan(&clock, &past); err != nil {
 			t.Fatalf("read the database's clock: %v", err)
 		}
 		return clock, past
@@ -910,11 +929,11 @@ func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAns
 	if !read.hidden || (caller.login != brokerTestPerson && caller.login != asOfOtherPerson) {
 		return ""
 	}
-	var page model.SearchResponse
+	var page displaymodel.SearchResponse
 	if err := json.Unmarshal(answer.body, &page); answer.status != http.StatusOK || err != nil {
 		return fmt.Sprintf("the search answered %d %s (%v), want 200 with a page of hits", answer.status, abbreviateAnswer(answer.body), err)
 	}
-	shown := slices.ContainsFunc(page.Results, func(hit model.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.hidden })
+	shown := slices.ContainsFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.hidden })
 	switch author := caller.login == brokerTestPerson; {
 	case author && !shown:
 		return fmt.Sprintf("the answer lacks the comment %s, which %s keeps to herself and this caller, %s, may see: %s",
@@ -951,11 +970,11 @@ func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string
 	if !read.resolved || answer.status != http.StatusOK {
 		return ""
 	}
-	var page model.SearchResponse
+	var page displaymodel.SearchResponse
 	if err := json.Unmarshal(answer.body, &page); err != nil {
 		return fmt.Sprintf("the search answered %s (%v), want a page of hits", abbreviateAnswer(answer.body), err)
 	}
-	index := slices.IndexFunc(page.Results, func(hit model.SearchResult) bool { return hit.Kind == "ask" && hit.ID == w.resolved })
+	index := slices.IndexFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "ask" && hit.ID == w.resolved })
 	if index < 0 {
 		return fmt.Sprintf("the answer lacks the ask %s, whose question holds %q: %s", w.resolved, asOfResolvedQuestionWord, abbreviateAnswer(answer.body))
 	}
@@ -1025,15 +1044,13 @@ var (
 )
 
 // asOfReadWrites names each write of statements that an as_of read may not make: every write but
-// the DPoP proof's replay row, the tie of a broker token's session to its person, the project
-// list that token carries for its session and the private projects of that list as ones the
-// session reached, a personal token's last_used_at, the caches Dispatch rebuilds (text_trees,
-// route_roster) and a search's record (search_records), which a search at a cut stores at the
-// present, outside the cut (storeSearchRecord), since each search runSearch handles stores one.
-// Every read spends a proof, so a trace that holds no insert into dpop_proofs did not see the
-// read, and says so.
+// the DPoP proof's replay row, a personal token's last_used_at, the caches Dispatch rebuilds
+// (text_trees, route_roster) and a search's record (search_records), which a search at a cut
+// stores at the present, outside the cut (storeSearchRecord), since each search runSearch handles
+// stores one. Every read spends a proof, so a trace that holds no insert into
+// dpop_proofs did not see the read, and says so.
 func asOfReadWrites(statements []string) []string {
-	allowed := map[string]bool{"dpop_proofs": true, "session_owners": true, "session_token_projects": true, "session_reached_projects": true, "text_trees": true, "route_roster": true, "search_records": true}
+	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true, "search_records": true}
 	var problems []string
 	proofSpent := false
 	for _, statement := range statements {
@@ -1072,8 +1089,6 @@ type asOfComparison struct {
 //
 //   - took_ms, the request's own time, and search_id, the id of a search's own record, are in
 //     neither;
-//   - a search that broadened at the cut answers no results, since broadening reads word counts
-//     that keep no history (D2);
 //   - the document removed after the cut is in neither list, and the as_of answer must not hold
 //     it (its removal deleted its versions);
 //   - a post deleted after the cut must read as deleted, with its deleted_at and no body, and is
@@ -1081,7 +1096,8 @@ type asOfComparison struct {
 //   - the row's window, where it has one, counts from the cut;
 //   - each member the answer names absent, where it leaves it out, is in neither.
 //
-// Everything else must be equal, and the first member that differs is named. No string of the
+// Everything else must be equal, and the first member that differs is named, but for a search
+// route (asOfSearchRoutes), whose answer as of the cut is held to the rest alone. No string of the
 // as_of answer may hold the word of a post deleted after the cut, but for the previews frozen in
 // another post's events (reply_body, reply_block.text).
 func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
@@ -1130,7 +1146,6 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 	problems = append(problems, absentButGiven(asOfDoc, absent)...)
 
 	dropFreshSearchMembers(thenDoc, asOfDoc)
-	broadenedAtTheCut(thenDoc)
 	if c.world.removed != "" {
 		var held int
 		thenDoc, _ = withoutElement(thenDoc, c.world.removed)
@@ -1143,7 +1158,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 		problems = append(problems, c.window(c.cut, thenDoc, asOfDoc)...)
 	}
 	dropAbsent(thenDoc, asOfDoc, absent)
-	if difference, found := firstDifference("", thenDoc, asOfDoc); found {
+	if difference, found := firstDifference("", thenDoc, asOfDoc); found && !asOfSearchRoutes[c.route] {
 		problems = append(problems, difference)
 	}
 	return problems
@@ -1286,23 +1301,15 @@ func dropAbsent(then, asOf any, pointers []string) {
 	}
 }
 
-// broadenedAtTheCut makes a search answer that broadened at the cut the answer the plan gives as
-// of it: a query that matched nothing at the cut answers no results, since broadening picks words
-// by counts of the present text (search_term_stats), which keep no history (D2). query.broadened
-// itself is named absent, which dropAbsent reads.
-func broadenedAtTheCut(doc any) {
-	root, ok := doc.(map[string]any)
-	if !ok {
-		return
-	}
-	query, _ := root["query"].(map[string]any)
-	if broadened, _ := query["broadened"].(bool); !broadened {
-		return
-	}
-	root["results"] = []any{}
-	root["total"] = json.Number("0")
-	root["reachable"] = json.Number("0")
-}
+// asOfSearchRoutes are the search routes, whose answer as of the cut is not what they answered at
+// the cut: a search of the present ranks its keyword half by BM25, any word of the query
+// matching, and fuses its lists by reciprocal rank, while a search at a cut runs its own
+// statements, the AND of the words ranked by weighted ts_rank_cd. So the equality
+// of the two bodies is not held for them (asOfComparison.problems); everything else is: the
+// header, the members named absent, the posts deleted after the cut, the comment reserved for its
+// author and the ask resolved before the cut. A search at a cut is held to its own contract, main's
+// rows, order, total and reachable, by TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable.
+var asOfSearchRoutes = map[string]bool{"GET /api/v1/search": true, "GET /api/v1/search/results": true}
 
 // withoutElement is value with every element of every array that is an object whose id is id
 // left out, and how many it left out.
@@ -1824,8 +1831,6 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the request's
 		// own statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
-		// The request's viewer is resolved on the untraced system store too (access.Resolve).
-		system: database,
 	})
 	const project = "ASOP"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")

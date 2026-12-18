@@ -18,11 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storeStepWait bounds how long a run waits for the write under test to queue behind a hold, and
-// how long a write that was let go is given to finish. Both are far above what the work takes; a
-// run that passes either is the write waiting on something it should not, not a slow machine.
 const storeStepWait = 30 * time.Second
 
 // TestEveryDocsStoreWriterTakesTheStoreLockOrder is this package's half of the check
@@ -447,8 +445,8 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 // the fence row all the same, first in its write phase, since whether it writes a version is
 // decided only after the follow (lockSettlementFence). The ask's node is the settlement's first
 // write of graph_nodes and its row the first write of asks, so each is held as its table; the
-// session is new, so its node, which comes after the ask's in a node write of its own, is held as
-// a row another transaction inserted and has not committed.
+// session is new, so its node, which comes after the ask's in the same statement, is held as a row
+// another transaction inserted and has not committed.
 func (r *docsWriterRig) settledAsk() docsWriter {
 	return docsWriter{
 		name: "appendEvents",
@@ -637,10 +635,9 @@ func askRowStep() docsStep {
 
 // askerNodeStep is the node of the session that wrote the block a settlement opens an ask of, the
 // ask's author: createAskBlock's node write states it beside the ask's node (graphstore.AskFacts,
-// through AuthorFacts), in a node write of its own as the owner (graphstore.PlanAuthored) after the
-// ask's, in ascending (kind, id), marked for its cause, before the asks row. The follow after that
-// row (asks.PlanFollowNewAsk) finds the node there. It is one of the settlement's node rows, which
-// the fence row comes before.
+// through AuthorFacts), in that one statement and after the ask's in ascending (kind, id), marked
+// for its cause, before the asks row. The follow after that row (asks.PlanFollowNewAsk) finds the
+// node there. It is one of the settlement's node rows, which the fence row comes before.
 func askerNodeStep() docsStep {
 	return docsStep{
 		name: "the asker's node", order: docsNodeStep, fenced: true,
@@ -867,13 +864,8 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 			rig.requireNothingBetweenTheStepsAndTheFence(t, ctx, writer, index, backend, held)
 		}
 		release()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
-			}
-		case <-time.After(storeStepWait):
-			t.Fatalf("%s did not finish within %s of being let go at %s", writer.name, storeStepWait, step.name)
+		if err := testwait.Receive(t, writer.name+" to finish after being let go at "+step.name, done); err != nil {
+			t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
 		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 	}

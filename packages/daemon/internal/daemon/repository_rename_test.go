@@ -26,16 +26,17 @@ var renamedWidgets = ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets")
 // A rename configured before the transfer changes nothing the daemon records on: the refresher
 // reads both names' installations (readPairs), GitHub answers that neither App is installed on
 // cybermonklabs/widgets, which it does not have yet, and the rename rule serves a record on
-// acme/widgets under its own name. The decoder accepts events under either name on the day the
-// repository moves. When Dispatch resolves an issue to the new name, the daemon records the issue
-// under the name it read. Without the pair, the decoder will not accept events under the second
-// name until a record names it.
+// acme/widgets under its own name. What it does change is what GitHub intake hears: the consumer's
+// filter subjects carry both names, so an event arrives whichever name GitHub sends it under on
+// the day the repository moves, and an issue Dispatch resolves to the name it moved to is recorded
+// on the one the daemon read, under that one name. With no pair configured none of it happens:
+// nothing is heard under the second name until an issue is recorded on it.
 func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		renames ghrepo.Renames
-		// heard is the set of repositories accepted by the GitHub decoder.
+		// heard is what GitHub intake hears, which is also the GitHub consumer's filter subjects.
 		heard []string
 	}{
 		{name: "the pair configured", renames: ghrepo.MustRenames(renamedWidgets), heard: []string{"acme/widgets", "cybermonklabs/widgets", "zeta/tools"}},
@@ -60,10 +61,15 @@ func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t
 			if got := repositoryNames(heard); !slices.Equal(got, tc.heard) {
 				t.Fatalf("heard %v, want %v", got, tc.heard)
 			}
-			got := heardRepositories(t, stream, w)
+			want := make([]string, 0, len(tc.heard))
+			for _, repo := range tc.heard {
+				want = append(want, "notifications.github."+strings.ReplaceAll(repo, "/", ".")+".>")
+			}
+			slices.Sort(want)
+			got := githubFilterSubjects(t, stream)
 			slices.Sort(got)
-			if !slices.Equal(got, tc.heard) {
-				t.Fatalf("the repositories GitHub intake hears = %v, want %v", got, tc.heard)
+			if !slices.Equal(got, want) {
+				t.Fatalf("the GitHub consumer's filter subjects = %v, want %v", got, want)
 			}
 			resolved, err := w.ResolveRepository("cybermonklabs/widgets")
 			if err != nil {
@@ -108,7 +114,7 @@ func TestHeardRepositoriesKeepGitHubsSpellingOverThePairs(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			for index, repo := range tc.recorded {
 				if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, github_repo)
-					values ($1, $1, 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1, $2, 'main', $2)`, fmt.Sprintf("LEGION-%d", index+1), repo); err != nil {
+					values ($1, $1, 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $2, 'main', $2)`, fmt.Sprintf("LEGION-%d", index+1), repo); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -241,11 +247,11 @@ type mintingTokens struct {
 	minted []string
 }
 
-func (t *mintingTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t *mintingTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	t.mu.Lock()
 	t.minted = append(t.minted, strings.ToLower(owner))
 	t.mu.Unlock()
-	return t.servedOwnerTokens.Token(ctx, role, owner)
+	return t.servedOwnerTokens.Token(ctx, role, owner, []string{"legion"})
 }
 
 // owners is every owner a token was minted for, lowercased, sorted and once each.
@@ -292,7 +298,7 @@ func TestARecordOnAPairsOldNameGetsTheNewOwner(t *testing.T) {
 	if kept, ok := w.defaultBranches.Kept(old); !ok || kept.Name.String() != moved || kept.DefaultBranch != "main" {
 		t.Fatalf("the default branch read for %s = %+v, %v; want GitHub's %s@main, read on the new owner's token", old, kept, ok, moved)
 	}
-	if _, err := w.identity(ctx, claim.RoleImplementer, ghrepo.MustParse(old)); err != nil {
+	if _, err := w.identity(ctx, "LEGION-208", claim.RoleImplementer, ghrepo.MustParse(old)); err != nil {
 		t.Fatalf("the implementer's identity for a record on %s: %v, want it minted for the new owner", old, err)
 	}
 	if got := tokens.owners(); !slices.Equal(got, []string{"cybermonklabs"}) {
@@ -353,7 +359,7 @@ func TestAnUnansweredReadOfAPairsNewNameStillServesIt(t *testing.T) {
 	if got := w.repositories.serving(ghrepo.MustParse(old)); got.String() != moved {
 		t.Fatalf("a record on %s is served as %s while %s's read is unanswered, want %s", old, got, moved, moved)
 	}
-	if _, err := w.identity(ctx, claim.RoleImplementer, ghrepo.MustParse(old)); err != nil {
+	if _, err := w.identity(ctx, "LEGION-208", claim.RoleImplementer, ghrepo.MustParse(old)); err != nil {
 		t.Fatalf("the implementer's identity for a record on %s: %v, want it minted for the new owner", old, err)
 	}
 	if got := tokens.owners(); !slices.Equal(got, []string{"cybermonklabs"}) {

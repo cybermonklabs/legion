@@ -15,7 +15,7 @@ import (
 // commentProjectionKind reads the suggestion's kind from the live document. ctx is the handler's
 // document context (Docs.Join), so the read joins the handler's transaction: it runs while that
 // transaction is open, where a second pooled connection is what deadlocks the pool
-// (store.ErrNestedAcquire), and it reads the document as the transaction's own writes left it.
+// (poolguard.ErrNestedAcquire), and it reads the document as the transaction's own writes left it.
 func (s *server) commentProjectionKind(ctx context.Context, comment model.Comment) (string, error) {
 	if comment.Suggestion == nil || comment.Anchor == nil {
 		return "", nil
@@ -249,7 +249,7 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 	row := comment
 	row.Mentions, row.Deliveries = []model.Mention{}, []model.CommentDelivery{}
 	if stored {
-		hydrated, err := s.hydrateStoredCommentSideTables(ctx, tx, everyReader, []model.Comment{row})
+		hydrated, err := s.hydrateCommentSideTables(ctx, tx, everyReader, []model.Comment{row})
 		if err != nil {
 			return nil, fmt.Errorf("load refreshed comment %q: %w", comment.ID, err)
 		}

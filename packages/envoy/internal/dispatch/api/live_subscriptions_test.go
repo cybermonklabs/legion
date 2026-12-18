@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -171,7 +172,7 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	t.Parallel()
 	events := newFakeLiveKind(0, 0)
 	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 
 	// The cap counts every kind: four delivery views, which the hub holds once it has told each
 	// delivery is not configured, and events subscriptions for the rest.
@@ -218,63 +219,6 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	client.refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 }
 
-// A delivery view the hub ends on its own, as its socket's caller comes to see otherwise
-// (refreshSight, deliveryHub.End), ends behind and holds no place under the cap from then on: at
-// the cap, a page that has read the ends is answered as many views again under new subs, and one
-// more is still refused.
-func TestADeliveryViewTheHubEndedHoldsNoPlaceUnderTheCap(t *testing.T) {
-	t.Parallel()
-	events := newFakeLiveKind(0, 0)
-	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
-	createTestProject(t, rig.handler, "PRIV")
-	client := rig.dial(t, asUser("alice"))
-
-	// Events subscriptions, which no change of sight ends here, hold all but a few places of the
-	// cap, and delivery views the rest: no more than the hub's frames the socket queues
-	// (liveSocketQueue), since the hub sends every view's end at once.
-	const deliveryViews = 8
-	for n := range contracts.LiveSocketMaxSubscriptions - deliveryViews {
-		client.send(t, liveSubscribe("e"+strconv.Itoa(n), eventsView(), ""))
-		events.next(t, "events subscription "+strconv.Itoa(n))
-	}
-	subscribe := func(prefix string) []string {
-		subs := make([]string, deliveryViews)
-		for n := range subs {
-			subs[n] = prefix + strconv.Itoa(n)
-			client.send(t, deliverySubscribe(subs[n], livePipelineView(nil)))
-		}
-		client.refusals(t, "DELIVERY_NOT_CONFIGURED", subs...)
-		return subs
-	}
-	held := subscribe("d")
-
-	// A project made private moves what alice sees, and the hub ends every view she holds.
-	seedExec(t, rig.database, "a project made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, "PRIV")
-	rig.served.accessChanged()
-	waiting := map[string]bool{}
-	for _, sub := range held {
-		waiting[sub] = true
-	}
-	for len(waiting) > 0 {
-		frame := client.next(t, "the end of each of alice's delivery views")
-		ended, ok := frame.(LiveEnded)
-		if !ok || !waiting[ended.Sub] || ended.Reason != liveEndedBehind {
-			t.Fatalf("frame = %+v, want the end (%s) of one of %v not yet ended", frame, liveEndedBehind, held)
-		}
-		delete(waiting, ended.Sub)
-	}
-
-	// None of the ended views holds a place: the cap counts only the views subscribed since.
-	subscribe("n")
-	client.send(t, deliverySubscribe("over", livePipelineView(nil)))
-	client.refusal(t, "over", "TOO_MANY_SUBSCRIPTIONS")
-	if subs := hubSubs(rig.served.deliveryHub); subs != deliveryViews {
-		t.Fatalf("the hub holds %d subscriptions, want the %d subscribed since the ends", subs, deliveryViews)
-	}
-}
-
 func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	t.Parallel()
 	events := newFakeLiveKind(-1, 512)
@@ -288,7 +232,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
 	}, held.listen)
 	recomputes := observeHubRecomputes(rig.served.deliveryHub)
-	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 
 	// The writer is held inside its first write of x's events, as a page that reads nothing holds
 	// it, while x's events subscription fills the stream queue.
@@ -382,7 +326,7 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 	writer := newIdleWriterHold(t)
 	rig.served.liveWriterBeforePick = writer.beforePick
 	writer.holdNext()
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	socket := rig.sockets(t, 1)[0]
 	writer.waitHeld(t)
 
@@ -456,7 +400,7 @@ type idleWriterHold struct {
 
 func newIdleWriterHold(t *testing.T) *idleWriterHold {
 	writer := &idleWriterHold{held: make(chan struct{}), resume: make(chan struct{}), done: make(chan struct{})}
-	t.Cleanup(func() { close(writer.done) })
+	testcleanup.Add(t, func() { close(writer.done) })
 	return writer
 }
 
@@ -541,7 +485,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 		liveEventsView: events.kind(true),
 		liveAgentView:  agent.kind(false),
 	}}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	const session = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	deliveryResume := `{"seq":"0","revs":{"items":{},"maps":{},"counts":{},"fields":{}}}`
 	eventsResume := `{"since":"7"}`
@@ -589,13 +533,14 @@ func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	events := newFakeLiveKind(0, 0)
 	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
 	for name, test := range map[string]struct {
+		build       string
 		header      http.Header
 		holdsPerson bool
 	}{
-		"a person signed in":      {asUser("alice"), true},
-		"the deployment's bearer": {withBearer("agent-token"), false},
+		"a person signed in":      {"dev", asUser("alice"), true},
+		"the deployment's bearer": {"", withBearer("agent-token"), false},
 	} {
-		client := rig.dial(t, test.header)
+		client := rig.dialBuild(t, test.build, test.header)
 		client.send(t, liveSubscribe("e", eventsView(), ""))
 		if started := events.next(t, name+"'s events subscription"); started.holdsPerson != test.holdsPerson {
 			t.Errorf("%s: the subscription's stream says Holds(person) = %t, want %t", name, started.holdsPerson, test.holdsPerson)
@@ -621,7 +566,7 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
 	}, held.listen)
-	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 	held.hold(t)
 	client.send(t, liveSubscribe("slow", eventsView(), ""))
 	running := events.next(t, "the slow events subscription")
@@ -683,7 +628,7 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 			liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 			liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
 		}, held.listen)
-		client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+		client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 		held.hold(t)
 		client.send(t, liveSubscribe("x", eventsView(), ""))
 		running := events.next(t, "x's events subscription")
@@ -834,8 +779,8 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 				return running, nil
 			}}
 			rig := newLiveSocketRig(t, testServerOptions{testHooks: true, liveKinds: map[string]liveKind{liveEventsView: bound}}, nil)
-			t.Cleanup(func() { close(release) })
-			client := rig.dial(t, asUser("alice"))
+			testcleanup.Add(t, func() { close(release) })
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.send(t, liveSubscribe("e", eventsView(), ""))
 			testwait.Receive(t, "the events subscription's start", started)
 

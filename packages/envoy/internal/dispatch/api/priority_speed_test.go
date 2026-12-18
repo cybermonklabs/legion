@@ -64,9 +64,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // speedCustomPlans is how many runs of a prepared statement on one connection Postgres plans for
@@ -441,7 +440,7 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 // allocates nothing more is not in it.
 func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) float64 {
 	t.Helper()
-	ctx := corpus.asReader(t)
+	ctx := context.Background()
 	var failed error
 	allocs := testing.AllocsPerRun(speedScanRuns, func() {
 		if _, _, err := corpus.server.readPriorities(ctx, []string{}, summary); err != nil {
@@ -486,7 +485,7 @@ func (g speedPriorityGrowth) perRelation(summary bool) float64 {
 // then what is between the two readings is not the relations alone.
 func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGrowth {
 	t.Helper()
-	ctx := corpus.asReader(t)
+	ctx := context.Background()
 	faults := func() string {
 		body, _, err := corpus.server.readPriorities(ctx, []string{}, false)
 		if err != nil {
@@ -668,16 +667,16 @@ func (w speedRequestWork) total(generic bool) speedWork {
 }
 
 // countSpeedRequest makes one GET of target on a context the corpus's trace counts (countedRead)
-// and counts what the server sent to answer it, the request layer's own statements left out
-// (speedTrace.takeRead): the statements and the round trips, and the work of each statement under
-// both plans (countSpeedStatement), run again with the arguments the request sent it, on a
-// connection of the untraced pool so the counting sends nothing the trace sees.
+// and counts what the server sent to answer it: the statements and the round trips, and the work
+// of each statement under both plans (countSpeedStatement), run again with the arguments the
+// request sent it, on a connection of the untraced pool so the counting sends nothing the trace
+// sees.
 func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target string) speedRequestWork {
 	t.Helper()
 	ctx := context.Background()
 	corpus.trace.take()
 	speedRequest(t, context.WithValue(ctx, countedRead{}, true), corpus, target)
-	sent, roundTrips := corpus.trace.takeRead()
+	sent, roundTrips := corpus.trace.take()
 	if len(sent) == 0 {
 		t.Fatalf("%s sent no statement the trace saw, so nothing was counted", name)
 	}
@@ -721,30 +720,6 @@ func (s *speedTrace) take() ([]speedStatement, int) {
 	return sent, roundTrips
 }
 
-// takeRead is take for a read's own statements: those of the request layer (requestLayerStatement),
-// the same around every read, are left out of the statements and of the round trips alike.
-func (s *speedTrace) takeRead() ([]speedStatement, int) {
-	trips := s.roundTrips.take()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	sent := slices.DeleteFunc(s.sent, func(statement speedStatement) bool { return requestLayerStatement(statement.sql) })
-	s.sent = nil
-	return sent, len(slices.DeleteFunc(trips, requestLayerStatement))
-}
-
-// requestLayerStatement reports whether sql is one the request layer sends around a read's own
-// statements, the same for every read: the viewer's resolution on the system store, which
-// withViewer makes once per request (access.Resolve), and what the request store sends around the
-// statements it runs under that viewer (store's viewer.go), the begin, the viewer's settings
-// (store.ViewerSettingsStatement) and the commit or rollback. Each takes a round trip of its
-// own, and no handler sends one.
-func requestLayerStatement(sql string) bool {
-	text := strings.ToLower(strings.TrimSpace(sql))
-	return sql == access.VisibleProjectsSQL() ||
-		text == "begin" || strings.HasPrefix(text, "begin ") || text == "commit" || text == "rollback" ||
-		store.ViewerSettingsStatement(sql)
-}
-
 func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
 	if ctx.Value(countedRead{}) == nil {
 		return
@@ -779,7 +754,7 @@ type speedScan struct {
 // allocates nothing more is not in it.
 func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, arguments []any) speedScan {
 	t.Helper()
-	ctx := corpus.asReader(t)
+	ctx := context.Background()
 	issues, _, err := corpus.server.scanIssuePage(ctx, query, arguments)
 	if err != nil {
 		t.Fatalf("scan a page of the listing: %v", err)
@@ -850,6 +825,8 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				continue
 			}
 			literals = append(literals, quote(value.Format(time.RFC3339Nano)))
+		case time.Time:
+			literals = append(literals, quote(value.Format(time.RFC3339Nano)))
 		default:
 			t.Fatalf("write a %T as a literal: no literal is written for it", argument)
 		}
@@ -862,7 +839,7 @@ func speedLiterals(t *testing.T, arguments []any) string {
 // them. The issue below it inherits all twenty, which is the walk the measurement is of.
 func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, arguments []any, readsRelation bool) {
 	t.Helper()
-	issues, total, err := corpus.server.scanIssuePage(asPerson(t, corpus.server, "alice"), query, arguments)
+	issues, total, err := corpus.server.scanIssuePage(context.Background(), query, arguments)
 	if err != nil {
 		t.Fatalf("read a page of the listing: %v", err)
 	}
@@ -911,7 +888,7 @@ func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 		t.Fatalf("the paged listing holds %d issues of %d, want %d of %d",
 			len(page.Issues), page.Total, speedCorpusPage, speedCorpusIssues)
 	}
-	body := decodeBody[model.Priorities](t, speedRequest(t, ctx, corpus, "/api/v1/priorities"))
+	body := decodeBody[displaymodel.Priorities](t, speedRequest(t, ctx, corpus, "/api/v1/priorities"))
 	if len(body.Priorities) != speedCorpusPriorities {
 		t.Fatalf("the priorities body draws %d priorities, want the corpus's %d",
 			len(body.Priorities), speedCorpusPriorities)
@@ -925,7 +902,7 @@ func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 	if advanced == 0 {
 		t.Fatal("the priorities body counts no work at all; a measurement of it measures an empty read")
 	}
-	summary := decodeBody[model.Priorities](t, speedRequest(t, ctx, corpus, "/api/v1/priorities?summary=true"))
+	summary := decodeBody[displaymodel.Priorities](t, speedRequest(t, ctx, corpus, "/api/v1/priorities?summary=true"))
 	if len(summary.Priorities) != 0 || summary.WorkUnderNoPriority.Count != body.WorkUnderNoPriority.Count {
 		t.Fatalf("the summary draws %d priorities and counts %d work under none, want none and the body's %d",
 			len(summary.Priorities), summary.WorkUnderNoPriority.Count, body.WorkUnderNoPriority.Count)

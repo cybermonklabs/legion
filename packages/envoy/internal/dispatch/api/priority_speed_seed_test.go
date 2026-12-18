@@ -224,14 +224,6 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 }
 
-// asReader is a bare context carrying the viewer alice resolves to, the reader every request of
-// the readings is sent as (speedRequest): what a read of the server's that a reading calls
-// directly (readPriorities, scanIssuePage) runs under, as the route runs it for her.
-func (c speedCorpusShape) asReader(t *testing.T) context.Context {
-	t.Helper()
-	return store.WithViewer(context.Background(), personViewer(t, c.database, "alice"))
-}
-
 // bootFill answers a helper that runs each of passes over a database in turn, as a deployment's
 // boot runs them once this release has migrated the store, and stops the test unless each fill
 // then reads done. The rows a corpus wrote by COPY fired the triggers that keep the projection, so
@@ -261,14 +253,15 @@ func bootFill(passes ...*store.CursorFill) func(testing.TB, *store.Store) {
 	}
 }
 
-// fillPriorityMembers runs the two fills of priority_members, the membership's
-// (store.FillPriorityMembers) and then its fields' (store.FillPriorityMembersFields), after which a
-// server reads the stored membership and its fields (priorityMembersFilled,
-// priorityMembersFieldsFilled); fillIssueResolved runs the fill of issue_resolved
-// (store.FillIssueResolved), after which a listing that names an `advances` key reads each row's
-// resolved values from the table (issueResolvedFilled).
+// fillPriorityMembers runs the three fills of priority_members, the membership's
+// (store.FillPriorityMembers), then its fields' (store.FillPriorityMembersFields) and then its
+// order's (store.FillPriorityMembersOrder), after which a server reads the stored membership and its
+// fields (priorityMembersFilled, priorityMembersFieldsFilled) and sends a page of one priority's
+// issues its own statement (priorityMembersOrderFilled, priorityPageSource); fillIssueResolved runs
+// the fill of issue_resolved (store.FillIssueResolved), after which a listing that names an
+// `advances` key reads each row's resolved values from the table (issueResolvedFilled).
 var (
-	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill)
+	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill)
 	fillIssueResolved   = bootFill(&store.IssueResolvedFill)
 )
 

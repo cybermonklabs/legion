@@ -18,8 +18,8 @@
  *  never opened. It prints no token, no proof and no secret value.
  *
  *  Commands:
- *    whoami                  GET /api/v1/whoami at Dispatch, with its kind, owner, project,
- *                            project_scope and scopes.
+ *    whoami                  GET /api/v1/whoami at Dispatch, with its kind, owner, project and
+ *                            scopes.
  *    interest <topic>        POST /v1/interests/subscribe for the session's own agent subject and
  *                            <topic>; an admitted topic is unsubscribed again.
  *    publish <topic>         POST /v1/messages/publish of <topic>.
@@ -587,12 +587,8 @@ async function scriptedModel(): Promise<never> {
  *  answers them) whose body holds `wanted`: its id, and its author as Dispatch records a write
  *  made with a broker-issued token (api/broker_token.go): kind `session`, the session as `id`,
  *  `proven` true, the person as `owner`, and `project` only for a token mapped to one project.
- *  Each field absent reads null. Exported for the Codex leg's tests, which give it Dispatch's
- *  shape. */
-export function commentAuthor(
-  comments: unknown,
-  wanted: string
-): Record<string, string | boolean | null> {
+ *  Each field absent reads null. */
+function commentAuthor(comments: unknown, wanted: string): Record<string, string | boolean | null> {
   const read = (value: unknown, name: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
   const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
@@ -625,7 +621,6 @@ async function main(): Promise<void> {
         kind: read("kind") ?? null,
         owner: read("owner") ?? null,
         project: read("project") ?? null,
-        project_scope: read("project_scope") ?? null,
         scopes: read("scopes") ?? null,
       });
       return;

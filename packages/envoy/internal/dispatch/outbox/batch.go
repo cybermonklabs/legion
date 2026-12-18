@@ -76,10 +76,10 @@ type destination struct {
 
 const ownerTopicKey = "owner"
 
-// destinationKey names the subject family a session receives subject on, which is what the order
-// of an owner's events is kept on (planChains). Every subject an owner's events go to under
-// notifications.dispatch. - an issue's, a document's or a project's, one per event type - is one
-// family, the owner's topic family. Each notifications.agent.<session> subject is one, whichever
+// destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
+// events in order within each family. All subjects under notifications.dispatch. belong to that
+// owner's topic family, including both forms of an issue's subject and every event type.
+// Each notifications.agent.<session> subject is one family, whichever
 // route reaches it: the issue's session route, an author or follower route, a previous claimant's
 // notice. A role route's key is its holder's (destination.key). The topic family is the one key
 // that reaches sessions the outbox does not name, every session that follows the owner, so a send
@@ -111,10 +111,6 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
-	// issueScope and copySight hold the batch's shared scope and session-sight read.
-	// maskChains and withholdUnseenHolders reuse them.
-	issueScope *issueCopyScope
-	copySight  *batchSight
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
 	// of its refused_destinations: every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -218,27 +214,11 @@ type chainSend struct {
 	// (standInEnvelope): the same event with its payload left out. It is set once, so a
 	// stand-in NATS refuses too settles the send refused.
 	standIn *contracts.Envelope
-	// masked is the event's envelope as this send's reader reads it, where the event names a
-	// delivery to a session that reader may not learn of, and nil where the reader reads the
-	// event's own (maskChains); skip is a copy that is none at all, answered reached with nothing
-	// published: a message.accepted of a hidden session, which is a guard, since no route publishes
-	// such an event today: only a direct message is accepted, and its events have no owner
-	// (delivery_subjects.go).
-	masked *contracts.Envelope
-	skip   bool
-}
-
-// envelope is the envelope this send's reader reads (masked), before any stand-in.
-func (s *chainSend) envelope() contracts.Envelope {
-	if s.masked != nil {
-		return *s.masked
-	}
-	return s.event.item
 }
 
 func (s *chainSend) sent() bool {
 	skipped := s.dest.forward != nil && s.dest.forward.skip != ""
-	return s.state != unsent && s.state != held && !s.fenced && !skipped && !s.skip
+	return s.state != unsent && s.state != held && !s.fenced && !skipped
 }
 
 // heldByHolder is the hold behind a send that sent nothing and failed nothing: a role forward its
@@ -471,16 +451,13 @@ func planChains(events []*batchEvent) []*chain {
 // order the chains were planned, and each chain's next send as soon as the answer to the one before
 // it came back as reached or refused, so the chains proceed side by side and each one in order. A
 // role route is forwarded to its holder with a Request (roleForward.send), or answered at once with
-// why it stays pending. Every send goes out in the form of its event's project, the private form
-// of a closing or private one (pendingEvent.private, publishInForm, roleForward.private), and the
-// chains and what the batch records name S. A failed send holds back the rest of its chain. A send
-// that waits for an earlier event's topic send of its owner (chainSend.after) is made only once
-// that send reached the topic family or was refused for good (a refused topic send is never made
-// again, so nothing is left for the session to see first), its chain parked until then, and when
-// the topic send failed or was held back itself, the waiting send and the rest of its chain are
-// held back by the same event, as a failed send holds back the rest of its own chain. A topic send
-// waits for no other chain, so every such wait ends at an answer on the owner's topic chain, or
-// when the batch stops.
+// why it stays pending. A failed send holds back the rest of its chain. A send that waits for an
+// earlier event's topic send of its owner (chainSend.after) is made only once that send reached the
+// topic family or was refused for good (a refused topic send is never made again, so nothing is
+// left for the session to see first), its chain parked until then, and when the topic send failed
+// or was held back itself, the waiting send and the rest of its chain are held back by the same
+// event, as a failed send holds back the rest of its own chain. A topic send waits for no other
+// chain, so every such wait ends at an answer on the owner's topic chain, or when the batch stops.
 // A send that meets a lost connection or a passed deadline (bus.ErrUnavailable;
 // bus.ErrWindowDeadline, the window refusing a send past the publisher hold's deadline) stops the
 // batch: no further send of any chain is made. So does ctx ending; the answers already in are
@@ -538,7 +515,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			parked = append(parked, c)
 			return
 		}
-		routed := send.envelope()
+		routed := send.event.item
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
@@ -547,11 +524,8 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			routed.DedupeKey = send.dest.dedupeKey
 		}
 		switch forward := send.dest.forward; {
-		case send.skip:
-			// A send answered reached with nothing published.
-			send.answer = failedAnswer(nil)
 		case forward == nil:
-			send.answer = publishInForm(sender, routed, send.event.private)
+			send.answer = sender.PublishAsync(routed)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -625,7 +599,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.envelope())
+			standIn := standInEnvelope(send.event.item)
 			send.standIn = &standIn
 			issue(c)
 			return
@@ -726,21 +700,6 @@ func forwardUnanswered(forward bool, err error) bool {
 	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
 }
 
-// publishInForm sends item to its topic through sender in the form of private's project
-// (contracts.InProjectForm): a public project's event as a window publishes any envelope
-// (bus.Sender.PublishAsync), and a closing or private one's on the private form of its topic,
-// with the envelope's own topic left S, as a role forward and a kept copy keep theirs. The private
-// copy goes under the id a publish of it on that subject carries (bus.EnvelopeMsgID, the rule the
-// public form's publish takes too), so a retry of the copy keeps its id and the stream stores it
-// once.
-func publishInForm(sender bus.Sender, item contracts.Envelope, private string) <-chan error {
-	if private == "" {
-		return sender.PublishAsync(item)
-	}
-	subject := contracts.PrivateSubject(private, item.Topic)
-	return sender.PublishStoredAsync(subject, item, bus.EnvelopeMsgID(item, subject))
-}
-
 // firstAnswered returns the first chain of inflight whose current send's answer is in, and that
 // answer.
 func firstAnswered(inflight []*chain) (int, error, bool) {
@@ -775,7 +734,15 @@ const standInPayloadFieldBytes = 256
 //     reader on its own topic, which names no document, learns it from these alone. They grow
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
-var standInWholeFields = map[string]bool{"ask_sessions": true, "project_key": true, "artifact_slug": true}
+//   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
+//     outbox sends the answer to each of them (addAnswerParties), and a named Legion
+//     controller's plugin reads it to know the answer is addressed to it (packages/pi-envoy's
+//     controllerInbound), which drops an agent's answer that names it nowhere. It grows by one
+//     route with each party the text names, not with the answer's text, and eight session routes
+//     are already past standInPayloadFieldBytes.
+var standInWholeFields = map[string]bool{
+	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
+}
 
 // standInEnvelope is item with the event's payload left out: the same topic, event id and
 // payload_summary, and in place of the payload an object holding every top-level field of it

@@ -563,19 +563,16 @@ var indexPasses = map[string]string{
 	// own event. It reads the attempt row the answer flipped and no row of either side.
 	"api/comment_delivery.go#queueAnsweredDelivery": "the attempt the answer flipped and the answer's own event",
 	// A follow of an ask writes the follower row and the following session's node in one
-	// statement (graphstore.WriteArms), or, for a session that follows as its write's own actor, the
-	// node as the owner in a statement of its own before the row's (queueActorFollowerNode); the
-	// followed_by its caller states from the row the statement marked, once the caller's event is
-	// in hand, goes through queueFollowedBy; and each caller that appends an event after the follow
-	// moves the node that follow made onto it (graphstore.QueueCaused). None reads a row of either
-	// side: the follow writes the session its caller names, and the cause the node the follow
-	// answered. A follow planned in a write's read phase (asks.PlannedFollow) queues the same
-	// statements on that write's batch.
-	"asks/followers.go#queueFollow":            "the ask and the session its caller names",
-	"asks/followers.go#queueActorFollowerNode": "the session its caller's follow names, the write's own actor",
-	"asks/followers.go#queueFollowedBy":        "the followed_by its caller built from the follower row its follow marked",
-	"api/server.go#appendCausingEvent":         "the event its caller appends and the facts its caller's write stated before it",
-	"api/asks.go#openAsk":                      "the ask the create request opens and the event it appended after the follow",
+	// statement (graphstore.WriteArms), and each caller that appends an event after the follow
+	// moves the node that follow made onto it (graphstore.QueueCaused). Neither reads a row of
+	// either side: the follow writes the session its caller names, and the cause the node the
+	// follow answered. A follow planned in a write's read phase (asks.PlannedFollow) queues the same
+	// statement on that write's batch.
+	"asks/followers.go#Follow":         "the ask and the session its caller names",
+	"asks/followers.go#queueFollow":    "the ask and the session its caller names",
+	"asks/followers.go#Queue":          "the ask and the author its caller's plan names",
+	"api/server.go#appendCausingEvent": "the event its caller appends and the facts its caller's write stated before it",
+	"api/asks.go#openAsk":              "the ask the create request opens and the event it appended after the follow",
 	// A renewed approval request follows its ask for the requester and moves the node that
 	// follow made onto the last event the renewal appended, or leaves it at the sentinel when
 	// the renewal appended none.
@@ -583,11 +580,11 @@ var indexPasses = map[string]string{
 	// The one writer of an ask's answer state, queued (asks.Settled.Queue): the answer on the
 	// ask's node, then its row, from the transition its caller names; and each site that appends
 	// what a transition held under the event it appended after it (graphstore.QueueCaused).
-	"asks/settle.go#Queue":                             "the transition its caller names",
-	"api/ask_transitions.go#closeAskTx":                "the transition the answer, resolve or decline request makes and the event it appended",
-	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx": "the asks an issue's close withdraws and the events it appended",
-	"api/issue_ask_lifecycle.go#recordRestoredAsksTx":  "the asks an issue's reopen restores and the events it appended",
-	"docs/approval_carry.go#answerApprovalAsk":         "the approval the carry answers and the event it appended",
+	"asks/settle.go#Queue":                              "the transition its caller names",
+	"api/ask_transitions.go#closeAskTx":                 "the transition the answer, resolve or decline request makes and the event it appended",
+	"api/issue_ask_lifecycle.go#queueRestoredAskEvents": "the asks an issue's reopen restores and the events it appended",
+	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":  "the asks an issue's close withdraws and the events it appended",
+	"docs/approval_carry.go#answerApprovalAsk":          "the approval the carry answers and the event it appended",
 	// A settlement states each copy among a document's ask blocks as a claim on its source, once
 	// its version is indexed: the copies its own reconciliation read off the document, and the
 	// rows of the version it indexed, which name each copy's block node. It retracts the
@@ -625,8 +622,7 @@ var indexPasses = map[string]string{
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
-	// constraint - written with their tuples, and then their authors, in one batch of the store's
-	// writers (graphstore.QueueWrite, then graphstore.PlanAuthored's QueueNodes and QueueCaused)
+	// constraint - written with their tuples and their author in one store write (graphstore.Write)
 	// from the request alone: they have no projection row, so there is no side of one to read. It
 	// reads each parent's row again under the issue's row only to refuse a parent gone since the
 	// route found it (refuseGoneParents), which decides no fact it writes.
@@ -699,6 +695,14 @@ var indexPasses = map[string]string{
 	// blocks of and the person the write was made for, under the version's event: planned into the
 	// version's index pass (removalsOf), and queued on their own for a version no pass plans.
 	"docs/removed_by.go#queueRemovals": "the answered asks a person's own write took the blocks of out and the person it was made for",
+	// The block-cut test hook's write, mounted only under the router's test hooks
+	// (Deps.TestHooksEnabled), which no deployment turns on: it sets the excerpt one block's
+	// document_blocks row holds, and with a text that block's text_sha256 and latest recorded text,
+	// to the body's, or with text_gone deletes every text recorded of the block, so a read can be
+	// held to a cut no writer of the index stores. It reads the body and the row it updates, whose
+	// text_sha256 it keeps where the body gives no text, and no side of a projection to mend the
+	// other.
+	"api/block_cut_hook.go#writeBlockCut": "the hook request's own body (the block's excerpt, and the text the cut was made from or the loss of it) and the block's document_blocks row of the document's latest indexed version, which it updates",
 	// The removal of an untouched document states its node gone before its row goes, caused by
 	// the artifact.removed event it appends, with each changed_by_run the node states now
 	// retracted - the store's own relations, retracted because the document they name has gone. The
@@ -713,7 +717,7 @@ var indexPasses = map[string]string{
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
-	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
+	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, the version's cause and the publication event its transaction appends",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
@@ -724,7 +728,6 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
-	"docs/block_index.go#stampVersionEvent":               "the event that recorded the version",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of
 	// its own kind and nothing else: a row's own content - its time, its author, the
 	// document it is in, its own source_seq - is what it writes into the store, and the
@@ -767,9 +770,10 @@ var indexPasses = map[string]string{
 	// gone at an issue's address that no artifacts row stands behind (graphcensus'
 	// OrphanedDocumentNodes), which it locks and reads again to find it still so under that lock.
 	// The artifact.removed event naming the address is only the cause it states the node gone
-	// under, and the sentinel where there is none, as this build's removal does. It states nothing
-	// beneath the node gone: the stale lenses on the document are StateStaleLensesGone's. It reads
-	// no projected table, and the store only to state the store's own next fact, so it is no repair.
+	// under, and the sentinel where there is none, as a release whose removal states the node gone
+	// states it. It states nothing beneath the node gone: the stale lenses on the document are
+	// StateStaleLensesGone's. It reads no projected table, and the store only to state the store's
+	// own next fact, so it is no repair.
 	"graphcensus/orphans.go#StateOrphanedGone": "each document node not gone at an issue's address that no artifacts row stands behind, the store's row of that node, and the artifact.removed event naming the address as its cause",
 	// The block-index tick's sweep that states every stale lens gone, after its orphan sweep: what
 	// decides is the lens's own recorded row (graphstore.AttributeArtifactID) against the artifacts
@@ -811,14 +815,6 @@ var indexPasses = map[string]string{
 	// each node the write changed owes the run, reading only whether the node already holds an
 	// asserted one to that run's interaction, which the store's own tuples say: no projection.
 	"graphstore/append.go#queueChangedByRun": "the changed_by_run tuples the write owes its run, and the newest changed_by_run each node holds to that run",
-	// queueUnheld retracts the links of a stale document's blocks that its version no longer holds
-	// (graphstore.UnheldLinks): it reads, as the owner, the links the store states now out of the
-	// block nodes its caller names, of the kinds a version's pairs write, and appends a retraction
-	// of each its caller does not keep. What stands is the version's render, which its caller's
-	// kept links are; the read is of the store's own rows, to state the store's next fact of each,
-	// as heldDocumentBlocks read them before for the Go pass that retracted them, so it reads no
-	// projection and mends nothing.
-	"graphstore/append.go#queueUnheld": "the links the store states now out of the nodes its caller names, and the links its caller keeps",
 	// FillScopes states the project of a node an earlier build stored with none: it locks and
 	// updates the rows of the nodes its caller names, reading of each only whether it carries a
 	// project already and its own made_at, made_by and cause, which the fact it states takes. The
@@ -845,9 +841,10 @@ var indexPasses = map[string]string{
 	// retracts the pointer tuples at each block the render drops (retractGonePointers), which it
 	// reads off the store: the store's own relations, which no projection holds, retracted because
 	// the render no longer holds their block, so it mends neither side from the other.
-	"refs/blocks.go#Queue":                  "the version's render, each decision's stored decided_by, the copied_from each block the render drops states, where another release indexed the document since the store stated it, what the store still asserts against that render, and the pointer tuples the store holds at each block the render drops",
+	"refs/blocks.go#Queue":                  "the version's render, each decision's stored decided_by, the copied_from each block the render drops states, where another release indexed the document since the store stated it, what the store still asserts against that render, the pointer tuples the store holds at each block the render drops, and a late pass's publication positions",
 	"refs/block_nodes.go#queueBlockParents": "the version's render",
-	"refs/block_nodes.go#queueBlockRefs":    "the version's render, and each decision's stored decided_by",
+	"refs/block_nodes.go#queueBlockRefs":    "the version's render, each decision's stored decided_by, the document's published positions for target moves, and each found named row's authoritative tuple publication",
+	"refs/block_nodes.go#queueCopied":       "the authoritative tuple publication each found named row copied",
 	// The move of each surviving block_refs row whose pair the version's render hangs on another
 	// node now - a block retyped between an ask and a decision keeps its id and its tie, which
 	// hangs on the ask's node or on the block's own - to that node, beside its tuple's move
@@ -870,14 +867,14 @@ var projectedWrite = regexp.MustCompile(`(?is)\b(insert into|update|delete from)
 
 // storeWriterCall matches one use of the store's writer from outside its package, called or
 // passed on as a value: a pass that writes the store through graphstore holds no statement of its
-// own, and a scan of SQL alone would never see it. It matches the name whether or not a call
-// follows it, so a pass that hands one of them on as a value, to call it later, is read as a
-// writer, as graphstore's TestEveryStoreWriteCallSiteIsListed reads the same use as one. The names
-// are graphstoretest.WriteFunctions, the one list of every function a write of the store from
-// outside graphstore goes through, which that test and api's scan of the projected tables' writers
-// read too, so a writer the store gains is scanned here with no second list to keep:
-// QueueSessionRecorded writes a session's node through arms of its own, and a pass that wrote the
-// store through it alone would otherwise be read as no writer at all.
+// own, and a scan of SQL alone would never see it. asks.Follow picks graphstore.WriteArms or
+// graphstore.WriteArmsUncaused by its cause and then calls what it picked, so a scan for calls
+// alone would read it as no writer, where graphstore's TestEveryStoreWriteCallSiteIsListed reads
+// the same use as one. The names are graphstoretest.WriteFunctions, the one list of every function
+// a write of the store from outside graphstore goes through, which that test and api's scan of
+// the projected tables' writers read too, so a writer the store gains is scanned here with no
+// second list to keep: QueueSessionRecorded writes a session's node through arms of its own, and a
+// pass that wrote the store through it alone would otherwise be read as no writer at all.
 var storeWriterCall = regexp.MustCompile(`\bgraphstore\.(` + strings.Join(graphstoretest.WriteFunctions(), "|") + `)\b`)
 
 // projectionRead matches one read of either side of a projection: a projected table or the

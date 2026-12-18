@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -55,6 +56,7 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
@@ -77,8 +79,8 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	logs := &lockedBuffer{}
 	logger := logging.NewWithWriter("handoff-test", logs)
 	wrapped := newLegionAgentRegistry(agents)
-	handoff := newLegionHandoff(client, registry, sessions, wrapped, logger, allPublicView())
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff, delivery: allPublicDelivery()}
+	handoff := &legionHandoff{client: client, registry: registry, sessions: sessions, agents: wrapped, logger: logger}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "handoff-test", logger)
 	return &handoffRig{
@@ -697,8 +699,11 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	}
 
 	cfg := harness.config
-	cfg.handoff = newLegionHandoff(cfg.client, cfg.registry, cfg.sessions, newLegionAgentRegistry(agents), logging.NewWithWriter("test", harness.logs), cfg.privateProjects)
-	cfg.handoff.clock = heldToTheGiveUp(t)
+	cfg.handoff = &legionHandoff{
+		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
+		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		clock: heldToTheGiveUp(t),
+	}
 	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
@@ -817,7 +822,9 @@ func answeredKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
 	registry, sessions := answeredSessionStores(t)
-	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
+	return deps, client
 }
 
 // subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that

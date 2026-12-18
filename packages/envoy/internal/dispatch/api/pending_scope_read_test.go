@@ -63,7 +63,7 @@ func countedCreate(t *testing.T, handler http.Handler, path string, body map[str
 
 // A create whose body holds no `#` candidate reads no scope: the document its `#id`s would
 // resolve against is handed to the reader unread (refs.PendingDocument, refs.NewReaderInScope)
-// and the reader asks for it only when text.Mentions asks it for the question map, which a body
+// and the reader asks for it only when mentions.Mentions asks it for the question map, which a body
 // with no `#` in it never does. A body that writes one pays the read, once for the write
 // however many of its texts are indexed: a new ask's question and its parts share the document
 // between them (queueNewAskReferences).
@@ -81,8 +81,6 @@ func TestACreateWithNoQuestionCandidateReadsNoScope(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the request's
 		// own statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
-		// The request's viewer is resolved on the untraced system store too (access.Resolve).
-		system: database,
 		// A settlement of the issue's spec is database work of its own on the same pool; a delay
 		// no test run reaches keeps it out of the count.
 		settle: time.Hour,

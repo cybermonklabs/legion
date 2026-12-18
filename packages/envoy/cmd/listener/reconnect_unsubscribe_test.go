@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -85,6 +86,7 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	ctx := testwait.Context(t)
 	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -108,11 +110,10 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 		}
 	})
 	now := time.Unix(0, 0)
-	view := allPublicView()
-	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: func() time.Time { return now }, privateProjects: view}
+	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: func() time.Time { return now }}
 	delivery, err := connectSessionDelivery([]string{consumerURL},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, view, sessions, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
+		client, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
 	if err != nil {
 		t.Fatalf("connect the listener's session consumers: %v", err)
 	}

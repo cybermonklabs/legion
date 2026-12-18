@@ -39,14 +39,6 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 	return m.err
 }
 
-// PublishStoredAs records item as stored on subject, as PublishEachWithin records it on its topic.
-func (m *mockPublisher) PublishStoredAs(_ context.Context, _ string, item contracts.Envelope, _ string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.published = append(m.published, item)
-	return m.err
-}
-
 // mockRecorder records CIRecorder calls for test assertions.
 type mockRecorder struct {
 	calls      []contracts.CIObservation
@@ -93,7 +85,7 @@ func countedAsAFailedPublish(line string) bool {
 // and both are answered 503 as before. The publisher answers each route's publish with the error
 // the bus returns for each case.
 func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T) {
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)
@@ -104,10 +96,10 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 		`"event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello world"}}`)
 	routes := []struct {
 		source  string
-		handler func(SlackPublisher) http.Handler
+		handler func(Publisher) http.Handler
 		request func() *http.Request
 	}{
-		{"github", func(p SlackPublisher) http.Handler {
+		{"github", func(p Publisher) http.Handler {
 			return GitHubHandler(secret, "@legion", "", p, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 		}, func() *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(push))
@@ -116,8 +108,8 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 			req.Header.Set("X-Hub-Signature-256", githubSign(secret, push))
 			return req
 		}},
-		{"slack", func(p SlackPublisher) http.Handler {
-			return SlackHandler(secret, p, NewBodyBudget(DefaultBodyBudget, nil), NoSlackChannelProject)
+		{"slack", func(p Publisher) http.Handler {
+			return SlackHandler(secret, p, NewBodyBudget(DefaultBodyBudget, nil))
 		}, func() *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/webhook/slack", bytes.NewReader(slackEvent))
 			ts := strconv.FormatInt(time.Now().Unix(), 10)

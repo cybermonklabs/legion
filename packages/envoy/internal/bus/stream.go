@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const Stream = "ENVOY_NOTIFICATIONS"
@@ -58,8 +60,10 @@ const (
 	// cmd/listener/role_holder.go) and the reapers each ask the session store, whose records
 	// end when the session is gone.
 	KnownSessionBucket = "envoy_known_sessions"
-	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore).
-	CIStateBucket = "envoy_ci_state"
+	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore). Its
+	// name is the CI evidence contract's (cievidence.BucketName), which Dispatch's senders of a
+	// read request open it by.
+	CIStateBucket = cievidence.BucketName
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
@@ -82,7 +86,7 @@ const (
 	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
 	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
 	// narrower than KVWrite (natsgrant.ListenerState).
-	ListenerStateBucket = "envoy_listener"
+	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
 	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
@@ -91,16 +95,12 @@ const (
 	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
 	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
 	LastSeenBucket = "envoy_last_seen"
-	// PrivateProjectsBucket holds one key per closing or private project, the project's key,
-	// whose value names the project's Slack channels and the people who see it, and the one key
-	// limited-members, whose value names each limited member with the projects that person sees
-	// (the public package privatebucket, the values' one Go shape, whose Bucket this is). A
-	// project's key exists exactly while the project is closing or private: Dispatch writes the
-	// bucket, and the listeners read it to hold each message of such a project to the sessions that
-	// see it (cmd/listener/private_projects.go). It is deliberately in no list of the buckets a
-	// static grant reaches (ListenerBuckets): only the auth service grants its calls, so a hub that
-	// runs none refuses both its write and its read, which both sides read as no project being
-	// closing or private and no person being limited.
+	// PrivateProjectsBucket holds one key per private project, its value the repositories
+	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
+	// it and the listeners read it to hold each session to its token's projects. It is deliberately
+	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
+	// grants its calls, so a hub that runs none refuses both its write and its read, which both
+	// sides read as no project being private.
 	PrivateProjectsBucket = "envoy_private_projects"
 )
 
@@ -118,6 +118,49 @@ const (
 // Each call returns a fresh slice, so no caller changes another's list.
 func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, DPoPProofBucket}
+}
+
+// CopiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the
+// interest and role-claim buckets (internal/store), the session registry and the known-session
+// store (internal/session), and the CI state bucket (internal/cistore). No program of a
+// deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
+// is lost when it is deleted and created again, and its writer was told it landed, so the operator
+// alone creates them, with `envoy-infra buckets`: its create, recreate and check only once every
+// writer has ended (CreateCopiedBucket), and its break-glass create while writers run, since that
+// creates only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing
+// to a create. Each call returns a fresh slice.
+func CopiedBuckets() []string {
+	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
+}
+
+// The ages the copied buckets are created with: the session registry's record lifetime, which
+// ENVOY_SESSION_MAX_AGE changes on a running bucket (session.BucketMaxAge: session.GoneHorizon, an
+// hour, plus an hour, written out here since this package cannot import that one); a known
+// session's 30-day record (session.KnownSessionRetention); and a pull request commit's CI record, a
+// week. The interest and role-claim buckets keep their records until they are deleted.
+const (
+	SessionBucketMaxAge      = 2 * time.Hour
+	KnownSessionBucketMaxAge = 30 * 24 * time.Hour
+	CIStateBucketMaxAge      = 7 * 24 * time.Hour
+)
+
+// CopiedBucketConfig is the configuration a copied bucket (CopiedBuckets) is created with, at
+// replicas copies: file storage, and the age above where it has one. It answers false for any
+// other bucket.
+func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool) {
+	config := nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage}
+	switch bucket {
+	case InterestBucket, RoleClaimBucket:
+	case SessionBucket:
+		config.TTL = SessionBucketMaxAge
+	case KnownSessionBucket:
+		config.TTL = KnownSessionBucketMaxAge
+	case CIStateBucket:
+		config.TTL = CIStateBucketMaxAge
+	default:
+		return nats.KeyValueConfig{}, false
+	}
+	return config, true
 }
 
 // LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
@@ -204,146 +247,8 @@ func listenerStateToken(durable string) string {
 const NotificationTopicPrefix = "notifications."
 
 // ExceptionTopicPrefix begins a delivery's exception lane: a failed or refused delivery is reported
-// on ExceptionTopicPrefix followed by its original topic (ExceptionSubject).
+// on ExceptionTopicPrefix followed by its original topic.
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
-
-// ExceptionSubject is the subject of the exception that reports on a message stored or sent on
-// subject, in the message's own form: ExceptionTopicPrefix and
-// subject for a public one, and for a name in a private project's form, private.<P>.<S>
-// (contracts.SplitPrivate), private.<P>. then ExceptionTopicPrefix and S, so a private project's
-// failed delivery is reported in that project's form. It is the one builder of an exception's
-// subject. The stream stores an exception in either form exactly where it stores the public form
-// (streamCarriedSubjects: the lanes of an agent subject and of a team topic), and a role lane's
-// travels over core NATS in either form (roleLaneSubjects).
-func ExceptionSubject(subject string) string {
-	if project, wrapped, private := contracts.SplitPrivate(subject); private {
-		return contracts.PrivateSubject(project, ExceptionTopicPrefix+wrapped)
-	}
-	return ExceptionTopicPrefix + subject
-}
-
-// anyPrivateForm is subject's private form under any project, private.*.<subject>
-// (contracts.PrivateSubject with a wildcard for the project): the pattern the stream carries a
-// private project's messages of subject's family under, and the one a reader that does not know a
-// message's project reads beside subject itself, since next_by_subj, last_by_subj and a stream's
-// SubjectsFilter each take a wildcard.
-func anyPrivateForm(subject string) string {
-	return contracts.PrivateSubject("*", subject)
-}
-
-// InEitherForm is subjects followed by the private form of each under any project
-// (private.*.<subject>): every name a message of one of them is stored under, whichever project's
-// form a writer gave it. A reader that does not know the project of
-// the session or role it reads for reads each of these, and the stream carries each subject it
-// carries in both forms (streamCarriedSubjects). Each call returns a fresh slice.
-func InEitherForm(subjects ...string) []string {
-	both := make([]string, 0, 2*len(subjects))
-	both = append(both, subjects...)
-	for _, subject := range subjects {
-		both = append(both, anyPrivateForm(subject))
-	}
-	return both
-}
-
-// NextStoredReader reads the first message the notification stream holds at or after seq on
-// subject (Client.NextStoredMessage).
-type NextStoredReader interface {
-	NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error)
-}
-
-// LastStoredReader reads the newest message the notification stream holds on subject
-// (Client.LastStoredMessage).
-type LastStoredReader interface {
-	LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error)
-}
-
-// FirstStoredSinceReader reads the first message the notification stream stored on subject at or
-// after since (Client.FirstStoredMessageSince).
-type FirstStoredSinceReader interface {
-	FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error)
-}
-
-// NextInEitherForm is the first message the stream holds at or after seq on subject in either of
-// its forms (InEitherForm): subject itself, and its private form under any project, which a
-// closing or private project's messages are stored under. It is the
-// read of a reader that does not know which form the project of what it reads took at each write.
-// One read is made of each form, one after the other and each through reader, so each is bounded
-// as reader bounds it, and the lower sequence is the answer; a read that answers a message at seq
-// itself ends the reads, since no message can come before it. nats.ErrMsgNotFound is the
-// answer only where neither form holds one, and the first other error a read answers is returned
-// as it is.
-func NextInEitherForm(ctx context.Context, reader NextStoredReader, subject string, seq uint64) (StoredMessage, error) {
-	return readInEitherForm(subject, false, seq, func(form string) (StoredMessage, error) {
-		return reader.NextStoredMessage(ctx, form, seq)
-	})
-}
-
-// LastInEitherForm is the newest message the stream holds on subject in either of its forms
-// (InEitherForm), read as NextInEitherForm reads the first: one read of each form, the higher
-// sequence the answer, nats.ErrMsgNotFound only where neither form holds one, and the first other
-// error a read answers as it is.
-func LastInEitherForm(ctx context.Context, reader LastStoredReader, subject string) (StoredMessage, error) {
-	return readInEitherForm(subject, true, 0, func(form string) (StoredMessage, error) {
-		return reader.LastStoredMessage(ctx, form)
-	})
-}
-
-// FirstInEitherFormSince is the first message the stream stored on subject in either of its forms
-// (InEitherForm) at or after since, read as NextInEitherForm reads the first at a sequence: one
-// read of each form, the lower sequence the answer, nats.ErrMsgNotFound only where neither form
-// holds one, and the first other error a read answers as it is.
-func FirstInEitherFormSince(ctx context.Context, reader FirstStoredSinceReader, subject string, since time.Time) (StoredMessage, error) {
-	return readInEitherForm(subject, false, 0, func(form string) (StoredMessage, error) {
-		return reader.FirstStoredMessageSince(ctx, form, since)
-	})
-}
-
-// readInEitherForm is the read the either-form readers share: read of each of subject's forms, in
-// InEitherForm's order, keeping the lowest sequence read, or the highest when latest is set. A
-// message at floor, the lowest sequence the reads can answer (0 for reads with none), is the
-// answer at once, since no form can hold one before it. nats.ErrMsgNotFound is the answer only
-// where no form holds a message, and the first other error a read answers is returned as it is.
-func readInEitherForm(subject string, latest bool, floor uint64, read func(form string) (StoredMessage, error)) (StoredMessage, error) {
-	var kept StoredMessage
-	for _, form := range InEitherForm(subject) {
-		stored, err := read(form)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			return StoredMessage{}, err
-		}
-		if floor != 0 && stored.Sequence == floor {
-			return stored, nil
-		}
-		if kept.Sequence == 0 || (latest && stored.Sequence > kept.Sequence) || (!latest && stored.Sequence < kept.Sequence) {
-			kept = stored
-		}
-	}
-	if kept.Sequence == 0 {
-		return StoredMessage{}, nats.ErrMsgNotFound
-	}
-	return kept, nil
-}
-
-// formsInReach is the part of both, a list InEitherForm built (each public subject, then the
-// private form of each under any project, private.*.<subject>), that topic can meet, whether read
-// as a pattern (subjectsOverlap) or literally (subjectsCapture): a topic whose first token is the
-// literal `notifications` (NotificationTopicPrefix) meets no subject in the private form, whose
-// first token is the literal `private`, so it is weighed against the public subjects alone; a topic
-// in the private form, or any other, such as one whose first token is `*` or `>`, against both
-// forms. Weighing the part answers what weighing the whole list answers. It is the one place the
-// readers of such a list on a session's consumer filter (RoleLane, OverlapsPrivateStreamSubject
-// and, through it, ReachesPrivateStreamSubject), which weigh every topic of the filter and every
-// filter its reduction makes, cut the list, so a topic in the public form, as nearly every one of
-// them is, is weighed against the public subjects alone, half the list, and its comparisons split
-// no subject of the private form.
-func formsInReach(both []string, topic string) []string {
-	if strings.HasPrefix(topic, NotificationTopicPrefix) {
-		return both[:len(both)/2]
-	}
-	return both
-}
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
 // document's or a project's events on, and its own announcements. Only Dispatch's NATS user may
@@ -354,14 +259,33 @@ func formsInReach(both []string, topic string) []string {
 // the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
-// LegionWakeTopic is the one topic the listener reports a wake of a released Legion issue pod
+// LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
-// the listener's own `listener_ready`. It is a new leaf under notifications.legion.>, which the
-// stream already carries, so it is retained with no stream change and no new grant. Only the
-// listener sees these, and it does not know which daemon owns a session: every Legion daemon
-// consumes the topic on a durable of its own and acts only on a released claim of its own project.
+// the listener's own `listener_ready`. A report of a known project goes on that project's wake
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
+// under notifications.legion.>, which the stream already carries, so it is retained with no stream
+// change and no new grant. Only the listener sees these, and it does not know which daemon owns a
+// session: every Legion daemon consumes the topic on a durable of its own and acts only on a
+// released claim of its own project. The listener's publish route refuses each wake subject to its
+// callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
+
+// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
+// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
+// a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
+// filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
+// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
+// route refuses each to every caller. A topic with a token after the wake
+// (notifications.legion.wake.more) is another subject.
+func IsLegionWakeSubject(topic string) bool {
+	if topic == LegionWakeTopic {
+		return true
+	}
+	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
+	token, wake := strings.CutSuffix(rest, ".wake")
+	return legion && wake && token != "" && !strings.Contains(token, ".")
+}
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
 // every GitHub notification (internal/dispatch/delivery): the family table's
@@ -378,14 +302,6 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
 
-// DispatchLegionStatePrivateDurable is the stream's durable consumer Dispatch's Legion state
-// intake binds beside DispatchLegionStateDurable, over every Legion daemon's state lane in a
-// private project's form, private.*.notifications.legion.*.state (internal/dispatch/legion,
-// intake.go). It is a durable of its own because a second filter on
-// DispatchLegionStateDurable would change that durable's create subject, which a grant that
-// predates this durable does not hold.
-const DispatchLegionStatePrivateDurable = "legion-state-private-events"
-
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
 // binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
 // session store's key rule takes a durable's key by, then machineID in the listener's spelling
@@ -397,10 +313,6 @@ func ListenerDurable(machineID string) string {
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
 // so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
 // envoy-listener-<machineID> in the listener's spelling (listenerName).
-//
-// A claim's task value (legiontasks.Bucket) is no role message and travels on no role lane: it is
-// the delivered copy of the daemon's record of the claim's task, which the listener relays to the
-// session that holds the claim's role, and the record stays its one keeper.
 func ListenerQueue(machineID string) string {
 	return listenerName("envoy-listener-", machineID)
 }
@@ -527,10 +439,7 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
 // from a plain NATS subscription of its own (packages/envoy/docs/architecture.md, "Session
-// consumers" under "Runtime shape"). The same listener publishes a Legion claim's task frame on
-// it too (cmd/listener's taskRelay): that frame is the delivered copy of the Legion daemon's
-// record of the claim's task, not a message of the consumer and not a second keeper of one, so it
-// is no second delivery design beside it.
+// consumers" under "Runtime shape").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
@@ -614,25 +523,85 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // (StreamSubjects).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
-// KeptRoleSubjectPrefix begins the kept lane of every role (KeptRoleSubject): the listener's
-// kept-role sweep walks every role's copies through KeptRoleSubject(">") and reads each copy's role
-// back out of its subject after this prefix (cmd/listener/role_keep_sweep.go, walkKeptCopies).
+// KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
+// sweep reads the role back from each default copy's subject after this prefix
+// (ParseKeptRoleSubject).
 const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 
-// KeptRoleSubject is the kept lane of role: the role messages the listener could not deliver, each
-// held until the role is claimed and then forwarded to the new holder. The role name is written
-// into the segment as contracts.RoleTopicPrefix writes it, unsanitized, so a role's kept subject
-// follows from its role topic.
+// KeptRoleSubject is the default kept lane of role: the role messages the listener could not
+// deliver, each held until the role is claimed and then forwarded to the new holder.
+// The role name is written into the segment as contracts.RoleTopicPrefix writes it,
+// unsanitized, so a role's kept subject follows from its role topic.
 func KeptRoleSubject(role string) string {
 	return KeptRoleSubjectPrefix + role
 }
 
-// KeptRoleCursorSubject is the drain cursor of role: how far the listener has read that role's
-// kept lane, so a kept message already forwarded is not forwarded again. The role name is written
-// into the segment as contracts.RoleTopicPrefix writes it, unsanitized, so a role's cursor subject
-// follows from its role topic.
+// KeptRoleCursorSubject is the drain cursor of role's default kept lane: how far the listener
+// has read it, so a kept message already forwarded is not forwarded again.
+// The role name is written into the segment as contracts.RoleTopicPrefix writes it,
+// unsanitized, so a role's cursor subject follows from its role topic.
 func KeptRoleCursorSubject(role string) string {
 	return KeptTopicPrefix + "cursor." + role
+}
+
+// KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
+// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
+// filter takes. An earlier listener walks only the default role lanes and ends none of these
+// copies.
+const KeptRoleForPrefix = KeptTopicPrefix + "for."
+
+// KeptRoleForSubject names the lane for role and its whole-minute keep time. Every copy on that
+// lane has the same keep time, so copies end in store order. The role keeps its spelling, as
+// KeptRoleSubject writes it.
+func KeptRoleForSubject(keepFor time.Duration, role string) string {
+	return keptRoleForSubject(keepFor, ".role.", role)
+}
+
+// KeptRoleForCursorSubject names the drain cursor for just the keep-time lane it reads, so
+// advancing this cursor does not pass over copies on the role's other lanes.
+func KeptRoleForCursorSubject(keepFor time.Duration, role string) string {
+	return keptRoleForSubject(keepFor, ".cursor.", role)
+}
+
+// keptRoleForSubject writes a keep time as decimal minutes before the lane kind and role.
+func keptRoleForSubject(keepFor time.Duration, kind, role string) string {
+	var token [20]byte
+	minutes := strconv.AppendInt(token[:0], int64(keepFor/time.Minute), 10)
+	return KeptRoleForPrefix + string(minutes) + kind + role
+}
+
+// KeptRoleForSubjects matches every keep-time copy lane for role, or for every role when role is
+// ">". It does not match cursors or copies on the default lane.
+func KeptRoleForSubjects(role string) string {
+	return KeptRoleForPrefix + "*.role." + role
+}
+
+// ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
+// reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return
+// false.
+func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, ok bool) {
+	role, ok = strings.CutPrefix(subject, KeptRoleSubjectPrefix)
+	if !ok {
+		lane, isKeepTime := strings.CutPrefix(subject, KeptRoleForPrefix)
+		if !isKeepTime {
+			return "", 0, false
+		}
+		token, tail, _ := strings.Cut(lane, ".")
+		role, ok = strings.CutPrefix(tail, "role.")
+		if !ok || token == "" || token[0] < '1' || token[0] > '9' {
+			return "", 0, false
+		}
+		minutes, err := strconv.Atoi(token)
+		if err != nil || minutes > int(KeptRoleWindowMax/time.Minute) {
+			return "", 0, false
+		}
+		keepFor = time.Duration(minutes) * time.Minute
+	}
+	first, second, qualified := strings.Cut(role, ".")
+	if first == "" || qualified && (second == "" || strings.Contains(second, ".")) || strings.ContainsAny(role, "*>") {
+		return "", 0, false
+	}
+	return role, keepFor, true
 }
 
 // streamDuplicateWindow covers the entire retained notification lifetime, so
@@ -649,10 +618,9 @@ func KeptRoleCursorSubject(role string) string {
 // is generated.
 const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 
-// streamSubjects are the notification subjects the stream carries in the public form, and the
-// list every consumer filter over them takes in both forms (StreamSubjects). The stream carries
-// three subjects more, the listener's own kept, resume and takeover lanes (listenerOwnStreamLanes),
-// and the private form of each (streamCarriedSubjects).
+// streamSubjects are the notification subjects the stream carries, and the list every consumer
+// filter over them takes (StreamSubjects). The stream carries two subjects more, the listener's
+// own kept and resume lanes (listenerOwnStreamLanes, streamCarriedSubjects).
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
@@ -679,18 +647,13 @@ var streamSubjects = []string{
 // (KeptTopicPrefix), the resume lane, holding where each deleted session consumer stopped
 // (SessionResumeSubjectPrefix), and the takeover lane, holding each role a session took from
 // another and how far the copy of the other's role messages has gone (TakeoverSubjectPrefix).
-// Each is the stream's alone and no consumer filter takes one in either form
-// (consumerFilterSubjects): a kept copy still carries its role topic in the envelope, so a
-// consumer handed one would deliver it as a role message and re-trigger role delivery on every
-// listener, and a drain cursor, a resume record and a takeover record are no envelope at all. The
-// listener reads the lanes itself instead (cmd/listener/role_keep.go,
-// cmd/listener/role_takeover.go, SessionConsumers). A lane added here is carried by the stream in
-// both forms and kept out of every consumer's filter by that one list.
+// Each is the stream's alone and no consumer filter takes one (consumerFilterSubjects): a kept
+// copy still carries its role topic in the envelope, so a consumer handed one would deliver it as
+// a role message and re-trigger role delivery on every listener, and a drain cursor, a resume
+// record and a takeover record are no envelope at all. The listener reads the lanes itself instead
+// (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A lane added here
+// is carried by the stream and kept out of every consumer's filter by that one list.
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
-
-// listenerOwnCarriedLanes is each of listenerOwnStreamLanes in both forms (InEitherForm), as the
-// stream carries them: what a consumer's filter leaves out (consumerFilterSubjects).
-var listenerOwnCarriedLanes = InEitherForm(listenerOwnStreamLanes...)
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
@@ -729,32 +692,19 @@ func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
 
-// publicCarriedSubjects is every subject the stream carries in the public form: the notification
-// subjects and the listener's own lanes (listenerOwnStreamLanes). A name in a private project's
-// form is captured exactly where the subject it wraps is one of these (StreamCaptures).
-var publicCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes)
+// streamCarriedSubjects is every subject the stream itself carries: the notification subjects
+// and the listener's own lanes (listenerOwnStreamLanes).
+var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes)
 
-// streamCarriedSubjects is every subject the stream itself carries: each of publicCarriedSubjects,
-// then the private form of each under any project (private.*.<subject>), which a private
-// project's message of that family is stored under. No
-// role lane is carried in either form (roleLaneSubjects).
-var streamCarriedSubjects = InEitherForm(publicCarriedSubjects...)
-
-// consumerStreamSubjects is the list every consumer filter over the notification subjects takes
-// (StreamSubjects): streamSubjects in both forms.
-var consumerStreamSubjects = InEitherForm(streamSubjects...)
-
-// privateStreamSubjects are the subjects the stream carries a topic under which ever carries one
-// agent session's private payload, read from the code that publishes it, each in both forms
-// (InEitherForm): a private project's message of the family is stored under the private form by
-// the same publisher, and carries what the public form carries. A session may register no
-// interest reaching one but its own agent subject and its own project's controller notice lane
+// privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
+// one agent session's private payload, read from the code that publishes it. A session may register
+// no interest reaching one but its own agent subject and its own project's controller notice lane
 // (ReachesPrivateStreamSubject, which POST /v1/interests/subscribe applies), since a registered
 // interest is any topic a caller names and the stored topics drive both the listener's fan-out and
 // the session's own consumer filter. Every other stream subject is deliberately absent, which
 // TestEveryStreamSubjectIsClassifiedForInterestRegistration names one by one, so a new stream
 // subject carrying a session's payload cannot be added without listing it here.
-var privateStreamSubjects = InEitherForm([]string{
+var privateStreamSubjects = []string{
 	// Each session's own inbox: Dispatch's routes, follower and author copies, and every
 	// message sent to one session (contracts.AgentSubject, and contracts.LegacyAgentSubject in
 	// the old form).
@@ -782,7 +732,7 @@ var privateStreamSubjects = InEitherForm([]string{
 	// previous holder's role messages has read (TakeoverSubject): the listener alone reads the
 	// lane, and no session may register a topic under it.
 	TakeoverSubjectPrefix + ">",
-}...)
+}
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
 func PrivateStreamSubjects() []string {
@@ -872,42 +822,34 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 // OverlapsPrivateStreamSubject reports whether topic overlaps a private stream subject
 // (privateStreamSubjects) under NATS wildcard rules, whoever's that subject is: the first question
 // ReachesPrivateStreamSubject asks, so a topic it answers false for reaches no session's private
-// subject, whatever session or roles a caller would weigh it for. It weighs topic against the forms
-// it can meet (formsInReach).
+// subject, whatever session or roles a caller would weigh it for.
 func OverlapsPrivateStreamSubject(topic string) bool {
-	return slices.ContainsFunc(formsInReach(privateStreamSubjects, topic), func(private string) bool { return subjectsOverlap(topic, private) })
+	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
-// StreamSubjects reports the notification subjects the stream carries, in both forms
-// (consumerStreamSubjects: each public subject, then its private form under any project),
-// excluding the role lanes and the listener's own lanes, the kept, resume and takeover ones: the
-// list every consumer filter built over the notification subjects uses, so the listener's durable
-// reads a private project's messages as it reads every other. The stream's own list, which
-// carries those lanes too, is StreamCarriedSubjects. Each call returns a fresh slice.
+// StreamSubjects reports the notification subjects the stream carries, excluding the role lanes
+// and the listener's own lanes, the kept one and the resume one: the list every consumer filter
+// built over the notification subjects uses. The stream's own list, which carries both of those
+// lanes too, is StreamCarriedSubjects.
 func StreamSubjects() []string {
-	return slices.Clone(consumerStreamSubjects)
+	return slices.Clone(streamSubjects)
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
-// the notification subjects and the listener's own kept, resume and takeover lanes, each in both
-// forms. A caller that builds or checks the stream takes it, where a consumer's filter takes
-// StreamSubjects.
+// the notification subjects and the listener's own kept and resume lanes. A caller that builds or
+// checks the stream takes it, where a consumer's filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. A name in a private project's form, private.<P>.<S>
-// (contracts.SplitPrivate), is judged by S, since the stream carries the private form of exactly
-// the subjects it carries in the public form (streamCarriedSubjects). Every subject of the public
-// form is a literal prefix followed by `.>` (TestEveryStreamSubjectIsALiteralPrefixAndWildcard),
-// which matches a literal topic exactly when the topic extends that prefix by at least one token,
-// so no subject is split. A topic is read literally: a `*` or `>` in it is a character of the
-// topic, not a wildcard, which is what nats.go publishes it as; so a name whose project token is
-// no project key, `*` among them, is in no private form, and is captured by no public subject.
+// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
+// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
+// the topic extends that prefix by at least one token, so no subject is split. A topic is read
+// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
+// publishes it as.
 func StreamCaptures(topic string) bool {
-	topic = contracts.PublicForm(topic)
-	for _, subject := range publicCarriedSubjects {
+	for _, subject := range streamCarriedSubjects {
 		prefix := strings.TrimSuffix(subject, ">")
 		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
 			return true
@@ -955,7 +897,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 // (keepStream), so while two builds run, the older one never reverts what the newer one set.
 // The consumer cap (streamMaxConsumers) takes none: like the copies and the byte limit it is
 // only ever raised, so two builds that compile different caps never lower each other's.
-const streamConfigGeneration = 6
+const streamConfigGeneration = 5
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
 // stream without it was last set by a build before generations: generation 0.
@@ -972,8 +914,8 @@ const streamGenerationKey = "dispatch.stream-generation"
 // that is refused its own (`maximum consumers limit reached`, code 10026) and falls back to core
 // delivery. Before 2.15 a stream with no cap has no limit at all: v2.10.29 normalises a deployed
 // 0 to -1 (server/stream.go:1227) and checks the cap only while it is positive
-// (server/consumer.go around 808). The hubs run 2.15 (the VM hub 2.15.1, the clustered hub
-// 2.15.3), where the default of 1000 is the failure this cap answers.
+// (server/consumer.go around 808). The clustered hub runs 2.15 (2.15.4), where the default of
+// 1000 is the failure this cap answers.
 //
 // That 1000 is what the version gate stands for: serverDefaultsAnUnsetCap reads "nats-server 2.15
 // or later" and this binary takes it to mean "a stream with no cap is capped at 1000". An
@@ -1005,14 +947,16 @@ const streamGenerationKey = "dispatch.stream-generation"
 // 668 live. That population was live + 72 x rate: 4,551 to 5,206 by the first reading and 6,068
 // to 6,447 by the second.
 //
-// What bounds the population today is not that threshold but two deletes it only backs up
+// What bounds the population today is not that threshold but the deletes it only backs up
 // (SessionConsumerInactiveThreshold): a deregistration deletes the session's consumer
-// (cmd/listener/api.go) and the sweep deletes the consumer of every session the registry judges
-// gone, at most 256 a pass (cmd/listener/session_consumer_sweep.go), so the population is the
-// live sessions, plus the sessions that ended without deregistering, which keep their consumers
-// about the gone horizon plus one ENVOY_SESSION_REAP_INTERVAL plus one sweep interval after
-// their last registration - about 60 to 85 at the rates above - plus the consumers a hub still
-// holds from before the sweep existed.
+// (cmd/listener/api.go), a reaped session's record deletes its consumer, and a shared listener's
+// sweep deletes the consumer of every session the registry judges gone, at most 256 a pass, on a
+// pass that a cause arms: a record that lapsed with no delete, or a pass that could not finish
+// (cmd/listener/session_consumer_sweep.go); a delete that failed is tried again by name at the
+// next sweep interval. So the population is the live sessions, plus the sessions that ended
+// without deregistering, which keep their consumers about the gone horizon plus one
+// ENVOY_SESSION_REAP_INTERVAL plus one sweep interval after their last registration - about 60 to
+// 85 at the rates above - plus the consumers a hub still holds from before the sweep existed.
 //
 // The stream's capacity gate asks for at least twice the larger of the stream's consumer count and
 // that measured population, so the gate's own number is 9,102 to 12,894 across the two readings.
@@ -1145,25 +1089,21 @@ var streamCfg = &nats.StreamConfig{
 	Storage:      nats.FileStorage,
 }
 
-// roleLaneSubjects are the role lanes and their exceptions twin, each in both forms
-// (InEitherForm): a role message of a private project travels on the private form of its role
-// lane (private.<P>.notifications.role.<role>). They travel over
-// core NATS and the stream must never retain them, in either form.
-var roleLaneSubjects = InEitherForm(
-	contracts.RoleTopicPrefix+">",
-	ExceptionTopicPrefix+contracts.RoleTopicPrefix+">",
-)
+// roleLaneSubjects are the role lanes and their exceptions twin. They travel over core NATS and
+// the stream must never retain them.
+var roleLaneSubjects = []string{
+	contracts.RoleTopicPrefix + ">",
+	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
+}
 
-// RoleLane reports whether topic is a role lane or the exception lane of one, in either form
-// (roleLaneSubjects), read literally as a published topic is, as subjectsCapture reads it:
-// notifications.role.> is a role lane and so is every topic under it, and so is every topic under
-// private.<P>.notifications.role.>. The publish path sends such a topic over core NATS
+// RoleLane reports whether topic is a role lane or the exception lane of one (roleLaneSubjects),
+// read literally as a published topic is, as subjectsCapture reads it: notifications.role.> is a
+// role lane and so is every topic under it. The publish path sends such a topic over core NATS
 // (publishPathOf), and a session's consumer filter leaves it out (cmd/listener's
 // sessionConsumerFilter), since the stream never stores it and a role message reaches its holder
-// as a forward on the holder's agent subject. It weighs topic against the forms it can meet
-// (formsInReach).
+// as a forward on the holder's agent subject.
 func RoleLane(topic string) bool {
-	return subjectsCapture(formsInReach(roleLaneSubjects, topic), topic)
+	return subjectsCapture(roleLaneSubjects, topic)
 }
 
 // subjectCapturesRoleLanes reports whether some role-lane subject would land in a stream carrying
@@ -1185,12 +1125,12 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 	return nil
 }
 
-// consumerFilterSubjects is subjects without the listener's own lanes in either form
-// (listenerOwnCarriedLanes), the list a consumer's filter may carry: the stream's own list holds
-// both forms of each lane (streamCarriedSubjects) and no consumer filter ever holds either.
+// consumerFilterSubjects is subjects without the listener's own lanes
+// (listenerOwnStreamLanes), the list a consumer's filter may carry: the stream's own list holds
+// both prefixes (streamCarriedSubjects) and no consumer filter ever does.
 func consumerFilterSubjects(subjects []string) []string {
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		return slices.ContainsFunc(listenerOwnCarriedLanes, func(lane string) bool {
+		return slices.ContainsFunc(listenerOwnStreamLanes, func(lane string) bool {
 			return subjectsOverlap(subject, lane)
 		})
 	})
@@ -1258,11 +1198,10 @@ func tokensOverlap(aTokens, bTokens []string) bool {
 
 // streamReconciliation is the subject list the stream carries once this build has ensured it, and
 // what that did to the deployed list: the list is the deployed one, then each of this build's
-// subjects the deployed list lacks. Every process of the listener and of Dispatch's server ensures
-// this one stream (bus.ConnectOwningStream), on each connect, and they deploy separately: during a
-// release two builds of each run at once. So a deployed subject this build does not know may be one
-// another live process still needs; the ensure keeps it and names it in foreign. Two kinds of
-// deployed subject go:
+// subjects the deployed list lacks. Each shared listener ensures this stream with
+// ConnectOwningStream, on each connect. During a listener release two builds may run at once, so
+// a deployed subject this build does not know may be one another live process still needs.
+// The ensure keeps it and names it in foreign. Two kinds of deployed subject go:
 //   - one that captures the role lanes, which travel over core NATS and must never be retained
 //     (migrateRoleLanesOffStream);
 //   - one that overlaps a subject of this build's (a widened, narrowed or split subject), because
@@ -1395,20 +1334,6 @@ const (
 // refused. A stream with no cap is sent no cap change at all on a server before 2.15, where an
 // unset cap is no limit rather than the default of 1000, so such a server is handed no update it
 // refuses for a stream that has nothing this cap fixes.
-//
-// A refused update of a deployed stream that only adds private forms is no end of the ensure. When
-// the update changes nothing of the deployed stream but this build's generation and the private
-// forms (private.*.<S>) it adds after every deployed subject (addsOnlyPrivateForms) - the update
-// this build makes of a stream an earlier release deployed with the same settings - its refusal
-// comes back as a privateFormsRefused naming the deployed subjects, which the owning client logs at
-// WARN and serves on (Client.ensureStream): that stream carries every subject a public message is
-// stored on, and a client refuses a publish whose name the deployed stream does not capture
-// (DeployedStreamCaptures), which no hub that refuses the update meets, since none holds a private
-// project: Dispatch writes no key on a hub that refuses the bucket. The keeper asks again every
-// period (keepStream). A
-// refusal of any other update - one that also raises the copies, the byte limit or the consumer
-// cap, adds the id, or drops or replaces a deployed subject, the role lanes' included - and a
-// refused create of a stream that does not exist still end the ensure, named as above.
 //
 // Every bus.ConnectOwningStream caller runs this on the one stream, and JetStream's stream update
 // has no compare-and-swap, so two starts can each read the stream before either writes, and the
@@ -1546,7 +1471,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// updateStream ends on a silence only when ctx does, and a silence refused no setting.
 		return nil, fmt.Errorf("update %s: %w", Stream, err)
 	case err != nil:
-		return nil, refusedUpdate(err, &update.from.Config, &update.sent)
+		return nil, refusedSettings(err, &update.from.Config, &update.sent)
 	case update.declined:
 		// A newer build's start wrote the stream while this one's update was unanswered: its
 		// settings stand, as on a first read that finds them, and so does its new election.
@@ -1773,7 +1698,11 @@ type streamUpdate struct {
 // unanswered, each send up to its read limit, for as long as ctx lasts (readAgain): an update
 // sent while the stream's group elects a leader can draw no answer, and a read sent then can be
 // lost too, so a read sent once could leave a raise that landed reported as one that failed. The
-// lines of those reads sent again go to logger.
+// lines of those reads sent again go to logger. After an update lost with its connection
+// (ErrRequestLostWithConnection) the read waits first for that connection to be back, at most
+// RequestTimeout and no longer than ctx (awaitReconnect), as sentAgain waits before it sends
+// again: the update may have landed, and a read made while nats.go reconnects is refused at once
+// (ErrReconnecting), which would end the step on it.
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
@@ -1793,7 +1722,10 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		case !unanswered(err):
 			return result, err
 		}
-		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
+		// An update lost with its connection is read back once that connection is back.
+		limit := readLimitOf(ctx)
+		awaitReconnect(ctx, limit.clock, err)
+		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
 		switch {
 		case readErr == nil && holds(again):
 			return result, nil
@@ -1897,59 +1829,6 @@ func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
 		return err
 	}
 	return fmt.Errorf("%s: %w", strings.Join(settings, ", "), err)
-}
-
-// privateFormsRefused is the server's refusal of an update that only adds this build's private
-// forms to a deployed stream (addsOnlyPrivateForms): what a start and a keeper pass answer for it
-// in place of the refusal itself (refusedUpdate), so an owning client serves on the deployed
-// stream and logs it (Client.warnPrivateFormsRefused) rather than end its start
-// (ensureStreamWithConfig) or log a stream the keeper could not restore (keepStream).
-type privateFormsRefused struct {
-	// deployed is the subjects the stream carries; missing, the private forms the update added.
-	deployed, missing []string
-	err               error
-}
-
-func (e *privateFormsRefused) Error() string {
-	return fmt.Sprintf("the update of %s that adds %s: %v", Stream, strings.Join(e.missing, ", "), e.err)
-}
-
-func (e *privateFormsRefused) Unwrap() error { return e.err }
-
-// refusedUpdate is err, the server's answer to request, an update of the stream deployed: a
-// privateFormsRefused when err is a refusal and request only adds private forms to deployed
-// (addsOnlyPrivateForms), else err as refusedSettings names it.
-func refusedUpdate(err error, deployed, request *nats.StreamConfig) error {
-	if unanswered(err) || errors.Is(err, context.Canceled) || !addsOnlyPrivateForms(deployed, request) {
-		return refusedSettings(err, deployed, request)
-	}
-	return &privateFormsRefused{deployed: deployed.Subjects, missing: request.Subjects[len(deployed.Subjects):], err: err}
-}
-
-// addsOnlyPrivateForms reports whether request, an update of the stream deployed, keeps every
-// deployed subject in its place, adds after them only private forms (private.*.<S>, anyPrivateForm)
-// and at least one, and changes nothing else but the generation in its metadata: the update a
-// start (reconcileSubjects) and the keeper (keptSubjects) make of a stream that lacks only this
-// build's private forms. The metadata is compared without the generation, so a stream that lacks
-// its StreamIDMetadataKey, which request would add, is no such stream.
-func addsOnlyPrivateForms(deployed, request *nats.StreamConfig) bool {
-	kept := len(deployed.Subjects)
-	if len(request.Subjects) <= kept || !slices.Equal(request.Subjects[:kept], deployed.Subjects) {
-		return false
-	}
-	for _, subject := range request.Subjects[kept:] {
-		if !strings.HasPrefix(subject, anyPrivateForm("")) {
-			return false
-		}
-	}
-	withoutGeneration := func(metadata map[string]string) map[string]string {
-		metadata = maps.Clone(metadata)
-		delete(metadata, streamGenerationKey)
-		return metadata
-	}
-	rest := *request
-	rest.Subjects, rest.Metadata = deployed.Subjects, deployed.Metadata
-	return reflect.DeepEqual(rest, *deployed) && maps.Equal(withoutGeneration(request.Metadata), withoutGeneration(deployed.Metadata))
 }
 
 // identifiedMetadata is a copy of the deployed stream's metadata that holds a StreamIDMetadataKey:

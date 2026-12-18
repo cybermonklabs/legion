@@ -698,6 +698,10 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate the corpus's template: %w", err)
 		}
+		// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
+		if _, err := database.BuildSearchIndexes(ctx); err != nil {
+			return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
+		}
 		mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
 		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
 		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {
@@ -916,8 +920,8 @@ func awaitNoSessionOn(t *testing.T, admin *pgx.Conn, name, why string) {
 // scripts/coverage-scale.sh reads to start the server on it and drop it. It is the database a
 // server's first start meets at the first deploy of the counts: the corpus as loaded with its
 // tables' triggers off, analyzed and its issues' sources recorded, and no row of
-// search_coverage_project_filled, search_coverage_project_counts, search_coverage_project_deltas
-// or search_coverage_issues, so done_at is unset. On one connection of its own, closed before it
+// search_coverage_filled, search_coverage_counts, search_coverage_deltas or
+// search_coverage_issues, so done_at is unset. On one connection of its own, closed before it
 // answers, it then makes the copy what production is beside that: autovacuum on embeddings as the
 // migrations leave it, which the scale test turned off on the database it copied; every session
 // committing synchronously, Postgres's default, as the copied database's did, a setting no copy

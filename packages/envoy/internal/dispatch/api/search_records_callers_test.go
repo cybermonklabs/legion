@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -93,12 +94,13 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	askAs(t, handler, "/api/v1/going/requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
-	if _, err := served.runSearch(asPerson(t, served, "alice"), searchorigin.ForAnswerRun(asking), searchParameters{
+	if _, err := served.runSearch(context.Background(), searchorigin.ForAnswerRun(asking), searchParameters{
 		text: "lighthouse keeper", project: "CALLERS", limit: searchDefaultLimit, keywordsOnly: true, who: model.Actor{Kind: "user", ID: "alice"},
+		viewer: everyProjectViewer,
 	}); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	full := oneSearchRecord(t, database, "source = $1 and not keywords_only", searchorigin.AnswererSource)
 	keyword := oneSearchRecord(t, database, "source = $1 and keywords_only", searchorigin.AnswererSource)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}

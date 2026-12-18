@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"regexp"
@@ -50,17 +51,22 @@ const searchTermStatsLease = "search-term-stats"
 
 // relatedQOpener is the related-item check's q in place of search's (searchQOpener): the chosen
 // lexemes as a tsquery already built (relatedTerms.TSQuery), never re-stemmed through
-// websearch_to_tsquery, no issue named by key, since no issue key is the whole text, and none of
-// search's three filters, which this check never narrows by. It names search's own columns so the
-// two bodies it shares with search read one q whichever opener wrote it.
+// websearch_to_tsquery, no issue named by key, since no issue key is the whole text, none of
+// search's three filters, which this check never narrows by. The caller's viewer is at $seen+1,
+// following the acting credential at $seen; every arm holds its rows' projects to that viewer
+// (searchReadable). It names search's own columns so the two bodies it shares with search read
+// one q whichever opener wrote it.
 // The check's two queries (relatedKeywordQuery, relatedMeaningQuery) open with it.
-const relatedQOpener = `
+func relatedQOpener(seen int) string {
+	return fmt.Sprintf(`
 with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys,
-                  ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since),
-`
+                  ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since,
+                  $%d::jsonb as viewer),
+`, seen+1)
+}
 
 // searchTermItemsSQL selects the search vector of every searchable item of the project
-// {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegsSQL scopes
+// {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegs scopes
 // it: an issue, each doc artifact's row in document_search (the vector of the version search
 // reads), a comment or an ask by its issue's project or else its document's, a message by its
 // issue's.
@@ -351,11 +357,7 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 // Every project it changes is logged on a line of its own, with the mode it ran in and how many
 // items it applied, which is what says on a running server that the pass read a queue rather than
 // every item of every project.
-//
-// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
-	ctx = store.WithSystemWork(ctx)
 	started := time.Now()
 	projects, err := searchTermStatsProjects(ctx, pool)
 	if err != nil {
@@ -416,11 +418,7 @@ func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) int64 {
 // searchTermStatsLease for one interval, so one process refreshes per interval however many serve
 // the database; leases is required, as it is of every leased loop. The ticks are
 // duty.RunLeased's, a ticker's: the first at the moment the call starts, then one each interval.
-//
-// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
-	ctx = store.WithSystemWork(ctx)
 	duty.RunLeased(ctx, leases, searchTermStatsLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		RefreshEverySearchTermStats(ctx, pool)
 	})
@@ -519,9 +517,7 @@ type relatedTerms struct {
 // a spec can be thousands.
 //
 // Parameters: $1 project, $2 text, $3 excluded issue key (empty for none), $4 excluded document
-// artifact id (null for none), $5 the title. The ask arm joins an ask's document by a case over
-// its two document columns, as search's ask arms do (searchKeywordLegs), so artifacts keeps its
-// primary key under row security.
+// artifact id (null for none), $5 the title.
 const relatedTermsSQL = `
 with body as (
   select search_document_text($2::text) as text
@@ -551,7 +547,7 @@ own_items as (
   union all
   select k.search from asks k cross join totals t
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = ` + askDocumentID + `
+    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
      and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
   union all
@@ -592,17 +588,20 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
 // documents through document_search (migration 20261101182447), the GIN-indexed vector of each
 // document's latest version, then comments, asks and messages.
 //
-// Each kind's match is its owner-run candidate function, the one search's keyword arms read
-// (searchKeywordLegs): under row security no index serves `@@`, which is not leakproof, so the
-// function reads the kind's GIN index as its owner, narrows by the project ($1), applies the
-// viewer rule of its table's policy, and answers keys, by which the exists reads each row under
-// row security and tests the exclusions. A function is planned on its own, for every row it
-// matches, so the document arm's lexeme test is costed for every document it matches and the GIN
-// index answers it.
+// The document arm's lexeme test is a subquery of its own, which `offset 0` keeps the planner
+// from folding into the exists around it. Folded in, the arm is costed as the search for a
+// single row, for which a scan of the whole table starts cheapest, and that scan then detoasts
+// one document vector after another until it meets a match - a cost paid again for every lexeme
+// the arms before it leave unanswered, which is what made a probe of twenty rare words cost
+// seconds. Planned on its own the arm is costed for every document it matches, and there the
+// GIN index is cheapest, so each lexeme is answered from the index: on the measurement database
+// the probe reads tens of milliseconds at twenty rare lexemes where the release before this
+// change reads about ten seconds.
 //
 // An item on no document (an issue's comment or ask) is never the excluded document's, so the
 // document test applies only when $4 names one: `is distinct from` a null $4 would leave out
-// every such item.
+// every such item. A document its delete marked is no item the check can offer (search's
+// document arms leave it out), so it answers no lexeme.
 //
 // Parameters: $1 project, $2 lexemes, $3 excluded issue key (empty for none), $4 excluded document
 // artifact id (null for none).
@@ -611,20 +610,26 @@ with probe as (
   select l.lexeme, quote_literal(l.lexeme)::tsquery as tq from unnest($2::text[]) l(lexeme)
 )
 select p.lexeme from probe p
- where exists (select 1 from dispatch_issue_matches(p.tq, $1) found join issues i on i.key = found.key where i.key <> $3)
-    or exists (select 1 from dispatch_document_matches(p.tq, $1) found
-                 join artifacts a on a.id = found.artifact_id
-                where a.kind = 'doc' and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid)
-    or exists (select 1 from dispatch_comment_matches(p.tq, $1) found
-                 join comments c on c.id = found.id
-                where c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid))
-    or exists (select 1 from dispatch_ask_matches(p.tq, $1) found
-                 join asks k on k.id = found.id
-                where k.issue_key is distinct from $3
+ where exists (select 1 from issues i where i.search @@ p.tq and i.project_key = $1 and i.key <> $3)
+    or exists (select 1
+                 from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
+                 join artifacts a on a.id = v.artifact_id
+                where a.kind = 'doc' and a.project_key = $1
+                  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+                  and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid)
+    or exists (select 1 from comments c
+                 left join issues i on i.key = c.issue_key
+                 left join artifacts a on a.id = c.artifact_id
+                where c.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
+                  and c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid))
+    or exists (select 1 from asks k
+                 left join issues i on i.key = k.issue_key
+                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+                where k.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
+                  and k.issue_key is distinct from $3
                   and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))
-    or exists (select 1 from dispatch_issue_message_matches(p.tq, $1) found
-                 join messages m on m.id = found.id
-                where m.issue_key <> $3)`
+    or exists (select 1 from messages m join issues i on i.key = m.issue_key
+                where m.search @@ p.tq and i.project_key = $1 and m.issue_key <> $3)`
 
 var (
 	// relatedDigitsLexeme is a lexeme of digits and separators alone: a number, a version, a date

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // p0GrantClause is the clause every p0 refusal ends with, after the browser way to proceed that
@@ -280,30 +279,20 @@ var issuePriorityStandingQuery = `
 	where i.key = $1`
 
 // readIssuePriorityStanding reads the issue key's issuePriorityStanding through q, and false for a
-// key that no issue holds or whose project the request's viewer does not see (viewerSees), which
-// it answers as it answers a missing one (spec v7 R3). It reads as the owner (store.AsOwnerIn, in
-// q's transaction or in one of its own on a pool), since the walk is a write rule that must read
-// the chain whole (plan D5): under row security it would stop at an issue above key in a project
-// the writer does not see, and a new child under a public child of a private P0 root would pass
-// for work under no P0. It takes no lock: a check under a write's locks reads what those locks
+// key that no issue holds. It takes no lock: a check under a write's locks reads what those locks
 // hold still, and a check before them (refuseP0BeforeSettlement, the create's first check) only
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
-	err := store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
-		return q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
-			&standing.own, &standing.parent, &standing.resolved, &standing.from,
-			&standing.project, &standing.private, &standing.provenSessions,
-		)
-	})
+	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
+		&standing.own, &standing.parent, &standing.resolved, &standing.from,
+		&standing.project, &standing.private, &standing.provenSessions,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issuePriorityStanding{}, false, nil
 	}
 	if err != nil {
 		return issuePriorityStanding{}, false, fmt.Errorf("read the priority %s resolves to: %w", key, err)
-	}
-	if !viewerSees(ctx, standing.project, standing.private) {
-		return issuePriorityStanding{}, false, nil
 	}
 	return standing, true, nil
 }
@@ -388,8 +377,8 @@ func patchP0Refusal(key string, write p0Write, move priorityMove, decision patch
 // resolves to, and, for a close after which key resolves through a parent, that parent's. It
 // answers the 403 itself where either rule refuses, so such a close settles nothing. The checks
 // under the owner lock decide each write this read lets through: a close whose priorities move
-// between the two reads can settle the documents and is then refused there, as a close
-// judgeSpecWriter refuses can be. An issue that is not there is left to the lock step's own answer.
+// between the two reads can settle the documents and is then refused there. An issue that is not
+// there is left to the lock step's own answer.
 func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWriter, key string, write p0Write) error {
 	if writer.credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
 		return nil
@@ -406,6 +395,11 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 	return err
 }
 
+// specWriterArchitectRole is the role of parent's issue_role_session_holders row whose session files a new
+// issue with no priority of its own under a P0 parent without the p0 scope
+// (refuseNewChildP0WithoutScope): the architect, the first role of legionclaim.Roles.
+const specWriterArchitectRole = "architect"
+
 // refuseNewChildP0WithoutScope is the one rule of a new issue with no priority of its own under
 // parent (J2 of dispatch://INFRA-5793): such an issue resolves to what parent resolves to, so where
 // parent reads P0 the create makes a new P0 issue, and from a credential that does not hold p0 it
@@ -415,10 +409,9 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 // daemon of parent's project publishes, in whatever project parent is: the architect of an issue
 // further above does not count, and neither does a session that holds another role of parent or
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on
-// a credential that proves it (model.Actor.Proven), as judgeSpecWriter counts an architect; while
-// it is off, a credential that proves no session, such as the shared token, names the session it
-// acts as. A create that names a priority of its own is not asked: refuseP0WithoutScope judges it
-// alone.
+// a credential that proves it (model.Actor.Proven); while it is off, a credential that proves no
+// session, such as the shared token, names the session it acts as. A create that names a priority
+// of its own is not asked: refuseP0WithoutScope judges it alone.
 //
 // createIssue asks it twice. First on the pool, before the near-copy gate writes its
 // near_copy_checks row, so a refused create writes nothing: there it answers nothing for a parent

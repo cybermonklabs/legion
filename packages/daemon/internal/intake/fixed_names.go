@@ -7,24 +7,28 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/consumernames/pgstore"
+
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // fixedNaming is the daemon's durables on the fixed names (ConsumerSpec.Names "fixed", the default):
-// each durable of the table is its own name, legion-go-<project>-<kind>, opened as the daemon opens
-// it on fixed names (readConsumer, openConsumer, createConsumer), once the project's cutover marker
-// says the operator's convert has not made the store's durables fresh names
-// (refuseConvertedStore). The marker is read at the boot (OpenConsumers), again before each open
-// after the daemon's connection reconnected (rereadMarker), and from a watch beside Run (watch).
+// each durable is its own name, legion-go-<project>-<kind>, opened on the fixed names
+// (openConsumer), once the project's cutover marker says the operator's convert has not made the
+// store's durables fresh names (refuseConvertedStore). The marker is read at the boot
+// (OpenConsumers), again before each open after the daemon's connection reconnected (rereadMarker),
+// and from a watch beside Run (watch).
 type fixedNaming struct {
-	js   jetstream.JetStream
-	pool Pool
-	spec ConsumerSpec
-	// remade is the open failures of the durables createConsumer made again at a stored position
-	// in this boot (remadeFailures), which the consumers' deliveries read.
+	js     jetstream.JetStream
+	stream jetstream.Stream
+	pool   store.TxPool
+	spec   ConsumerSpec
+	// remade is the open failures of the durables openConsumer made again at a stored position in
+	// this boot (remadeFailures), which the consumers' deliveries read.
 	remade *remadeFailures
 
 	// marker is what the fixed names know of the cutover marker (rereadMarker): the count of the
@@ -37,41 +41,26 @@ type fixedNaming struct {
 	}
 }
 
-// newFixedNaming is the fixed names of spec's project, whose marker the boot has just read at the
-// connection's present count of reconnects.
-func newFixedNaming(js jetstream.JetStream, pool Pool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
-	f := &fixedNaming{js: js, pool: pool, spec: spec, remade: remade}
+// newFixedNaming is the fixed names of spec's project on stream, whose marker the boot has just
+// read at the connection's present count of reconnects.
+func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
+	f := &fixedNaming{js: js, stream: stream, pool: pool, spec: spec, remade: remade}
 	f.marker.reconnects = js.Conn().Stats().Reconnects
 	return f
 }
 
-// open opens row's durable, named by its fixed name, as the fixed names always open it: a read of
-// the consumer (readConsumer), then an update in place of one the stream holds or the create of
-// one it does not, just after after where after is not nil and no position is stored
-// (openConsumer), once the cutover marker has been read since the connection's last reconnect
-// (rereadMarker). The floor it returns is the acknowledgement floor of the consumer the read found,
-// before the update, and nil where the stream held none.
-func (f *fixedNaming) open(ctx context.Context, row natsgrant.DaemonConsumer, after *uint64) (jetstream.Consumer, *uint64, error) {
+// open opens config's durable, whose Durable is its fixed name, on the fixed names (openConsumer),
+// once the cutover marker has been read since the connection's last reconnect (rereadMarker).
+func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	if err := f.rereadMarker(ctx); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	existing, err := f.readConsumer(ctx, row.Name)
-	if err != nil {
-		return nil, nil, err
-	}
-	var floor *uint64
-	if existing != nil {
-		held := existing.CachedInfo().AckFloor.Stream
-		floor = &held
-	}
-	consumer, err := f.openConsumer(ctx, row, existing, after)
-	return consumer, floor, err
+	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config)
 }
 
-// info is the info of the durable named name, read fresh through a handle of its own: one
-// CONSUMER.INFO (js.Consumer), the handle's cached info that answer.
+// info is the info of the durable named name, read fresh through a handle of its own.
 func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	consumer, err := f.js.Consumer(ctx, notificationStream, name)
+	consumer, err := f.stream.Consumer(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -146,23 +135,30 @@ var errStoreConverted = errors.New("intake_consumers says this database's durabl
 // refuseConvertedStore refuses the fixed names on a database whose sentinel the operator's convert
 // has marked converted (cutover "done"), at the boot and after each reconnect of the daemon's
 // connection (fixedNaming.rereadMarker): its durables are fresh names now, and creating the fixed
-// ones again would run the race the cutover removed. What says there is no marker is
-// today's code, which opens the fixed names: no table, no sentinel, a sentinel before any cutover,
-// and one a rollback wrote ("rolled_back", which restored the fixed names). A read that says
-// nothing either way is made again, from a quarter second doubling to five, until it answers or
-// ctx ends, and then its error is returned: no connection, a timeout, a sentinel that is not the
-// project's own (consumernames.ErrMalformedSentinel), and a read the database refuses
-// (insufficient_privilege, SQLSTATE 42501), since a login that may not read the table says nothing
-// of what the table holds. The boot ends on that error, and the watch beside Run reads again at its
-// next look (fixedNaming.watch). The fixed names never open on a marker the daemon did not read.
-func refuseConvertedStore(ctx context.Context, pool Pool, project string) error {
-	store, err := daemonStore(pool, project)
+// ones again would run the race the cutover removed. What says there is no marker opens the fixed
+// names: no table, no sentinel, a sentinel before any cutover, and one a rollback wrote
+// ("rolled_back", which restored the fixed names). A read that says nothing either way is made
+// again, from a quarter second doubling to five, until it answers or ctx ends, and then its error
+// is returned: no connection, a timeout, a sentinel that is not the project's own
+// (consumernames.ErrMalformedSentinel), and a read the database refuses (insufficient_privilege,
+// SQLSTATE 42501), since a login that may not read the table says nothing of what the table
+// holds. The boot ends on that error, and the watch beside Run reads again at its next look
+// (fixedNaming.watch). The fixed names never open on a marker the daemon did not read. Each read is
+// one read-only transaction (store.ReadOnly), so any pool the intake applies facts on reads it.
+func refuseConvertedStore(ctx context.Context, pool store.TxPool, project string) error {
+	family, err := consumernames.DaemonFamily(project)
 	if err != nil {
-		return err
+		return fmt.Errorf("intake: the selection store of project %q: %w", project, err)
 	}
 	wait := markerReadWait
 	for {
-		state, err := store.State(ctx)
+		state, err := store.ReadOnly(ctx, pool, "read the cutover marker of intake_consumers", func(ctx context.Context, tx pgx.Tx) (consumernames.StoreState, error) {
+			marker, err := pgstore.New(family, tx)
+			if err != nil {
+				return consumernames.StoreState{}, err
+			}
+			return marker.State(ctx)
+		})
 		switch {
 		case err == nil && state.Cutover == consumernames.CutoverDone:
 			return errStoreConverted

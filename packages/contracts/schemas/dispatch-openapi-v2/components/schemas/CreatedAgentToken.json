@@ -21,15 +21,6 @@
     "prefix": {
       "type": "string"
     },
-    "projects": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "projects_hidden": {
-      "type": "boolean"
-    },
     "revoked_at": {
       "format": "date-time",
       "type": [
@@ -48,6 +39,9 @@
     },
     "token": {
       "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
@@ -55,7 +49,6 @@
     "name",
     "prefix",
     "scopes",
-    "projects",
     "created_at",
     "last_used_at",
     "revoked_at",

@@ -186,12 +186,9 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	askID := createSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Issue question")
 
 	ahead := deps
-	// The request store over a pool whose now() runs ahead, as the handler's own statements run
-	// on the request store; the handler is served behind the viewer layer production mounts.
-	ahead.Store = testDeps(t, databaseClockAhead(t, database, 24*time.Hour)).Store
-	snoozing := directServer(ahead)
+	ahead.Store = databaseClockAhead(t, database, 24*time.Hour)
 	snoozes := http.NewServeMux()
-	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", viewed(snoozing, snoozing.putAskSnooze))
+	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", directServer(ahead).putAskSnooze)
 
 	// This host's moment off the database's true clock, which Postgres and pgx carry in whole
 	// microseconds, so the stored snooze reads back equal.

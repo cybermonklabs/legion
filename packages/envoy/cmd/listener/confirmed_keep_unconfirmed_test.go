@@ -32,9 +32,9 @@ func TestAPublishWhoseKeepFailedIsAnsweredAsAtMain(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
 			cfg := harness.config
 			calls := 0
-			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (contracts.StoredAck, error) {
+			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 				calls++
-				return contracts.StoredAck{}, row.err
+				return bus.StoredAck{}, row.err
 			}
 			deps := harness.publishDeps(t)
 			deps.delivery = &cfg

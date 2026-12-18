@@ -1,7 +1,7 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 import type { HostModel } from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
-import { customEntries } from "./custom-entries";
 import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
 
 /**

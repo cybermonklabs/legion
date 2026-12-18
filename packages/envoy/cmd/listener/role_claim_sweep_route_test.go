@@ -113,12 +113,18 @@ func (kv *sweepRouteRoleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 func (kv *sweepRouteRoleKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	kv.deleting(key)
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+// deleting counts a delete of key through this handle or its jetstream twin (sweepRouteRoleJS)
+// and delays it by sweepRouteCallDelay.
+func (kv *sweepRouteRoleKV) deleting(key string) {
 	kv.mu.Lock()
 	kv.deletes[key]++
 	kv.deleteTotal++
 	kv.mu.Unlock()
 	testwait.Pause(sweepRouteCallDelay)
-	return kv.KeyValue.Delete(key, opts...)
 }
 
 // totals is how many Gets and Deletes the role bucket has taken through this handle.
@@ -152,8 +158,8 @@ func delayRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRol
 // putSweepRouteRoleClaim stores role's claim naming holder, and instance as the process holding it
 // (none where instance is empty), as a claim POST /v1/roles/set wrote reads from the bucket. It
 // returns its error rather than failing the test, because the pool below calls it from goroutines
-// of its own. Its ClaimedAt is read from the wall clock, the clock the registry these cases open
-// stamps and weighs a claim by (store.Open's default: setupSessionsTest gives it none).
+// of its own. Its ClaimedAt is read from the wall clock, at or ahead of the clock the registries
+// these cases open stand on (setupSessionsTest), and nothing these cases run weighs a claim's age.
 func putSweepRouteRoleClaim(kv natsgo.KeyValue, role, holder, instance string) error {
 	value, err := json.Marshal(store.RoleClaim{HolderSessionID: holder, ClaimedAt: time.Now().UnixMilli(), ClientInstanceID: instance})
 	if err != nil {
@@ -271,7 +277,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 	// the handler the listener serves rather than a handler built for the test. consumers is nil,
 	// as it is in every test that builds the deps without session delivery: the unsubscribe
 	// route's refollow answers nothing for a session with no consumer.
-	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions}, "test-machine", logging.New("test"))
 
 	roleKV := registryRoleKV(t, registry)
 	for _, testCase := range cases {
@@ -434,7 +440,7 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 	// handler the listener serves rather than one built for the test. Its budgets are held on a
 	// clock nothing moves (holdRouteBounds): the counts below are this case's verdict, and a scan
 	// a loaded machine slows is not refused for it.
-	registerV1Routes(mux, holdRouteBounds(&listenerDeps{registry: registry, sessions: sessions, delivery: allPublicDelivery()}), "test-machine", logging.New("test"))
+	registerV1Routes(mux, holdRouteBounds(&listenerDeps{registry: registry, sessions: sessions}), "test-machine", logging.New("test"))
 
 	roleKV := registryRoleKV(t, registry)
 	claimRoles(t, registry, sessionID, onRecordRole)

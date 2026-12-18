@@ -62,10 +62,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// hold its durable before this process serves anything. With no NATS client there is nothing
 	// to wait for.
 	if natsClient != nil {
-		// The intake and job intake each bind a durable, and the Legion state intake two more,
-		// its public and private forms, so each durable takes its own client. Their Runs begin
-		// stopping at the signal beside the HTTP drain and document shutdown, and return once a
-		// message in a handler has been acknowledged or given
+		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
+		// intake a third, so each takes a client of its own (delivery.StartIntakes,
+		// legion.StartIntake). Their Runs begin stopping at the signal beside the HTTP drain and
+		// document shutdown, and return once a message in a handler has been acknowledged or given
 		// up at its stop budget and handed back. StartIntakes and legion.StartIntake then close
 		// their clients, wait for each pending hand-back's finalizer to release the hold through
 		// the pool, and return. Each connects in the background as the publisher does, and its poll
@@ -97,7 +97,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// name, a project's reads at least legion.ReadRetryAfter apart, and no recurring timer
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake)
+		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()

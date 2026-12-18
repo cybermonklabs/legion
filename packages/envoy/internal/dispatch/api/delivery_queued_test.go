@@ -13,9 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // INFRA-626: a session the Envoy listener knows and that is not running is a recipient, not a
@@ -94,7 +96,7 @@ func newQueueingListener(t *testing.T, sessions map[string]fakeSession) *queuein
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	listener.url = server.URL
 	return listener
 }
@@ -378,9 +380,10 @@ func TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText(t *testing.T)
 	}
 	message := decodeBody[model.Message](t, created)
 	attempts := messageAttempts(t, database, message.ID)
+	refused := contracts.NoLiveSession + " ghost"
 	if len(attempts) != 1 || attempts[0].State != "failed" || attempts[0].Error == nil ||
-		*attempts[0].Error != "no live session ghost" {
-		t.Fatalf("the stored attempts = %#v, want one failed attempt reading \"no live session ghost\"", attempts)
+		*attempts[0].Error != refused {
+		t.Fatalf("the stored attempts = %#v, want one failed attempt reading %q", attempts, refused)
 	}
 	if sends := listener.sentTo("ghost"); len(sends) != 0 {
 		t.Fatalf("the listener took %d sends for a session it does not know, want none", len(sends))
@@ -394,8 +397,8 @@ func TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText(t *testing.T)
 	}
 	broadcast := decodeBody[broadcastResponse](t, response)
 	if len(broadcast.Excluded) != 1 || broadcast.Excluded[0].SessionID != "ghost" ||
-		broadcast.Excluded[0].Reason != "no live session" {
-		t.Fatalf("excluded = %#v, want ghost alone, for no live session", broadcast.Excluded)
+		broadcast.Excluded[0].Reason != contracts.NoLiveSession {
+		t.Fatalf("excluded = %#v, want ghost alone, for %s", broadcast.Excluded, contracts.NoLiveSession)
 	}
 	if len(broadcast.Recipients) != 1 || broadcast.Recipients[0].SessionID != "s1" {
 		t.Fatalf("recipients = %#v, want the stopped but known session alone", broadcast.Recipients)
@@ -457,7 +460,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 		t.Fatalf("seed the queued attempt: %v", err)
 	}
 
-	if err := served.resumeOwedDeliveries(store.WithSystemWork(ctx)); err != nil {
+	if err := served.resumeOwedDeliveries(ctx); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	attempts := messageAttempts(t, database, messageID)
@@ -471,7 +474,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 
 // An attempt whose sender died between the commit and the settle is resumed by the delivery
 // sweep, which asks for a connected session if the request that stored the message did, or if the
-// resumed send is a model or thinking switch the session runs as its own turn (model.IsSessionSwitch: a
+// resumed send is a model or thinking switch the session runs as its own turn (isSessionSwitch: a
 // person's own Send or Aside, not one an agent wrote for them, on no issue, no broadcast's copy,
 // whose body is one switch line). So the switch's own attempt, resumed against a stopped target,
 // is settled failed and nothing is stored for the session - the attempt a request that asked
@@ -518,7 +521,7 @@ func TestTheSweepResumesAStrandedSwitchAsConnectedOnly(t *testing.T) {
 				t.Fatalf("strand the attempt: %v", err)
 			}
 
-			if err := served.resumeOwedDeliveries(store.WithSystemWork(ctx)); err != nil {
+			if err := served.resumeOwedDeliveries(ctx); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
 			attempts := messageAttempts(t, database, messageID)
@@ -647,7 +650,7 @@ func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 // session the listener knows and that is not running. A switch is a person's own Send or Aside
 // (not one an agent wrote for them) on no issue, no broadcast's copy, whose whole body is one
 // /model or /effort line: the one shape a session runs as its own turn (isUserTurnCandidate in
-// packages/pi-shared/src/accept-user-turn.ts, model.IsSessionSwitch here). Every attempt of one, and
+// packages/pi-shared/src/accept-user-turn.ts, isSessionSwitch here). Every attempt of one, and
 // every send, is refused 409 "the session is stopped" with nothing stored, whatever its request
 // said and whatever its row holds. The same line in any other shape reaches the session as a card
 // and changes no model, so it is stored for the session and recorded queued like any other message
@@ -939,7 +942,7 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 // sweep runs one pass of the delivery sweep.
 func (rig switchRuleRig) sweep(t *testing.T) {
 	t.Helper()
-	if err := rig.served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
+	if err := rig.served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 }
@@ -947,7 +950,7 @@ func (rig switchRuleRig) sweep(t *testing.T) {
 // A switch whose attempt 1 an earlier release wrote carries no connected_only: that release had
 // no column to write it in, and during the rolling update or after it the person's Retry, or a
 // "Use ... instead", of that switch reaches a server of this release. The switch rule
-// (model.IsSessionSwitch) decides a switch whatever its request says, judged at each send in the mode it
+// (isSessionSwitch) decides a switch whatever its request says, judged at each send in the mode it
 // is sent in, so the attempt a Retry in Send or a Use Aside instead opens asks the listener for a
 // session that is running now, the stopped session refuses it, and nothing is stored for it - as
 // it is for the same switch sent afresh.
@@ -1045,9 +1048,9 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 
 	// The same session, resolved for a delivery, is found: the two reads differ only in what
 	// they ask for.
-	sessionID, _, resolveError := direct.resolveDeliveryTarget(ctx, model.Route{Kind: "session", ID: "s1"}, "steer")
-	if sessionID != "s1" || resolveError != "" {
-		t.Fatalf("a delivery resolved s1 as (%q, %q), want it resolved with no error", sessionID, resolveError)
+	found := direct.resolveDeliveryTarget(ctx, model.Route{Kind: "session", ID: "s1"}, "steer")
+	if found.sessionID != "s1" || found.resolveError != "" {
+		t.Fatalf("a delivery resolved s1 as (%q, %q), want it resolved with no error", found.sessionID, found.resolveError)
 	}
 }
 

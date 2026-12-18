@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -84,7 +83,7 @@ func measureIssueAskRepair(t *testing.T, f repairFixture, tracer *storetest.XidT
 	var repair IssueAskRepair
 	var err error
 	report := tracer.Measure(t, f.database.Pool, func() {
-		repair, err = RepairIssueAsks(storetest.MarkXid(store.WithSystemWork(context.Background())), f.deps, nil)
+		repair, err = RepairIssueAsks(storetest.MarkXid(context.Background()), f.deps, nil)
 	})
 	if err != nil || !repaired(repair) {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the measured repair = %+v, %v", repair, err)

@@ -1,7 +1,6 @@
 package oauth_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
@@ -23,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -107,10 +107,14 @@ type issuer struct {
 // device-flow client's audience a person's own token carries, and the entries each lists.
 type identities struct {
 	cluster, githubIssuer, googleIssuer issuer
-	personAudience                      string
-	accounts                            []kubernetes.AccountEntry
-	reads                               []kubernetes.ReadEntry
-	workflows                           []github.WorkflowEntry
+	// clusters, where set, are the named issuers BROKER_K8S_OIDC_ISSUER and
+	// BROKER_EXCHANGE_K8S_ISSUER name in place of cluster's one, which the kubernetes provider
+	// reads itself, each for cluster's audience (namedClusters).
+	clusters       []oidc.NamedIssuer
+	personAudience string
+	accounts       []kubernetes.AccountEntry
+	reads          []kubernetes.ReadEntry
+	workflows      []github.WorkflowEntry
 	// results are the result entries: the runs of resultsWorkflow on every branch one segment
 	// below refs/heads/ write their project's results and nothing else.
 	results  []github.ResultEntry
@@ -130,10 +134,15 @@ func (id identities) registry(t *testing.T) *identity.Registry {
 
 // build is registry answering the refusal rather than failing the test.
 func (id identities) build() (*identity.Registry, error) {
-	pods, err := kubernetes.New(kubernetes.Config{
-		Issuer: id.cluster.URL, Keys: id.cluster.Keys, ExchangeAudience: id.cluster.Audience,
-		Accounts: id.accounts, Reads: id.reads,
-	})
+	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads}
+	switch {
+	case id.clusters != nil:
+		config.Issuers, config.ExchangeIssuers, config.Audiences = id.clusters, id.clusters, []string{podAudience + "/pods"}
+	case id.cluster.URL != "":
+		clusters := []oidc.NamedIssuer{{URL: id.cluster.URL}}
+		config.Issuers, config.ExchangeIssuers = clusters, clusters
+	}
+	pods, err := kubernetes.New(config)
 	if err != nil {
 		return nil, err
 	}
@@ -192,16 +201,12 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
 	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	clusterKeys, err := oidc.NewKeys(context.Background(), cluster.URL())
-	if err != nil {
-		t.Fatalf("cluster keys: %v", err)
-	}
 	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL())
 	if err != nil {
 		t.Fatalf("GitHub keys: %v", err)
 	}
 	id := identities{
-		cluster:      issuer{URL: cluster.URL(), Audience: podAudience, Keys: clusterKeys},
+		cluster:      issuer{URL: cluster.URL(), Audience: podAudience},
 		githubIssuer: issuer{URL: ghIssuer.URL(), Audience: workflowAudience, Keys: githubKeys},
 		accounts: []kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
@@ -378,14 +383,11 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	if body["token_type"] != "DPoP" {
 		t.Errorf("exchange answered token_type %v, want DPoP", body["token_type"])
 	}
-	answer, err := f.provider.Introspect(context.Background(), token)
-	if err != nil {
-		t.Fatalf("Introspect: %v", err)
-	}
+	answer := f.introspected(t, token)
 	want := oauthwire.Introspection{
 		Active: true, Session: "implementer-g1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed,
 		Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key),
-		ExpiresAt: answer.ExpiresAt,
+		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 	}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
@@ -395,13 +397,19 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	}
 }
 
-// introspected is what the provider answers for token, failing the test on an error.
+// introspected is what the provider answers for token, failing the test on an error and on an
+// answer whose valid_for is not the one the moments around the call allow
+// (ciphertest.RequireValidFor), so a caller that compares the answer whole copies that member in
+// as it copies exp.
 func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Introspection {
 	t.Helper()
+	sent := time.Now()
 	answer, err := f.provider.Introspect(context.Background(), token)
+	received := time.Now()
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
+	ciphertest.RequireValidFor(t, answer, sent, received)
 	return answer
 }
 
@@ -425,7 +433,7 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	key := newKey(t)
 	token := f.exchanged(t, f.readPodForm(t), key)
 	answer := f.introspected(t, token)
-	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt}
+	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
@@ -529,7 +537,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			status, body := f.send(t, tr, "", "")
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			want := today[kind]
-			want.Session, want.Thumbprint, want.ExpiresAt = tr.session, thumbprint(t, tr.key), answer.ExpiresAt
+			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
 			withRecordedAccount(t, f, kind, answer, &want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, want)
@@ -555,7 +563,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			answer := f.introspected(t, c.token)
-			c.want.ExpiresAt = answer.ExpiresAt
+			c.want.ExpiresAt, c.want.ValidFor = answer.ExpiresAt, answer.ValidFor
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
@@ -1610,13 +1618,7 @@ type fakeAccess struct {
 	sees  map[string][]string // person → the projects they see
 	held  []string            // the projects Dispatch holds
 	kinds map[string]string   // person → member kind; absent is none
-	// private and closed record visibility and closure independently.
-	private map[string]bool
-	closed  map[string]bool
-	// askedAt, when set, supplies AskedAt, and lastAsked records the time last returned.
-	askedAt   func() time.Time
-	lastAsked time.Time
-	down      bool
+	down  bool
 	// refused is Dispatch answering 403 to the broker's own account token.
 	refused bool
 	asked   []string
@@ -1624,11 +1626,9 @@ type fakeAccess struct {
 
 func newFakeAccess() *fakeAccess {
 	return &fakeAccess{
-		sees:    map[string][]string{person: {"PRIV", project}, otherPerson: {otherProject}},
-		held:    []string{"PRIV", "SECRET", project, otherProject},
-		kinds:   map[string]string{},
-		private: map[string]bool{},
-		closed:  map[string]bool{},
+		sees:  map[string][]string{person: {"PRIV", project}, otherPerson: {otherProject}},
+		held:  []string{"PRIV", "SECRET", project, otherProject},
+		kinds: map[string]string{},
 	}
 }
 
@@ -1645,19 +1645,7 @@ func (a *fakeAccess) Access(_ context.Context, key, who string) (projectaccess.A
 	if !slices.Contains(a.held, key) {
 		return projectaccess.Answer{}, projectaccess.ErrProjectNotFound
 	}
-	visibility := projectaccess.VisibilityPublic
-	if a.private[key] {
-		visibility = projectaccess.VisibilityPrivate
-	}
-	answer := projectaccess.Answer{
-		Project: key, Visibility: visibility, Person: who, Visible: slices.Contains(a.sees[who], key),
-		ClosedToDeveloperBoxes: a.closed[key],
-	}
-	if a.askedAt != nil {
-		answer.AskedAt = a.askedAt()
-		a.lastAsked = answer.AskedAt
-	}
-	return answer, nil
+	return projectaccess.Answer{Project: key, Visibility: "private", Person: who, Visible: slices.Contains(a.sees[who], key)}, nil
 }
 
 func (a *fakeAccess) MemberKind(_ context.Context, who string) (string, error) {
@@ -1757,16 +1745,18 @@ func TestAPersonTradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersEmptyListIsTaken checks that a restricted member's machine trade can
-// mint a person token without any projects.
-func TestARestrictedMembersEmptyListIsTaken(t *testing.T) {
+// TestARestrictedMembersEmptyListIsRefused: a restricted member sees only the projects that name
+// them, so their machine's trade names the one it works on; one naming none is refused, saying
+// how to name it (exchange.ErrRestrictedOneProject).
+func TestARestrictedMembersEmptyListIsRefused(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
-	token := f.exchanged(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
-	f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
+	status, body := f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request",
+		person+" is a restricted member, who sees only the projects that name them, and the trade asked for 0; set AGENT_SECRETS_PROJECTS to the one project this session works on.")
 }
 
 // TestAFullMembersEmptyListIsTaken: a full member's trade that names no project is answered as it
@@ -1798,9 +1788,10 @@ func TestAPersonWithNoDispatchRowIsTaken(t *testing.T) {
 
 // TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt: while Dispatch cannot be reached, a machine
 // login's trade is refused, with a status a client asks again on, whatever it names: the broker
-// asks Dispatch what kind of member the login's approver is before deciding the token's lifetime.
-// It does not guess whether the shorter lifetime applies. The person here is one Dispatch holds
-// no row for, whose trade mints once Dispatch answers again.
+// asks Dispatch what kind of member the login's approver is before it decides the token's scope,
+// and cannot tell a restricted member's machine from anyone else's without the answer, so it mints
+// no token acting as its person on a guess. The person here is one Dispatch holds no row for,
+// whose trade mints once Dispatch answers again.
 func TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
@@ -2040,34 +2031,6 @@ func capturedLog(t *testing.T) *lockedBuffer {
 	return buffer
 }
 
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-// lines is every logged line carrying each of fragments.
-func (b *lockedBuffer) lines(fragments ...string) []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	var found []string
-	for _, line := range strings.Split(b.buf.String(), "\n") {
-		matches := line != ""
-		for _, fragment := range fragments {
-			matches = matches && strings.Contains(line, fragment)
-		}
-		if matches {
-			found = append(found, line)
-		}
-	}
-	return found
-}
-
 // TestANamedTokenStoresItsProjectUnderTheOlderClaimToo: while an older broker replica still
 // answers introspection beside this one (a rolling update, a canary, a rollback), it reads a named
 // token's one project from the older `project` claim. A named token naming one project stores it
@@ -2288,7 +2251,7 @@ func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 			answer := f.introspected(t, f.exchanged(t, c.form, key))
 			want := oauthwire.Introspection{
 				Active: true, Session: c.session, Service: c.service, ProjectScope: c.scope, Projects: c.projects,
-				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt,
+				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 			}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v: a job's token names its identity as its service, no person and no OAuth scope, and carries its entry's scope and whole list", answer, want)
@@ -2504,6 +2467,103 @@ func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	}
 	listKey := newKey(t)
 	f.exchanged(t, exchangeForm(f.signInToken(t, listKey, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), listKey)
+}
+
+func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
+	t.Parallel()
+	const controllerAccount = "system:serviceaccount:example-ns:example-controller"
+	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
+		id.accounts = append(id.accounts, kubernetes.AccountEntry{
+			Account: controllerAccount, Project: project, Person: person, IssueCreate: true,
+		})
+	})
+	key := newKey(t)
+	jkt := thumbprint(t, key)
+
+	for _, step := range []struct {
+		name, uid, session, askScope string
+	}{
+		{"initial session", "pod-uid-ctrl-1", "ses_ctrl_1", ""},
+		{"resumed session on second pod", "pod-uid-ctrl-2", "ses_ctrl_1", ""},
+		{"fresh replacement session", "pod-uid-ctrl-3", "ses_ctrl_2", ""},
+		{"request naming machine scope still grants issue-create alone", "pod-uid-ctrl-3", "ses_ctrl_2", oauthwire.Scope},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			f.registers(t, controllerAccount, step.uid, step.session)
+			form := exchangeForm(f.podTokenOf(t, controllerAccount, step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
+			if step.askScope != "" {
+				form.Set("scope", step.askScope)
+			}
+			answer := f.introspected(t, f.exchanged(t, form, key))
+			want := oauthwire.Introspection{
+				Active:       true,
+				Scope:        oauthwire.ScopeIssueCreate,
+				Session:      step.session,
+				Person:       person,
+				ProjectScope: oauthwire.ProjectScopeNamed,
+				Projects:     []string{project},
+				ExpiresAt:    answer.ExpiresAt,
+				ValidFor:     answer.ValidFor,
+				ClientID:     oauthwire.ExchangeClientID,
+				Thumbprint:   jkt,
+			}
+			if !reflect.DeepEqual(answer, want) {
+				t.Fatalf("Introspect(%s) = %+v, want %+v", step.name, answer, want)
+			}
+		})
+	}
+
+	t.Run("read narrowing drops issue-create", func(t *testing.T) {
+		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
+		readForm := exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
+		readForm.Set("scope", oauthwire.ScopeRead)
+		answer := f.introspected(t, f.exchanged(t, readForm, key))
+		want := oauthwire.Introspection{
+			Active:       true,
+			Scope:        oauthwire.ScopeRead,
+			Session:      "ses_ctrl_2",
+			Person:       person,
+			ProjectScope: oauthwire.ProjectScopeReadNamed,
+			Projects:     []string{project},
+			ExpiresAt:    answer.ExpiresAt,
+			ValidFor:     answer.ValidFor,
+			ClientID:     oauthwire.ExchangeClientID,
+			Thumbprint:   jkt,
+		}
+		if !reflect.DeepEqual(answer, want) {
+			t.Fatalf("read-narrowed Introspect = %+v, want %+v", answer, want)
+		}
+	})
+
+	const workerUID, workerSession = "pod-uid-worker-1", "ses_worker_1"
+	f.registers(t, account, workerUID, workerSession)
+
+	t.Run("requesting scope=issue-create is refused invalid_scope", func(t *testing.T) {
+		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
+		before := f.count(t, "oauth_access_tokens")
+		for _, form := range []url.Values{
+			exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
+			exchangeForm(f.podTokenOf(t, account, workerUID), oauthwire.SubjectTokenTypeKubernetes, workerSession),
+		} {
+			form.Set("scope", oauthwire.ScopeIssueCreate)
+			status, body := f.exchange(t, form, key)
+			code, _ := body["error"].(string)
+			tokenPresent := body["access_token"] != nil
+			if status != http.StatusBadRequest || code != "invalid_scope" || tokenPresent {
+				t.Fatalf("exchange asking for issue-create scope: status=%d error=%q token_present=%t, want 400 invalid_scope and no token", status, code, tokenPresent)
+			}
+		}
+		if after := f.count(t, "oauth_access_tokens"); after != before {
+			t.Fatalf("access tokens after refused scope=%s exchanges = %d, want %d", oauthwire.ScopeIssueCreate, after, before)
+		}
+	})
+
+	t.Run("unmarked account for same project gets no issue-create", func(t *testing.T) {
+		answer := f.introspected(t, f.exchanged(t, exchangeForm(f.podTokenOf(t, account, workerUID), oauthwire.SubjectTokenTypeKubernetes, workerSession), key))
+		if answer.Scope != "" || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
+			t.Fatalf("unmarked account Introspect = %+v, want empty scope and named [%s]", answer, project)
+		}
+	})
 }
 
 // storedExpiry is the expiry the store keeps for access token token, read from the token's own row

@@ -31,9 +31,10 @@ PRIV_ACCOUNT="system:serviceaccount:legion-priv:legion-priv-worker"
 PRIV_SESSION="legion-priv-worker-session"
 PRIV_EXCHANGE_TOKEN_FILE="$WORK_DIR/priv-exchange-token"
 PRIV_POD_TOKEN_FILE="$WORK_DIR/priv-pod-token"
-# These settings apply only with --project-access.
-# Dispatch verifies the broker's bearer against DISPATCH_OIDC_ISSUER and DISPATCH_OIDC_AUDIENCE.
-# DISPATCH_ACCESS_ACCOUNTS names the broker's account for the access routes.
+# The broker's own account for Dispatch's access routes, and Dispatch's audience, as production
+# names them (system:serviceaccount:dispatch:envoy-broker, audience dispatch). Used only with
+# --project-access: the broker presents this token to Dispatch, and Dispatch admits the account
+# in both of its lists (DISPATCH_OIDC_ACCOUNTS and DISPATCH_ACCESS_ACCOUNTS).
 DISPATCH_AUDIENCE="dispatch"
 BROKER_ACCESS_ACCOUNT="system:serviceaccount:example-ns:example-broker"
 BROKER_ACCESS_TOKEN_FILE="$WORK_DIR/broker-access-token"
@@ -131,22 +132,24 @@ project_access_proxy_check() {
 # project_access_dispatch_env sets DISPATCH_ACCESS_ENV, an array of NAME=value Dispatch's start
 # line passes on; dev-stack.sh calls it once the issuer is up and before Dispatch starts.
 #
-# With --project-access, Dispatch verifies the broker's bearer against this run's issuer and
-# Dispatch's audience, and DISPATCH_ACCESS_ACCOUNTS names the broker's account.
-# Without the option, the dev stack does not set these service-account settings for Dispatch.
+# With --project-access, Dispatch takes this run's issuer's service-account tokens for its own
+# audience, admits the broker's account (DISPATCH_OIDC_ACCOUNTS, R13's list) and lets it read the
+# access routes (DISPATCH_ACCESS_ACCOUNTS), the two lists avenue A's access answers require the
+# broker in. Without it, Dispatch takes no service-account token, as before.
 # shellcheck disable=SC2034 # DISPATCH_ACCESS_ENV is the caller's: dev-stack.sh starts Dispatch with it
 project_access_dispatch_env() {
   DISPATCH_ACCESS_ENV=()
   if [ "$PROJECT_ACCESS" = true ]; then
     DISPATCH_ACCESS_ENV=(DISPATCH_OIDC_ISSUER="$ISSUER_URL" DISPATCH_OIDC_AUDIENCE="$DISPATCH_AUDIENCE"
-      DISPATCH_ACCESS_ACCOUNTS="$BROKER_ACCESS_ACCOUNT")
+      DISPATCH_OIDC_ACCOUNTS="$BROKER_ACCESS_ACCOUNT" DISPATCH_ACCESS_ACCOUNTS="$BROKER_ACCESS_ACCOUNT")
   fi
 }
 
 # project_access_exports prints the banner's lines for PRIV's pod, the option and the airlock, as
-# the banner prints every export: two spaces, then `export NAME=value`. dev-stack.sh's banner
-# prints them after DEV_STACK_METADATA_SCRIPT's, in its one write. In a run without
-# --project-access the airlock's four values are empty.
+# the banner prints every export: two spaces, then `export NAME=value`, each path with printf %q,
+# so it is one shell word for the shell that sources the line. dev-stack.sh's banner prints them
+# after DEV_STACK_METADATA_SCRIPT's. In a run without --project-access the airlock's four values
+# are empty.
 project_access_exports() {
   local kind=""
   [ "$PROJECT_ACCESS" != true ] || kind="$AIRLOCK_KIND"
@@ -156,13 +159,13 @@ project_access_exports() {
   export DEV_STACK_PRIV_SERVICE=$PRIV_SERVICE
   export DEV_STACK_PRIV_ACCOUNT=$PRIV_ACCOUNT
   export DEV_STACK_PRIV_SESSION=$PRIV_SESSION
-  export DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE=$PRIV_EXCHANGE_TOKEN_FILE
-  export DEV_STACK_PRIV_POD_TOKEN_FILE=$PRIV_POD_TOKEN_FILE
+  export DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE=$(printf %q "$PRIV_EXCHANGE_TOKEN_FILE")
+  export DEV_STACK_PRIV_POD_TOKEN_FILE=$(printf %q "$PRIV_POD_TOKEN_FILE")
   export DEV_STACK_PROJECT_ACCESS=$PROJECT_ACCESS
   export DEV_STACK_PRIV_SECRET=$PRIV_SECRET
   export DEV_STACK_AIRLOCK_KIND=$kind
   export DEV_STACK_AIRLOCK_PROXY_URL=$AIRLOCK_PROXY_URL
   export DEV_STACK_AIRLOCK_BOUND_URL=${AIRLOCK_S_URL:-}
-  export DEV_STACK_AIRLOCK_CA_CERT_FILE=${AIRLOCK_CA_CERT_FILE:-}
+  export DEV_STACK_AIRLOCK_CA_CERT_FILE=$([ -z "${AIRLOCK_CA_CERT_FILE:-}" ] || printf %q "$AIRLOCK_CA_CERT_FILE")
 EOF
 }

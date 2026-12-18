@@ -2,7 +2,7 @@
  *  and every route's page is opened from one process with its assets fetched from the other */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,7 @@ import {
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
+import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
@@ -56,19 +57,13 @@ import {
   pairVerdict,
   readDist,
 } from "./two-builds-pair";
-import {
-  type LazyPiece,
-  lazyPieces,
-  unroutedBy,
-  type WalkRoutePath,
-  walkRoutes,
-} from "./two-builds-routes";
+import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
 
 /**
  * A rolling release of Dispatch runs two builds at once behind one load balancer: a page one
  * build's process served names chunks only that build emitted, and the other process may be the
- * one asked for them. Here Dispatch A serves this tree's `web/dist`, and Dispatch B serves the web
+ * one asked for them. Here Dispatch A serves this tree's web dist, and Dispatch B serves the web
  * dist of a release: CI's previous release, or the deployed release a tester names, as
  * packages/envoy/scripts/build-dispatch-build.sh builds either (`DISPATCH_E2E_WEB_DIST_B`, or the
  * `web/` beside `DISPATCH_E2E_BINARY_B`). B is never a second build of this tree. Before any row
@@ -85,13 +80,10 @@ import { signIn } from "./users";
  * intake. The focus rows read the new-version notice while both builds are live and once only
  * A's is. The roll rows open a tab of one build, stop every process of that build
  * (e2e/process-control.ts), and have that tab fetch each of its lazy files from the process left
- * and walk every route in the same document. B is a release, and a route this tree adds is in no
- * release before it: where a build's router does not hold a walked route, its page draws its
- * not-found page at that address, which is all a tab of that build can draw there, so each walk
- * and each roll holds such a visit to that page (`unroutedIn`). A's router holds every walked
- * route. Where the pair lacks a witness in either direction, the retention rows run the roll again
- * with B serving the newest earlier release that holds witnesses both ways
- * (e2e/tools/retention-pair.ts). A missing asset answers 404 with a JSON body from each process.
+ * and walk every route in the same document. Where the pair lacks a witness in either direction,
+ * the retention rows run the roll again with B serving the newest earlier release that holds
+ * witnesses both ways (e2e/tools/retention-pair.ts). A missing asset answers 404 with a JSON body
+ * from each process.
  */
 
 /** Each process's web dist, as e2e/run-server.sh serves it: from e2e/harness-processes.ts, so this
@@ -119,23 +111,6 @@ function witnessCount(direction: string, witnesses: readonly string[]): string {
  *  a lazy piece the walk opens. */
 const unreachable: readonly { readonly file: RegExp; readonly reason: string }[] = [];
 
-/** The walked routes each dist's router does not hold, by the dist's directory (`unroutedIn`). */
-const unroutedByDir = new Map<string, readonly WalkRoutePath[]>();
-
-/** The routes of e2e/two-builds-routes.ts that the router of the build whose web dist is `dist`
- *  does not hold, read from the build's own scripts (`unroutedBy`). Read once for each dist. */
-function unroutedIn(dist: Dist): readonly WalkRoutePath[] {
-  const known = unroutedByDir.get(dist.dir);
-  if (known !== undefined) return known;
-  const unrouted = unroutedBy(
-    [...dist.files.keys()]
-      .filter((file) => file.endsWith(".js"))
-      .map((file) => readFileSync(join(dist.dir, file), "utf8"))
-  );
-  unroutedByDir.set(dist.dir, unrouted);
-  return unrouted;
-}
-
 // The pair decides what the rows below can show, so it is read once, before any row, and said in
 // the log and in an annotation every row carries. Equal dists fail nothing here: the walk and the
 // focus rows run them as one build, and the retention rows below show what one build cannot.
@@ -154,19 +129,6 @@ test.beforeAll(() => {
   given = { dists, line, verdict };
   test.info().annotations.push({ description: line, type: "the given pair" });
   console.log(line);
-  // The control of the read of a build's routes: A is this tree, whose router
-  // e2e/__tests__/two-builds-routes.test.ts holds to e2e/two-builds-routes.ts, so the read must
-  // find every walked route in A's scripts. A route it missed would hold A's page to its not-found
-  // page there, where A draws the route's own page.
-  expect(unroutedIn(dists.a), "A's scripts name every route of e2e/two-builds-routes.ts").toEqual(
-    []
-  );
-  const unrouted = unroutedIn(dists.b);
-  if (unrouted.length > 0) {
-    const said = `B's router holds no ${unrouted.join(", ")}: a page of B draws its not-found page there`;
-    test.info().annotations.push({ description: said, type: "the routes B lacks" });
-    console.log(said);
-  }
 });
 
 // The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log
@@ -412,19 +374,69 @@ function highlightsCode(dist: Dist): boolean {
   return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
 }
 
+/** The issue map's own chunk, as a build's dist names it: `IssueMap`, which the Children tab loads
+ *  lazily (features/issue/ChildrenTab.tsx). A build from before the map draws the tab's list
+ *  alone, and like the highlighter (`highlightsCode`) the walk meets pages of both builds, so
+ *  whether the tab shows the map is chosen by the build that served the page. */
+const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
+
+/** The page of the edits a browser keeps and cannot send, as a build's dist names it:
+ *  `KeptEditsPage`, which the router loads lazily (route-data.ts). A build from before the kept
+ *  edits holds no such page, and like the issue map (`issueMapChunk`) whether the walk meets it
+ *  is chosen by the build that served the page. */
+const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
+  const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
+  const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
+      // The Answered by you page's address. This build sends its reader on to Done (`/?show=done`),
+      // whose control stands pressed only there; the previous release still draws the Answered by
+      // you page at it, so a tab of that build shows that page's heading. Either is the page the
+      // tab's own build renders at the address, which is what the walk proves.
       route: "/answers",
       shows: (page) => [
-        heading(page, "Answered by you"),
-        page.getByRole("region", { name: "Answers empty state" }),
+        page
+          .getByRole("button", { exact: true, name: "Done", pressed: true })
+          .or(heading(page, "Answered by you")),
       ],
       url: "/answers",
+    },
+    {
+      // The edits this browser keeps and cannot send, of which the walk's browser keeps none. A
+      // build from before the kept edits has no such page, and draws its not-found page there.
+      route: "/unsent-edits",
+      shows: (page) =>
+        keepsEdits
+          ? [
+              heading(page, "Unsent edits that could not be sent"),
+              page.getByText("No unsent edits are kept in this browser."),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/unsent-edits",
+    },
+    {
+      // One document's kept edits, under the list's link back; the walk's browser keeps none.
+      route: "/unsent-edits/:artifactId",
+      shows: (page) =>
+        keepsEdits
+          ? [
+              heading(page, "Unsent edits that could not be sent"),
+              page.getByRole("link", { name: "All unsent edits" }),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/unsent-edits/00000000-0000-4000-8000-000000000000",
+    },
+    {
+      // The Replies page's address sends its reader on to the Inbox's Reply rows.
+      route: "/replies",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/replies",
     },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
@@ -547,8 +559,24 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/conversation`,
     },
     {
+      // The child's row of the list, and the child's card on the map above it, which the map's own
+      // chunk draws: the list is read alone, since the card carries the child's title too. A build
+      // without the map (`issueMapChunk`) draws the list alone, so on its page the row is the
+      // landmark.
+      loads: ["issue-map"],
       route: "/issues/:key/*",
-      shows: (page) => [page.locator("#issue-children-panel").getByText(shown.child)],
+      shows: (page) => [
+        page.locator("#issue-children-panel > ul > li").getByText(shown.child),
+        ...(maps
+          ? [
+              page
+                .locator("#issue-children-panel")
+                .getByTestId("issue-map")
+                .locator("[data-map-card]")
+                .getByText(shown.child, { exact: true }),
+            ]
+          : []),
+      ],
       url: `${issue}/children`,
     },
     {
@@ -621,13 +649,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),
       ],
       url: "/projects/CORE/documents",
-    },
-    {
-      route: "/projects/:key/access",
-      shows: (page) => [
-        page.locator("#project-access-panel").getByRole("switch", { name: "Private project" }),
-      ],
-      url: "/projects/CORE/access",
     },
     {
       loads: ["editor"],
@@ -766,17 +787,29 @@ function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   return planned;
 }
 
-/** What `visit` must show on a page of the build whose web dist is `dist`: the route's own
- *  landmarks where that build's router holds the route, and else that build's not-found page,
- *  which its router's `*` route draws at the address (`unroutedIn`), with its heading and the line
- *  under it. */
-function landmarks(visit: Visit, dist: Dist, page: Page): readonly Locator[] {
-  return unroutedIn(dist).includes(visit.route)
-    ? [
-        heading(page, "Page not found"),
-        page.getByText("That link doesn't match a page in Dispatch.", { exact: true }),
-      ]
-    : visit.shows(page);
+/** First served document and entry bytes for a tested page, with the page and asset pins separate. */
+function measuredLoad<T>(
+  page: Page,
+  dist: Dist,
+  pageProcess: DispatchProcess,
+  assetProcess: DispatchProcess,
+  side: string,
+  navigate: () => Promise<T>
+): Promise<T> {
+  return measureBrowserLoad(
+    page,
+    {
+      apiProcess: pageProcess,
+      assetProcess,
+      dist,
+      origin: baseUrl,
+      pageProcess,
+      runtimeRum: binaryB === undefined,
+      side,
+    },
+    test.info(),
+    navigate
+  );
 }
 
 /** Opens every visit with the page document, API calls and sockets on `pageProcess` (the pin
@@ -866,11 +899,17 @@ async function walk(
   try {
     for (const visit of planned) {
       problems = [];
-      const shows = landmarks(visit, dist, page);
+      const shows = visit.shows(page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
-        await page.goto(visit.url);
+        if (visit === planned[0]) {
+          await measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () =>
+            page.goto(visit.url)
+          );
+        } else {
+          await page.goto(visit.url);
+        }
         // A failed asset ends the visit at once: the landmark it keeps from rendering would
         // only add a timeout.
         await expect
@@ -958,7 +997,9 @@ async function focusedTab(
   const answered = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/v1/dashboard/builds"
   );
-  await page.goto("/");
+  await measuredLoad(page, given.dists[process], process, process, "focused tab", () =>
+    page.goto("/")
+  );
   await expect(page.locator("#root")).not.toBeEmpty();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const response = await answered;
@@ -1094,9 +1135,8 @@ interface Fetched {
  * every one from inside its document, uncached, and each must be the outgoing build's own file:
  * the witnesses, the lazy files the survivor's own dist does not hold with those bytes, are the
  * ones only that store can answer. Then the same document walks every visit by in-app navigation,
- * as a reader clicking on does, loading chunks on the way, each visit held to what the outgoing
- * build's page draws at its address (`landmarks`), and never reloads: a reload would load the
- * survivor's page and show nothing of the outgoing one. The caller starts the stopped process
+ * as a reader clicking on does, loading chunks on the way, and never reloads: a reload would load
+ * the survivor's page and show nothing of the outgoing one. The caller starts the stopped process
  * again.
  */
 async function roll(
@@ -1161,7 +1201,9 @@ async function roll(
   page.on("pageerror", (error) => uncaught.push(`uncaught ${error.name}: ${error.message}`));
 
   try {
-    await page.goto("/");
+    await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
+      page.goto("/")
+    );
     await expect(heading(page, "Inbox")).toBeVisible();
     const entry = await entryScript.getAttribute("src");
     expect(entry, `the tab runs ${from.name}'s page`).toBe(from.dist.entry);
@@ -1183,6 +1225,25 @@ async function roll(
     expect(await pageFrom(survivor), `${survivorName} serves ${to.name}'s page`).toContain(
       `src="${to.dist.entry}"`
     );
+
+    // A fresh browser instance measures the survivor's own document and entry after the stop.
+    // The outgoing tab stays in its original document for every lazy-file and route assertion.
+    const survivorContext = await browser.newContext();
+    try {
+      await survivorContext.addCookies([{ name: processPinCookie, url: baseUrl, value: survivor }]);
+      await signIn(survivorContext, "alice");
+      const survivorPage = await survivorContext.newPage();
+      await measuredLoad(
+        survivorPage,
+        to.dist,
+        survivor,
+        survivor,
+        `${direction} survivor tab`,
+        () => survivorPage.goto("/")
+      );
+    } finally {
+      await survivorContext.close();
+    }
     expect(
       (await fetch(new URL("/healthz", baseUrl), { headers: pinnedTo(survivor) })).status,
       `${survivorName} answers /healthz`
@@ -1239,7 +1300,7 @@ async function roll(
     const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
     for (const visit of planned) {
       const before = { refused: refused.length, uncaught: uncaught.length };
-      const shows = landmarks(visit, from.dist, page);
+      const shows = visit.shows(page);
       const problems: string[] = [];
       try {
         // What `withIssuePage`'s init script sets for a new document, set in this one.
@@ -1530,7 +1591,7 @@ test.describe(() => {
     }
     const pair = retention;
     try {
-      // The row's own reset put back the build the run gave each process (e2e/seed.ts), so R is
+      // The row's own reset put back the build the run gave each process (e2e/reset.ts), so R is
       // started here, in the row.
       await startProcess("b", { webDist: join(pair.dir, "web") });
       expect(await pageFrom("b"), "Dispatch B serves R's page").toContain(

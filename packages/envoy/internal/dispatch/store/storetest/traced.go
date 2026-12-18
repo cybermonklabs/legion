@@ -21,20 +21,11 @@ import (
 // with and whatever change configure makes to a copy of it, and closes it after t ends
 // (closeThroughTheSharedWait). The production pool is built in store.Open and is not a seam a test
 // may configure, so every test that needs a pool of its own shape opens it here: Traced, Reopened,
-// SingleConnection and SecondProcess. It copies the system pool's configuration alone and fails t
-// on a request pool (store.OpenRequestPool), whose copy would run as dispatch_app with none of its
-// wrapper: a test that needs a request pool of its own shape opens one beside the reopened system
-// pool (Request). A tracer configure installs that is no pgx.BatchTracer is shown each statement a
-// request pool sends alone under a viewer, which goes as a pipeline, as main sent it
-// (statementsOfPipelines).
+// SingleConnection and SecondProcess.
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
 	t.Helper()
-	if pool.IsRequest() {
-		t.Fatal("storetest: a pool is reopened from the system pool's configuration alone; reopen the system store and open a request pool beside it (storetest.Request)")
-	}
 	config := pool.Config()
 	configure(config)
-	config.ConnConfig.Tracer = statementsOfPipelines(config.ConnConfig.Tracer)
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a second pool on the same database: %v", err)
@@ -45,10 +36,11 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 }
 
 // Reopened is a store on database's own database whose pool reopenedPool opens with configure's
-// change to its configuration.
+// change to its configuration. The store ends the settings restore and the lock-holder diagnosis
+// of its migrations at t's give-up (withTestDeadline).
 func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) *store.Store {
 	t.Helper()
-	return &store.Store{Pool: reopenedPool(t, database.Pool, configure)}
+	return withTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
 }
 
 // SingleConnection is a Reopened store of one connection, which every read on it takes, so a test
@@ -65,12 +57,10 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 
 // Traced opens a pool on pool's database whose every statement tracer sees, with params set on
 // each of its connections, closed after t ends. The lease and listener connections opened from its
-// configuration (store.Pool.Leases, store.Pool.Listener) are traced too, and so is a request pool
-// opened beside it (Request). Only the code under test is given it, so everything tracer sees is
-// that code's. pgx reports one query start per statement sent on its own and one batch start per
-// batch, whatever that batch holds, so a tracer that also implements pgx.BatchTracer counts a
-// read's round trips; a request pool's pipeline under a viewer is one batch, whose caller's
-// statements RequestPipeline reads.
+// configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test
+// is given it, so everything tracer sees is that code's. pgx reports one query start per statement
+// sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
+// implements pgx.BatchTracer counts a read's round trips.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {
@@ -156,11 +146,7 @@ func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window 
 	}
 }
 
-// StatementRecorder records the SQL of every statement run on the pool it traces (Traced): each
-// statement sent on its own, and each statement of a request pool's pipeline
-// (store.RequestPipeline), its begin, the viewer's settings and its commit among them, as a request
-// pool sent them each on its own before it pipelined them. A batch of any other sender it records
-// nothing of.
+// StatementRecorder records the SQL of every statement run on the pool it traces (Traced).
 type StatementRecorder struct {
 	mu  sync.Mutex
 	sql []string
@@ -174,22 +160,6 @@ func (r *StatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 }
 
 func (r *StatementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *StatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if _, pipelined := store.RequestPipeline(data.Batch); !pipelined {
-		return ctx
-	}
-	r.mu.Lock()
-	for _, queued := range data.Batch.QueuedQueries {
-		r.sql = append(r.sql, queued.SQL)
-	}
-	r.mu.Unlock()
-	return ctx
-}
-
-func (r *StatementRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (r *StatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // Statements is the SQL of every statement r has recorded, in the order they started.
 func (r *StatementRecorder) Statements() []string {
@@ -267,4 +237,66 @@ func (c *CommitBetweenReads) Fired() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fired
+}
+
+// StatementGate is a pgx tracer that stops at one statement of the connections it traces. Once
+// armed, it calls at, once, at the start of the first statement match accepts, with that
+// statement's context and connection, before pgx sends the statement, and then returns the context
+// as it came: at ends the caller's context there, or waits for the caller to end it. RolledBack
+// then delivers how the first ROLLBACK pgx starts on that connection from that statement on ended:
+// the statement itself, or the rollback of the transaction it failed.
+type StatementGate struct {
+	mu          sync.Mutex
+	match       func(pgx.TraceQueryStartData) bool
+	at          func(context.Context, *pgx.Conn)
+	held        *pgx.Conn
+	rollingBack bool
+	rolledBack  chan error
+}
+
+// NewStatementGate is a StatementGate that is not armed yet.
+func NewStatementGate() *StatementGate {
+	return &StatementGate{rolledBack: make(chan error, 1)}
+}
+
+// IsRollback matches the ROLLBACK pgx sends to end a transaction (pgx.Tx.Rollback).
+func IsRollback(data pgx.TraceQueryStartData) bool { return data.SQL == "rollback" }
+
+// Arm makes the gate stop at the first statement match accepts from now on.
+func (g *StatementGate) Arm(match func(pgx.TraceQueryStartData) bool, at func(context.Context, *pgx.Conn)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.match, g.at = match, at
+}
+
+// RolledBack delivers, once, the error the first ROLLBACK pgx starts on the connection the gate
+// stopped at, from the statement it stopped at on, ended with: nil where the database rolled it back.
+func (g *StatementGate) RolledBack() <-chan error { return g.rolledBack }
+
+func (g *StatementGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	g.mu.Lock()
+	var at func(context.Context, *pgx.Conn)
+	if g.at != nil && g.match(data) {
+		at, g.at, g.held = g.at, nil, conn
+	}
+	if conn == g.held && IsRollback(data) {
+		g.rollingBack = true
+	}
+	g.mu.Unlock()
+	if at != nil {
+		at(ctx, conn)
+	}
+	return ctx
+}
+
+func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	g.mu.Lock()
+	ended := conn == g.held && g.rollingBack
+	if ended {
+		g.held, g.rollingBack = nil, false
+	}
+	g.mu.Unlock()
+	if ended {
+		g.rolledBack <- data.Err
+	}
 }

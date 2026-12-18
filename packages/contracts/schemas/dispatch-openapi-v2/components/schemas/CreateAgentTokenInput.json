@@ -3,21 +3,13 @@
     "name": {
       "type": "string"
     },
-    "projects": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "null",
-        "array"
-      ]
-    },
     "scopes": {
       "items": {
         "enum": [
           "person",
           "approve",
           "p0",
+          "issue-create",
           "read"
         ],
         "type": "string"

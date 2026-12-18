@@ -12,31 +12,30 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pooledDocumentHandler serves a Dispatch API whose pool is maxConns wide and whose documents
 // settle after settle, and returns the document service so a test can evict or settle a room.
 func pooledDocumentHandler(t *testing.T, maxConns int32, settle time.Duration) (http.Handler, *docs.Service) {
-	handler, service, _, _ := pooledDocumentHandlerWith(t, maxConns, settle, nil)
+	handler, service, _ := pooledDocumentHandlerWith(t, maxConns, settle, nil)
 	return handler, service
 }
 
 // pooledDocumentHandlerWith lets a test wrap the document service the API sees, so it can hold
 // one document call open while it arranges the rest of the pool. The service's shutdown at the
 // test's end is waited for with one bound, the test binary's deadline (testwait.Receive): a
-// shutdown a loaded machine runs slowly passes, and one that never returns fails by name. It
-// answers the system store, maxConns wide, which the document service runs on, and the server's
-// request store, opened beside it no wider (storetest.Request), which the routes run on.
+// shutdown a loaded machine runs slowly passes, and one that never returns fails by name.
 func pooledDocumentHandlerWith(
 	t *testing.T,
 	maxConns int32,
 	settle time.Duration,
 	wrap func(*docs.Service) docs.API,
-) (http.Handler, *docs.Service, *store.Store, *store.Store) {
+) (http.Handler, *docs.Service, *store.Store) {
 	t.Helper()
 	var service *docs.Service
-	handler, database, deps, _ := newInteractionServer(t, func(database *store.Store) docs.API {
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		config := database.Pool.Config().Copy()
 		config.MaxConns = maxConns
 		database.Pool.Close()
@@ -45,9 +44,9 @@ func pooledDocumentHandlerWith(
 			t.Fatalf("open test pool: %v", err)
 		}
 		database.Pool = store.NewPool(pool)
-		t.Cleanup(pool.Close)
+		testcleanup.Add(t, pool.Close)
 		service = docs.New(docs.Deps{Store: database, Settle: settle})
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			shut := make(chan error, 1)
 			go func() { shut <- service.Shutdown(context.Background()) }()
 			if err := testwait.Receive(t, "the document service's shutdown", shut); err != nil {
@@ -59,7 +58,7 @@ func pooledDocumentHandlerWith(
 		}
 		return service
 	})
-	return handler, service, database, deps.Store
+	return handler, service, database
 }
 
 func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {

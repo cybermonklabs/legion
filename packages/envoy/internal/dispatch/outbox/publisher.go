@@ -35,10 +35,6 @@ const (
 	// sessions connect through the auth service (dispatch://INFRA-840; bus.DispatchTopicPrefix).
 	dispatchTopicPrefix = bus.DispatchTopicPrefix
 	documentTopicPrefix = dispatchTopicPrefix + "document."
-	// maxCommentThreadDepth bounds the reply_to walks in loadRootCommentAuthors and
-	// loadCommentRecipients so a malformed cycle (comments.reply_to has no acyclicity constraint)
-	// cannot spin the recursive query and stall the outbox scan.
-	maxCommentThreadDepth = 32
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention whose send is still undecided - a session route's own copy
 	// (destinations.leftToMention), or a role route's copy, which waits on every mention of the
@@ -142,6 +138,15 @@ type Deps struct {
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
 	// clock below).
 	Clock clock.Clock
+	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
+	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
+	// not read or decode; the INFO line of one it backs off to wait for its role's holder
+	// (waitForHolders); the ERROR line of a back-off that reaches the dead-letter threshold
+	// (backOffAttempt); the INFO line of one it releases; and the DEBUG line of one that waits on a
+	// mention's delivery. Nil means each line goes to the handler slog.Default() has when the line
+	// is written, as cmd/dispatch runs it; every other line of the outbox goes there whatever Logger
+	// is. A test that reads those lines passes one of its own, so it runs beside the others.
+	Logger *slog.Logger
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
 	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
@@ -169,18 +174,6 @@ type Deps struct {
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
 	// leaves none out of its read and takes no lock.
 	lanes *lanes
-	// RefreshListenerRecord renews the stored listener record (route_roster) where a read of a
-	// session's sight found its verdict rested on a list of a record that had expired, before the
-	// sight is read again (settle): the batch's read (lookups.settleSight), a role forward's holder
-	// (withholdUnseenHolders, withholdFromUnseenHolder) and the fallback pass (fallbackSight). It
-	// answers whether it asked the listener. cmd/dispatch builds the outbox before it registers
-	// the API, and passes one that runs the API's own refresh (api.Background's
-	// RefreshListenerRecord) once the API is registered and answers false, refreshing nothing,
-	// before that: a pair whose verdict rests on a list of an expired record is then not judged,
-	// so that destination is sent nothing and its event backs off, as when the listener does not
-	// answer. Nil, as this package's tests leave it, refreshes nothing and judges each pair by the
-	// record as it stands.
-	RefreshListenerRecord func(context.Context) bool
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
@@ -189,6 +182,16 @@ func (d Deps) now() time.Time {
 		return d.clock()
 	}
 	return time.Now()
+}
+
+// log is the logger a line of the outbox written through Logger goes to: Logger, or the default
+// logger as it is now when that is nil. Nothing keeps its answer, so a nil Logger writes where the
+// default points at each line.
+func (d Deps) log() *slog.Logger {
+	if d.Logger == nil {
+		return slog.Default()
+	}
+	return d.Logger
 }
 
 // countPublishFailure counts one destination of a publish attempt that did not reach it, under
@@ -241,10 +244,9 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 }
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
-// destinations with the batch's followers, authors, recipients and mention deliveries read in at
-// most nine statements (loadLookups) and the sight of the sessions they reach in one more
-// (lookups.loadSight), and its role routes' holders read once per role and their sight in one
-// statement (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
+// destinations with the batch's followers, authors, recipients and mention deliveries read
+// in at most eight statements (loadLookups) and its role routes' holders read once per role
+// (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
 // chains: the sends of one owner's events to one destination key go one at a time, in id order,
 // each once the one before it reached its destination or was refused for good, and each send of
 // the owner to a key other than its topic family once the owner's earlier topic sends reached that
@@ -362,11 +364,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	resolveRoleHolders(ctx, deps, events, resolvedRoles)
 	chains := planChains(events)
-	// Each copy carries what its reader may learn of the deliveries its event names
-	// (delivery_subjects.go).
-	if err := maskChains(ctx, deps, chains); err != nil {
-		return batchResult{}, err
-	}
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)
@@ -402,7 +399,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				})
 				continue
 			}
-			event.outcome = settleEvent(event, releaseUnacknowledged)
+			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
@@ -748,10 +745,10 @@ type refusedDestination struct {
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
-func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
+func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	result := outcome{id: event.event.ID}
 	if event.failure != nil {
-		return backOff(result, event.pendingEvent, event.failureLog, event.failure)
+		return d.backOff(result, event.pendingEvent, event.failureLog, event.failure)
 	}
 	var failures []error
 	// holds are the forwards behind those failures that are a holder's hold and nothing else: an
@@ -785,19 +782,19 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	}
 	switch {
 	case release:
-		slog.Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
+		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
 	case len(failures) > 0:
 		if len(holds) == len(failures) {
-			return waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
+			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
 		}
-		return backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
+		return d.backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
 	case len(blockers) > 0 || event.mentionPending:
 		if len(blockers) > 0 {
 			result = holdBack(result, blockers)
 		} else {
-			slog.Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
+			d.log().Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
 			result.state = blocked
 		}
 		if event.mentionPending && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
@@ -809,9 +806,11 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	return result
 }
 
-func backOff(result outcome, item pendingEvent, what string, cause error) outcome {
-	slog.Error(what, "event_id", item.event.ID, "error", cause)
-	return backOffAttempt(result, item, cause)
+// backOff logs the event's failure at ERROR under what, to the outbox's logger (Deps.Logger), and
+// backs it off (backOffAttempt).
+func (d Deps) backOff(result outcome, item pendingEvent, what string, cause error) outcome {
+	d.log().Error(what, "event_id", item.event.ID, "error", cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // waitForHolders reports an event every failure of which is a role forward its holder's
@@ -820,27 +819,27 @@ func backOff(result outcome, item pendingEvent, what string, cause error) outcom
 // the holders and the states they were held on, and an operator who greps ERROR or alerts on the
 // publish-failure counter is not paged for an agent that stopped typing (dispatch://INFRA-392).
 // An event with one hold and one real failure is a failure and goes through backOff.
-func waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
+func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
 		holders = append(holders, hold.holder)
 		states = append(states, hold.heldState)
 	}
-	slog.Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
+	d.log().Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
 		"holder", strings.Join(holders, ","), "holder_state", strings.Join(states, ","), "error", cause)
-	return backOffAttempt(result, item, cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
 // record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
 // however the attempt itself was reported: an event given up on is a failure, one held for a
 // holder that never answered among them.
-func backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
+func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
 	result.state = backedOff
 	result.attempts = item.attempts + 1
 	if result.attempts == retry.DeadLetterAttempts {
-		slog.Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
+		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
 	}
 	result.delay = new(retry.Delay(result.attempts))
 	result.failure = cause.Error()
@@ -1099,16 +1098,12 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope
 // and destinations (eventDestinations), reading the followers, authors, recipients and mention
-// deliveries all of them need at once, and then, under the same gate, whether each session those
-// reads and the events' routes name may be shown each event's project (readLookups), a not-due
-// event's as a due one's: its destinations are what it holds its owner's later events back from
-// (planChains). The sight is judged once the gate is given back (lookups.settleSight), so a wait
-// on the listener holds no other batch's statement back. A read of the sight that fails fails the
-// batch, as a read of the lookups does. An event whose envelope cannot be built has no
-// destination, and the error backs it off. A lookup that failed because ctx ended - a recipient
-// read the process's stop cancelled (loadLookups) - marks its event resolveLost, which releases it
-// as a send the stop cut off does (settleEvent). An event whose list ends at a recipient read that
-// failed is incomplete (unansweredRecipients, batchEvent.incomplete).
+// deliveries all of them need at once (loadLookups), a not-due event's as a due one's: its
+// destinations are what it holds its owner's later events back from (planChains). An event whose
+// envelope cannot be built has no destination, and the error backs it off. A lookup that failed
+// because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
+// resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
+// ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
 //
 // The second pass is the one that acts on a mention: a copy held back for a mention past its
 // lease is written as a fallback row, and an attempt the outbox finds abandoned is settled failed
@@ -1116,7 +1111,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // short transaction of its own, and each takes the gate the lookups take for the whole of its own
 // run (lanes.statement): they share the scan's one mark of the pool's one-connection-per-caller
 // rule with every other batch, and a settle waiting on the comment owner's lock would otherwise
-// refuse, or be refused by, whatever another batch runs beside it (store.ErrNestedAcquire). The
+// refuse, or be refused by, whatever another batch runs beside it (poolguard.ErrNestedAcquire). The
 // first pass, which answers nothing, writes nothing.
 //
 // It answers the roles it resolved for those attempts, which the batch's own role routes read
@@ -1143,18 +1138,20 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		resolvable = append(resolvable, event)
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
-	if err := prepareBatchIssueScope(ctx, deps, resolvable, want); err != nil {
-		return nil, err
-	}
-	found, err := readLookups(ctx, deps, want)
-	if err != nil {
+	// The lookups' statements run one after another, and the gate is held from the first to the
+	// last (lanes.statement), so no other batch's statement is run between two of them.
+	var found *lookups
+	if err := deps.lanes.statement(func() error {
+		var err error
+		found, err = loadLookups(ctx, deps.Store.Pool, want)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	// What the attempts that name no session yet hold back, which the destinations below read
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
-		event.copySight = found.sight
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
@@ -1164,30 +1161,16 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	return resolved, nil
 }
 
-// destinations collects an event's destinations, each subject once: a subject an earlier route
-// already reaches is not added again, and neither is one a fallback row owns
-// (mentionDeliveries.held), which the fallback pass publishes or settles (publishFallbackCopies).
-// comment is the new comment whose mention attempts a settle or a hold of one of its copies writes
-// through, and delivered the destinations the event reached, or NATS refused for good, before
-// this read (batchEvent.delivered). mentions is what the event's mentions did (a new comment's
-// alone), and mentionPending whether a session's copy was held back for a mention still being
-// sent (leftTo). failed holds the settles and the holds of held-back copies that failed, and the
-// sessions whose sight the batch could not judge, which end no list: each backs the event off once
-// the destinations the list does name are sent (err). look, project and eventID are what a
-// session's copy is judged by (withheld): the batch's lookup, the event's project and its id; and
-// withheldFrom the sessions withheld already, each logged once.
+// destinations separates selection from mention effects, so a write answer cannot settle an
+// attempt or keep a fallback copy. Each subject is selected once, excluding copies already
+// owned by the fallback pass.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
-	comment        mentionComment
+	actions        []mentionAction
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
-	failed         []error
-	look           lookup
-	project        string
-	eventID        int64
-	withheldFrom   map[string]struct{}
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1205,13 +1188,12 @@ func (d *destinations) addDestination(dest destination) {
 	d.list = append(d.list, dest)
 }
 
-// addSession adds sessionID's own subject, named by label and id, unless the session may not be
-// shown the event's project (destinations.withheld) or the comment's mention attempts leave that
-// session's copy to the mention (destinations.leftToMention). This is where every copy of a new
-// comment bound for a session's own topic asks that one rule - the session route, the claimant, a
-// primary document's or a thread's author, a follower - so a session the attempts name is left to
-// its mention whatever the payload's mentions say, which an unanswered @role: mention's session is
-// named by alone.
+// addSession adds sessionID's own subject, named by label and id, unless the comment's mention
+// attempts leave that session's copy to the mention (destinations.leftToMention). This is where
+// every copy of a new comment bound for a session's own topic asks that one rule - the session
+// route, the claimant, a primary document's or a thread's author, a follower - so a session the
+// attempts name is left to its mention whatever the payload's mentions say, which an unanswered
+// @role: mention's session is named by alone.
 //
 // The copy carries the event's own dedupe key, except the copy of a new comment to a session one
 // of whose mention attempts failed: that one carries the dedupe key the failed attempt's send
@@ -1225,7 +1207,7 @@ func (d *destinations) addDestination(dest destination) {
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
 func (d *destinations) addSession(sessionID, label, id string) {
-	if d.withheld(sessionID, label) || d.leftToMention(sessionID) {
+	if d.leftToMention(sessionID) {
 		return
 	}
 	d.addDestination(destination{
@@ -1263,9 +1245,6 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
 func (d *destinations) addWorkingSession(sessionID, label, id string) {
-	if d.withheld(sessionID, label) {
-		return
-	}
 	hold := d.workingSessionHold(sessionID)
 	if hold == copyLeftToTheMention {
 		return
@@ -1285,73 +1264,11 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 	}
 }
 
-// withheld reports whether sessionID's own subject is no destination of the event because the
-// session may not be shown the event's project: a person it is tied to, or the credential its
-// listener lists, does not see that project (lookup.sees, access.SessionSeesProjectClause). It is
-// the one check every copy bound for a session's own subject asks, before the mention rule is
-// asked of it (addSession, addWorkingSession) - the route's session, the claimant, a primary
-// document's or a thread's or a document's author, a message's author, a follower, a session a
-// payload names, the previous claimant - so a copy it withholds is held back for no mention and
-// kept as no fallback row: nothing of the event reaches that subject, and nothing records it
-// anywhere a reader sees. A role route's holder is judged by the same rule once it is resolved
-// (withholdUnseenHolders), and the fallback pass judges its row's session again when it decides it
-// (decideFallbackCopy).
-//
-// Every event the outbox publishes of an issue, a document or a project names that project
-// (readBatchSQL's project column, which envelope requires of a document's event); an event that
-// names none is judged by nothing here and reaches every route as before. A sight the batch could
-// not judge - its read did not cover the pair, or the pair's verdict depends on a list of a
-// listener record that stayed expired (lookups.sees) - withholds the copy and backs the event off
-// once the destinations its list names are sent (failed), so a session it cannot judge is sent
-// nothing rather than everything, and the next read of the event judges it again.
-//
-// A withheld copy is logged once per event, with the event, the project, the session and the
-// route, at Info: nothing failed, and a session's id names no person.
-func (d *destinations) withheld(sessionID, label string) bool {
-	if d.project == "" {
-		return false
-	}
-	if _, already := d.withheldFrom[sessionID]; already {
-		return true
-	}
-	sees, err := d.look.sees(sessionID, d.project)
-	if err == nil && sees {
-		return false
-	}
-	if d.withheldFrom == nil {
-		d.withheldFrom = map[string]struct{}{}
-	}
-	d.withheldFrom[sessionID] = struct{}{}
-	if err != nil {
-		d.failed = append(d.failed, err)
-		return true
-	}
-	slog.Info(withheldLog,
-		"event", d.eventID, "project", d.project, "session", sessionID, "route", label)
-	return true
-}
-
-// withheldLog is the Info line of a destination withheld from a session that does not see the
-// event's project: a session's own copy (destinations.withheld), a role's holder
-// (roleForward.judgeHolderSight) and a fallback copy's session (fallbackSight).
-const withheldLog = "dispatch outbox: a destination is withheld: its session does not see the event's project"
-
-// err joins cause, the lookup or the route failure that ended the list, with the settles and the
-// holds of held-back copies that failed and the sights the batch could not judge
-// (destinations.failed): each of those backs the event off once the destinations the list names
-// are sent, and holds none of them back.
-func (d *destinations) err(cause error) error {
-	if len(d.failed) == 0 {
-		return cause
-	}
-	return errors.Join(append([]error{cause}, d.failed...)...)
-}
-
-// eventDestinations lists item's destinations in the order they are sent and recorded: its owner's
-// topic (item.item.Topic), then - for an event that notifies and is not a targeted message - its
-// owner's route, its claimant route, its primary document's sessions and its author routes, then
-// its follower routes, the agents and roles an answer's text names (addAnswerParties) and the
-// previous claimant's notice. It answers the whole reading: the list,
+// eventDestinations lists item's destinations in the order they are recorded: its owner's
+// topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
+// notifies and is not a targeted message - its owner's route, its claimant route, its primary
+// document's sessions and its author routes, then its follower routes, the agents and roles an
+// answer's text names (addAnswerParties) and the previous claimant's notice. It answers the list
 // and whether a session's copy was held back for a mention still being sent (destinations.leftTo).
 // A session a mention already delivered the comment to is no destination of it, and the batch
 // sends it nothing: that delivery is recorded under the attempt's own receipt (deliveredGraph).
@@ -1362,54 +1279,99 @@ func (d *destinations) err(cause error) error {
 // which backs the event off once they are sent. So a recipient read the batch has no answer for
 // (unansweredRecipients) still lets the owner topic, the route and the claimant go first. A settle
 // or a hold of a held-back copy that failed ends no list and is returned with the whole of it
-// (destinations.err).
+// (eventDestinations).
 //
 // ctx and deps are what such a settle or hold runs on (mentionComment): the batch's context and
 // its store. A pass over a lookup that answers nothing (wanted) reads no attempt, so it makes
 // neither.
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
+	var failed []mentionAction
+	var failures []error
+	for {
+		selected, err := selectEventDestinations(item, look)
+		performed := false
+		comment := mentionComment{ctx: ctx, deps: deps, event: item.event, id: payloadString(item.event.Payload, "id")}
+		for _, action := range selected.actions {
+			repeated := false
+			for _, prior := range failed {
+				repeated = repeated || action.same(prior)
+			}
+			if repeated {
+				continue
+			}
+			performed = true
+			if action.state == mentionAbandoned {
+				settled, settleErr := comment.settleAbandoned(action.outcomes.kind, action.key)
+				if settleErr != nil {
+					action.outcomes.states[action.key] = mentionSending
+					failures, failed = append(failures, settleErr), append(failed, action)
+					continue
+				}
+				action.outcomes.states[action.key] = settled
+			} else {
+				if holdErr := comment.holdFallbackCopy(action.outcomes.kind, action.key, action.destination); holdErr != nil {
+					failures, failed = append(failures, holdErr), append(failed, action)
+					continue
+				}
+				selected.mentions.held[action.destination] = struct{}{}
+			}
+		}
+		if !performed {
+			if len(failures) == 0 {
+				return selected, err
+			}
+			return selected, errors.Join(err, errors.Join(failures...))
+		}
+		// A sender may have claimed the attempt while settlement waited on its owner.
+		// Select again from the state the transaction actually committed.
+	}
+}
+
+// selectEventDestinations reads routing and attempt state without settling attempts or keeping
+// fallback copies. The publisher executes actions and selects again. Write answers do neither.
+func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
-	project := event.Project
-	if project == "" {
-		project = item.sourceProject
-	}
-	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, look: look, project: project, eventID: event.ID}
-	if project != "" {
-		look.judgedBy(project)
-	}
+	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
-		d.comment = mentionComment{ctx: ctx, deps: deps, event: event, id: commentID}
 		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
 			return d, err
 		}
 	}
-	ownerTopic := item.item.Topic
+	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
+	if _, collecting := look.(*wanted); !collecting {
+		ownerTopic := item.item.Topic
+		d.add(ownerTopic, "publish owner topic", ownerTopic)
+		// A row without a stored project still reaches its legacy issue topic.
+		if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
+			subject := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+			d.add(subject, "publish owner topic", subject)
+		}
+	}
 	routing := item.routing
-	d.add(ownerTopic, "publish owner topic", ownerTopic)
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	if event.Notify && !targeted {
 		if !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
-				return d, d.err(err)
+				return d, err
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
-			return d, d.err(err)
+			return d, err
 		}
 		if err := addAuthorRoutes(event, routing, look, d); err != nil {
-			return d, d.err(err)
+			return d, err
 		}
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
-		return d, d.err(err)
+		return d, err
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	return d, d.err(nil)
+	return d, nil
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route
@@ -1519,19 +1481,25 @@ func payloadPreviousClaimSession(payload any) string {
 // (model.AskEditEventPayload.Quiet: a version move of an approval request that an earlier version
 // already moved since it was opened or last handed back, or a settlement's move that keeps the
 // request waiting on the human because the new version, which a settlement wrote, holds byte for
-// byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower. The event's
-// own actor is skipped, and a follower whose own mention of a new comment delivers it is left to
-// that mention (destinations.addSession, the mention rule); a follower whose mention failed gets
-// this copy instead. Only the reply's creation is left to the mention; its edit, delete,
-// resolution and reopening reach every follower. A topic the route already reaches is not added twice.
+// byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower, and neither
+// does a quiet ask.resolved (model.AskEventPayload.Quiet: on a closed issue, a document's delete or
+// restore rewriting the resolution of an ask the close left closed, which was closed before the
+// event and stays closed after it). While a release rolls, a process of the build before this one
+// does not know that mark: when it publishes such an ask.resolved from the outbox, it marks the
+// envelope `quiet: false` (envelope) and sends the event to the ask's followers, and the stored
+// `notify` false still wakes no route, claimant or author. The event's own actor is skipped, and a
+// follower whose own mention of a new comment delivers it is left to that mention
+// (destinations.addSession, the mention rule); a follower whose mention failed gets this copy
+// instead. Only the reply's creation is left to the mention; its edit, delete, resolution and
+// reopening reach every follower. A topic the route already reaches is not added twice.
 func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	var askID string
 	switch event.Type {
-	case "ask.edited":
+	case "ask.edited", "ask.resolved":
 		if !payloadBool(event.Payload, "quiet") {
 			askID = payloadString(event.Payload, "id")
 		}
-	case "ask.answered", "ask.handed_back", "ask.resolved":
+	case "ask.answered", "ask.handed_back":
 		askID = payloadString(event.Payload, "id")
 	case "comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted":
 		askID = payloadString(event.Payload, "ask_id")
@@ -1984,7 +1952,7 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 		}
 		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
 	} else if event.IssueKey != nil {
-		topic = dispatchTopicPrefix + "issue." + *event.IssueKey + "." + event.Type
+		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
 	} else if event.Project != "" {
 		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
 	} else {

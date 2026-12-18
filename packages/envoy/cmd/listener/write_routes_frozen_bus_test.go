@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -42,13 +43,14 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	stores := openStampRig(t, client)
 	mux := http.NewServeMux()
 	// The session consumers connect to the server directly, not through the relay: the freeze
 	// under test is the store's, and a registration reaches the store only once it has its
 	// consumer.
-	consumers := setupSessionConsumers(t, client, stores.sessions)
+	consumers := setupSessionConsumers(t, client)
 	consumers.clock = clk
 	registerV1Routes(mux, withRoleClaimDrain(t, &listenerDeps{
 		client: client, registry: stores.registry, sessions: stores.sessions, consumers: consumers, clock: clk,
@@ -191,10 +193,12 @@ func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.Respo
 
 // Every /v1 route that writes - subscribe, unsubscribe, DELETE /v1/interests/<session_id>, POST
 // /v1/roles/set and DELETE /v1/sessions/<session_id> - does its store work within
-// sendRequestBudget of the request's own context. nats.go's KV reads and writes take no context
-// and wait out the JetStream MaxWait (10 s), as long as this listener's HTTP write timeout, so on a
-// bus that went silent without closing the connection each route must still answer the named 503
-// with Retry-After: 1 inside the caller's 5 s attempt.
+// sendRequestBudget of the request's own context. A read through nats.go's legacy KV handle takes
+// no context and waits out the JetStream MaxWait (10 s), as long as this listener's HTTP write
+// timeout, and the writes and deletes are sent under the request's context (bus.KeyValue's
+// CreateWithin, UpdateWithin, DeleteWithin and DeleteAtRead), so on a bus that went silent without
+// closing the connection each route must still answer the named 503 with Retry-After: 1 inside the
+// caller's 5 s attempt.
 //
 // The record each frozen request needs is not in the interest cache, so the read it makes first
 // goes to the bucket; for subscribe and unsubscribe a second request names a session whose record

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -52,6 +53,7 @@ func connectWebhookBus(t *testing.T, uri string, opts ...bus.ConnectOption) *bus
 	if err != nil {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
 }
@@ -134,11 +136,13 @@ func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts
 	return err
 }
 
-// A check_suite or check_run delivery writes its commit's CI record, and nats.go's KV reads and
-// writes take no context and wait out the JetStream MaxWait (10 s), as long as GitHub's own wait for
-// an answer. On a bus that went silent without closing the connection the delivery must still get
-// the answer a record that failed always got, 503, inside the CI store's 4 s record wait. The
-// negative control is a delivery recorded on the same store before the freeze.
+// A check_suite or check_run delivery writes its commit's CI record. The write's read goes through
+// nats.go's legacy KV handle, which takes no context and waits out the JetStream MaxWait (10 s), as
+// long as GitHub's own wait for an answer; its create or update is sent under the write's context
+// (bus.KeyValue.CreateWithin, UpdateWithin). On a bus that went silent without closing the
+// connection the delivery must still get the answer a record that failed always got, 503, inside
+// the CI store's 4 s record wait. The negative control is a delivery recorded on the same store
+// before the freeze.
 func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	t.Parallel()
 	if wait := cistore.RecordWait; wait <= 0 || wait >= githubRecordWithin {
@@ -237,16 +241,6 @@ func (p observedWebhookPublish) PublishEachWithin(ctx context.Context, item cont
 	return err
 }
 
-// PublishStoredAs observes a private project's Slack event's publish as PublishEachWithin observes
-// a public one's (webhook.SlackPublisher); the routes here name no private project, so it is the
-// interface's alone.
-func (p observedWebhookPublish) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
-	p.started <- ctx
-	err := p.client.PublishStoredAs(ctx, subject, item, msgID)
-	p.result <- err
-	return err
-}
-
 // A webhook's publish waits for the bus within the request: Slack's within the 3 s Slack waits for
 // an answer, a GitHub event's until its caller drops the request. On a bus that went silent each
 // answers 503 inside its caller's wait, before the bus's own 5 s bound. The negative control is
@@ -273,7 +267,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 	type route struct {
 		name, delivery  string
 		client          *bus.Client
-		handler         func(webhook.SlackPublisher, ...webhook.HandlerOption) http.Handler
+		handler         func(webhook.Publisher, ...webhook.HandlerOption) http.Handler
 		control, frozen *http.Request
 		frozenOpts      []webhook.HandlerOption
 		cancelRequest   bool
@@ -281,8 +275,8 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 	routes := []route{
 		{
 			name: "slack", delivery: "a Slack event", client: frozen.client,
-			handler: func(pub webhook.SlackPublisher, opts ...webhook.HandlerOption) http.Handler {
-				return webhook.SlackHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.NoSlackChannelProject,
+			handler: func(pub webhook.Publisher, opts ...webhook.HandlerOption) http.Handler {
+				return webhook.SlackHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil),
 					append(opts, webhook.WithSlackClock(slackClock))...)
 			},
 			control:    slackDelivery(slackClock.Now(), slackEvent("Ev_control", "hello world")),
@@ -291,7 +285,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 		},
 		{
 			name: "a GitHub issue_comment", delivery: "a GitHub issue_comment", client: connectWebhookBus(t, frozen.server.URL(), ackClock),
-			handler: func(pub webhook.SlackPublisher, _ ...webhook.HandlerOption) http.Handler {
+			handler: func(pub webhook.Publisher, _ ...webhook.HandlerOption) http.Handler {
 				return webhook.GitHubHandler(webhookSecret, "@legion", "", pub, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 			},
 			control:       githubDelivery("issue_comment", "delivery-comment-control", comment("101")),
@@ -338,4 +332,43 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 			wantDeliveryFailed(t, route.delivery, testwait.Receive(t, route.delivery+" to answer 503", answered))
 		})
 	}
+}
+
+// Slack's answer deadline runs on its own clock, independent of the signature window.
+// The bus acknowledgement clock stays still, so only the answer clock can end the publish.
+func TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock(t *testing.T) {
+	t.Parallel()
+	signatureClock := clocktest.New(time.Unix(1_700_000_000, 0))
+	answerTime := time.Unix(1_800_000_000, 0)
+	answerClock := clocktest.New(answerTime)
+	ackClock := clocktest.New(time.Unix(0, 0))
+	frozen := newFrozenWebhookBus(t, bus.WithPublishAcknowledgementClock(ackClock))
+	pub := observedWebhookPublish{frozen.client, make(chan context.Context, 1), make(chan error, 1)}
+	handler := webhook.SlackHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil),
+		webhook.WithSlackClock(signatureClock), webhook.WithSlackAnswerClock(answerClock))
+
+	frozen.freeze(t)
+	sentBefore := frozen.client.Conn.Stats().OutMsgs
+	answered := startWebhookDelivery(handler, slackDelivery(signatureClock.Now(),
+		slackEvent("Ev_answer_clock", "hello world")).WithContext(t.Context()))
+	publishCtx := testwait.Receive(t, "the signed Slack delivery to reach the frozen publisher", pub.started)
+	deadline := answerTime.Add(webhook.SlackAnswerBudget)
+	answerClock.AwaitArmedAt(t, "the Slack answer budget", deadline)
+	testwait.Until(t, "the Slack delivery to send its publish on the frozen connection", func() (uint64, bool) {
+		sent := frozen.client.Conn.Stats().OutMsgs
+		return sent, sent > sentBefore
+	})
+
+	answerClock.Advance(webhook.SlackAnswerBudget - time.Nanosecond)
+	if err := publishCtx.Err(); err != nil {
+		t.Fatalf("Slack publish context immediately before the answer deadline = %v, want nil", err)
+	}
+	answerClock.Advance(time.Nanosecond)
+	if err := publishCtx.Err(); err != context.DeadlineExceeded {
+		t.Fatalf("Slack publish context at the answer deadline = %v, want context.DeadlineExceeded", err)
+	}
+	if err := testwait.Receive(t, "the Slack publish to end at the answer deadline", pub.result); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Slack publish error = %v, want context.DeadlineExceeded", err)
+	}
+	wantDeliveryFailed(t, "the Slack delivery", testwait.Receive(t, "the Slack delivery to answer 503", answered))
 }

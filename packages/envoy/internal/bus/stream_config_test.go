@@ -28,7 +28,7 @@ import (
 // (keepStream) about the server it writes to, which a deployed program reads off its connection
 // (serverDefaultsAnUnsetCap): that this server caps a stream carrying no consumer cap at a
 // default of its own, rather than leaving such a stream unlimited. Every server a test of this
-// package runs in process is the module's nats-server, v2.15.1 (go.mod), which caps such a
+// package runs in process is the module's nats-server, v2.15.4 (go.mod), which caps such a
 // stream at JSDefaultMaxConsumersPerStream, 1000, so a test of anything but the cap hands this.
 // A test of the cap itself names a server version and reads the answer from the predicate
 // (TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne).
@@ -210,7 +210,7 @@ func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T)
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
 	t.Cleanup(legacyConn.Close)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T)
 		t.Fatalf("create legacy stream: %v", err)
 	}
 
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect and migrate stream: %v", err)
 	}
@@ -247,12 +247,8 @@ func TestEnsureStreamWithConfigPurgesLegacyRoleMessages(t *testing.T) {
 	wantPurgedSubjects := []string{
 		"notifications.role.>",
 		"notifications.envoy.exceptions.notifications.role.>",
-		"private.*.notifications.role.>",
-		"private.*.notifications.envoy.exceptions.notifications.role.>",
 		"notifications.role.>",
 		"notifications.envoy.exceptions.notifications.role.>",
-		"private.*.notifications.role.>",
-		"private.*.notifications.envoy.exceptions.notifications.role.>",
 	}
 	if !reflect.DeepEqual(js.purgedSubjects, wantPurgedSubjects) {
 		t.Fatalf("purged subjects = %v, want %v", js.purgedSubjects, wantPurgedSubjects)
@@ -277,12 +273,8 @@ func TestEnsureStreamWithConfigPurgesRoleMessagesPublishedDuringMigration(t *tes
 	wantPurges := []string{
 		"notifications.role.>",
 		"notifications.envoy.exceptions.notifications.role.>",
-		"private.*.notifications.role.>",
-		"private.*.notifications.envoy.exceptions.notifications.role.>",
 		"notifications.role.>",
 		"notifications.envoy.exceptions.notifications.role.>",
-		"private.*.notifications.role.>",
-		"private.*.notifications.envoy.exceptions.notifications.role.>",
 	}
 	if !reflect.DeepEqual(js.purgedSubjects, wantPurges) {
 		t.Fatalf("purged subjects = %v, want %v", js.purgedSubjects, wantPurges)
@@ -293,7 +285,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	t.Parallel()
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -315,7 +307,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	if err != nil {
 		t.Fatalf("start legacy durable consumer: %v", err)
 	}
-	if err := legacyConn.Flush(); err != nil {
+	if err := legacyConn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush legacy durable consumer: %v", err)
 	}
 	if _, err := legacyJS.Publish("notifications.role.legion-replay", []byte("legacy role message")); err != nil {
@@ -334,7 +326,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	_ = legacySub
 	legacyConn.Close()
 
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("migrate stream: %v", err)
 	}
@@ -372,9 +364,6 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	// is 0 whether or not the purge ran, since the message was delivered before it.
 }
 
-// The stream carries each notification subject and each lane of the listener's own in both forms,
-// the public one and the private one under any project (private.*.<subject>), and no role
-// lane in either form: a role message travels over core NATS, in a private project's form too.
 func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 	t.Parallel()
 	wantSubjects := []string{
@@ -391,19 +380,6 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 		"notifications.envoy.kept.>",
 		"notifications.envoy.resume.>",
 		"notifications.envoy.takeover.>",
-		"private.*.notifications.agent.>",
-		"private.*.notifications.dispatch.>",
-		"private.*.notifications.github.>",
-		"private.*.notifications.slack.>",
-		"private.*.notifications.legion.>",
-		"private.*.notifications.ghostwispr.>",
-		"private.*.notifications.whatsapp.>",
-		"private.*.notifications.team.>",
-		"private.*.notifications.envoy.exceptions.notifications.agent.>",
-		"private.*.notifications.envoy.exceptions.notifications.team.>",
-		"private.*.notifications.envoy.kept.>",
-		"private.*.notifications.envoy.resume.>",
-		"private.*.notifications.envoy.takeover.>",
 	}
 	if !reflect.DeepEqual(streamCfg.Subjects, wantSubjects) {
 		t.Fatalf("stream subjects = %v, want %v", streamCfg.Subjects, wantSubjects)
@@ -411,141 +387,6 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 	for _, streamSubject := range streamCfg.Subjects {
 		if subjectCapturesRoleLanes(streamSubject) {
 			t.Fatalf("stream subject %q captures a role lane", streamSubject)
-		}
-	}
-}
-
-// privateStreamFormPrefix is the one wildcard token a stream subject carries, the private form
-// of a notification subject under any project (private.*.<subject>), written out here rather than
-// read from the code under test.
-const privateStreamFormPrefix = "private.*."
-
-// The inventory of the families the stream stores: for every subject the stream carries in
-// the public form it carries the private form too, which a private project's message of that
-// family is stored under, the listener's own lanes included; it carries the private form of no
-// role lane, which travels over core NATS in either form (roleLaneSubjects); and a consumer's
-// filter over the stream's subjects (consumerFilterSubjects) keeps the private form of no lane of
-// the listener's own, as it keeps none of their public forms. The consumer list
-// (StreamSubjects) is each consumer subject in both forms, so the listener's durable reads a
-// private project's messages as it reads the rest.
-func TestTheStreamCarriesThePrivateFormOfEachFamilyItStores(t *testing.T) {
-	t.Parallel()
-	var public []string
-	for _, subject := range streamCarriedSubjects {
-		if !strings.HasPrefix(subject, "private.") {
-			public = append(public, subject)
-		}
-	}
-	if len(public) < 13 {
-		t.Fatalf("the stream carries %d subjects in the public form, want at least 13: an inventory over a handful covers nothing", len(public))
-	}
-	for _, subject := range public {
-		if private := privateStreamFormPrefix + subject; !slices.Contains(streamCarriedSubjects, private) {
-			t.Errorf("the stream carries %q and not its private form %q, so a private project's message of that family is stored nowhere", subject, private)
-		}
-	}
-	for _, roleLane := range []string{contracts.RoleTopicPrefix + ">", ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"} {
-		private := privateStreamFormPrefix + roleLane
-		for _, subject := range streamCarriedSubjects {
-			if subjectsOverlap(subject, private) {
-				t.Errorf("the stream subject %q captures the private role lane %q, which travels over core NATS", subject, private)
-			}
-		}
-		if !RoleLane(contracts.PrivateSubject("PRIV", strings.TrimSuffix(roleLane, ">")+"reviewer")) {
-			t.Errorf("a private project's message on %s is no role lane, so it would not travel over core NATS", private)
-		}
-	}
-	filtered := consumerFilterSubjects(streamCarriedSubjects)
-	for _, lane := range listenerOwnStreamLanes {
-		if private := privateStreamFormPrefix + lane; slices.Contains(filtered, private) {
-			t.Errorf("a consumer's filter over the stream's subjects keeps %q, the private form of the listener's own lane %q", private, lane)
-		}
-	}
-	if want := slices.Concat(streamSubjects, prefixed(privateStreamFormPrefix, streamSubjects)); !slices.Equal(StreamSubjects(), want) {
-		t.Errorf("StreamSubjects() = %q, want each consumer subject in both forms: %q", StreamSubjects(), want)
-	}
-	if !slices.Equal(filtered, StreamSubjects()) {
-		t.Errorf("a consumer's filter over the stream's subjects = %q, want the consumer list %q", filtered, StreamSubjects())
-	}
-}
-
-// prefixed is each of subjects with prefix before it.
-func prefixed(prefix string, subjects []string) []string {
-	out := make([]string, len(subjects))
-	for i, subject := range subjects {
-		out[i] = prefix + subject
-	}
-	return out
-}
-
-// An exception's subject keeps the form of the message it reports on (ExceptionSubject): a
-// private project's message's exception is private.<P>.notifications.envoy.exceptions.<S>. The
-// stream stores it exactly where it stores the public form's, and classifies it the same way: an
-// agent subject's and a team topic's exceptions are stored and private stream subjects, a role
-// lane's travels over core NATS as a role lane, and any other topic's is stored by no subject.
-func TestAnExceptionKeepsTheFormOfTheMessageItReportsOn(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		subject, want string
-		stored        bool
-	}{
-		{contracts.LegacyAgentSubject("ses_a"), "notifications.envoy.exceptions.notifications.agent.ses_a", true},
-		{contracts.PrivateSubject("PRIV", contracts.AgentSubject("PRIV", "ses_a")), "private.PRIV.notifications.envoy.exceptions.notifications.agent.PRIV.ses_a", true},
-		{"notifications.team.deploy-squad", "notifications.envoy.exceptions.notifications.team.deploy-squad", true},
-		{contracts.PrivateSubject("PRIV", "notifications.team.deploy-squad"), "private.PRIV.notifications.envoy.exceptions.notifications.team.deploy-squad", true},
-		{contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"reviewer"), "private.PRIV.notifications.envoy.exceptions.notifications.role.reviewer", false},
-		{contracts.PrivateSubject("PRIV", "notifications.github.acme.widgets.pr.1"), "private.PRIV.notifications.envoy.exceptions.notifications.github.acme.widgets.pr.1", false},
-	} {
-		got := ExceptionSubject(tc.subject)
-		if got != tc.want {
-			t.Errorf("ExceptionSubject(%q) = %q, want %q", tc.subject, got, tc.want)
-			continue
-		}
-		if StreamCaptures(got) != tc.stored {
-			t.Errorf("StreamCaptures(%q) = %t, want %t", got, !tc.stored, tc.stored)
-		}
-		if tc.stored && !OverlapsPrivateStreamSubject(got) {
-			t.Errorf("%q overlaps no private stream subject, so a session could register an interest in another session's failed delivery", got)
-		}
-	}
-	if role := ExceptionSubject(contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"reviewer")); !RoleLane(role) {
-		t.Errorf("%q is no role lane, so it would not travel over core NATS", role)
-	}
-}
-
-// A reader of a list in both forms weighs a topic against the forms it can meet (formsInReach): a
-// topic in the public form against the public subjects alone, which is what keeps a session's
-// consumer filter from comparing every topic with twice the subjects it did before the private
-// form. Each list it cuts is laid out as InEitherForm lays it out, the public subjects then the
-// private form of each, and over every subject of those lists, as a pattern and as a literal topic
-// under it, in both forms, and over wildcards in every leading token, RoleLane and
-// OverlapsPrivateStreamSubject answer what weighing the whole list answers.
-func TestWeighingATopicAgainstTheFormsItCanMeetAnswersAsTheWholeList(t *testing.T) {
-	t.Parallel()
-	lists := map[string][]string{"roleLaneSubjects": roleLaneSubjects, "privateStreamSubjects": privateStreamSubjects}
-	topics := []string{"", ">", "*", "*.>", "*.*.>", "*.*.notifications.agent.ses_a", "notifications", "notifications.>", "notifications.*.ses_a", "notifications.role.*", "private.>", "private.*.>", "private.PRIV.notifications.>", "_INBOX.x", "foo.bar"}
-	for name, both := range lists {
-		public := both[:len(both)/2]
-		if len(public) == 0 {
-			t.Fatalf("%s is empty: a census over no subject covers nothing", name)
-		}
-		if want := slices.Concat(public, prefixed(privateStreamFormPrefix, public)); !slices.Equal(both, want) {
-			t.Errorf("%s = %q, want each public subject then the private form of each, %q, the layout formsInReach cuts", name, both, want)
-		}
-		if got := formsInReach(both, public[0]); !slices.Equal(got, public) {
-			t.Errorf("formsInReach(%s, %q) = %q, want the public subjects alone, %q", name, public[0], got, public)
-		}
-		for _, subject := range both {
-			prefix := strings.TrimSuffix(subject, ">")
-			topics = append(topics, subject, prefix+"x", prefix+"*", prefix+"x.y", prefix+"*.>", contracts.PrivateSubject("PRIV", prefix+"x"), contracts.PrivateSubject("*", prefix+"x"), "*.PRIV."+prefix+"x", "*.*."+prefix+"*")
-		}
-	}
-	for _, topic := range topics {
-		if got, want := RoleLane(topic), subjectsCapture(roleLaneSubjects, topic); got != want {
-			t.Errorf("RoleLane(%q) = %t, want %t, what the whole list roleLaneSubjects answers", topic, got, want)
-		}
-		if got, want := OverlapsPrivateStreamSubject(topic), slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) }); got != want {
-			t.Errorf("OverlapsPrivateStreamSubject(%q) = %t, want %t, what the whole list privateStreamSubjects answers", topic, got, want)
 		}
 	}
 }
@@ -652,41 +493,6 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.takeover.>",
 		},
 	},
-	// Generation 6 adds the private form of every subject generation 5 carries,
-	// private.*.<subject>, which a private project's message of that family is stored under
-	// (streamCarriedSubjects); a role lane stays off the stream in either form (roleLaneSubjects).
-	6: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-			"notifications.envoy.takeover.>",
-			"private.*.notifications.agent.>",
-			"private.*.notifications.dispatch.>",
-			"private.*.notifications.github.>",
-			"private.*.notifications.slack.>",
-			"private.*.notifications.legion.>",
-			"private.*.notifications.ghostwispr.>",
-			"private.*.notifications.whatsapp.>",
-			"private.*.notifications.team.>",
-			"private.*.notifications.envoy.exceptions.notifications.agent.>",
-			"private.*.notifications.envoy.exceptions.notifications.team.>",
-			"private.*.notifications.envoy.kept.>",
-			"private.*.notifications.envoy.resume.>",
-			"private.*.notifications.envoy.takeover.>",
-		},
-	},
 }
 
 // The stream this build ensures has exactly the settings pinned for its generation: a change to
@@ -735,12 +541,6 @@ func TestEveryStreamSubjectIsClassifiedForInterestRegistration(t *testing.T) {
 		// as its sender names the team and not a session.
 		"notifications.team.>",
 	}
-	// A private project's message of a family is stored under the family's private form
-	// by the same publisher, writing the form of its message's project, and carries what the
-	// public form carries: each private form is classified with its public twin, so the private
-	// forms of the subjects above are not private, and every other private form is in
-	// privateStreamSubjects.
-	notPrivate = append(notPrivate, prefixed(privateStreamFormPrefix, notPrivate)...)
 	for _, subject := range streamCfg.Subjects {
 		private, shared := slices.Contains(privateStreamSubjects, subject), slices.Contains(notPrivate, subject)
 		switch {
@@ -775,9 +575,9 @@ func TestEnsureStreamWithConfigReplacesTheLegacyRoleLaneCatchAll(t *testing.T) {
 	}
 }
 
-// Several deployments ensure one stream: the listener and Dispatch run from one image but deploy
-// separately, and a rollback or a restart during a rollout starts a binary compiled with a
-// different subject list. Whichever starts must leave every subject the other still needs.
+// Several shared listeners ensure one stream. A rollback or a restart during a rollout starts a
+// binary compiled with a different subject list. Whichever starts must leave every subject the
+// other still needs.
 func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -792,15 +592,15 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	}
 	otherConn := testnats.Connect(t, uri)
 	t.Cleanup(otherConn.Close)
-	otherJS, err := otherConn.JetStream()
+	otherJS, err := otherConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment creates the stream: %v", err)
 	}
 
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this binary connects: %v", err)
 	}
@@ -808,7 +608,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	assertStreamSubjectsInclude(t, client.JS(), append([]string{"notifications.retired.>"}, streamCfg.Subjects...))
 
 	// The other deployment restarts while this binary is still live.
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment restarts: %v", err)
 	}
 	assertStreamSubjectsInclude(t, client.JS(), append([]string{"notifications.retired.>"}, streamCfg.Subjects...))
@@ -877,14 +677,14 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 			uri := testnats.URL(t)
 			conn := testnats.Connect(t, uri)
 			t.Cleanup(conn.Close)
-			js, err := conn.JetStream()
+			js, err := conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open JetStream: %v", err)
 			}
 			if err := js.DeleteStream(Stream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 				t.Fatalf("reset stream: %v", err)
 			}
-			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &tc.deployed, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &tc.deployed, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("the deployed binary creates the stream: %v", err)
 			}
 			for _, step := range []struct {
@@ -895,7 +695,7 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 				{name: "the rollback starts", cfg: tc.deployed},
 				{name: "the new binary starts again", cfg: tc.start},
 			} {
-				if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &step.cfg, capsAnUnsetStream, atStart); err != nil {
+				if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &step.cfg, capsAnUnsetStream, atStart); err != nil {
 					t.Fatalf("%s: %v", step.name, err)
 				}
 				info, err := js.StreamInfo(Stream)
@@ -962,18 +762,14 @@ func captureLogs() *capturedLogs {
 	return logs
 }
 
-// Every subject that can capture a role lane leaves the stream, whichever role it names and in
-// either form, a private project's (private.<P>.<role lane>) included: the role lanes travel
-// over core NATS and a retained copy would be delivered twice.
+// Every subject that can capture a role lane leaves the stream, whichever role it names: the role
+// lanes travel over core NATS and a retained copy would be delivered twice.
 func TestEnsureStreamWithConfigDropsEveryRoleLaneSubject(t *testing.T) {
 	t.Parallel()
 	for _, roleSubject := range []string{
 		"notifications.role.sre",
 		"notifications.role.*",
 		"notifications.envoy.exceptions.notifications.role.sre",
-		"private.ACME.notifications.role.sre",
-		"private.*.notifications.role.>",
-		"private.*.notifications.envoy.exceptions.notifications.role.>",
 	} {
 		t.Run(roleSubject, func(t *testing.T) {
 			deployed := *streamCfg
@@ -1063,16 +859,35 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 	}
 }
 
-// streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet.
+// streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet,
+// whose every request waits the span testnats.MaxWait reads once, as the context is made, from the
+// time left to the end of a wait on the server's own fact, not nats.go's five seconds.
 func streamTestJetStream(t *testing.T) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	return js
+}
+
+// answeredStart is the context a row hands ensureStreamWithConfig over a server's JetStream when
+// it needs the start answered: the shared wait's context (testwait.Context), carrying as the
+// start's hang guard the time left to the test's give-up (testwait.GiveUpAt, withStartGuard), as
+// answered gives a client's start through WithStartHangGuard. The bus's own guard, startHangGuard's
+// 36 s, which a start whose ctx carries none takes, is a margin a loaded runner can pass with
+// nothing wrong. The span is read once, here. Under -timeout 0, whose waits have no end, it carries
+// no guard and the start keeps the bus's.
+func answeredStart(t *testing.T) context.Context {
+	t.Helper()
+	ctx := testwait.Context(t)
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return ctx
+	}
+	return withStartGuard(ctx, time.Until(end))
 }
 
 func deployedStream(t *testing.T, js nats.JetStreamContext) *nats.StreamInfo {
@@ -1092,7 +907,7 @@ func TestEnsureStreamWithConfigCreatesTheStreamWithAFreshID(t *testing.T) {
 	for _, name := range []string{"first stream", "second stream"} {
 		t.Run(name, func(t *testing.T) {
 			js := streamTestJetStream(t)
-			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("create stream: %v", err)
 			}
 			id := deployedStream(t, js).Config.Metadata[StreamIDMetadataKey]
@@ -1127,7 +942,7 @@ func TestEnsureStreamWithConfigGivesADeployedStreamWithoutAnIDOne(t *testing.T) 
 	}
 	before := deployedStream(t, js).Config
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
@@ -1143,7 +958,7 @@ func TestEnsureStreamWithConfigGivesADeployedStreamWithoutAnIDOne(t *testing.T) 
 	if !reflect.DeepEqual(info.Config, want) {
 		t.Fatalf("stream config = %+v, want the deployed one with only the id and the generation added: %+v", info.Config, want)
 	}
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("second start: %v", err)
 	}
 	if again := deployedStream(t, js).Config.Metadata[StreamIDMetadataKey]; again != id {
@@ -1167,7 +982,7 @@ func TestEnsureStreamWithConfigKeepsTheIDAndMetadataWhenItReconcilesTheStream(t 
 		t.Fatalf("create the deployed stream: %v", err)
 	}
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
@@ -1186,7 +1001,7 @@ func TestEnsureStreamWithConfigKeepsTheIDAndMetadataWhenItReconcilesTheStream(t 
 func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this binary connects: %v", err)
 	}
@@ -1198,20 +1013,20 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 
 	otherConn := testnats.Connect(t, uri)
 	t.Cleanup(otherConn.Close)
-	otherJS, err := otherConn.JetStream()
+	otherJS, err := otherConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
 	other := *streamCfg
 	other.Subjects = append(slices.Clone(streamCfg.Subjects), "notifications.retired.>")
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment starts: %v", err)
 	}
 	if got := deployedStream(t, otherJS).Config.Metadata[StreamIDMetadataKey]; got != id {
 		t.Fatalf("stream id = %q after the other deployment's start, want %q", got, id)
 	}
 
-	restarted, err := ConnectOwningStream([]string{uri})
+	restarted, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this binary restarts: %v", err)
 	}
@@ -1220,7 +1035,7 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 		t.Fatalf("stream id = %q after a restart, want %q", got, id)
 	}
 
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), &createdMeanwhileJetStream{JetStreamContext: otherJS}, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), &createdMeanwhileJetStream{JetStreamContext: otherJS}, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start that found no stream before another created it: %v", err)
 	}
 	if got := deployedStream(t, otherJS).Config.Metadata[StreamIDMetadataKey]; got != id {
@@ -1269,7 +1084,7 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 		Config:  *streamCfg,
 		Created: time.Date(2026, 10, 27, 9, 30, 0, 123456789, time.UTC),
 	}}
-	for _, start := range []string{"the listener", "Dispatch's server"} {
+	for _, start := range []string{"the listener", "the provisioning step"} {
 		if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
 			t.Fatalf("%s starts: %v", start, err)
 		}

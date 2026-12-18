@@ -92,7 +92,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	before := deployedStream(t, js).State.LastSeq
@@ -161,7 +161,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	}
 
 	// Step 2: nothing reached the wire, and the stream stored nothing.
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriber: %v", err)
 	}
 	if msg, err := received.NextMsg(500 * time.Millisecond); err == nil {
@@ -216,7 +216,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	}
 	storedOnce(handoffTopic)
 	kept := envelope(contracts.RoleTopicPrefix+"reviewer", "kept-restored")
-	if _, err := client.PublishStoredAck(context.Background(), keptLane, kept, KeptMsgID(kept.DedupeKey, keptLane)); err != nil {
+	if _, err := client.PublishStoredAck(context.Background(), keptLane, kept, KeptMsgID(kept.DedupeKey, "reviewer")); err != nil {
 		t.Fatalf("PublishStoredAck of %s after the restore: %v", keptLane, err)
 	}
 	storedOnce(keptLane)

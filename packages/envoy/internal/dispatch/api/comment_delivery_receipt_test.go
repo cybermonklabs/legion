@@ -175,7 +175,7 @@ func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing
 	}
 	sent = nil
 	attempt, held, err := direct.deliverResolvedCommentMention(
-		store.WithViewer(context.Background(), personViewer(t, database, "alice")),
+		context.Background(),
 		comment,
 		event,
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
@@ -247,7 +247,7 @@ func TestInitialMentionDeliveryReturnsFailedAttemptAfterErrorReplyConsumesPendin
 		t.Fatalf("load comment-created event: %v", err)
 	}
 	attempt, held, err := direct.deliverResolvedCommentMention(
-		store.WithViewer(context.Background(), personViewer(t, database, "alice")),
+		context.Background(),
 		comment,
 		event,
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
@@ -337,7 +337,7 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 	// Attempt 1 as a sender that claimed it two minutes ago and has not come back left it:
 	// pending, and past the claim lease. lapsed is that sender's own claim, the token its
 	// settle transaction carries.
-	ctx := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
+	ctx := context.Background()
 	var lapsed time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		update comment_deliveries
@@ -622,7 +622,7 @@ func settleReceipt(t *testing.T, database *store.Store, eventType, field, id str
 func requireSessionStatedUnder(t *testing.T, database *store.Store, session string, receipt int64) {
 	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, session)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session)
 	if err != nil || !held {
 		t.Fatalf("the store holds a node of %s after the settle: %t (err %v), want the one the settle made", session, held, err)
 	}

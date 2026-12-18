@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // fakeAnswerer is the model of these tests: it answers with the frames the test named, and, when
@@ -76,11 +77,8 @@ func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]string) {
 // goingRoutesRig is the server the route tests drive: the mux, the record behind it (read
 // directly, as the run's own writes reach it) and the store both run on.
 type goingRoutesRig struct {
-	handler http.Handler
-	server  *server
-	// asker is a context of alice (goingAsker), carrying her viewer, for a call the routes make
-	// under the request's viewer.
-	asker    context.Context
+	handler  http.Handler
+	server   *server
 	database *store.Store
 }
 
@@ -96,7 +94,7 @@ type goingRoutesRig struct {
 func newGoingRoutesRig(t *testing.T, answerer Answerer) goingRoutesRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held()})
-	return goingRoutesRig{handler: handler, server: directServer(deps), asker: store.WithViewer(context.Background(), personViewer(t, database, goingAsker.ID)), database: database}
+	return goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 }
 
 // ask asks one question as login, answering the route's response.
@@ -155,7 +153,7 @@ func (rig goingRoutesRig) awaitTerminal(t *testing.T, id string) []string {
 	var stored []goingEvent
 	testwait.Until(t, "the run to store its ending (the frames it holds)", func() (int, bool) {
 		var err error
-		stored, _, err = rig.server.readGoingStream(rig.asker, id, 0)
+		stored, _, err = rig.server.readGoingStream(context.Background(), id, 0)
 		if err != nil {
 			t.Fatalf("read the run's frames: %v", err)
 		}
@@ -222,7 +220,7 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if window := run.EndsAt.Sub(run.CreatedAt); window != contracts.GoingRunWindow {
 		t.Errorf("the run's window is %v, want %v", window, contracts.GoingRunWindow)
 	}
-	recorded, err := rig.server.readGoingRequest(rig.asker, run.ID)
+	recorded, err := rig.server.readGoingRequest(context.Background(), run.ID)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
 	}
@@ -336,11 +334,11 @@ func TestAProjectScopedCallerAsksAnotherProjectAndEveryProject(t *testing.T) {
 func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	run, err := rig.server.recordGoingRequest(rig.asker, goingAsker, "GOI", "who closed it?")
+	run, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "GOI", "who closed it?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	ctx := rig.asker
+	ctx := context.Background()
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
 		if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
@@ -472,8 +470,8 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	reads := &goingFramesReads{}
 	base := storetest.Open(t)
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{store: storetest.SingleConnection(t, base), clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
-	rig := goingRoutesRig{handler: handler, server: directServer(deps), asker: store.WithViewer(context.Background(), personViewer(t, database, goingAsker.ID)), database: database}
-	ctx := rig.asker
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
@@ -501,15 +499,13 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	}()
 	polls.AwaitArmedAt(t, "the stream's wait after its first poll, which read nothing past frame 2", start.Add(goingStreamPoll))
 
-	// Between its two polls the stream holds no connection, so the server's one request
-	// connection, which every poll runs on (storetest.Request holds no more connections than the
-	// single one it is opened beside), is read here as the second poll will find it: its backend,
-	// which the row looks for among the lock's waiters below, and the frames read and the state
-	// read both prepared on it, which is what leaves the state read's lock to its bind, after the
-	// frames read has run.
+	// Between its two polls the stream holds no connection, so the server's one connection is
+	// read here as the second poll will find it: its backend, which the row looks for among the
+	// lock's waiters below, and the frames read and the state read both prepared on it, which is
+	// what leaves the state read's lock to its bind, after the frames read has run.
 	var backend uint32
 	var prepared int
-	if err := deps.Store.Pool.QueryRow(ctx, `
+	if err := rig.database.Pool.QueryRow(ctx, `
 		select pg_backend_pid(), count(distinct statement) from pg_prepared_statements where statement = any($1::text[])
 	`, []string{goingEventsAfter, goingRunStateOf}).Scan(&backend, &prepared); err != nil {
 		t.Fatalf("read the statements the stream's connection has prepared: %v", err)
@@ -614,7 +610,7 @@ func (r *goingFramesReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	mine, err := rig.server.recordGoingRequest(rig.asker, goingAsker, "", "what is going on?")
+	mine, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "", "what is going on?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
@@ -666,7 +662,7 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	if response.Body.String() != want {
 		t.Fatalf("the stream wrote %q, want the deadline's error %q", response.Body.String(), want)
 	}
-	stored, err := readGoingTerminalEvent(rig.asker, rig.server.deps.Store.Pool, id)
+	stored, err := readGoingTerminalEvent(context.Background(), rig.database.Pool, id)
 	if err != nil {
 		t.Fatalf("read the stored ending: %v", err)
 	}
@@ -780,7 +776,7 @@ func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *test
 	} else if moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d run(s) with id %s, want the run", moved.RowsAffected(), run.ID)
 	}
-	recorded, err := rig.server.readGoingRequest(rig.asker, run.ID)
+	recorded, err := rig.server.readGoingRequest(context.Background(), run.ID)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
 	}
@@ -837,7 +833,7 @@ func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 
-	nobodys, err := rig.server.recordGoingRequest(rig.asker, model.Actor{}, "", "whose run is this?")
+	nobodys, err := rig.server.recordGoingRequest(context.Background(), model.Actor{}, "", "whose run is this?")
 	if err != nil {
 		t.Fatalf("record a run naming nobody: %v", err)
 	}
@@ -850,7 +846,7 @@ func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 	}
 
 	subject := "system:serviceaccount:dispatch:answerer"
-	pod, err := rig.server.recordGoingRequest(rig.asker, model.Actor{Service: &subject}, "", "what is this pod running?")
+	pod, err := rig.server.recordGoingRequest(context.Background(), model.Actor{Service: &subject}, "", "what is this pod running?")
 	if err != nil {
 		t.Fatalf("record a pod's run: %v", err)
 	}
@@ -867,7 +863,7 @@ func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 func TestGoingStreamReadsAResumePointPastTheSequenceColumnAsNone(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	ctx := rig.asker
+	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "how far can a reader resume?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
@@ -918,7 +914,7 @@ func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(goi
 // The run the POST detaches reads the store on a connection mark of its own and never on the
 // request's. The request's mark is still in use when the run begins: keyedWrites settles the
 // Idempotency-Key with an Exec on it the moment this handler returns, and the pool refuses a
-// second connection under a mark that already holds one (store.ErrNestedAcquire), so a run
+// second connection under a mark that already holds one (poolguard.ErrNestedAcquire), so a run
 // sharing it would take that settle's connection away for the length of its first search and
 // the key would store no answer - a repeat would then be recorded as a second question instead
 // of being answered this run's id. Here the run's cursor is held open while the settle's own
@@ -935,13 +931,13 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 
 	// The mark every route's handler runs under (server.Register), held here so the test can
 	// run the settle's statement on it.
-	marked := store.WithTransactionTracking(context.Background())
+	marked := poolguard.WithTransactionTracking(context.Background())
 	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v1/going/requests",
 		strings.NewReader(`{"words":"who holds the connection?"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
-	viewed(rig.server, rig.server.createGoingRequest)(response, request)
+	rig.server.createGoingRequest(response, request)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -961,10 +957,10 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 
 // A POST whose run cannot be given a connection mark of its own answers that failure and
 // records nothing. The mark is taken before the question is recorded, as every other caller of
-// store.ForConcurrentRead answers its refusal (comment_create.go): a run nothing will answer
+// poolguard.ForConcurrentRead answers its refusal (comment_create.go): a run nothing will answer
 // must not leave a caller a 201 and a stream that only runs out its deadline. Here the
 // request's own context already holds one of the pool's connections, which is the one thing
-// ForConcurrentRead refuses (store.ErrNestedAcquire). Its caller is resolved before the hold, as
+// ForConcurrentRead refuses (poolguard.ErrNestedAcquire). Its caller is resolved before the hold, as
 // keyedWrites resolves a keyed write's caller before its handler (resolvedCallerKey): resolving
 // alice reads the people table, which the held mark would refuse first, and the row would then
 // prove only the identity lookup's refusal. The same mark refuses the record too, so this row
@@ -981,7 +977,7 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 		t.Fatalf("resolve alice before the hold: %v", err)
 	}
 	resolved := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
-	held, release := store.HoldsConnection(resolved)
+	held, release := poolguard.HoldsConnection(resolved)
 	defer release()
 
 	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v1/going/requests",

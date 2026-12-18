@@ -173,7 +173,8 @@ func heldAdmission(t *testing.T, w *workflowRuntime, repo string) {
 // holds for it, and the boot waited for none of it: the limit says nothing about the repository,
 // and the record's branch is the one GitHub named when the issue was recorded. A read of the branch
 // and an admission's preparation inside the limit are answered from the held branch and ask GitHub
-// nothing. After the reset the held branch is read again, and that read serves the new name.
+// nothing, and the first read after the reset, the refresher's fifth job's, is the read the refused
+// one owed: here GitHub has renamed the default branch since, and that read serves the new name.
 func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset(t *testing.T) {
 	t.Parallel()
 	var reset atomic.Int64
@@ -259,7 +260,7 @@ func TestALaunchWithNoDefaultBranchHeldKeepsARateLimitAsItsReadErrorAndReadsOnce
 }
 
 // A repository GitHub still refuses for its secondary rate limit after the first wait is served on
-// the branch a record holds throughout, rather than left out: the refresher reads it
+// the branch a record holds throughout, rather than left out: the refresher's fifth job reads it
 // again at each wait GitHub asks for, and each refusal holds the branch again and says so, naming
 // the Retry-After and the secondary budget. The other repository is served throughout, and once
 // GitHub answers, the read takes GitHub's branch, with no restart.
@@ -416,11 +417,7 @@ func TestARecordedDefaultBranchIsHeldOnlyForTheRepositoryTheRecordNames(t *testi
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, doneOn("LEGION-1", "LEGION", "Old/Widgets", "main"))
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, pool, records, doneOn("LEGION-1", "LEGION", "Old/Widgets", "main"))
 	renames := ghrepo.MustRenames(ghrepo.MustRename("old/widgets", "New/Widgets"))
 	for _, tc := range []struct {
 		name string
@@ -461,10 +458,12 @@ func TestARecordedDefaultBranchIsHeldOnlyForTheRepositoryTheRecordNames(t *testi
 // whose read GitHub's rate limit refuses, or GitHub does not answer, as it is, saying so in one line
 // that names the issue, the repository and the cause, and the boot goes on (INFRA-4401 D11): it
 // waits on GitHub for no record. Every other record is filled. The refresher's second job then
-// tries the record again (backfillLater) and fills it once GitHub answers. The commit adds the
-// filled repository to the decoder's set and asks for a read of the live records, so the
-// repository can join the live set and the cache set. Without the call to hearRepository,
-// the decoder would still be missing zeta/tools.
+// tries the record again (backfillLater) and fills it once GitHub answers, and GitHub intake hears
+// the filled record's repository as it hears a new record's (hearOrPend), with the heard set left
+// pending for nothing, since nothing refused it; the read of the live records is asked for, so the
+// record joins the live set and the cache set. Control: with the fill heard by marking the heard
+// set pending, as before INFRA-4401's review, the heard set does not name zeta/tools and is left
+// pending.
 func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -483,7 +482,7 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				for _, key := range []string{"LEGION-7", "LEGION-9"} {
 					if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-						values ($1, $1, 'LEGION', $1, 'planning', 1, 'in_progress', 'A', 1)`, key); err != nil {
+						values ($1, $1, 'LEGION', $1, 'admitted', 1, 'in_progress', 'A', 1)`, key); err != nil {
 						return err
 					}
 				}
@@ -500,16 +499,18 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 				return true
 			})
 			logs := &syncBuffer{}
-			var updates [][]ghrepo.Repository
+			var published [][]ghrepo.Repository
 			w := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 				dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}},
-				dispatchProject: "LEGION", stateDir: t.TempDir(), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
+				dispatchProject: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
 				defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
-				setRepositories: func(repos []ghrepo.Repository) error {
-					updates = append(updates, repos)
+				setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
+					published = append(published, repos)
 					return nil
 				}}
-			left, err := backfillRepositories(ctx, w.pool, w.records, w.dispatch, "LEGION", w.stateDir, w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), w.log)
+			left, err := backfillRepositories(ctx, repositoryBackfill{
+				pool: w.pool, records: w.records, client: w.dispatch, project: "LEGION", stateDir: w.stateDir, acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(), log: w.log,
+			})
 			if err != nil || !left {
 				t.Fatalf("backfill = left %v, %v; want LEGION-7 left and the boot going on", left, err)
 			}
@@ -527,7 +528,7 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 				t.Fatalf("leave lines = %v, want one naming LEGION-7, zeta/tools and the cause", leaves)
 			}
 			if _, err := w.heardAtBoot(ctx); err != nil {
-				t.Fatalf("the boot's heard set after the backfill: %v", err)
+				t.Fatalf("the boot's subscription after the backfill = %v, want what the records name heard", err)
 			}
 
 			answering.Store(true)
@@ -536,14 +537,12 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 			if unfilled := unfilledKeys(t, w); len(unfilled) != 0 {
 				t.Fatalf("unfilled after the refresher's backfill = %v, want none", unfilled)
 			}
-			if w.backfillPending.Load() {
-				t.Fatal("backfill is still pending after it filled the last record")
+			if w.backfillPending.Load() || w.heardPending.Load() || len(w.heardWake) != 0 {
+				t.Fatalf("backfill pending %v, heard set pending %v, its job woken %v; want nothing left and nothing pending: JetStream refused no update",
+					w.backfillPending.Load(), w.heardPending.Load(), len(w.heardWake) != 0)
 			}
-			if got, want := repositoryNames(*w.heard.Load()), []string{"acme/widgets", "zeta/tools"}; !slices.Equal(got, want) {
-				t.Fatalf("the heard set after the backfill = %v, want %v", got, want)
-			}
-			if len(updates) != 1 || !slices.Equal(repositoryNames(updates[0]), []string{"acme/widgets", "zeta/tools"}) {
-				t.Fatalf("decoder repository updates = %v, want one adding zeta/tools to the boot's acme/widgets", updates)
+			if heard := repositoryNames(*w.heard.Load()); !slices.Equal(heard, []string{"acme/widgets", "zeta/tools"}) || len(published) != 1 {
+				t.Fatalf("GitHub intake hears %v after %d publications, want zeta/tools added to the boot's acme/widgets by one", heard, len(published))
 			}
 			if len(w.liveWake) != 1 {
 				t.Fatal("the read of the live records was not asked for, want it: the filled record joins the live set and the cache set")
@@ -568,7 +567,7 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 		for index := range repositoryReads + 4 {
 			repo := "acme/r" + strconv.Itoa(index)
 			named[repo], repos = repo+"@main", append(repos, repo)
-			if err := w.records.PutIssue(ctx, tx, doneOn(fmt.Sprintf("LEGION-%d", index+1), "LEGION", repo, "main")); err != nil {
+			if _, err := seedIssueAt(ctx, tx, w.records, doneOn(fmt.Sprintf("LEGION-%d", index+1), "LEGION", repo, "main"), phase.Done); err != nil {
 				return err
 			}
 		}
@@ -641,7 +640,7 @@ func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
-			if err := record.NewStore().PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, record.NewStore(), issue, issue.Phase); err != nil {
 				return err
 			}
 		}

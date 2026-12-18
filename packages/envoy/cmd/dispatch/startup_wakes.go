@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -42,12 +41,14 @@ func (startup *startupState) configureWakes() {
 		},
 	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
+	var gitHubAuthorityWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
+	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
 	// the events it recomputes an issue from, the Legion state intake's records of a daemon's
 	// state (each batch of state events it applied and each whole read, legion.StateChannel), and
@@ -71,6 +72,7 @@ func (startup *startupState) configureWakes() {
 	}
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
+		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
 	}
 	var windowRefreshWake <-chan struct{}
 	var mergeWindowWakes []<-chan struct{}
@@ -97,33 +99,17 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
-	// Access notifications share this process's LISTEN connection. The callbacks signal sockets
-	// or clear memory without blocking the hub. Session access writes do not clear reach memory,
-	// since that would make each reach write undo its own remembered result.
-	accessChanged := func() {
-		documentService.AccessChanged()
-		if recheck := startup.liveSocketsAccessChanged.Load(); recheck != nil {
-			(*recheck)()
-		}
-	}
-	projectAccessChanged := func() {
-		if forget := startup.forgetSessionReach.Load(); forget != nil {
-			(*forget)()
-		}
-		accessChanged()
-	}
-	listenerHub.Handle(store.AccessChangedChannel, func(string) { projectAccessChanged() })
-	listenerHub.Handle(events.SessionAccessChannel, func(string) { accessChanged() })
-	listenerHub.OnConnected(projectAccessChanged)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
 		settings:             settingsWake,
 		legionSettings:       legionSettingsWake,
 		gitHubReads:          gitHubReadsWake,
+		gitHubAuthority:      gitHubAuthorityWake,
 		excerpts:             excerptsWake,
 		editNotices:          editNoticesWake,
 		events:               eventsWake,
+		checkStates:          checkStatesWake,
 		factsEvents:          factsEventsWake,
 		factsState:           factsStateWake,
 		factsChanges:         factsChangesWake,

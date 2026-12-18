@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -147,13 +146,13 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 }
 
 // startSessionDelivery opens the listener's session-consumer connection (connectSessionDelivery)
-// as a connect of the start: on cfg's servers, with inactiveThreshold, the listener's main client,
-// stream, its view and its session registry, and, on an edge listener, its inbox prefix
-// (edgeGrant.connectOptions), waiting out a refusal of the credential under the start's bound
-// (natsStart.options), which /healthz reports while it lasts, and forgotten once its connect gets
-// in, before the check of the server's version that follows it.
-func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, view, sessions, logger, append(edge.connectOptions(), start.options()...)...)
+// as a connect of the start: on cfg's servers, with inactiveThreshold and the listener's main
+// client, stream, and, on an edge listener, its inbox prefix (edgeGrant.connectOptions), waiting out
+// a refusal of the credential under the start's bound (natsStart.options), which /healthz reports
+// while it lasts, and forgotten once its connect gets in, before the check of the server's version
+// that follows it.
+func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
+	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, append(edge.connectOptions(), start.options()...)...)
 }
 
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal
@@ -183,10 +182,10 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 //
 // /healthz is always reachable, before NATS setup as well as after it: start's answer while the
 // start waits out a refusal of the credential (natsStart.healthz), and healthzHandler's otherwise,
-// over deps, and before deps is set over the client starting holds once it connects, whose
-// selection state a fresh naming mode's start reports (startingSelectionHealth). Every answer
-// carries what issuers sets, the identity token issuers' fields (issuerHealthFields), which never
-// decide its status.
+// over deps and the copied buckets the listener last found missing, and before deps is set over
+// the client starting holds once it connects, whose selection state a fresh naming mode's start
+// reports (startingSelectionHealth). Every answer carries the identity token issuer fields
+// (issuerHealthFields), which never decide its status.
 //
 // /livez answers 204 and touches nothing: no flush to NATS, no cache ping and no read of the
 // durable consumer. It says only that the process answers, for the startup and liveness probes,
@@ -194,7 +193,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 // whose credential is refused waits for the hub to admit it, and a restart would only drop its
 // warm caches. /healthz stays the readiness route, the one that reads the bus, because its HTTP
 // status is what tells a starting pod from a serving one.
-func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], starting *atomic.Pointer[bus.Client], start *natsStart, issuers func(*listenerwire.Health)) {
-	mux.Handle("/healthz", start.healthz(healthzHandler(deps, starting, issuers), issuers))
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], start *natsStart, issuers func(*listenerwire.Health)) {
+	mux.Handle("/healthz", start.healthz(healthzHandler(deps, missing, starting, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }

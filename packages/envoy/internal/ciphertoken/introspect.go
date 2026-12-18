@@ -33,10 +33,11 @@ const maxIntrospectionBytes = 64 << 10
 // Project scopes an Introspection's Projects is read under: the broker's own wire names, carried
 // here so a reader of a Caller this package decides reads one package (internal/dispatch/api).
 const (
-	// ProjectScopeNamed means Projects is the project the operator's entry gave the token,
-	// or none for an account entry naming no project. A job's named token carries its service,
-	// no person and exactly one project. Older brokers also minted restricted members'
-	// machine-login trades as named.
+	// ProjectScopeNamed means Projects is the one project the token is held to: the one an
+	// operator's entry gave it, or none for an account entry that names none, whether it names a
+	// person or acts as its account (a service, no person), or the one a restricted member's
+	// machine login asked for. A job's named token, which names a service and no person, names
+	// exactly one.
 	ProjectScopeNamed = oauthwire.ProjectScopeNamed
 	// ProjectScopePerson means the token acts as its person, and Projects is what its trade
 	// asked for.
@@ -89,6 +90,14 @@ const ScopeApprove = oauthwire.ScopeApprove
 // session's token. A named answer that names no person and holds any scope word, this one
 // included, is no session's credential (shapeOf).
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
+
+// ScopeIssueCreate is the OAuth scope the broker grants a marked project controller's own token,
+// in the answer's space-separated Scope: the broker's own wire name, carried here for the reason
+// ScopeRead is. callerOf reads it into Caller.IssueCreate for non-consented tokens (a Dispatch
+// sign-in's consented token carries its scopes in Caller.Consented). A named answer that names no
+// person and holds any scope word, this one included, and any read-narrowed token holding it are
+// no session's credential (shapeOf).
+const ScopeIssueCreate = oauthwire.ScopeIssueCreate
 
 // LegionDaemonSessionPrefix starts the session a Legion daemon writes its project's issues under,
 // legion-daemon:<PROJECT>: the broker's own spelling (oauthwire), carried here for the reason
@@ -154,12 +163,14 @@ func cutOf(answer Introspection) (time.Time, error) {
 // Envoy listener refuses a held Caller after its own checks, while Dispatch does not read Held yet.
 // A not-held answer's not_held_until is kept no later than its deadline (answerCache.remember);
 // the Envoy listener refuses a Caller past it (Verifier.Lapsed), while Dispatch does not read it
-// yet. Consented is non-nil only for a consented token, carrying its consentable scopes, including
-// the empty list a person approved, and SignIn the sign-in it was traded from. Approve is true for
-// a confirmed box sign-in's token alone, the ordinary shape that holds the word ScopeApprove.
-// LegionStatus is whether Scope holds the word ScopeLegionStatus. Both are read one word at a time
-// as shapeOf reads it and with no slice built, since this too runs on every request a verifier
-// decides.
+// yet. Consented is non-nil only for a consented token, carrying its reader-supported scopes,
+// including the empty list a person approved, and SignIn the sign-in it was traded from.
+// Approve is true for a confirmed box sign-in's token alone, the ordinary shape that holds the
+// word ScopeApprove.
+// LegionStatus and IssueCreate record whether Scope holds ScopeLegionStatus or ScopeIssueCreate on
+// a non-consented token (a consented token carries its approved scopes in Consented). Words are
+// read one at a time as shapeOf reads them and with no slice built, since this too runs on every
+// request a verifier decides.
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
 		Session:      answer.Session,
@@ -182,17 +193,18 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		for word := range strings.FieldsSeq(answer.Scope) {
 			caller.Consented = append(caller.Consented, word)
 		}
+		return caller
 	}
 	for word := range strings.FieldsSeq(answer.Scope) {
 		switch word {
 		case ScopeLegionStatus:
 			caller.LegionStatus = true
-			return caller
 		case ScopeApprove:
 			// Of the shapes accepted by sessionCaller, only person approve is ordinary
 			// and holds approve.
 			caller.Approve = shape == shapeOrdinary
-			return caller
+		case ScopeIssueCreate:
+			caller.IssueCreate = true
 		}
 	}
 	return caller

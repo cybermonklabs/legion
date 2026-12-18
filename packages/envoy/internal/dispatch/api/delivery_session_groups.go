@@ -44,6 +44,7 @@ func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
+	warnOfALoneCR(r, "name", input.Name)
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		writeError(w, r, apicode.SessionGroupInput, "name is required")
@@ -108,6 +109,7 @@ func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	}
 	update := delivery.SessionGroupUpdate{}
 	if input.Name != nil {
+		warnOfALoneCR(r, "name", *input.Name)
 		name := strings.TrimSpace(*input.Name)
 		if name == "" {
 			writeError(w, r, apicode.SessionGroupInput, "name must not be blank")
@@ -193,6 +195,7 @@ func sessionGroupID(w http.ResponseWriter, r *http.Request) (string, bool) {
 // sessionGroupSessions trims each session id the field names and drops repeats, refusing a blank
 // one.
 func sessionGroupSessions(w http.ResponseWriter, r *http.Request, field string, values []string) ([]string, bool) {
+	warnOfALoneCR(r, field, values...)
 	sessions := make([]string, 0, len(values))
 	for _, value := range values {
 		session := strings.TrimSpace(value)
@@ -209,10 +212,7 @@ func sessionGroupSessions(w http.ResponseWriter, r *http.Request, field string, 
 
 // writeSessionGroupError answers a group write's refusal with its code, naming what it refers to:
 // a group gone before the write could make it is a group nothing holds, 404 NOT_FOUND on /api/v1
-// and SESSION_GROUP_NOT_FOUND on /api/v2 (apicode.SessionGroupNotFound). A write whose answer
-// depends on its own session's rows where that session is one the request only claims, tied to a
-// project the viewer does not see (delivery.ErrSessionHidden), answers as a hidden object does,
-// 404 NOT_FOUND on both versions, as writeHandlerError answers a row row security hides.
+// and SESSION_GROUP_NOT_FOUND on /api/v2 (apicode.SessionGroupNotFound).
 func (s *server) writeSessionGroupError(w http.ResponseWriter, r *http.Request, err error) {
 	var inGroup *delivery.SessionInGroupError
 	var taken *delivery.SessionGroupNameTakenError
@@ -220,8 +220,6 @@ func (s *server) writeSessionGroupError(w http.ResponseWriter, r *http.Request, 
 	switch {
 	case errors.Is(err, delivery.ErrSessionGroupNotFound):
 		writeError(w, r, apicode.SessionGroupNotFound, err.Error())
-	case errors.Is(err, delivery.ErrSessionHidden):
-		writeError(w, r, apicode.NotFound, "not found")
 	case errors.Is(err, delivery.ErrSessionGroupEmpty):
 		writeError(w, r, apicode.SessionGroupInput, err.Error())
 	case errors.As(err, &inGroup):

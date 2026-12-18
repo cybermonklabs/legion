@@ -715,14 +715,14 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 // The event of a system author wakes nobody.
 func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	rig := newRuleRig(t, true)
-	ctx := store.WithViewer(context.Background(), personViewer(t, rig.database, "alice"))
 	parent := rig.file(t, "Parent closed with a comment", "in_progress", "")
 	child := rig.file(t, "Child that holds the close", "todo", parent)
 	body := "Dispatch closed this issue once " + child + " was done."
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	call := issueWriteCall{
-		writer:      issueWriter{actor: alice, human: true},
+		writer:      issueWriter{actor: alice},
 		key:         parent,
 		fields:      updateIssueInput{Status: new("done")},
 		outliving:   ctx,

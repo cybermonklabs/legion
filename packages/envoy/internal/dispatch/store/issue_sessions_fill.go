@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // IssueSessionsFillBatch is how many rows of events one batch of FillIssueSessions reads when
@@ -85,9 +86,9 @@ const fillIssueSessionsBatchTail = `pairs as (
 `
 
 // FillIssueSessions fills 20261204124950's issue_sessions for the events stored before
-// 20261204124951's triggers went live, and answers how many rows it wrote (dispatch://INFRA-7766,
-// R5). Boot runs it after the migrations and before any caller of the two statements that read
-// issue_sessions starts (cmd/dispatch/startup_database.go).
+// 20261204124951's triggers went live, and answers how many rows it wrote. Boot runs it after the
+// migrations and before any caller of the two statements that read issue_sessions starts
+// (cmd/dispatch/startup_database.go).
 //
 // Each batch runs in its own committed transaction under WithTransactionTracking, reading at most
 // Store.IssueSessionsFillRows rows of events (IssueSessionsFillBatch where zero) by the keyset
@@ -177,7 +178,7 @@ func (s *Store) fillIssueSessionsBatch(ctx context.Context, batchSize int) (int6
 func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (rows int64, finished, locked bool, err error) {
 	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
 	// may take a second pooled connection while it is open.
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, false, fmt.Errorf("begin an issue_sessions fill batch: %w", err)

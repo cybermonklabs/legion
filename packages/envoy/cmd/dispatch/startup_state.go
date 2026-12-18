@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -25,18 +24,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -54,27 +52,26 @@ type startupState struct {
 	cancel context.CancelFunc
 
 	natsClient     *bus.Client
+	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database *store.Store
-	// requests serves each caller under row security; database stays the system store.
-	requests       *store.Store
-	privateBucket  *access.Bucket
-	renamePairs    []store.RepoRename
-	renamesErr     error
-	renames        refs.Renames
-	mergeWindow    []string
-	approvalCheck  mergewindow.ApprovalCheck
-	attributor     *delivery.Attributor
-	webDistDir     string
-	dashboardBuild dashboard.Published
-	fileStore      files.Store
+	database           *store.Store
+	mergeWindow        []string
+	approvalCheck      mergewindow.ApprovalCheck
+	mergeableReadSince time.Time
+	attributor         *delivery.Attributor
+	webDistDir         string
+	dashboardBuild     dashboard.Published
+	fileStore          files.Store
+	// searchIndexesInBackground is that openDatabase left the search indexes to the background
+	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	searchIndexesInBackground bool
 
 	signIn          *oidc.CodeFlow
-	people          *store.PgPeopleStore
+	people          *peoplestore.PgPeopleStore
 	signingKey      auth.SigningKeys
-	sessions        *store.PgSessionStore
+	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
 	broker          *events.Broker
 	documentService *docs.Service
@@ -91,23 +88,22 @@ type startupState struct {
 	leases       startupLeases
 	appCtx       *routes.AppContext
 
-	outboxPublisher          *outbox.Outbox
-	outboxStopped            chan struct{}
-	postSystemMessage        atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
-	refreshListenerRecord    atomic.Pointer[func(context.Context)]
-	liveSocketsAccessChanged atomic.Pointer[func()]
-	forgetSessionReach       atomic.Pointer[func()]
+	outboxPublisher   *outbox.Outbox
+	outboxStopped     chan struct{}
+	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead githubreads.Recorder
-	gitHubReadCopy   *githubreads.Copy
-	sweeper          *redeliver.Sweeper
-	ciInstance       *registeredInstance
-	reconciler       *cireconcile.Reconciler
-	reconcile        *delivery.Reconcile
+	recordGitHubRead    githubreads.Recorder
+	gitHubReadCopy      *githubreads.Copy
+	sweeper             *redeliver.Sweeper
+	ciReconcileInterval time.Duration
+	ciInstance          *registeredInstance
+	reconciler          *cireconcile.Reconciler
+	windowRecords       delivery.CIRecords
+	reconcile           *delivery.Reconcile
 
 	waitIntakes func()
 	waitFill    func()
@@ -143,18 +139,21 @@ type startupLeases struct {
 	maintenanceSweep        duty.Leases
 	registryPrune           duty.Leases
 	embeddingProjectKeyFill duty.Leases
+	meaningVectorsFill      duty.Leases
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
+	checkStates             duty.Leases
 	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
-	legionIntake            legion.Leases
+	legionIntake            delivery.DurableLeases
 	textVersions            *pgxpool.Pool
 }
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	excerpts, editNotices, events                     <-chan struct{}
+	gitHubAuthority                                   <-chan struct{}
+	excerpts, editNotices, events, checkStates        <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -146,7 +147,6 @@ var agentsListSessions = []listenerwire.SessionInfo{
 		PluginVersion:    "1.4.0",
 		Delivery:         "consumer",
 		ClientInstanceID: "instance-full",
-		Projects:         []string{"TEST"},
 	},
 	{
 		SessionID: "ses-no-pane",
@@ -254,7 +254,7 @@ func TestTheAgentsListAnswersTheSameBytes(t *testing.T) {
 		}
 		_, _ = w.Write(served)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	ctx := context.Background()
 	for _, statement := range []string{

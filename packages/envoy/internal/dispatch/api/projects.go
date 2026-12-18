@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -25,28 +23,32 @@ import (
 // the two in one transaction (asks.Settle), so they differ only inside a roll's window, between a
 // process of the release before writing an answer state to the row alone and the decisions step's
 // catch-up tick that states it on the node; R3 holds the reads that show an answer to the node,
-// and a count shows none.
+// and a count shows none. It reads each project's rank revision through one joined read too
+// (store.ProjectRankRevisionJoin).
 const projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order
-		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
+			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order, ` + store.ProjectRankRevisionColumn + ` as rank_revision
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
 		order by p.key
 	`
 
 // projectOpenAsksJoin joins each project row `p` to its open asks' count, open_asks.total, in one
-// grouped read: an ask belongs to the project of its issue, else of its document
-// (ownerProjectKey), as the inbox reads it, and a project with no open ask has no row of that
-// count, which a coalesce reads as 0. GET /api/v1/projects and the /api/v2 reads of projects
-// (projectV2Query) read the count through it alike.
+// grouped read: an ask belongs to the project of its issue, else of its document, as the inbox
+// reads it, and a project with no open ask has no row of that count, which a coalesce reads as 0.
+// An ask of a project document its delete marked is not counted, as the project's lists leave
+// that document out. GET /api/v1/projects and the /api/v2 reads of projects (projectV2Query) read
+// the count through it alike.
 const projectOpenAsksJoin = `
 		left join (
-			select ` + ownerProjectKey + ` as project_key, count(*) as total
+			select coalesce(i.project_key, ar.project_key) as project_key, count(*) as total
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
+			left join artifact_deletions ar_deletion on ar_deletion.artifact_id = ar.id
 			where a.state = 'open'
 			  and (i.key is null or i.closed_at is null)
-			group by ` + ownerProjectKey + `
+			  and (ar.id is null or ar_deletion.deleted_at is null)
+			group by coalesce(i.project_key, ar.project_key)
 		) open_asks on open_asks.project_key = p.key`
 
 // projectRowQuery reads one project as GET /api/v1/projects lists it (projectListQuery), so the
@@ -60,7 +62,7 @@ const projectRowQuery = `select * from (` + projectListQuery + `) listed where l
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
 	if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,
-		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankOrder); err != nil {
+		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankOrder, &project.RankRevision); err != nil {
 		return model.Project{}, err
 	}
 	// kept for one release: check-narrowings
@@ -169,23 +171,27 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// scope (server.go), and this route is scopeDeployment (its route file) — the deployment's
 	// own token creates projects, and that token holds no scope at all. Such a caller acts for
 	// nobody, so it must name the person itself, which is the refusal below. Whichever step
-	// answers, the login is held to somebody who has signed in (allowedLogin), as PUT
+	// answers, the login is held to somebody who has signed in, as PUT
 	// /api/v1/projects/{key}/default-assignee holds one: a typo never becomes a stored default,
 	// and neither does the owner a broker-issued token names, which the broker decides rather
-	// than the people table.
-	projectDefault := strings.TrimSpace(input.DefaultAssignee)
-	if projectDefault == "" {
-		if login, acts := actorPerson(actor); acts {
-			projectDefault = login
-		}
-	}
-	if projectDefault == "" {
+	// than the people table. A login the call names is quoted back in its refusal
+	// (allowedLogin); the person the credential acts for is not (allowedActingPerson), since that
+	// is the request's own identity rather than anything the caller typed.
+	named := strings.TrimSpace(input.DefaultAssignee)
+	person, acts := actorPerson(actor)
+	var projectDefault string
+	var err error
+	switch {
+	case named != "":
+		projectDefault, err = s.allowedLogin(r.Context(), named)
+	case acts && person != "":
+		projectDefault, err = s.allowedActingPerson(r.Context(), person)
+	default:
 		writeError(w, r, apicode.InvalidProject,
 			"default_assignee is required: this credential acts for no person, so the call must name "+
 				"the person a project's unowned work lands on")
 		return createdProject{}, false
 	}
-	projectDefault, err := s.allowedLogin(r.Context(), projectDefault)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
@@ -196,21 +202,6 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
-	// The insert makes the default assignee the owner. Lock the project before checking
-	// eligibility so this grant and a downgrade take the project and people locks in order.
-	if err := store.LockOwner(r.Context(), tx, store.ProjectOwner(input.Key)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
-	}
-	if _, err := access.OwnerAllowed(r.Context(), tx, projectDefault); err != nil {
-		if errors.Is(err, access.ErrOwnerNotAllowed) {
-			writeError(w, r, apicode.OwnerNotAllowed,
-				"The default assignee becomes the project's owner. Choose a full member who has signed in.")
-		} else {
-			s.writeHandlerError(w, r, err)
-		}
-		return createdProject{}, false
-	}
 	var created createdProject
 	if err := tx.QueryRow(r.Context(), `
 		insert into projects (key, name, default_assignee) values ($1, $2, $3)
@@ -230,25 +221,26 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// setting off the row the insert returns, through the one expression of it
 	// (deliveryrank.SettingColumn), not through a join: a statement's other parts read its one
 	// snapshot, which does not hold a row the statement inserts. The table has no foreign key, so a
-	// row stored by hand for a key no project held refuses the create. The insert and event run as
-	// the owner: the request's viewer was resolved before its new project existed, so a limited
-	// member's viewer does not yet list it (the projects insert passed its own-owner policy).
-	var event model.Event
-	if err := store.AsOwner(r.Context(), tx, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `
-			insert into `+deliveryrank.SettingTable+` (project_key) values ($1)
-			returning `+deliveryrank.SettingColumn, created.Key).Scan(&created.RankOrder); err != nil {
-			if isUniqueViolation(err) {
-				return errorf(apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
-			}
-			return err
+	// row stored by hand for a key no project held refuses the create.
+	if err := tx.QueryRow(r.Context(), `
+		insert into `+deliveryrank.SettingTable+` (project_key) values ($1)
+		returning `+deliveryrank.SettingColumn, created.Key).Scan(&created.RankOrder); err != nil {
+		if isUniqueViolation(err) {
+			writeError(w, r, apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
+			return createdProject{}, false
 		}
-		var err error
-		event, err = s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
-		return err
-	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
+	}
+	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return createdProject{}, false
+	}
+	// The answer carries the rank revision project.created stored, which the broker read in the
+	// event's own statement, as a project read answers it.
+	if payload, ok := event.Payload.(model.Project); ok {
+		created.RankRevision = payload.RankRevision
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

@@ -78,7 +78,7 @@ var decisionBlockExempt = map[string]string{
 const reviewRouteExemption = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches artifact_reviews unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip, which this issue does not close"
 
 // handoffRouteExemption is why decisionBlockExempt leaves both handoff writes unrefused.
-const handoffRouteExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored exactly as sent (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
+const handoffRouteExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
 
 // decisionBlockGuardSees are the three writes the issue exists for, at each version, named so the
 // guard cannot pass by seeing nothing: a comment, a message and a broadcast. They are a control
@@ -259,12 +259,21 @@ func routeTableHandlers(t *testing.T, graph *lockGraph, keep func(name string) b
 }
 
 // mountedRequests is, for every route the table mounts with its test hooks in, by "<method>
-// <pattern>", the zero value of each Go type its request may be (routeRequestTypes): what the
-// guard reads a route's body off.
+// <pattern>", the zero value of each Go type its request may be: what the guard reads a route's
+// body off. That is its shape's request (apiRoute.shape), or for a state or kind union, whose shape
+// leaves the request out, each of its arms.
 func mountedRequests() map[string][]any {
 	requests := map[string][]any{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		requests[route.Method+" "+route.Pattern] = routeRequestTypes(route)
+		name := route.Method + " " + route.Pattern
+		switch route.Body.Kind {
+		case bodyStateUnion, bodyKindUnion:
+			for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
+				requests[name] = append(requests[name], route.Body.Arms[arm])
+			}
+		default:
+			requests[name] = []any{route.shape().Request}
+		}
 	}
 	return requests
 }

@@ -106,9 +106,8 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+	sessionID, ok := followerPathSession(w, r)
+	if !ok {
 		return
 	}
 	actor, ok := s.followerActor(w, r, sessionID)
@@ -119,6 +118,23 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// followerPathSession is the session a follower route's path names ({session_id}), trimmed: the id
+// the route compares with the caller's own session, and the exact key it follows, unfollows or
+// records a comment thread's choice under, in the row and in the event. A blank id is 400
+// FOLLOWER_INPUT. An id that holds a lone carriage return is warned of (warnOfALoneCR), read before
+// the trim could remove one. ok is false once it has written the refusal. The ask follower routes
+// of both versions and the comment thread's read it here.
+func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
+	sent := r.PathValue("session_id")
+	warnOfALoneCR(r, "session_id", sent)
+	sessionID := strings.TrimSpace(sent)
+	if sessionID == "" {
+		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+		return "", false
+	}
+	return sessionID, true
 }
 
 // askFollowerActor is whom a follower write by a credential that is no person at a browser is
@@ -169,28 +185,10 @@ func (s *server) askFollowerActor(
 // through it and answer in their own shape; it writes a refusal itself and answers false. readBack
 // reads, on the write's own transaction and before it commits, what a /api/v2 route answers, so a
 // read that fails rolls the write back (askReadBack); /api/v1's routes read nothing back (nil).
-//
-// A follow is refused, 403 SESSION_OUTSIDE_PROJECT, for a session that does not see the project
-// the ask is of, as the writer reads the ask (askProjectSeenByWriter, refuseSessionsOutsideProject):
-// a follower is sent every answer and reply of the ask (the outbox's addFollowerRoutes), so
-// following is being given the ask's thread. It is judged before the transaction opens, so a
-// refusal writes nothing; an ask the writer does not see answers no project there and is the
-// missing ask the transaction answers. An unfollow takes nothing from a session and is refused
-// nothing for it.
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
-	if follow {
-		project, err := s.askProjectSeenByWriter(r.Context(), askID)
-		if err == nil {
-			err = s.refuseSessionsOutsideProject(r.Context(), []string{sessionID}, project, "follow this ask")
-		}
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -26,9 +26,8 @@ var censusAuthorKinds = []string{
 // held the registry to the kinds the store resolves, on the store seedStoreThroughItsWriters
 // wrote, so a kind the registry does not hold fails there, named, before anything here is written.
 //
-// It writes, through the store's own writer (graphstore.Write, which runs QueueWrite as a batch
-// of its own: the write the going POST of api wraps, and the node write api's reasoning write
-// queues first in its batch), one node of each of lens, lens_block, risk and constraint at
+// It writes, through the store's own writer (graphstore.Write, the write the reasoning routes and
+// the going POST of api both wrap), one node of each of lens, lens_block, risk and constraint at
 // `project` and one at `author`, under the census issue the seed wrote, and one run, whose
 // interaction node InteractionFacts always reserves for its author. It reads each node through
 // Node as a second person and as its author, and each node of those kinds the seed's writers
@@ -67,7 +66,7 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
 	at := time.Date(2026, 11, 16, 1, 0, 0, 0, time.UTC)
 	const issue = "CENSUS-1"
-	node := func(kind, id, visibility string, attributes map[string]any) graphstore.Node {
+	node := func(kind, id, visibility string, attributes graphstore.Attributes) graphstore.Node {
 		return graphstore.Node{
 			Kind: kind, ID: id, Supertag: kind, Visibility: visibility, State: graphstore.StateLive,
 			Project: "CENSUS", Attributes: attributes, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
@@ -94,9 +93,9 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 		constraint := fmt.Sprintf("ce053000-1e45-4000-8000-00000000000%d", index+1)
 		finding := graphstore.KindLens + "/" + lens + "#" + visibility + "-finding"
 		nodes := []graphstore.Node{
-			node(graphstore.KindConstraint, constraint, visibility, map[string]any{graphstore.AttributeStandard: "The " + visibility + " standard."}),
+			node(graphstore.KindConstraint, constraint, visibility, graphstore.ConstraintAttributes{Standard: "The " + visibility + " standard."}),
 			node(graphstore.KindLens, lens, visibility, nil),
-			node(graphstore.KindRisk, risk, visibility, map[string]any{graphstore.AttributeHeading: "The " + visibility + " risk."}),
+			node(graphstore.KindRisk, risk, visibility, graphstore.RiskAttributes{Heading: "The " + visibility + " risk."}),
 			node(BlockNodeKind, finding, visibility, nil),
 		}
 		tuples := []graphstore.Tuple{
@@ -130,20 +129,20 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 	// one reserved for its author is refused before it sends a statement, naming the kind.
 	const catalogued, reserved = "census-kind", "census-kind-reserved"
 	if err := write([]graphstore.Node{
-		node(graphstore.KindLensKind, catalogued, graphstore.VisibilityProject, map[string]any{graphstore.AttributeWords: "The census kind."}),
+		node(graphstore.KindLensKind, catalogued, graphstore.VisibilityProject, graphstore.LensKindAttributes{Words: "The census kind."}),
 	}, nil); err != nil {
 		t.Fatalf("write a lens kind at project through the store's writer: %v", err)
 	}
 	reads = append(reads, written{graphstore.KindLensKind, catalogued, graphstore.VisibilityProject})
 	err := write([]graphstore.Node{
-		node(graphstore.KindLensKind, reserved, graphstore.VisibilityAuthor, map[string]any{graphstore.AttributeWords: "The reserved census kind."}),
+		node(graphstore.KindLensKind, reserved, graphstore.VisibilityAuthor, graphstore.LensKindAttributes{Words: "The reserved census kind."}),
 	}, nil)
 	t.Logf("the write of a lens_kind at author answers: %v", err)
 	var refused *graphstore.VisibilityNotAdmittedError
 	if !errors.As(err, &refused) || refused.Kind != graphstore.KindLensKind {
 		t.Errorf("the write of a lens_kind at author answers %v, want the refusal naming the kind %s", err, graphstore.KindLensKind)
 	}
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindLensKind, reserved); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.LensKindAttributes](ctx, database.Pool, graphstore.KindLensKind, reserved); err != nil || held {
 		t.Errorf("the refused lens_kind is held %t (%v), want nothing of it stored", held, err)
 	}
 

@@ -315,16 +315,16 @@ func TestPersonAnswersTheSignedInPersonAndTheMachineActingForThem(t *testing.T) 
 	}{
 		{name: "a person of the domain on a pinned machine",
 			token: personToken(person, true, signInDomain), actor: googleToken(pinnedAccount, true, cloudProject, instanceName), session: "example-box-1",
-			want: exchange.Claims{Session: "example-box-1", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: pinnedAccount, Fleet: pinnedService, DeveloperBox: true}},
+			want: exchange.Claims{Session: "example-box-1", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: pinnedAccount, Fleet: pinnedService}},
 		{name: "the same person on a second box of a fleet that names nobody",
 			token: personToken(person, true, signInDomain), actor: googleToken(poolAccount, true, "", ""), session: "example-box-2",
-			want: exchange.Claims{Session: "example-box-2", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService, DeveloperBox: true}},
+			want: exchange.Claims{Session: "example-box-2", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService}},
 		{name: "an address Google spells with capitals is the lowercase login",
 			token: personToken("Ada@example.com", true, signInDomain), actor: googleToken(poolAccount, true, "", ""), session: "example-box-3",
-			want: exchange.Claims{Session: "example-box-3", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService, DeveloperBox: true}},
+			want: exchange.Claims{Session: "example-box-3", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService}},
 		{name: "email_verified as the string Google writes on some of its tokens",
 			token: personToken(person, "true", signInDomain), actor: googleToken(poolAccount, "true", "", ""), session: "example-box-4",
-			want: exchange.Claims{Session: "example-box-4", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService, DeveloperBox: true}},
+			want: exchange.Claims{Session: "example-box-4", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := signIn(set, c.token, c.actor, c.session, nil)
@@ -480,7 +480,7 @@ func TestEachEntryListsItsService(t *testing.T) {
 		{poolPrincipal, exchange.Listing{Where: `google entry 2, "` + poolAccount + `"`, Principal: poolPrincipal, Service: poolService}},
 		{fixedPrincipal, exchange.Listing{Where: `google entry 3, "` + fixedAccount + `"`, Principal: fixedPrincipal, Session: machineSession, Service: poolService}},
 	} {
-		if got, ok := registry.Policy().Listed(c.principal); !ok || got != c.want {
+		if got, ok := registry.Policy().Listed(c.principal); !ok || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Listed(%s) = %+v, %t; want %+v", c.principal, got, ok, c.want)
 		}
 	}

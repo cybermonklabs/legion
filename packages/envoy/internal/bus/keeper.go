@@ -39,13 +39,14 @@ func WithKeepClock(c clock.Clock) ConnectOption {
 }
 
 // WithPullClock replaces the clock each session consumer pull of a SessionConsumers over this
-// client marks the server heard on and times its stall by (SessionPull.take), the process's
-// (clock.Real), with c. A pull that hears nothing from the server for twice its heartbeat on c
-// ends with ErrSessionPullStalled, so a test of a program that connects through this package hands
-// it a clocktest.Fake that nothing moves where the server stays live: no pull then calls itself
-// stalled because a loaded machine delayed the server's heartbeats past the stall on the
-// machine's clock. It is exported for those tests, as WithKeepClock is: no deployment sets it, and
-// no caller outside a test may.
+// client marks the server heard on, times its stall by (SessionPull.take) and measures how long
+// ago it last heard the server on (SessionPull.HeardServer), the process's (clock.Real), with c.
+// A pull that hears nothing from the server for twice its heartbeat on c ends with
+// ErrSessionPullStalled, so a test of a program that connects through this package hands it a
+// clocktest.Fake that nothing moves where the server stays live: no pull then calls itself stalled
+// because a loaded machine delayed the server's heartbeats past the stall on the machine's clock.
+// It is exported for those tests, as WithKeepClock is: no deployment sets it, and no caller
+// outside a test may.
 func WithPullClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.pullClock = c })
 }
@@ -94,7 +95,7 @@ func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval t
 
 // keep is the keeper: every interval on the keeper's clock (WithKeepClock) it puts back what the
 // deployment's settings and this binary ask of the stream (keepStream) and raises each of buckets,
-// the program's own (WithKeptBuckets), back to the deployment's copies (raiseReplicas), until the
+// the program's own (WithKeptBuckets), back to the deployment's copies (keepBuckets), until the
 // client stops. A start's reconcile can lose to a concurrent start with other settings or
 // subjects, since JetStream's stream update has no compare-and-swap (ensureStreamWithConfig), and
 // an operator can lower either by hand; the keeper ends both within one period. A pass waits for a
@@ -128,81 +129,180 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 	}
 }
 
-// keepPass is one pass of the keeper, through the client's current JetStream context. A bucket of
-// buckets that does not exist yet, one the program opens only for a feature it has not configured,
-// is skipped without a line: the program creates it at the deployment's copies when it opens it.
-// Each pass reads the live connection's server version for itself, once the connection reports
-// one (connectedDefaultsAnUnsetCap), so a stream with no consumer cap, which an older server
-// leaves unlimited and this binary therefore leaves alone, is raised at the first pass after the
-// server it is connected to has been upgraded to one that caps such a stream at a default of its
-// own. A pass whose connection reports no version until the client stops or
-// natsversion.VersionWait passes keeps nothing of the stream that pass and logs why, since an
-// empty version is no reading of the server; a pass runs only while the client is connected
-// (keep). Its requests go through the client's JetStream context (Client.JS), so a pass the
-// connection dropped under logs `bus: NATS is reconnecting`, not nats.go's own refusal. A refused
-// update that only adds this build's private forms (privateFormsRefused) is logged as the start
-// logs it (warnPrivateFormsRefused), at most once every privateFormsWarnEvery, so a hub that
-// refuses it for good costs a line a minute while every period asks again.
+// keepPass is one pass of the keeper, through the client's current JetStream context: the stream
+// (keepStream), then each of buckets (keepBuckets). Each pass reads the live connection's server
+// version for itself, once the connection reports one (connectedDefaultsAnUnsetCap), so a stream
+// with no consumer cap, which an older server leaves unlimited and this binary therefore leaves
+// alone, is raised at the first pass after the server it is connected to has been upgraded to one
+// that caps such a stream at a default of its own. A pass whose connection reports no version
+// until the client stops or natsversion.VersionWait passes keeps nothing of the stream that pass
+// and logs why, since an empty version is no reading of the server; a pass runs only while the
+// client is connected (keep). Its requests go through the client's JetStream context (Client.JS),
+// so a pass the connection dropped under logs `bus: NATS is reconnecting`, not nats.go's own
+// refusal.
 func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
 	js := c.JS()
-	// Each step's first read of the stream, and the read after an update that drew no answer, is
-	// sent again while the server leaves it unanswered (readAgain, updateStream), and those reads
-	// end when the client stops or the step's hang guard passes, the one a start's step takes
-	// (startHangGuard, unless WithStartHangGuard set another), or a test's (withKeeperStepGuard),
-	// armed on the client's clock (WithClock); each read's own limit stays on the wall clock
-	// (readLimitOf). The step's update is one send under the JetStream context's own wait, which
-	// the connection's close at a stop ends too (awaitKeeper); the next pass, 30 s later, makes the
-	// step again either way.
-	guard := c.ownStartGuard()
-	if c.keeperStepGuard > 0 {
-		guard = c.keeperStepGuard
-	}
-	guarded := withWaitClock(ctx, c.ownClock())
-	step := func(run func(ctx context.Context) error) error {
-		ctx, cancel := hangGuard(guarded, guard)
-		defer cancel()
-		return run(ctx)
-	}
 	var restored []string
 	if err == nil {
-		err = step(func(ctx context.Context) (err error) {
+		err = c.keeperStep(ctx, func(ctx context.Context) (err error) {
 			restored, err = keepStream(ctx, c.log(), js, cfg, defaultsAnUnsetCap)
 			return err
 		})
 	}
-	var privateForms *privateFormsRefused
 	switch {
 	case err != nil && c.stopped():
 		return
-	case errors.As(err, &privateForms):
-		c.warnPrivateFormsRefused(privateForms)
 	case err != nil:
 		c.log().Warn("envoy nats keeper could not restore the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("error", err.Error()))
 	case len(restored) > 0:
 		c.log().Warn("envoy nats keeper restored the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("restored", strings.Join(restored, ", ")))
 	}
+	c.keepBuckets(ctx, js, buckets, cfg.Replicas)
+}
+
+// keeperStep is one step of a keeper pass. Each step's first read of the stream or a bucket, and
+// the read after an update that drew no answer, is sent again while the server leaves it
+// unanswered (readAgain, updateStream), and those reads end when the client stops (ctx) or the
+// step's hang guard passes, the one a start's step takes (startHangGuard, unless
+// WithStartHangGuard set another), or a test's (withKeeperStepGuard), armed on the client's clock
+// (WithClock). Each read's own limit stays on the wall clock (readLimitOf). The step's update is
+// one send under the JetStream context's own wait, which the connection's close at a stop ends too
+// (awaitKeeper). The next pass makes the step again unless a bucket's grant backoff is still
+// active (keepBuckets).
+func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) error) error {
+	guard := c.ownStartGuard()
+	if c.keeperStepGuard > 0 {
+		guard = c.keeperStepGuard
+	}
+	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
+	defer cancel()
+	return run(ctx)
+}
+
+// keepBuckets raises each of buckets back to replicas copies, one keeper step each: the read of
+// the bucket's stream (readBucketStream), then the update that raises it when the read found
+// fewer copies (raiseStream); and logs what each raise came to. One copy needs no read, since every
+// stream has at least one, so a keeper of one copy asks nothing. An absent bucket is skipped
+// without a line. The keeper never creates it.
+//
+// A refused read or update holds the bucket's next pass for the client's grant backoff. The
+// keeper shares that record with other callers and logs a refusal only when it starts the
+// episode, not when an earlier caller's refusal already holds the read in backoff. A server
+// answer, including an API error, ends the episode for that request kind. The keeper logs
+// when an episode it started ends, along with the result of the raise.
+//
+// An unanswered request leaves the episode open but does not extend the wait. A read that
+// finds the bucket at its copies or missing sends no update, so it leaves an update's
+// episode open. The backoff is timed on the client's clock (WithReconnectErrClock).
+func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int) {
+	if replicas <= 1 {
+		return
+	}
 	for _, bucket := range buckets {
 		if c.stopped() {
 			return
 		}
+		read := bucketRequestKey{bucket, bucketStreamInfo}
+		update := bucketRequestKey{bucket, bucketStreamUpdate}
+		updateBefore := c.bucketRefusalDeadline(update)
+		if c.now().Before(updateBefore) {
+			continue
+		}
+		var info *nats.StreamInfo
 		var from int
-		err := step(func(ctx context.Context) (err error) {
-			from, err = raiseReplicas(ctx, c.log(), js, bucket, cfg.Replicas)
+		var readBefore time.Time
+		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
+			info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
+				readBefore = c.bucketRefusalDeadline(read)
+				return readBucketStream(ctx, c.log(), js, bucket)
+			})
+			if err != nil {
+				return err
+			}
+			from, err = raiseStream(ctx, c.log(), js, info, replicas)
 			return err
 		})
+		if err != nil && c.stopped() {
+			return
+		}
+		if errors.Is(err, ErrCopiedBucketGrantBackoff) {
+			continue
+		}
+		refused := grantRefused(err)
+		var deniedKey bucketRequestKey
+		if refused {
+			// A raise can read again after an unanswered update; the error names which
+			// request was refused.
+			deniedKey = read
+			if info != nil {
+				deniedKey = update
+			}
+			if subject, ok := RefusedPublishSubject(err); ok {
+				if key, tracked := c.bucketSubjectKey(subject); tracked && key.scheduled() {
+					deniedKey = key
+				}
+			}
+		}
+		if c.clearKeeperRefusals(answeredRequests(bucket, info, from, err), deniedKey) {
+			c.log().Info("envoy nats keeper's grant now covers a bucket the server refused it", slog.String("name", c.name), slog.String("bucket", bucket))
+		}
+		if refused {
+			before := readBefore
+			if deniedKey.kind == bucketStreamUpdate {
+				before = updateBefore
+			}
+			if c.recordKeeperBucketRefusal(deniedKey, before) {
+				c.log().Warn("envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff",
+					slog.String("name", c.name), slog.String("bucket", bucket), slog.String("error", err.Error()),
+					slog.String("probe_again_in", c.copiedBucketBackoff().String()))
+			}
+			continue
+		}
 		switch {
 		case errors.Is(err, nats.ErrStreamNotFound):
-		case err != nil && c.stopped():
-			return
 		case err != nil:
 			c.log().Warn("envoy nats keeper could not raise a bucket", slog.String("name", c.name), slog.String("bucket", bucket), slog.String("error", err.Error()))
 		case from > 0:
-			c.log().Warn("envoy nats keeper raised a bucket", slog.String("name", c.name), slog.String("bucket", bucket), slog.String("replicas", fmt.Sprintf("%d -> %d", from, cfg.Replicas)))
+			c.log().Warn("envoy nats keeper raised a bucket", slog.String("name", c.name), slog.String("bucket", bucket), slog.String("replicas", fmt.Sprintf("%d -> %d", from, replicas)))
 		}
 	}
+}
+
+// answeredRequests identifies the bucket requests the server answered during a raise.
+// A stream info result or API error answers a read. After a successful read, an update answers
+// if raiseStream raised the stream (from > 0) or the server returned an API error.
+func answeredRequests(bucket string, info *nats.StreamInfo, from int, err error) [2]bucketRequestKey {
+	var answered [2]bucketRequestKey
+	apiAnswer := serverAnswered(err)
+	if info != nil || apiAnswer {
+		answered[0] = bucketRequestKey{bucket, bucketStreamInfo}
+	}
+	if info != nil && (from > 0 || apiAnswer) {
+		answered[1] = bucketRequestKey{bucket, bucketStreamUpdate}
+	}
+	return answered
+}
+
+// serverAnswered reports whether err is the server's own answer to a JetStream request: an API
+// error, a stream that is not there among them (nats.ErrStreamNotFound unwraps to its
+// *nats.APIError). A wait that ran out (unanswered) is no answer, and neither is any other error a
+// client makes up for itself.
+func serverAnswered(err error) bool {
+	var apiErr *nats.APIError
+	return !unanswered(err) && errors.As(err, &apiErr)
+}
+
+// grantRefused reports whether err is the server's refusal of a keeper request under the
+// connection's grant: the server's permissions violation. A client names a refusal it recorded
+// under the request's own subject ErrPublishDenied (deniedPublish, readAgain's one send of a
+// refused read), and deniedPublishError, the one spelling of that error, wraps the violation it is
+// given, which both of its callers take only as a nats.ErrPermissionViolation (publishDenial, and
+// deniedPublish through onAsyncError's record), so the one test covers both.
+func grantRefused(err error) bool {
+	return errors.Is(err, nats.ErrPermissionViolation)
 }
 
 // awaitKeeper waits for the keeper of a stopped client to end, so it never outlives the client.
@@ -216,29 +316,6 @@ func (c *Client) awaitKeeper() {
 	if done != nil {
 		<-done
 	}
-}
-
-// privateFormsWarnEvery is how often, at most, a client logs one refusal of this build's private
-// forms that it asks again for on its own, so a hub that refuses them for good, as every hub whose
-// grants predate them does, costs a line a minute: the update that adds them to the deployed stream
-// (privateFormsRefused), which an owning client's start logs and a later ensure or keeper pass,
-// every period, logs again only once this has passed since the last line; and each request of them
-// a connection's server refused (refusalThrottle), such as the role lane's subscribe of the private
-// role lanes, sent again at every self-health probe.
-const privateFormsWarnEvery = time.Minute
-
-// privateFormsRefusedLine is the line warnPrivateFormsRefused logs.
-const privateFormsRefusedLine = "envoy nats stream: the hub refused the update that adds this release's private forms of the stream's subjects; the client serves on the deployed stream, which carries every public subject, and the keeper asks again every period"
-
-// warnPrivateFormsRefused logs refused at WARN, with the private forms it would have added and the
-// server's refusal, unless the client logged it less than privateFormsWarnEvery ago, read on the
-// keeper's clock (WithKeepClock), whose periods ask again (privateFormsWarn).
-func (c *Client) warnPrivateFormsRefused(refused *privateFormsRefused) {
-	if !c.privateFormsWarn.allow(Stream) {
-		return
-	}
-	c.log().Warn(privateFormsRefusedLine, slog.String("name", c.name), slog.String("stream", Stream),
-		slog.Any("missing", refused.missing), slog.String("error", refused.err.Error()))
 }
 
 // keepStream puts back what cfg, this binary's stream with the deployment's settings, asks of the
@@ -277,8 +354,7 @@ func (c *Client) warnPrivateFormsRefused(refused *privateFormsRefused) {
 // build's or carrying the role lanes, the two streams a first read leaves alone; the fields it
 // returns are those of the last update against the read it was made from, so a field another
 // writer set between two sends is not reported as one this pass restored. The lines of its reads
-// sent again go to logger. A refusal of an update that only adds this build's private forms comes
-// back as a privateFormsRefused (refusedUpdate), as a start's does (ensureStreamWithConfig).
+// sent again go to logger.
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
 	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	if err != nil {
@@ -306,7 +382,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 	})
 	switch {
 	case err != nil:
-		return nil, refusedUpdate(err, &update.from.Config, &update.sent)
+		return nil, refusedSettings(err, &update.from.Config, &update.sent)
 	case update.declined && !newerBuild(update.from):
 		return nil, roleLanesLeftToAStart(update.from)
 	case update.declined:

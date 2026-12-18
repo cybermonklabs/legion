@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,6 +25,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestWholeDurationUnits(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		duration  time.Duration
+		want      int
+		wantPanic bool
+	}{
+		{name: "whole minutes", duration: 2 * time.Minute, want: 2},
+		{name: "fractional minutes", duration: 90 * time.Second, wantPanic: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.wantPanic {
+				defer func() {
+					if recover() == nil {
+						t.Error("wholeDurationUnits did not panic for a fractional unit")
+					}
+				}()
+			}
+			if got := wholeDurationUnits(tt.duration, time.Minute); !tt.wantPanic && got != tt.want {
+				t.Errorf("wholeDurationUnits(%s, %s) = %d, want %d", tt.duration, time.Minute, got, tt.want)
+			}
+		})
+	}
+}
 
 func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 	t.Parallel()
@@ -36,7 +64,7 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 		t.Fatalf("status %d: %s", response.Code, response.Body.String())
 	}
 	index := decodeBody[routeIndex](t, response)
-	if index.Docs != "skills/dispatch/SKILL.md" {
+	if index.Docs != "skills/using-dispatch/SKILL.md" {
 		t.Fatalf("docs = %q", index.Docs)
 	}
 	if !sort.SliceIsSorted(index.Routes, func(left, right int) bool {
@@ -188,42 +216,6 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 	}
 	want := slices.Concat(slices.Collect(maps.Keys(seen)), testHookNamesAt(apiV1), testHookNamesAt(apiV2))
 	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
-}
-
-// testHookNames is every route the table mounts only with Deps.TestHooksEnabled, by its name at
-// its /api/v1 path.
-var testHookNames = []string{
-	"POST /api/v1/live/_test/disconnect",
-	"POST /api/v1/live/_test/rotate",
-	"POST /api/v1/artifacts/_test/quiesce",
-	"POST /api/v1/artifacts/{id}/_test/outside-schema",
-	"POST /api/v1/artifacts/{id}/_test/newer-content",
-	"POST /api/v1/artifacts/{id}/_test/emptied-task",
-	"POST /api/v1/agents/{session_id}/stream/_test/publish",
-	"GET /api/v1/artifacts/_test/rooms",
-	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
-	"GET /api/v1/artifacts/{id}/_test/room-counters",
-	"POST /api/v1/artifacts/{id}/_test/hold-persistence",
-	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"POST /api/v1/writes/_test/slow",
-	"POST /api/v1/settings/new-issue/_test",
-	"GET /api/v1/messages/_test/queued",
-}
-
-// testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its
-// /api/v1 path, or at its /api/v2/_test path (testHookV2Pattern).
-func testHookNamesAt(version apiVersion) []string {
-	names := slices.Clone(testHookNames)
-	if version == apiV1 {
-		return names
-	}
-	for index, name := range names {
-		method, pattern, _ := strings.Cut(name, " ")
-		names[index] = method + " " + testHookV2Pattern(pattern)
-	}
-	return names
 }
 
 // requireRouteNames fails t naming each route of want that got, the routes what names, does not
@@ -484,7 +476,7 @@ func TestTheProjectCreateRouteNamesItsDefaultAssigneeFieldAndRefusal(t *testing.
 }
 
 // The Inbox route's description states the rule the person a question reaches is resolved by —
-// the person it was handed to, then the issue's assignee, then the project's default assignee —
+// the explicit recipient, then the issue's assignee, then the project's default assignee —
 // and that the read filters by no caller unless it asks for the caller's own (R10.1 of
 // dispatch://INFRA-2946/spec), at GET /api/v1/inbox and at GET /api/v2/asks alike; the /api/v1
 // descriptions of the default assignee's create, list and write state their side of the rule; and
@@ -499,9 +491,11 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 	}
 	for _, want := range []struct{ route, says string }{
 		// The steps, in the order the read resolves them.
+		{"GET /api/v1/inbox", "named at creation"},
 		{"GET /api/v1/inbox", "handed to"},
 		{"GET /api/v1/inbox", "the issue's assignee"},
 		{"GET /api/v1/inbox", "the project's default assignee"},
+		{"GET /api/v2/asks", "named at creation"},
 		{"GET /api/v2/asks", "handed to"},
 		{"GET /api/v2/asks", "the issue's assignee"},
 		{"GET /api/v2/asks", "the project's default assignee"},
@@ -529,10 +523,12 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 		{"PUT /api/v1/projects/{key}/default-assignee", "null to clear"},
 		// Every project names a default, so the list leaves none out.
 		{"GET /api/v1/settings/project-default-assignees", "that names a default assignee"},
-		// The create chain's last step always lands, so it carries no qualification.
+		// The default create chain's last step lands unless unassigned was requested.
 		{"POST /api/v1/issues", "still names a person who has signed in"},
 		// The inbox resolves steps and stops at none of them.
 		{"GET /api/v1/inbox", "until somebody hands it on"},
+		{"GET /api/v1/inbox", "the person it was handed to"},
+		{"GET /api/v2/asks", "the person it was handed to"},
 		// Neither read lists only the asks waiting on the caller unless it is asked to.
 		{"GET /api/v1/inbox", "waiting on the caller"},
 		{"GET /api/v2/asks", "waiting on the caller"},
@@ -647,14 +643,12 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 func routeProbePath(pattern string) string {
 	replacements := []struct{ from, to string }{
 		{"/projects/{key}", "/projects/TEST"},
-		{"/access-answers/{key}", "/access-answers/TEST"},
 		{"/issues/{key}", "/issues/TEST-1"},
 		{"/me/issues/{key}", "/me/issues/TEST-1"},
 		{"{id}", "00000000-0000-0000-0000-000000000001"},
 		{"{session_id}", "s1"},
 		{"{block_id}", "b1"},
 		{"{login}", "alice"},
-		{"{email}", "probe@example.com"},
 		{"{owner}", "owner"},
 		{"{repo}", "repo"},
 		{"{slug}", "spec"},
@@ -683,30 +677,11 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
-	case "PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}":
-		return `{"member_kind":"full"}`
 	}
 	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {
 		return probe
 	}
 	return `{"actor":{"kind":"session","id":"s1"}}`
-}
-
-// routeRequestTypes is the zero value of each Go type route's request may be: its shape's request
-// (apiRoute.shape), or for a state or kind union, whose shape leaves the request out, each of its
-// arms. The decision-block guard reads a route's body off it (mountedRequests), and so does
-// TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic, which the -race run builds where
-// it leaves the guard out, so it is declared here, in a file every build of the tests compiles.
-func routeRequestTypes(route apiRoute) []any {
-	switch route.Body.Kind {
-	case bodyStateUnion, bodyKindUnion:
-		requests := make([]any, 0, len(route.Body.Arms))
-		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
-			requests = append(requests, route.Body.Arms[arm])
-		}
-		return requests
-	}
-	return []any{route.shape().Request}
 }
 
 // authRefusal reports whether a response is the server turning the caller away for what its
@@ -724,7 +699,7 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		switch body.Code {
-		case apicode.OAuthScopeRequired.V1Name(), apicode.AccessAccountRequired.V1Name(), "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
+		case apicode.OAuthScopeRequired.V1Name(), "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
 			return true, "403 " + body.Code
 		}
 	}
@@ -783,11 +758,7 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // probe meets the check a priority of 0 makes.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
-	issuer := newServiceTokenIssuer(t)
-	handler, database, _ := newTestServer(t, testServerOptions{
-		admins: []string{"alice"}, oidc: issuer.verifier(t), accessAccounts: []string{serviceTokenSubject},
-	})
-	service := issuer.mint(t, serviceTokenAudience)
+	handler, database := newTestHandlerWithStore(t)
 	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
@@ -797,11 +768,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
-		if accessAnswerPattern(route.Pattern) {
-			query := request.URL.Query()
-			query.Set("person", "alice")
-			request.URL.RawQuery = query.Encode()
-		}
 		request.Header.Set("Content-Type", "application/json")
 		switch credential {
 		case "cookie":
@@ -826,10 +792,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		response := probe(t, route, credential)
 		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
-		}
-		if (route.Pattern == "/api/v1/members" || route.Pattern == "/api/v1/members/{email}" ||
-			route.Pattern == "/api/v2/members" || route.Pattern == "/api/v2/members/{email}") && response.Code != http.StatusOK {
-			t.Fatalf("%s %s admitted an admin's %s credential but did not succeed: %d %s", route.Method, route.Pattern, credential, response.Code, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
@@ -869,43 +831,33 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			case authBearer:
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
-				if accessAnswerPattern(route.Pattern) {
-					expectRefused(t, route, "bearer")
-					expectRefused(t, route, personal)
-					expectAdmitted(t, route, service)
-				} else {
-					expectAdmitted(t, route, "bearer")
-				}
+				expectAdmitted(t, route, "bearer")
 			}
 		})
 	}
 }
 
-// accessAnswerPattern identifies the bearer rows that require an allowlisted service identity.
-func accessAnswerPattern(pattern string) bool {
-	switch pattern {
-	case "/api/v1/access/person", "/api/v1/access/projects/{key}", "/api/v2/access/person", "/api/v2/access-answers/{key}":
-		return true
-	default:
-		return false
-	}
-}
-
-// Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
-// below names with its reason, names the `person` scope now, and no other route of the /api/v1
+// Every route that only a browser reached before Dispatch had the `person` scope names that scope,
+// and so does each other row the list below names with its reason; no other route of the /api/v1
 // table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. The one exception is
-// `PATCH /api/v1/comments/{id}`, which names no scope since INFRA-1523: an agent's comment has an
-// author of kind session, so a person scope would shut every author of one out of its own edit, and
-// the route holds the caller to that author instead (editComment).
+// declarations alone with nothing mounted. The exceptions are the writes that record the writer
+// correctionActor resolves, which a session reaches by naming itself: `PATCH /api/v1/comments/{id}`,
+// whose author is a session for an agent's comment, so a person scope would shut
+// every author of one out of its own edit, and the route holds the caller to that author instead
+// (editComment); and a document's title correction, a suggestion's accept and reject and a
+// thread's reopen, which record the session or the person that made them. Three reads are
+// exceptions too, open to every authenticated caller: the people list and the sessions Dispatch
+// holds a record of, which belong to no project, and the subscriber lists of an issue and of a
+// document, which their handlers hold to the projects the caller sees. So is a subscription's
+// removal: a session removes its own with no scope, and the handler holds the removal of another
+// session's to the person scope (subscriptionRemover).
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
 		"GET /api/v1/settings/project-default-assignees",
 		"PUT /api/v1/projects/{key}/default-assignee",
-		// Turning a project's proven-sessions setting off is INFRA-4764's own row, and the
-		// person's as the default assignee above is: it weakens a check, which no credential the
-		// deployment configured may do.
+		// Turning a project's proven-sessions setting off is the person's, as the default assignee
+		// above is: it weakens a check, which no credential the deployment configured may do.
 		"DELETE /api/v1/projects/{key}/proven-sessions",
 		// Removing a project's spec source is #6380's own row, and the person's as turning the
 		// proven-sessions setting off is: it can take a repository's issues out of the person
@@ -914,29 +866,31 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/me/agent-tokens",
 		"POST /api/v1/me/agent-tokens",
 		"DELETE /api/v1/me/agent-tokens/{id}",
-		"GET /api/v1/users",
-		// A person's own page is no older row either: it reads what one person wrote and what
-		// reached them, so a credential that proves no person has no business on it.
+		// A person's own page names the scope too: it reads what one person wrote and what reached
+		// them, so a credential that proves no person has no business on it.
 		"GET /api/v1/people/{login}/nodes",
-		"GET /api/v1/issues/{key}/subscribers",
-		"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
+		// A person's agree marks are INFRA-8121's own rows, and the person's as the answers
+		// above them are: a mark is the person's word on an answer given for them, and only that
+		// person writes or reads their own marks.
+		"GET /api/v1/me/agreements",
+		"PUT /api/v1/asks/{id}/agreement",
 		"GET /api/v1/me/replies",
+		"GET /api/v1/me/reviews",
 		"PUT /api/v1/me/threads/{id}/read",
-		// The Inbox's Mark all read is no older row either: it writes the person's own read
-		// marks, so it is theirs as the two rows above it are.
+		// The Inbox's Mark all read writes the person's own read marks, so it is theirs as the two
+		// rows above it are.
 		"POST /api/v1/me/inbox/read",
 		// The Dismiss beside it writes the person's own dismissal marks, so it is theirs too.
 		"POST /api/v1/me/inbox/dismiss",
+		// The two by type are those two presses under the Inbox's Type filter, so they are the
+		// person's as those two are.
+		"POST /api/v1/me/inbox/read-by-type",
+		"POST /api/v1/me/inbox/dismiss-by-type",
 		"GET /api/v1/agents/{session_id}/messages",
-		// Which sessions Dispatch holds a record of is this change's own row: it answers only
-		// what the conversation read above already tells a caller, so it admits the callers
-		// that read admits and needs its scope.
-		"GET /api/v1/agents/known",
-		// The conversation's files are this change's own row: they are part of the conversation
-		// the read above shows, so the list admits the callers that read admits and needs its
-		// scope.
+		// The conversation's files are part of the conversation the read above shows, so the list
+		// admits the callers that read admits and needs its scope.
 		"GET /api/v1/agents/{session_id}/artifacts",
 		"POST /api/v1/agents/{session_id}/messages",
 		"POST /api/v1/broadcasts",
@@ -946,25 +900,16 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// A decline is the person's own word that they will not answer, which nobody may give
 		// for them: no agent and no deployment credential declines a question on their behalf.
 		"POST /api/v1/asks/{id}/decline",
-		// Handing an ask to another person is this change's own row, and it is the person's as
-		// the answer above it is: Dispatch takes who hands the question on from the credential,
-		// and a credential the deployment configured is nobody to hand one on.
+		// Handing an ask to another person is the person's, as the answer above it is: Dispatch
+		// takes who hands the question on from the credential, and a credential the deployment
+		// configured is nobody to hand one on.
 		"PUT /api/v1/asks/{id}/asked-of",
-		"POST /api/v1/comments/{id}/reopen",
-		"POST /api/v1/comments/{id}/accept",
-		"POST /api/v1/comments/{id}/reject",
-		"GET /api/v1/artifacts/{id}/subscribers",
-		"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 		"POST /api/v1/artifacts/{id}/rebuild",
 		"POST /api/v1/artifacts/{id}/reviews",
-		// The review that names the version its caller read is this change's own row, and the
-		// person's as the review above it is: it records the same review in the person's name.
+		// The review that names the version its caller read is the person's, as the review above
+		// it is: it records the same review in the person's name.
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
-		// The title correction is this change's own row: a document's title is what every
-		// reader sees it by, so the person whose credential it is corrects one.
-		"PATCH /api/v1/artifacts/{id}",
-		// The removal is this change's own row: a document made by mistake is removed by the
-		// person whose credential it is, as that person's title correction is.
+		// A document made by mistake is removed by the person whose credential it is.
 		"DELETE /api/v1/artifacts/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
@@ -978,28 +923,23 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/credential-requests",
 		"POST /api/v1/credential-requests/{id}/approve",
 		"POST /api/v1/credential-requests/{id}/deny",
-		// The dismissal of an expired request is this change's own row, and the person's for the
-		// reason the decisions above it are: Dispatch names the caller as the one who dismissed.
+		// The dismissal of an expired request is the person's for the reason the decisions above
+		// it are: Dispatch names the caller as the one who dismissed.
 		"POST /api/v1/credential-requests/{id}/dismiss",
 		"POST /api/v1/credential-requests/machine-lookup",
 		"GET /api/v1/credential-grants",
 		"POST /api/v1/credential-grants/{id}/revoke",
 		"GET /api/v1/machine-logins",
 		"POST /api/v1/machine-logins/{id}/revoke",
-		// The sign-in rows and the capabilities read are this change's own, and are the
-		// browser's alone for the reason the credential rows above them are: each names the
-		// calling person, whom Dispatch takes from the credential and never from the request.
+		// The sign-in rows and the capabilities read need the scope for the reason the credential
+		// rows above them do: each names the calling person, whom Dispatch takes from the
+		// credential and never from the request.
 		"GET /api/v1/signins",
 		"POST /api/v1/signins/{id}/revoke",
 		"GET /api/v1/credentials/capabilities",
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
-		// The scope edit is the one route that was no row at all before INFRA-1017: it is the
-		// person's own, as the mint and the revoke beside it are.
+		// The scope edit is the person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
-		// The access routes name people or change who may see a project.
-		"PATCH /api/v1/projects/{key}/access",
-		"PUT /api/v1/projects/{key}/access/people/{email}",
-		"DELETE /api/v1/projects/{key}/access/people/{email}",
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,7 +83,7 @@ type crashRig struct {
 	// afterStore, when set, is the answer a forward of the listener's gives once the stream
 	// answered it, with that answer, in place of the answer itself: a row holds or loses an
 	// acknowledgement of a forward the stream stored (afterStoreOf).
-	afterStore atomic.Pointer[func(contracts.Envelope, contracts.StoredAck) (contracts.StoredAck, error)]
+	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
 }
 
 // crashRigSettings is what a row sets of the listener its crash rig builds (crashRigOption).
@@ -152,16 +151,16 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	// before the forwarder, the relays and the role lane below copy the configuration.
 	holdDeliveryBounds(cfg)
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(subject, item, msgID, timeout)
+		wait, err := forward(subject, item, msgID, timeout, keep)
 		if err != nil {
 			return nil, err
 		}
 		stored := rig.recordStore(wait)
-		return func() (contracts.StoredAck, error) {
+		return func() (bus.StoredAck, error) {
 			ack, err := stored()
 			if after := rig.afterStore.Load(); after != nil && err == nil {
 				return (*after)(item, ack)
@@ -174,7 +173,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	*cfg = wireTestRoleForwarder(t, *cfg)
 	delivery, err := connectSessionDelivery([]string{listenerURL},
 		inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, cfg.privateProjects, rig.harness.sessions, cfg.logger, heldClient(t)...)
+		client, cfg.logger, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -230,8 +229,8 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 // recordStore is wait, the wait of a forward of the rig's listener, which records under the
 // stream sequence of a forward the stream stored how far the row's clock then ran ahead of the
 // stream's (storedAt). A duplicate names a frame stored earlier, so it records nothing.
-func (rig *crashRig) recordStore(wait func() (contracts.StoredAck, error)) func() (contracts.StoredAck, error) {
-	return func() (contracts.StoredAck, error) {
+func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus.StoredAck, error) {
+	return func() (bus.StoredAck, error) {
 		ack, err := wait()
 		if err == nil && !ack.Duplicate {
 			rig.storeOffsets.Store(ack.Sequence, rig.clock.Now().Sub(time.Now()))
@@ -242,7 +241,7 @@ func (rig *crashRig) recordStore(wait func() (contracts.StoredAck, error)) func(
 
 // afterStoreOf sets the answer every forward of the listener's gives once the stream answered it
 // (afterStore), for the rest of the row.
-func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, contracts.StoredAck) (contracts.StoredAck, error)) {
+func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)) {
 	rig.afterStore.Store(&after)
 	rig.t.Cleanup(func() { rig.afterStore.Store(nil) })
 }
@@ -272,7 +271,7 @@ func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.co
 // seams, since a row's fault is a point every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t), session.WithSessionClock(rig.harness.sessionClock.Now)).config
+	cfg := newListenerDeliveryHarnessAt(rig.t, setupPublishTestClient(rig.t), rig.harness.sessionClock.Now, nil).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax
@@ -644,9 +643,10 @@ func (rig *crashRig) claimPastItsBudget(routeClock *clocktest.Fake, sessionID, r
 	return testwait.Receive(rig.t, sessionID+"'s claim of "+role+" answering once its budget ended", answered)
 }
 
-// crashRenew writes role's claim back with its renewal stamped now on the wall clock: the clock the
-// harness's registry stamps a claim's renewal with and weighs it by, since it is opened with no
-// store.WithClock.
+// crashRenew writes role's claim back with its renewal stamped now on the wall clock, which is at
+// or ahead of the still clock the harness's registry weighs a renewal by
+// (listenerDeliveryHarness.sessionClock), so the claim reads renewed there. The rows that call it
+// turn on the write's revision, not on the renewal's age.
 func crashRenew(bucket natsgo.KeyValue, role string) error {
 	entry, err := bucket.Get(role)
 	if err != nil {

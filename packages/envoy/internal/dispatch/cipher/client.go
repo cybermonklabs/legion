@@ -189,35 +189,6 @@ func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage,
 	return c.do(ctx, http.MethodGet, "/v1/pending?"+query.Encode(), nil)
 }
 
-// DeveloperBoxTokens is the number of live developer-box tokens that list the requested project.
-// LastExpiresAt is the latest expiry the broker reported, or nil if it reported none.
-type DeveloperBoxTokens struct {
-	Live          int
-	LastExpiresAt *time.Time
-}
-
-// DeveloperBoxTokens asks the broker how many live developer-box tokens list project.
-// A missing or invalid count, or a count for a different project, is an error.
-func (c *Client) DeveloperBoxTokens(ctx context.Context, project string) (DeveloperBoxTokens, error) {
-	query := url.Values{"project": {project}}
-	raw, err := c.do(ctx, http.MethodGet, "/v1/admin/machine-tokens?"+query.Encode(), nil)
-	if err != nil {
-		return DeveloperBoxTokens{}, err
-	}
-	var answer struct {
-		Project       string     `json:"project"`
-		Live          *int       `json:"live_tokens"`
-		LastExpiresAt *time.Time `json:"last_expires_at"`
-	}
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		return DeveloperBoxTokens{}, fmt.Errorf("agent-secrets: decode the developer-box token count of %s: %w", project, err)
-	}
-	if answer.Project != project || answer.Live == nil || *answer.Live < 0 {
-		return DeveloperBoxTokens{}, fmt.Errorf("agent-secrets: the broker did not return a valid developer-box token count for %s", project)
-	}
-	return DeveloperBoxTokens{Live: *answer.Live, LastExpiresAt: answer.LastExpiresAt}, nil
-}
-
 // Decision is every approve, deny, dismiss and revoke body Dispatch sends: Approver is the
 // deciding human's canonical login as Dispatch's session resolved it, and Code, for a machine
 // login, is the typed confirmation code the human entered.
@@ -262,8 +233,9 @@ func (c *Client) MachineLookup(ctx context.Context, body json.RawMessage, browse
 	return c.send(ctx, http.MethodPost, "/v1/machine-logins/lookup", body, browser)
 }
 
-// Grants lists the live grants of the named person's sessions, automatic or approved, and the
-// grants the person approved on anyone's session.
+// Grants lists the named person's live grants: each one, on any session, whose recorded approver
+// is the person or a group that lists them, and each one of a session that acts for them now,
+// automatic or approved.
 func (c *Client) Grants(ctx context.Context, approver string) (json.RawMessage, error) {
 	query := url.Values{"approver": {approver}}
 	return c.do(ctx, http.MethodGet, "/v1/grants?"+query.Encode(), nil)

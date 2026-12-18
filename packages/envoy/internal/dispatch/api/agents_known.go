@@ -33,15 +33,9 @@ type knownSessions struct {
 //     unresponsive sessions that GET /api/v1/agents lists (migration 0159), read whatever its age,
 //     since a session it ever listed existed. It is one row of a few hundred entries, unnested
 //     once.
-//   - agent activity: an event a session wrote, which is every ask, comment, reply, claim, document
-//     version and handoff a session made: the newest of them events' own rule passes, which
-//     dispatch_session_last_event (plan D6, form F3, migration 20261129182417) reads as the owner
-//     through events_session_actor_created_at_idx (0026), read by its id under row security,
-//     since under row security no index serves the actor's expression.
-//   - the conversation's roots: a message targeted at the session (messages_session_roots, 0051),
-//     by the target 'session:<id>' worked out for each asked id in a sub-select run with offset 0,
-//     so the probe compares the index's column with a plain value: a concatenation of the asked
-//     id written in the probe calls textcat, which is not leakproof (plan D6, form F1).
+//   - agent activity: an event a session wrote (events_session_actor_created_at_idx, 0026), which
+//     is every ask, comment, reply, claim, document version and handoff a session made.
+//   - the conversation's roots: a message targeted at the session (messages_session_roots, 0051).
 //   - message deliveries: an attempt to deliver a message to the session, a broadcast copy among
 //     them (message_deliveries_session, 0051).
 //   - comment deliveries: a mention delivered to the session (comment_deliveries_session, 0146).
@@ -65,11 +59,7 @@ type knownSessions struct {
 // A session whose only trace is a live registration younger than the stored copy (at most
 // routeRosterTTL old) has no record here yet; a caller asks this route only for the sessions the
 // live registry, GET /api/v1/agents, does not list.
-//
-// Of the sessions with a record it keeps those the request's viewer sees, by the rule the agents
-// list keeps (agentSessionSeen, access.SessionClause), in the same statement, so the batch stays
-// one round trip: a row for a session the caller cannot see would show the caller that it exists.
-var knownSessionsStatement = `
+const knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
 		       entry->>'session_id' as id, nullif(entry->>'title', '') as title
@@ -77,22 +67,17 @@ var knownSessionsStatement = `
 		order by entry->>'session_id'
 	)
 	select asked.id, listed.title
-	from (
-		select asked.id, asked.position, 'session:' || asked.id as target
-		from unnest($1::text[]) with ordinality as asked (id, position)
-		offset 0
-	) asked
+	from unnest($1::text[]) with ordinality as asked (id, position)
 	left join listed on listed.id = asked.id
-	where (listed.id is not null
-	   or exists (select 1 from public.dispatch_session_last_event(asked.id) newest
-	              where exists (select 1 from events e where e.id = newest.id))
+	where listed.id is not null
+	   or exists (select 1 from events e
+	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
 	   or exists (select 1 from messages m
-	              where m.in_reply_to is null and m.target = asked.target)
+	              where m.in_reply_to is null and m.target = 'session:' || asked.id)
 	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
 	   or exists (select 1 from comment_deliveries c where c.session_id = asked.id)
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
-	   or exists (select 1 from ask_followers f where f.session_id = asked.id))
-	  and ` + agentSessionSeen("asked.id") + `
+	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
 	order by asked.position`
 
 // knownSessionIDMax is the longest session id, in bytes, GET /api/v1/agents/known answers for. The
@@ -108,14 +93,9 @@ const knownSessionIDMax = text.MaxTargetBytes
 // the id. A page asks once for every such reference it holds (knownSessionsStatement reads them
 // in one statement), naming each in `id`, 1 to contracts.KnownSessionsMax times.
 //
-// It answers only what its caller could already learn, so it admits exactly the callers GET
-// /api/v1/agents/{session_id}/messages admits: the `person` scope its declaration names
-// (OAuthScopes), and actingPerson, which that read opens with too. That read already tells such a
-// caller whether a session has a conversation, one id per request. So `session` means here what it means on
-// every route, the session the request acts for, and a credential that proved a session is
-// refused one naming another (403 ACTOR_SESSION_MISMATCH). It answers only the sessions the
-// caller sees, as the agents list does (access.SessionClause, knownSessionsOf): a session the
-// caller cannot see is answered as one Dispatch holds no record of.
+// The record of a session belongs to no project, so every authenticated caller reads it, as every
+// caller reads the people list (listUsers). The route takes no `session` parameter, so one a
+// request sends is read by nothing.
 //
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
@@ -124,7 +104,7 @@ const knownSessionIDMax = text.MaxTargetBytes
 // is read by nothing, so it changes no answer (no_reach_test.go,
 // TestTheStoreAddsNoReachAndNoReadChangesShape).
 func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
@@ -136,10 +116,9 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 // knownSessionsOf is the work GET /api/v1/agents/known and GET /api/v2/known-sessions
-// (listKnownSessionsV2) both do once each has read its caller as the acting person: asked held to
+// (listKnownSessionsV2) both do once each has authenticated its caller: asked held to
 // the rule listKnownSessions describes, a refusal 400 INVALID_QUERY naming id, and then the
-// sessions of asked Dispatch holds any record of and the caller's viewer sees, as the agents list
-// keeps them (knownSessionsStatement), in the order asked, each once, [] for none.
+// sessions of asked Dispatch holds any record of, in the order asked, each once, [] for none.
 func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
 	switch {
 	case len(asked) == 0:
@@ -193,10 +172,9 @@ type knownSessionsV2Query struct {
 }
 
 // listKnownSessionsV2 answers GET /api/v2/known-sessions: the sessions GET /api/v1/agents/known
-// answers (knownSessionsOf), to the callers it admits (actingPerson behind the row's person
-// scope), as one page of the list envelope.
+// answers (knownSessionsOf), to every authenticated caller, as one page of the list envelope.
 func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	query := v2Query[knownSessionsV2Query](r)

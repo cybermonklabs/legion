@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -194,8 +195,8 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	}
 }
 
-// The coverage report admits whoever search admits: an agent's bearer token and a browser
-// session cookie, and refuses a request with no credential exactly as GET /api/v1/search does.
+// Coverage admits an agent bearer token and a browser session cookie when each can read every
+// project, and refuses a request with no credential.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -231,8 +232,8 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 // The route answers a coverage read Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
 // naming that bound, and frees what it held: the pool's connection is back and the statement no
 // longer runs in the database. The counts are filled first, so the route reads them; the bound is
-// shortened to 100 ms (embedqueue.ShortenCoverageBoundForTest), and search_coverage_project_counts,
-// the base rows the read sums, is locked in another connection, so the read waits however fast it
+// shortened to 100 ms (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
+// base rows the read sums, is locked in another connection, so the read waits however fast it
 // would run, and the bound is what ends it: the answer's code, which the route gives a statement
 // Postgres ended at its statement_timeout alone, says so.
 //
@@ -245,12 +246,12 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 //
 // The freed state is read from pg_stat_activity: the backends of this test's database that
 // another backend blocks (pg_blocking_pids), but for the reader's own. The lock's holder, idle in
-// its transaction, blocks and is not blocked, and nothing but a reader of
-// search_coverage_project_counts waits on it, so the count is 0 once the bound has ended the
-// coverage read. The control that a count of 0 means the statement ended, and not that the read
-// cannot see it, is a statement of the test's own: it reads search_coverage_project_counts behind
-// the same lock, on no bound at all, and the read must count it as blocked before the test cancels
-// it. The control has no clock of its own, so no wait for it races the product's bound.
+// its transaction, blocks and is not blocked, and nothing but a reader of search_coverage_counts
+// waits on it, so the count is 0 once the bound has ended the coverage read. The control that a
+// count of 0 means the statement ended, and not that the read cannot see it, is a statement of the
+// test's own: it reads search_coverage_counts behind the same lock, on no bound at all, and the
+// read must count it as blocked before the test cancels it. The control has no clock of its own,
+// so no wait for it races the product's bound.
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	// Not parallel: it shortens embedqueue's coverage statement timeout for the whole process
 	// (embedqueue.ShortenCoverageBoundForTest).
@@ -262,8 +263,8 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	// reach it. The lock the test holds ends the statement only through the bound, however fast the
 	// machine runs, so no verdict depends on the bound's length.
 	const bound = 100 * time.Millisecond
-	t.Cleanup(embedqueue.ShortenCoverageBoundForTest(bound))
-	holdLock(t, database, "lock table search_coverage_project_counts in access exclusive mode")
+	testcleanup.Add(t, embedqueue.ShortenCoverageBoundForTest(bound))
+	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
 	blocked := func() int {
 		t.Helper()
 		var count int
@@ -288,16 +289,16 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	control, cancelControl := context.WithCancel(ctx)
 	controlEnded := make(chan error, 1)
 	go func() {
-		_, err := database.Pool.Exec(control, `select count(*) from search_coverage_project_counts`)
+		_, err := database.Pool.Exec(control, `select count(*) from search_coverage_counts`)
 		controlEnded <- err
 	}()
-	testwait.Until(t, "pg_stat_activity to show the control's own read of search_coverage_project_counts blocked by the lock (the backends blocked)", func() (int, bool) {
+	testwait.Until(t, "pg_stat_activity to show the control's own read of search_coverage_counts blocked by the lock (the backends blocked)", func() (int, bool) {
 		count := blocked()
 		return count, count == 1
 	})
 	cancelControl()
 	if err := testwait.Receive(t, "the cancelled control statement to end", controlEnded); err == nil {
-		t.Fatal("control: the read of search_coverage_project_counts behind the lock answered, want it ended by its cancel")
+		t.Fatal("control: the read of search_coverage_counts behind the lock answered, want it ended by its cancel")
 	}
 	testwait.Until(t, "pg_stat_activity to show no backend blocked once the control was cancelled (the backends blocked)", func() (int, bool) {
 		count := blocked()
@@ -317,14 +318,16 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	if got.Code != http.StatusServiceUnavailable {
 		t.Fatalf("coverage past its bound: status=%d body=%s, want 503", got.Code, got.Body.String())
 	}
-	if refusal := decodeBody[apiErrorBody](t, got); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" || !strings.Contains(refusal.Error, bound.String()) {
-		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound", got.Body.String(), bound)
+	if want := "did not finish within its " + bound.String() + " bound, so its counts are unknown: this is not a count of zero"; decodeBody[apiErrorBody](t, got).Code != "SEARCH_COVERAGE_TIMEOUT" ||
+		!strings.Contains(got.Body.String(), want) {
+		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound and saying its counts are unknown (%q)",
+			got.Body.String(), bound, want)
 	}
 	// The coverage statement is the one statement of the trace that reads the delta rows up to a
 	// limit (embedqueue's coverageReadStatement); the fill names that table with no limit.
 	// Embedqueue sends the bound in an Exec of its own, one `set local` statement holding the one
 	// setting, so apart is false.
-	const coverageMark = "from search_coverage_project_deltas limit "
+	const coverageMark = "from search_coverage_deltas limit "
 	setting := store.StatementTimeoutSetting(bound)
 	seen := statements.statements()
 	if at := slices.IndexFunc(seen, func(statement backendStatement) bool {

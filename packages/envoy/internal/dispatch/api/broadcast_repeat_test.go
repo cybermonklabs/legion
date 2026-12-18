@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // countMessages counts every message the test's database holds: a repeat that wrote a second
@@ -218,7 +219,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	handler, database, deps := newTestServer(t, testServerOptions{store: lapsed, envoyURL: listener.URL})
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	ctx := store.WithTransactionTracking(store.WithViewer(context.Background(), personViewer(t, database, "alice")))
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	// The send as the stopped process left it: writeBroadcast commits the broadcast and one
 	// pending, unclaimed attempt per recipient, the key holds the broadcast as its recovery point
@@ -259,7 +260,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		}
 	}
 	// The planner's frame landed before the process stopped.
-	if _, err := direct.deliverMessageWith(ctx, recipient("planner"), "btw", actor, nil, 1, nil); err != nil {
+	if _, err := direct.deliverMessageResuming(ctx, recipient("planner"), "btw", actor, nil, 1); err != nil {
 		t.Fatalf("deliver the one recipient the process reached: %v", err)
 	}
 	// The tester's sender claimed its attempt and died inside the send: the claim has lapsed.

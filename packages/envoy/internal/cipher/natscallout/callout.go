@@ -145,10 +145,6 @@ type Service struct {
 	// wait counts the requests deliver started on goroutines of their own, waiting for a slot,
 	// deciding or being refused, which Close waits out.
 	wait sync.WaitGroup
-	// stopHeld ends the asks about the projects and member kinds held daemons need (heldAccess.run),
-	// and heldDone is closed once they have ended.
-	stopHeld context.CancelFunc
-	heldDone chan struct{}
 	// waiting counts the requests waiting for a decision slot, which maxWaiting bounds, and
 	// refusing the requests being refused past it, which maxRefusing bounds. Each is counted on
 	// the delivery goroutine before the request's own goroutine starts, so it includes requests
@@ -268,7 +264,7 @@ func Start(ctx context.Context, settings Settings, deps Deps) (*Service, error) 
 	return start(ctx, settings, deps, Decide)
 }
 
-func start(ctx context.Context, settings Settings, deps Deps, decide decideFunc) (*Service, error) {
+func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (*Service, error) {
 	rs := deployed()
 	if settings.replica != nil {
 		rs = *settings.replica
@@ -278,13 +274,21 @@ func start(ctx context.Context, settings Settings, deps Deps, decide decideFunc)
 	if err != nil {
 		return nil, err
 	}
-	issuer, err := config.ReadSeedFile("BROKER_NATS_ISSUER_SEED_FILE", settings.IssuerSeedFile, nkeys.PrefixByteAccount)
+	issuerPair, err := config.ReadSeedFile("BROKER_NATS_ISSUER_SEED_FILE", settings.IssuerSeedFile, nkeys.PrefixByteAccount)
 	if err != nil {
 		return nil, err
 	}
-	xkey, err := config.ReadSeedFile("BROKER_NATS_XKEY_SEED_FILE", settings.XKeySeedFile, nkeys.PrefixByteCurve)
+	issuer, err := newIssuerKey(issuerPair)
+	if err != nil {
+		return nil, fmt.Errorf("natscallout: BROKER_NATS_ISSUER_SEED_FILE: %w", err)
+	}
+	curvePair, err := config.ReadSeedFile("BROKER_NATS_XKEY_SEED_FILE", settings.XKeySeedFile, nkeys.PrefixByteCurve)
 	if err != nil {
 		return nil, err
+	}
+	xkey, err := newCurveKey(curvePair)
+	if err != nil {
+		return nil, fmt.Errorf("natscallout: BROKER_NATS_XKEY_SEED_FILE: %w", err)
 	}
 	if _, err := config.ReadSeedFile("BROKER_NATS_SEED_FILE", settings.SeedFile, nkeys.PrefixByteUser); err != nil {
 		return nil, err
@@ -319,11 +323,6 @@ func start(ctx context.Context, settings Settings, deps Deps, decide decideFunc)
 		}
 		return nil, fmt.Errorf("natscallout: connect to the hub's %s: %w", entries, err)
 	}
-	// Dispatch's answers about the projects and the persons of the daemon entries held to their
-	// exchange projects are read in the background once the service runs, so no decision waits on
-	// Dispatch (scopeGrant). The answerer's copy of deps holds them; a decision before the first
-	// answer refuses member_kind_unknown or project_access_unknown, and its client retries.
-	deps.held = newHeldAccess(deps, settings.Services)
 	s := &Service{
 		conn:  conn,
 		clock: clk,
@@ -337,7 +336,6 @@ func start(ctx context.Context, settings Settings, deps Deps, decide decideFunc)
 		counted:    make(chan struct{}),
 		stopReport: make(chan struct{}),
 		reported:   make(chan struct{}),
-		heldDone:   make(chan struct{}),
 		settings:   rs,
 	}
 	s.beat.Store(s.clock.Now().UnixNano())
@@ -363,9 +361,6 @@ func start(ctx context.Context, settings Settings, deps Deps, decide decideFunc)
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
 	go s.reportWhileRunning()
-	var asks context.Context
-	asks, s.stopHeld = context.WithCancel(context.WithoutCancel(ctx))
-	go func() { defer close(s.heldDone); deps.held.run(asks) }()
 	return s, nil
 }
 
@@ -488,8 +483,6 @@ func (s *Service) close() {
 	}
 	s.awaitDelivered()
 	s.wait.Wait()
-	s.stopHeld()
-	<-s.heldDone
 	// The drops counted while the last requests were answered, which the reporter's last report
 	// then logs.
 	s.countDrops()
@@ -645,7 +638,6 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
-		Name: claims.ConnectOptions.Name,
 	}
 	kind := credentialKind(req)
 	var decision Decision

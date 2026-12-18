@@ -319,49 +319,30 @@ const mainLoadBlockNodes = `
 //
 // The arms case holds graph_edges' arms that can end at a block to edgesBlockArms, so an arm a
 // later migration adds fails it until it is listed; the fixture writes a link of each arm into
-// each read node's blocks. The statements run, and their plans are read, on the fixture's request
-// store (storetest.Request), as dispatch_app under planViewer, so the plans are the ones the
-// request role gets. The plan of each of the six statements, read under explain (analyze)
+// each read node's blocks. The plan of each of the six statements, read under explain (analyze)
 // with sequential scans off and under the default settings, reads every link table that it ran a
 // scan of by target, with an Index Cond on to_id; reads no blocks table whole, and none into a
 // hash join but by an index probe; and reads comments and messages by replies_to_block wherever
 // it tests it. The count case holds the plan's reads of each link table to the rows of that table
 // the fixture holds whose target is the node read or one of its current blocks. heldByABlock's
-// probe of block_refs, in every plan the test reads, keys the source document: it takes form F2
-// (documentBlockHolds), whose lookup reads block_refs as its owner through an Index Cond that holds
-// to_kind, to_id and (artifact_id)::text and removes no row by a filter, which the probe case and
-// each read of the kinds case that carries the probe read in the plan of its lookup's body
-// (requireLookupRule), and the statement reads each link the lookup answered by block_refs'
-// primary key, at most one row a loop. The probe case reads the in read of an issue that
-// edgesProbeDocuments documents mention in their text and in two of their blocks each, the kinds
-// case the in read of a node of every kind that carries the probe, and the index case block_refs'
-// indexes. Every table the plans read holds at least edgesOutsideNodes rows, written by COPY and
-// analyzed, so the default settings plan from real sizes. With -v the test logs the head's in
-// statement of a document, on one line that starts
+// probe of block_refs, in every plan the test reads, keys the source document: its Index Cond
+// holds to_kind, to_id and (artifact_id)::text, and it removes no row by a filter. The probe case
+// reads the in read of an issue that edgesProbeDocuments documents mention in their text and in
+// two of their blocks each, the kinds case the in read of a node of every kind that carries the
+// probe, and the index case block_refs' indexes. Every table the plans read holds at least
+// edgesOutsideNodes rows, written by COPY and analyzed, so the default settings plan from real
+// sizes. With -v the test logs the head's in statement of a document, on one line that starts
 // "head in statement, document:", for c-production-load.
 func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newEdgesFixture(t)
-	pool, request := fixture.database.Pool, storetest.Request(t, fixture.database).Pool
+	pool := fixture.database.Pool
 	every := append(append(slices.Clone(fixture.reads), fixture.probe), fixture.kinds...)
 	for index := range every {
 		read := &every[index]
-		read.statement = edgesStatement(t, request, read.query)
+		read.statement = edgesStatement(t, pool, read.query)
 		for setting, settings := range edgesPlanSettings {
-			read.plans[setting] = explainAnalyzed(t, request, read.statement, settings.settings...)
-		}
-	}
-	// Each read that carries the probe has the plan of its lookup: the body of documentBlockHolds'
-	// lookup, which runs as its owner, so it is read on the system store, bound to the read's own
-	// target and the first document whose own mention a block of it hides (edgesLookupOf).
-	for index := len(fixture.reads); index < len(every); index++ {
-		read := &every[index]
-		if read.probes == probesNone {
-			continue
-		}
-		lookup := edgesLookupOf(t, pool, *read)
-		for setting, settings := range edgesPlanSettings {
-			read.lookups[setting] = explainAnalyzed(t, pool, lookup, settings.settings...)
+			read.plans[setting] = explainAnalyzed(t, pool, read.statement, settings.settings...)
 		}
 	}
 	reads, probe, kinds := every[:len(fixture.reads)], every[len(fixture.reads)], every[len(fixture.reads)+1:]
@@ -405,7 +386,7 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 					// again by one space each.
 					t.Logf("head in statement, document: %s", strings.Join(strings.Fields(read.statement.sql), " "))
 				}
-				requireMainsRows(t, request, read)
+				requireMainsRows(t, pool, read)
 			})
 		}
 	})
@@ -443,14 +424,11 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 
 	t.Run("probe case", func(t *testing.T) {
 		t.Run("rows", func(t *testing.T) {
-			requireMainsRows(t, request, probe)
+			requireMainsRows(t, pool, probe)
 		})
 		for setting, settings := range edgesPlanSettings {
 			t.Run(settings.name, func(t *testing.T) {
 				requireProbeRule(t, probe.plans[setting], probe.probes)
-			})
-			t.Run("lookup/"+settings.name, func(t *testing.T) {
-				requireLookupRule(t, probe.lookups[setting])
 			})
 		}
 	})
@@ -466,17 +444,12 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 		for _, member := range kinds {
 			t.Run(member.name, func(t *testing.T) {
 				t.Run("rows", func(t *testing.T) {
-					requireMainsRows(t, request, member)
+					requireMainsRows(t, pool, member)
 				})
 				for setting, settings := range edgesPlanSettings {
 					t.Run(settings.name, func(t *testing.T) {
 						requireProbeRule(t, member.plans[setting], member.probes)
 					})
-					if member.probes != probesNone {
-						t.Run("lookup/"+settings.name, func(t *testing.T) {
-							requireLookupRule(t, member.lookups[setting])
-						})
-					}
 				}
 			})
 		}
@@ -525,18 +498,10 @@ const edgesProbeDocuments = 100
 // true, which runs no probe.
 const edgesWholeDocumentRead = "whole document"
 
-// edgesProbeCarryingReads is the list "The in reads that carry heldByABlock's probe" of the plan of
-// the graph read's one-hop change: refs.Edges' in read of a node of every kind nodeRegistry
-// resolves, whose first arm carries the probe for every kind, and the whole-document read, which
-// carries none. The kinds case compares it with nodeKinds first, so a kind a later build resolves
-// fails it until it is listed here, and the fixture writes a node of each. The store's own kinds
-// (graphstore.KindPerson and its three siblings) are read as an issue is, by the node's address,
-// and so are the kinds of the store cybermonklabs/legion#4193 registers: an interaction, a lens, a
-// finding of a lens (lens_block), a kind of the lens catalogue, a risk and a constraint.
 var edgesProbeCarryingReads = []string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
 	graphstore.KindConstraint, graphstore.KindInteraction, "issue", graphstore.KindLens, graphstore.KindLensBlock,
-	graphstore.KindLensKind, "message", "message_block", "page", "person", graphstore.KindRisk, "role", "session",
+	graphstore.KindLensKind, "message", "message_block", "page", "person", ResultNodeKind, graphstore.KindRisk, "role", "session",
 	edgesWholeDocumentRead,
 }
 
@@ -671,11 +636,11 @@ var edgesBlockArms = []edgesBlockArm{
 	},
 	{
 		arm:  graphViewArm{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
-		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND NOT starts_with(c.replies_to_block, 'ask/'::text)`,
+		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND c.replies_to_block !~~ 'ask/%'::text`,
 	},
 	{
 		arm:  graphViewArm{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
-		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND starts_with(c.replies_to_block, 'ask/'::text)`,
+		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND c.replies_to_block ~~ 'ask/%'::text`,
 	},
 	{
 		arm:  graphViewArm{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
@@ -686,40 +651,18 @@ var edgesBlockArms = []edgesBlockArm{
 // An Index Cond keys a column when one of its comparisons has that column on the left, which is
 // where the plan writes an index's column, alone or under the scan's alias, each comparison in
 // parentheses. namesSourceDocument finds a scan of block_refs that tests the source document at
-// all, in its Index Cond or its Filter (the Filter less blockRefsPolicy, the policy of block_refs,
-// which tests the document of every row a request reads): heldByABlock's probe, or under form F2
-// the probe's read of a link its lookup answered (documentBlockHolds), which
-// condRereadsHeldBlockLink finds by its Index Cond: block_refs' primary key, artifact_id compared
-// with the lookup's row and the rest of the key as one row at least and at most the lookup's, under
-// the lookup's alias, which the plan writes with a number after it where the statement holds the
-// lookup more than once (heldBlockLinkAlias). namesRepliesToBlock finds a scan that tests the block
-// a reply names at all, and condKeysOwnID an Index Cond that keys a row's own id, as text or not.
-const heldBlockLinkAlias = heldBlockLink + `(?:_\d+)?`
-
+// all, in its Index Cond or its Filter: heldByABlock's probe. namesRepliesToBlock finds a scan
+// that tests the block a reply names at all, and condKeysOwnID an Index Cond that keys a row's own
+// id, as text or not.
 var (
-	condKeysToKind           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
-	condKeysToID             = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
-	condKeysSourceDocument   = regexp.MustCompile(`\(\((?:[a-z_][a-z0-9_]*\.)?artifact_id\)::text = `)
-	namesSourceDocument      = regexp.MustCompile(`\bartifact_id\b`)
-	blockRefsPolicy          = regexp.MustCompile(`\(\(InitPlan \d+\)\.col1 OR \(InitPlan \d+\)\.col1 OR dispatch_artifact_visible\(artifact_id\)\)`)
-	condRereadsHeldBlockLink = regexp.MustCompile(`^\(\(artifact_id = (` + heldBlockLinkAlias + `)\.artifact_id\)` +
-		` AND \(ROW\(block_id, to_kind, to_id, kind\) >= ROW\((` + heldBlockLinkAlias + `)\.block_id, (` + heldBlockLinkAlias + `)\.to_kind, (` + heldBlockLinkAlias + `)\.to_id, (` + heldBlockLinkAlias + `)\.kind\)\)` +
-		` AND \(ROW\(block_id, to_kind, to_id, kind\) <= ROW\((` + heldBlockLinkAlias + `)\.block_id, (` + heldBlockLinkAlias + `)\.to_kind, (` + heldBlockLinkAlias + `)\.to_id, (` + heldBlockLinkAlias + `)\.kind\)\)\)$`)
-	heldBlockLinkScan      = regexp.MustCompile(`^` + heldBlockLinkAlias + `$`)
+	condKeysToKind         = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
+	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
+	condKeysSourceDocument = regexp.MustCompile(`\(\((?:[a-z_][a-z0-9_]*\.)?artifact_id\)::text = `)
+	namesSourceDocument    = regexp.MustCompile(`\bartifact_id\b`)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
 	condKeysOwnID          = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?id(?:\)::text)? = `)
 )
-
-// rereadsHeldBlockLink reports whether a scan of block_refs through index, with Index Cond cond,
-// is documentBlockHolds' read of one link its lookup answered: block_refs' primary key, keyed by
-// condRereadsHeldBlockLink on the row of one lookup, the same alias in every comparison. A read
-// by any other index, or by any other condition, is not.
-func rereadsHeldBlockLink(index, cond string) bool {
-	aliases := condRereadsHeldBlockLink.FindStringSubmatch(cond)
-	return index == "block_refs_pkey" && aliases != nil &&
-		!slices.ContainsFunc(aliases[2:], func(alias string) bool { return alias != aliases[1] })
-}
 
 // edgeKey is one row of an in statement, comparable: its edge kind, the node at its other end,
 // the block of the node read that it is at (empty: the node itself), its created_at in
@@ -777,18 +720,14 @@ type edgesRead struct {
 	probes         edgesProbes
 	statement      recordedStatement
 	plans          [len(edgesPlanSettings)]json.RawMessage
-	// lookups is the plan of documentBlockHolds' lookup for one probe of the read under each of
-	// edgesPlanSettings, for a read that carries the probe (edgesLookupOf).
-	lookups [len(edgesPlanSettings)]json.RawMessage
 }
 
 // edgesStatement is query's in statement: the statement readEdgeRows sends, the first refs.Edges
-// sends, as somebody who proves no author reads it, for whom no node of the fixture is reserved,
-// under planViewer where q is a request store's.
-func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
+// sends.
+func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: q}
-	if _, err := readEdgeRows(planContext(), recorder, model.Actor{}, query); err != nil {
+	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
 		t.Fatalf("read the edge rows of %+v: %v", query, err)
 	}
 	if len(recorder.statements) != 1 {
@@ -797,11 +736,10 @@ func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
 	return recorder.statements[0]
 }
 
-// edgeStatementRows runs an in statement and answers its rows, in the order it gave them, under
-// planViewer where q is a request store's.
-func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []edgeKey {
+// edgeStatementRows runs an in statement and answers its rows, in the order it gave them.
+func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatement) []edgeKey {
 	t.Helper()
-	rows, err := q.Query(planContext(), statement.sql, statement.args...)
+	rows, err := q.Query(context.Background(), statement.sql, statement.args...)
 	if err != nil {
 		t.Fatalf("run the in statement: %v\n%s", err, statement.sql)
 	}
@@ -829,7 +767,7 @@ func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []e
 
 // requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
 // and none of read.hidden, and the head's rows are main's, in order.
-func requireMainsRows(t *testing.T, q Queryer, read edgesRead) {
+func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	want := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
 	answered := map[edgeKey]bool{}
@@ -885,13 +823,9 @@ func edgeRowsDifference(got, want []edgeKey) string {
 // requireKeyedReads holds plan to c-graph-edges' plan rule, over every scan that ran: a scan the
 // executor never ran read no row and is not judged. Every scan of a link table reads the table by
 // target, with an Index Cond on to_id, its own or its bitmap's: a scan keyed by to_kind alone
-// reads every link of that kind in the database. The one exemption is heldByABlock's read of a
-// block link its lookup answered (documentBlockHolds), keyed on the whole of block_refs' primary
-// key through a row comparison (rereadsHeldBlockLink), which reads that one link: the lookup's own
-// read of block_refs, by target, is held to the rule in the plan of its body (requireLookupRule).
-// No read of a blocks table is a sequential scan or a scan with no Index Cond, the two forms a
-// read of the whole table takes; a read of a source's block by its item and its block id is
-// keyed. No read of a blocks table is an input of
+// reads every link of that kind in the database. No read of a blocks table is a sequential scan
+// or a scan with no Index Cond, the two forms a read of the whole table takes; a read of a
+// source's block by its item and its block id is keyed. No read of a blocks table is an input of
 // a hash join unless it is an index probe (isIndexProbe): a hash join reads each of its inputs
 // whole, once. And every scan of comments or messages that tests replies_to_block, in a condition
 // or through an index whose predicate holds it, reads by replies_to_block in its Index Cond (D11 of
@@ -915,7 +849,7 @@ func requireKeyedReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawM
 			// A scan the executor never ran.
 		case node.Type != "Index Scan" && node.Type != "Index Only Scan":
 			fail("%s (loops %g) reads %s whole, through no index", node, node.Loops, node.Relation)
-		case link && !condKeysToID.MatchString(node.IndexCond) && !rereadsHeldBlockLink(node.Index, node.IndexCond):
+		case link && !condKeysToID.MatchString(node.IndexCond):
 			fail("%s (loops %g, rows %g) reads %s with Index Cond %q, not by to_id", node, node.Loops, node.Rows, node.Relation, node.IndexCond)
 		case blocks && node.IndexCond == "":
 			fail("%s (loops %g) reads %s whole, with no Index Cond", node, node.Loops, node.Relation)
@@ -1145,7 +1079,7 @@ func requireCountedReads(t *testing.T, plan json.RawMessage, counts map[string]i
 // the in read must read of it. A document's current blocks are its document_blocks rows; an
 // item's are its blocks that hold a position. Each count must be above 0, since the fixture
 // writes a link of each table into each read node's blocks, and a count of 0 would judge nothing.
-func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
+func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]int {
 	t.Helper()
 	blockKind, blocks := "block", `select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $4`
 	if query.Kind != "artifact" {
@@ -1178,7 +1112,7 @@ func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 // column or one of blockNodeKinds, with its FROM clause. parseGraphViewArms splits the view's text
 // at each top-level UNION ALL; the same split gives each arm's text, whose FROM clause runs from
 // its FROM line to its end.
-func graphViewBlockArms(t *testing.T, q Queryer) []string {
+func graphViewBlockArms(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	var definition string
 	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
@@ -1211,22 +1145,14 @@ func graphViewBlockArms(t *testing.T, q Queryer) []string {
 	return found
 }
 
-// requireProbeRule holds plan to c-graph-edges' probe rule: no scan of block_refs that ran is a
-// sequential scan, and as many probes ran as want says. heldByABlock's probe of block_refs takes
-// form F2 (documentBlockHolds): its lookup, dispatch_block_refs_by_source, reads block_refs as its
-// owner, in a plan an EXPLAIN of the statement does not show (a Function Scan names the function
-// alone), and requireLookupRule holds that plan to the rule's Index Cond. So in plan each Function
-// Scan of the lookup that ran is a probe that ran, and every scan of block_refs that ran and tests
-// the source document in its Index Cond, its Recheck Cond or its Filter, less the policy of
-// block_refs (blockRefsPolicy), is either the probe's read of a row the lookup answered - through
-// block_refs' primary key, its Index Cond keyed on one lookup's row (condRereadsHeldBlockLink), at
-// most one row a loop - or a probe of its own, which reads block_refs through an Index Cond that
-// holds to_kind, to_id and (artifact_id)::text, a Bitmap Heap Scan through a Bitmap Index Scan of
-// its bitmap that carries that Index Cond; and neither removes a row by a filter, so the policy of
-// block_refs passes each link the probe reads. Rows Removed by Filter is an average for each loop,
-// rounded to a whole number, so no row removed is at most 0.5 times the loops in all, and Actual
-// Rows one rounded to two decimals, so one row a loop is at most 1.005: the precision of the
-// plan's own numbers, the one margin the Verification document's "Running the checks" allows.
+// requireProbeRule holds plan to c-graph-edges' probe rule: every scan of block_refs that ran and
+// tests the source document in its Index Cond, its Recheck Cond or its Filter (heldByABlock's
+// probe) reads block_refs through an Index Cond that holds to_kind, to_id and
+// (artifact_id)::text, a Bitmap Heap Scan through a Bitmap Index Scan of its bitmap that carries
+// that Index Cond, and removes no row by a filter; no scan of block_refs that ran is a sequential
+// scan; and as many probes ran as want says. Rows Removed by Filter is an average for each loop,
+// rounded to a whole number, so no row removed is at most 0.5 times the loops in all, the one
+// margin the Verification document's "Running the checks" allows.
 func requireProbeRule(t *testing.T, plan json.RawMessage, want edgesProbes) {
 	t.Helper()
 	failed := false
@@ -1234,24 +1160,15 @@ func requireProbeRule(t *testing.T, plan json.RawMessage, want edgesProbes) {
 	keysProbe := func(cond string) bool {
 		return condKeysToKind.MatchString(cond) && condKeysToID.MatchString(cond) && condKeysSourceDocument.MatchString(cond)
 	}
-	judge := func(scan, index string, loops, rows float64, conds []string, filter, recheck string, removed float64) {
+	judge := func(scan string, loops float64, conds []string, filter, recheck string, removed float64) {
 		t.Helper()
-		tested := append([]string{blockRefsPolicy.ReplaceAllString(filter, ""), blockRefsPolicy.ReplaceAllString(recheck, "")}, conds...)
-		if !slices.ContainsFunc(tested, namesSourceDocument.MatchString) {
+		if !slices.ContainsFunc(append([]string{filter, recheck}, conds...), namesSourceDocument.MatchString) {
 			return
 		}
-		reread := len(conds) == 1 && rereadsHeldBlockLink(index, conds[0])
-		switch {
-		case reread && rows > 1.005:
+		ran++
+		if !slices.ContainsFunc(conds, keysProbe) {
 			failed = true
-			t.Errorf("heldByABlock's read %s (loops %g) of the links its lookup answered read %g rows a loop; want at most one, the row of the primary key it is given", scan, loops, rows)
-		case reread:
-		case !slices.ContainsFunc(conds, keysProbe):
-			ran++
-			failed = true
-			t.Errorf("heldByABlock's probe %s (loops %g) reads block_refs with Index Cond %q and Filter %q: no Index Cond of it holds to_kind, to_id and (artifact_id)::text, and it is no read of the rows its lookup answered by block_refs_pkey", scan, loops, conds, filter)
-		default:
-			ran++
+			t.Errorf("heldByABlock's probe %s (loops %g) reads block_refs with Index Cond %q and Filter %q: no Index Cond of it holds to_kind, to_id and (artifact_id)::text", scan, loops, conds, filter)
 		}
 		if removed*loops > 0.5*loops {
 			failed = true
@@ -1259,10 +1176,6 @@ func requireProbeRule(t *testing.T, plan json.RawMessage, want edgesProbes) {
 		}
 	}
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Type == "Function Scan" && heldBlockLinkScan.MatchString(node.Alias) && node.Loops > 0 {
-			ran++
-			continue
-		}
 		if node.Relation != "block_refs" || node.Loops == 0 {
 			continue
 		}
@@ -1273,7 +1186,7 @@ func requireProbeRule(t *testing.T, plan json.RawMessage, want edgesProbes) {
 		case "Bitmap Heap Scan":
 			// Judged with its bitmap below.
 		default:
-			judge(node.String(), node.Index, node.Loops, node.Rows, []string{node.IndexCond}, node.Filter, node.RecheckCond, node.RowsRemovedByFilter)
+			judge(node.String(), node.Loops, []string{node.IndexCond}, node.Filter, node.RecheckCond, node.RowsRemovedByFilter)
 		}
 	}
 	for _, scan := range explaintest.BitmapHeapScans(t, plan, "block_refs") {
@@ -1284,7 +1197,7 @@ func requireProbeRule(t *testing.T, plan json.RawMessage, want edgesProbes) {
 		for _, index := range scan.BitmapIndexScans {
 			conds = append(conds, index.IndexCond)
 		}
-		judge(scan.Scan.String(), "", scan.Scan.Loops, scan.Scan.Rows, conds, scan.Scan.Filter, scan.Scan.RecheckCond, scan.Scan.RowsRemovedByFilter)
+		judge(scan.Scan.String(), scan.Scan.Loops, conds, scan.Scan.Filter, scan.Scan.RecheckCond, scan.Scan.RowsRemovedByFilter)
 	}
 	switch {
 	case want == probesAtLeastOne && ran == 0:
@@ -1292,91 +1205,11 @@ func requireProbeRule(t *testing.T, plan json.RawMessage, want edgesProbes) {
 		t.Errorf("no probe of block_refs by the source document ran, though the read's rows hide a document's mention behind its block")
 	case want == probesNone && ran > 0:
 		failed = true
-		t.Errorf("%d probes of block_refs by the source document ran, in a read that writes no probe", ran)
+		t.Errorf("%d scans of block_refs test the source document, in a read that writes no probe", ran)
 	}
 	if failed {
 		t.Logf("the plan's scans:%s", planScans(t, plan))
 	}
-}
-
-// requireLookupRule holds lookup, the plan of the body of documentBlockHolds' lookup
-// (edgesLookupStatement) as it runs, as its owner, to the probe rule's Index Cond: at least one
-// scan of block_refs ran, and each that ran reads block_refs through an Index Cond that holds
-// to_kind, to_id and (artifact_id)::text - block_refs_to_source's three columns - a Bitmap Heap
-// Scan through a Bitmap Index Scan of its bitmap that carries it, and removes no row by a filter,
-// with the margin requireProbeRule allows.
-func requireLookupRule(t *testing.T, lookup json.RawMessage) {
-	t.Helper()
-	failed := false
-	ran := 0
-	judge := func(scan string, loops float64, conds []string, filter string, removed float64) {
-		t.Helper()
-		ran++
-		if !slices.ContainsFunc(conds, func(cond string) bool {
-			return condKeysToKind.MatchString(cond) && condKeysToID.MatchString(cond) && condKeysSourceDocument.MatchString(cond)
-		}) {
-			failed = true
-			t.Errorf("heldByABlock's lookup reads block_refs by %s (loops %g) with Index Cond %q and Filter %q: no Index Cond of it holds to_kind, to_id and (artifact_id)::text", scan, loops, conds, filter)
-		}
-		if removed*loops > 0.5*loops {
-			failed = true
-			t.Errorf("heldByABlock's lookup %s removed %g rows by its filter in each of %g loops, %g in all; want none", scan, removed, loops, removed*loops)
-		}
-	}
-	for _, node := range explaintest.Nodes(t, lookup) {
-		if node.Relation != "block_refs" || node.Loops == 0 {
-			continue
-		}
-		switch node.Type {
-		case "Seq Scan":
-			failed = true
-			t.Errorf("heldByABlock's lookup %s (loops %g) reads block_refs whole", node, node.Loops)
-		case "Bitmap Heap Scan":
-			// Judged with its bitmap below.
-		default:
-			judge(node.String(), node.Loops, []string{node.IndexCond}, node.Filter, node.RowsRemovedByFilter)
-		}
-	}
-	for _, scan := range explaintest.BitmapHeapScans(t, lookup, "block_refs") {
-		if scan.Scan.Loops == 0 {
-			continue
-		}
-		conds := make([]string, 0, len(scan.BitmapIndexScans))
-		for _, index := range scan.BitmapIndexScans {
-			conds = append(conds, index.IndexCond)
-		}
-		judge(scan.Scan.String(), scan.Scan.Loops, conds, scan.Scan.Filter, scan.Scan.RowsRemovedByFilter)
-	}
-	if ran == 0 {
-		failed = true
-		t.Errorf("heldByABlock's lookup read no row of block_refs through any scan that ran")
-	}
-	if failed {
-		t.Logf("the lookup's scans:%s", planScans(t, lookup))
-	}
-}
-
-// edgesLookupOf is the statement documentBlockHolds' lookup runs for one probe of read: the body
-// of dispatch_block_refs_by_source, read from pg_proc, bound to the target a block link of the
-// first document whose own mention of read's node a block of it hides stores (its to_kind and
-// to_id, as the edge's row carries them) and that document's uuid as an edge writes it.
-func edgesLookupOf(t *testing.T, q Queryer, read edgesRead) recordedStatement {
-	t.Helper()
-	index := slices.IndexFunc(read.hidden, func(key edgeKey) bool { return key.otherKind == "artifact" })
-	if index < 0 {
-		t.Fatalf("%s hides no document's own mention, so no probe of block_refs answers it", read.name)
-	}
-	document := read.hidden[index].otherID
-	var body, toKind, toID string
-	if err := q.QueryRow(context.Background(), `select p.prosrc from pg_proc p
-		where p.pronamespace = 'public'::regnamespace and p.proname = 'dispatch_block_refs_by_source'`).Scan(&body); err != nil {
-		t.Fatalf("read the body of dispatch_block_refs_by_source: %v", err)
-	}
-	if err := q.QueryRow(context.Background(), `select to_kind, to_id from block_refs
-		where artifact_id = $1::uuid and to_kind = $2 order by to_id limit 1`, document, read.query.Kind).Scan(&toKind, &toID); err != nil {
-		t.Fatalf("read the block link of %s's document %s to its %s node: %v", read.name, document, read.query.Kind, err)
-	}
-	return recordedStatement{sql: body, args: []any{toKind, toID, document}}
 }
 
 // planScans is every node of plan that reads a relation or an index, one to a line, as a failure
@@ -1403,9 +1236,15 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 }
 
 // requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
-// the B-tree on (to_kind, to_id, ((artifact_id)::text)), and no other index of block_refs starts
-// with to_kind, so block_refs keeps one index of targets.
-func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
+// the B-tree on (to_kind, to_id, ((artifact_id)::text)), block_refs' one index of targets, which the
+// edge read and every equality read of block_refs by its target read. The one other index of
+// block_refs that starts with to_kind it admits is block_refs_to_block_range, by its name and its
+// exact definition, the B-tree on (to_kind, to_id COLLATE "C") partial on the block kinds of
+// to_kind: the range index of the closure's in statement (linksInQuery, migration 20261215080458),
+// which reads the links into the blocks of each of the issue's own documents and items by a range
+// of their node ids in "C", and which an equality in the database's collation cannot read. Any
+// other index of block_refs that starts with to_kind is refused.
+func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select indexname, indexdef from pg_indexes
@@ -1423,10 +1262,17 @@ func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 	found := false
 	for _, index := range definitions {
 		name, definition := index[0], index[1]
-		if name == "block_refs_to_source" {
+		switch name {
+		case "block_refs_to_source":
 			found = true
 			if !strings.HasSuffix(definition, ".block_refs USING btree (to_kind, to_id, ((artifact_id)::text))") {
 				t.Errorf("block_refs_to_source is %q; want the B-tree on (to_kind, to_id, ((artifact_id)::text))", definition)
+			}
+			continue
+		case "block_refs_to_block_range":
+			if !strings.HasSuffix(definition, `.block_refs USING btree (to_kind, to_id COLLATE "C") WHERE `+
+				`(to_kind = ANY (ARRAY['block'::text, 'comment_block'::text, 'message_block'::text, 'ask_block'::text]))`) {
+				t.Errorf("block_refs_to_block_range is %q; want the B-tree on (to_kind, to_id COLLATE \"C\") where to_kind is a block kind", definition)
 			}
 			continue
 		}
@@ -1445,7 +1291,7 @@ func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 // and comments and messages, whose replies_to_block names a block), how many links of it the
 // fixture holds into the blocks of subject, current or not, and how many into other blocks of the
 // same kind.
-func blockLinkCounts(t *testing.T, q Queryer, subject edgesSubject) map[string][2]int {
+func blockLinkCounts(t *testing.T, q store.Queryer, subject edgesSubject) map[string][2]int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select link, count(*) filter (where to_id = any($2)), count(*) filter (where not to_id = any($2))
@@ -1521,7 +1367,7 @@ var edgesFixtureTables = []copyTable{
 	{name: "comment_blocks", columns: []string{"comment_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
 	{name: "message_blocks", columns: []string{"message_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_at", "removed_at", "created_at"}},
 	{name: "refs", columns: []string{"from_kind", "from_id", "to_kind", "to_id", "kind", "created_at"}},
-	{name: "graph_nodes", columns: []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event", "project_key"}},
+	{name: "graph_nodes", columns: []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
 	{name: "block_refs", columns: []string{"artifact_id", "block_id", "from_node", "to_kind", "to_id", "kind", "to_types", "created_version", "created_at", "node_kind", "node_address"}},
 	{name: "graph_tuples", columns: []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "legacy_source_seq", "asserted"}},
 	{name: "ask_block_refs", columns: []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
@@ -1605,17 +1451,16 @@ func (w *edgesFixtureWriter) issue(key, project string, number int) {
 	w.add("issues", key, project, number, key, edgesFixtureActor, fmt.Sprintf("U%07d", number), at, at)
 }
 
-// edgesDocument is a document of the fixture: its uuid; its ref_key, which the copy writes as the
-// artifacts_ref_key trigger does, from its issue, else its project, and its slug; and its project,
-// which the node of each of its blocks names (storeNode).
-type edgesDocument struct{ id, refKey, project string }
+// edgesDocument is a document of the fixture: its uuid and its ref_key, which the copy writes as
+// the artifacts_ref_key trigger does, from its issue, else its project, and its slug.
+type edgesDocument struct{ id, refKey string }
 
 func (w *edgesFixtureWriter) document(issue *string, project, slug string) edgesDocument {
 	owner := project
 	if issue != nil {
 		owner = *issue
 	}
-	document := edgesDocument{id: w.uuid(), refKey: owner + "/" + slug, project: project}
+	document := edgesDocument{id: w.uuid(), refKey: owner + "/" + slug}
 	w.add("artifacts", document.id, issue, project, slug, slug, "doc", document.refKey, edgesFixtureActor, w.at())
 	return document
 }
@@ -1682,21 +1527,14 @@ func (w *edgesFixtureWriter) blockRef(document edgesDocument, blockID, kind stri
 	return node, at
 }
 
-// storeNode writes the store's node of kind and id, in state, once, in project. It records no
-// event, as a write by no event does (graphstore.NoEvent). Every writer of this build names the
-// project of a block's and an item's node, its document's or its issue's (refs' blockNode,
-// graphstore.AskNode, MessageNode and the comment's node), and a node that names neither a project
-// nor parties is one only an earlier build wrote, which the project census refuses as unscoped
-// until backfill-graph-store states its project (graphcensus.ProjectComplete). The row security of
-// graph_nodes and graph_tuples (dispatch_node_visible, dispatch_tuple_end_visible) passes such a
-// node to no viewer that is off the fast path, as planViewer is, so the fixture writes each node
-// with its project, as the store holds it.
-func (w *edgesFixtureWriter) storeNode(kind, id, supertag, state, project string) {
+// storeNode writes the store's node of kind and id, in state, once. It records no event, as a
+// write by no event does (graphstore.NoEvent).
+func (w *edgesFixtureWriter) storeNode(kind, id, supertag, state string) {
 	if w.nodes[[2]string{kind, id}] {
 		return
 	}
 	w.nodes[[2]string{kind, id}] = true
-	w.add("graph_nodes", kind, id, supertag, graphstore.VisibilityProject, state, w.at(), edgesFixtureActor, int(graphstore.NoEvent), project)
+	w.add("graph_nodes", kind, id, supertag, graphstore.VisibilityProject, state, w.at(), edgesFixtureActor, int(graphstore.NoEvent))
 }
 
 // storeTuple writes a tuple of the store, which asserts, or retracts where asserted is false, and
@@ -1712,7 +1550,7 @@ func (w *edgesFixtureWriter) storeTuple(fromKind, fromID, kind string, to Target
 // view answers the edge at.
 func (w *edgesFixtureWriter) tupleLink(document edgesDocument, blockID string, to Target, state string, retracted bool) (string, time.Time) {
 	node := document.refKey + "#" + blockID
-	w.storeNode(BlockNodeKind, node, BlockSupertag, state, document.project)
+	w.storeNode(BlockNodeKind, node, BlockSupertag, state)
 	at := w.at()
 	w.add("block_refs", document.id, blockID, node, to.Kind, to.ID, "mentions", nil, 1, at, BlockNodeKind, node)
 	w.storeTuple(BlockNodeKind, node, "mentions", to, at, true)
@@ -1727,7 +1565,7 @@ func (w *edgesFixtureWriter) tupleLink(document edgesDocument, blockID string, t
 // document that names the ask's node. It answers the ask's id and the tie's time.
 func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, to Target) (string, time.Time) {
 	ask := w.uuid()
-	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive, document.project)
+	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive)
 	at := w.at()
 	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
 	w.storeTuple(graphstore.KindAsk, ask, TupleShaped, to, at, true)
@@ -1987,7 +1825,7 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 	// alone.
 	stand := func(kind, id, state, relation string, to Target, retracted bool) edgeKey {
 		stored := StoredKindOf(kind)
-		w.storeNode(stored, id, stored, state, "CORE")
+		w.storeNode(stored, id, stored, state)
 		at := w.at()
 		w.storeTuple(stored, id, relation, to, at, true)
 		if retracted {
@@ -2008,24 +1846,19 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 }
 
 // subjectDocument writes the document of the two document reads, of CORE-1, with two current
-// blocks, each with the node the block index states for it in the document's project, and the
-// links of cite into it. The nodes are there as the store holds them, since a tuple of the store
-// passes graph_tuples' row security only where the node at each of its ends does
-// (dispatch_tuple_end_visible), so the links of the tuple arm into a block, tupleLink's and
-// shapedTie's, are listed only where the block's node is held. Beside them it writes a typed
-// pointer into its first block whose target type the pointer's attribute does not allow, which
-// block_ref_listed hides, and the pointer's document's own mention of that block, which
-// heldByABlock hides behind the pointer; an answered ask's shaped tie to its first block, which
-// the store states on the ask's node and graph_edges answers from its tuple arm (shapedTie); and
-// the asks and comments anchored to it and owned by it. It answers the subject as the read with
-// WholeDocuments false lists it, and as the read with WholeDocuments true does.
+// blocks and the links of cite into it. Beside them it writes a typed pointer into its first block
+// whose target type the pointer's attribute does not allow, which block_ref_listed hides, and the
+// pointer's document's own mention of that block, which heldByABlock hides behind the pointer;
+// an answered ask's shaped tie to its first block, which the store states on the ask's node and
+// graph_edges answers from its tuple arm (shapedTie); and the asks and comments anchored to it and
+// owned by it. It answers the subject as the read with WholeDocuments false lists it, and as the
+// read with WholeDocuments true does.
 func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 	document := w.document(new("CORE-1"), "CORE", "subject-md")
 	subject := edgesSubject{node: Target{Kind: "artifact", ID: document.refKey}, blockKind: "block", gone: document.refKey + "#b9"}
 	whole := edgesSubject{node: subject.node}
 	for index := range subject.blocks {
 		node, at := w.documentBlock(document, "b"+strconv.Itoa(index+1), "paragraph")
-		w.storeNode(BlockNodeKind, node, BlockSupertag, graphstore.StateLive, document.project)
 		subject.blocks[index] = node
 		subject.listed = append(subject.listed, edgeAt("part_of", "block", node, "", at))
 		whole.listed = append(whole.listed, edgeAt("part_of", "block", node, "", at))
@@ -2064,20 +1897,16 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 	return subject, whole
 }
 
-// subjectItem writes the ask, comment or message of a read, of CORE-1, with its node in CORE, as
-// its create states it, two current blocks, a block a later revision removed and the links of
-// cite into them. The item's node is there since an item's block passes the row security of a
-// tuple that ends at it by the item's node (dispatch_node_visible), so tupleLink's link into the
-// block is listed only where that node is held. Beside them it writes three replies: one to its
-// first block, which is listed under that block and not by its replies_to edge to the item; one
-// to the item alone; and one to the removed block, which is listed by its edge to the item alone.
-// A comment's replies also name it as the comment they answer, which the read folds into their
-// replies_to edges (foldsAnswers). It writes a typed pointer into its second block too, which is
-// listed: block_ref_listed reads document_blocks alone, so it hides no pointer into an item's
-// block.
+// subjectItem writes the ask, comment or message of a read, of CORE-1, with two current blocks, a
+// block a later revision removed and the links of cite into them. Beside them it writes three
+// replies: one to its first block, which is listed under that block and not by its replies_to
+// edge to the item; one to the item alone; and one to the removed block, which is listed by its
+// edge to the item alone. A comment's replies also name it as the comment they answer, which the
+// read folds into their replies_to edges (foldsAnswers). It writes a typed pointer into its second
+// block too, which is listed: block_ref_listed reads document_blocks alone, so it hides no pointer
+// into an item's block.
 func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	id, _ := w.item(kind, edgesItem{issue: new("CORE-1")})
-	w.storeNode(string(kind), id, string(kind), graphstore.StateLive, "CORE")
 	subject := edgesSubject{node: Target{Kind: string(kind), ID: id}, blockKind: kind.BlockKind()}
 	for index := range subject.blocks {
 		node, at := w.itemBlock(kind, id, "b"+strconv.Itoa(index+1), new(index))
@@ -2165,7 +1994,7 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 // block of n in the same two ways. Each read is the Query GET /api/v1/references?to=<n> sends with
 // no ?kind= (api.parseReferencesQuery), a session's, which no reference names, with no filter, and
 // the whole-document read as refs.ReferencedBy sends it. Each is held to main's statement for that
-// Query: mainEdgesInIssue with n's kind bound as $1 for the thirteen kinds with no arm over
+// Query: mainEdgesInIssue with n's kind bound as $1 for kinds with no arm over
 // blocks, and the held text of its read for a document, an ask, a comment, a message and the whole
 // document. Main lists E's mentions and those of D's block, and hides D's own behind its block's,
 // which a probe of D's block links found; the whole-document read lists D and E by their own
@@ -2191,7 +2020,8 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 		case "component":
 			node = w.kindsComponent()
 		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage,
-			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind, graphstore.KindRisk:
+			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind,
+			ResultNodeKind, graphstore.KindRisk:
 			node = Target{Kind: name, ID: name + "-kinds"}
 		case graphstore.KindLensBlock:
 			// A finding is addressed by its lens and its block id (graphstore.ParseFindingID).
@@ -2248,4 +2078,43 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 		members = append(members, member)
 	}
 	return members
+}
+
+func TestEdgesKeepTheirExcerptSourcesOffTheWire(t *testing.T) {
+	t.Parallel()
+	edge := Edge{GraphEdge: model.GraphEdge{Kind: "mentions", Direction: "in",
+		Node: model.GraphNode{Kind: "artifact", ID: "origin"}}}
+	head := model.GraphExcerpt{Text: "The document name"}
+	edge.ReplaceExcerpt(&head, ExcerptSource{Head: head.Text})
+	if edge.Excerpt != &head || edge.Source().Head != head.Text {
+		t.Fatalf("the edge lost its head or source: %+v, %+v", edge.GraphEdge, edge.Source())
+	}
+	held := edge
+	stored := model.GraphExcerpt{BlockID: "task", Text: "- [ ] <!-- -->"}
+	edge.ReplaceExcerpt(&stored, ExcerptSource{})
+	if edge.Excerpt != &stored || edge.Source() != (ExcerptSource{}) {
+		t.Fatalf("replacing the excerpt retained its head's proof: %+v, %+v", edge.GraphEdge, edge.Source())
+	}
+	if held.Excerpt != &head || held.Source().Head != head.Text {
+		t.Fatalf("replacing one edge changed a copy's excerpt or proof: %+v, %+v", held.GraphEdge, held.Source())
+	}
+	written := held
+	other := model.GraphExcerpt{Text: "Another head"}
+	written.Excerpt = &other
+	if written.Source() != (ExcerptSource{}) {
+		t.Fatalf("an excerpt written without ReplaceExcerpt kept the earlier excerpt's proof: %+v", written.Source())
+	}
+	for _, read := range []Edge{held, edge} {
+		got, err := json.Marshal(read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(read.GraphEdge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("the edge's source changed its JSON:\n%s\nwant model.GraphEdge's JSON:\n%s", got, want)
+		}
+	}
 }

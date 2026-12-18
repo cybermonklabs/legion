@@ -207,13 +207,13 @@ func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 		}
 		var got published
 		cfg := listenerDeliveryHandlerConfig{
-			keepPublish: func(_ context.Context, subject string, item contracts.Envelope, msgID string) (contracts.StoredAck, error) {
+			keepPublish: func(_ context.Context, subject string, item contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 				got = published{item: item, msgID: msgID}
-				return contracts.StoredAck{Sequence: seq + 100}, nil
+				return bus.StoredAck{Sequence: seq + 100}, nil
 			},
 		}
 		holdDeliveryBounds(&cfg)
-		if err := handOverDirectFrame(t.Context(), cfg, previous, successor, frame, seq, projectAnswer{state: projectPublic}); err != nil {
+		if err := handOverDirectFrame(t.Context(), cfg, previous, successor, frame, seq); err != nil {
 			t.Fatalf("hand %s's frame %d over to %s: %v", previous, seq, successor, err)
 		}
 		return got

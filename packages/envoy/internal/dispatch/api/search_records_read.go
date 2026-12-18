@@ -34,8 +34,8 @@ import (
 // listed nor counted. A listed record shows its words, filters, caller and client. Its results and
 // opened hits are each a kind and an id, which the read resolves for the caller as the reference
 // graph resolves a node for its reader (refs.TargetNodes) and holds to the projects the caller
-// sees (the request's viewer, store.ViewerFrom): an item is named only where both admit it, and
-// every other, a deleted post's among them, is listed by its rank alone.
+// sees (access.Resolve): an item is named only where both admit it, and every other, a deleted
+// post's among them, is listed by its rank alone.
 //
 // A search's caller is told a real one - a person, an agent session or the answerer - by
 // realCallerSQL, the one statement of that rule, which both the real_callers filter and each
@@ -96,7 +96,7 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
 		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
 	// Uncorrelated, so the statement runs it once for the page and its count, not once a row.
-	everyProject := `not exists (select from projects every_project where not ` + access.ProjectClause("every_project.key", viewerParam) + `)`
+	everyProject := access.EveryProjectClause(viewerParam)
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	person := access.PersonClause(caller, viewerParam)
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
@@ -154,7 +154,8 @@ type searchRecordsQuery struct {
 	// KeywordsOnly keeps the keyword-only searches, or the full ones.
 	KeywordsOnly *bool `query:"keywords_only"`
 	// FallbackReason keeps the searches whose meaning half fell back for that reason, and none
-	// those that did not fall back.
+	// those whose record holds no reason: those that did not fall back, and those of shape
+	// keyword-busy, which record their fallback by their shape alone (searchShapeKeywordBusy).
 	FallbackReason string `query:"fallback_reason" enum:"no_embedder,embed_timeout,embed_cancelled,embed_failed,meaning_timeout,none"`
 	// Status keeps one status of a search.
 	Status string `query:"status" enum:"ok,failed,timed_out,canceled"`
@@ -291,17 +292,10 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 // records the window and the filters keep and the caller may see, by position
 // (pageOfSearchRecords), each with its results and opened hits as the caller may see them
 // (readSearchRecordItems), and the exact total of those records, whatever the position. What the
-// caller sees is the request's viewer (store.ViewerFrom, which withViewer resolved from its
-// credential), for all three steps: the check of after, the page, and its items. An after above
-// the newest record the caller may see (searchRecordsReach, under searchRecordSeenSQL) is refused,
-// as every log refuses one above the last position it has written.
-//
-// The two reads of search_records and the read of their opened hits run as the owner
-// (store.AsOwnerIn), with searchRecordSeenSQL as their rule: it reads the projects the caller does
-// not see (a private project a record names, every project of the deployment), which the row
-// security of projects hides from the request role, so under that role it would find none and
-// list the record; and the policy of search_records, which passes a record to the request role
-// only for the viewer who made it, would hide every other caller's record and its opened hits.
+// caller sees is resolved once, from its credential (access.Resolve), for all three steps: the
+// check of after, the page, and its items. An after above the newest record the caller may see
+// (searchRecordsReach, under searchRecordSeenSQL) is refused, as every log refuses one above the
+// last position it has written.
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -323,7 +317,11 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, _ := store.ViewerFrom(r.Context())
+	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if after != nil {
 		if err := s.searchRecordsReach(r, *query.After, *after, viewer); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -350,11 +348,9 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 // dismissals alone (dismissedAfterWritten).
 func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
 	var reached bool
-	if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, func(q store.Queryer) error {
-		return q.QueryRow(r.Context(),
-			`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
-			after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached)
-	}); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(),
+		`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
+		after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached); err != nil {
 		return fmt.Errorf("read the newest search record: %w", err)
 	}
 	if !reached {
@@ -428,38 +424,32 @@ func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 	if before != nil {
 		beforeAt, beforeID = &before.at, &before.id
 	}
+	rows, err := s.deps.Store.Pool.Query(ctx, statement,
+		query.From, query.To, nullableText(query.CallerKind), nullableText(query.ClientPrefix), nullableText(query.Source),
+		query.KeywordsOnly, nullableText(query.FallbackReason), nullableText(query.Status), query.RealCallers,
+		afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, 0, fmt.Errorf("read the search records: %w", err)
+	}
+	defer rows.Close()
 	records := []searchRecordRead{}
 	var total int
-	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, statement,
-			query.From, query.To, nullableText(query.CallerKind), nullableText(query.ClientPrefix), nullableText(query.Source),
-			query.KeywordsOnly, nullableText(query.FallbackReason), nullableText(query.Status), query.RealCallers,
-			afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset, access.VisibilityArgument(viewer))
+	for rows.Next() {
+		var row searchRecordRow
+		if err := rows.Scan(append([]any{&total}, row.targets()...)...); err != nil {
+			return nil, 0, fmt.Errorf("scan a search record: %w", err)
+		}
+		if row.id == nil {
+			continue
+		}
+		record, err := row.read()
 		if err != nil {
-			return fmt.Errorf("read the search records: %w", err)
+			return nil, 0, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var row searchRecordRow
-			if err := rows.Scan(append([]any{&total}, row.targets()...)...); err != nil {
-				return fmt.Errorf("scan a search record: %w", err)
-			}
-			if row.id == nil {
-				continue
-			}
-			record, err := row.read()
-			if err != nil {
-				return err
-			}
-			records = append(records, record)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read the search records: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, 0, err
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("read the search records: %w", err)
 	}
 	return records, total, nil
 }
@@ -523,10 +513,7 @@ const searchRecordOpenedHits = `
 // readSearchRecordItems adds to records the hits opened from each, and then holds every result and
 // opened hit of the page to what caller may see (searchRecordReading.shown), the page's items
 // resolved in one batch: one statement of opened hits for the page and one per kind of item for
-// the nodes (refs.TargetNodes), with viewer the projects caller sees (the request's viewer). The
-// opened hits are read as the owner (store.AsOwnerIn), as the page is: records holds only records
-// searchRecordSeenSQL passed for viewer, and the policy of search_opened_hits follows its record's,
-// which passes the request role only the records of the viewer who made them.
+// the nodes (refs.TargetNodes), with viewer the projects caller sees (access.Resolve).
 func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, viewer model.Viewer, records []searchRecordRead) error {
 	if len(records) == 0 {
 		return nil
@@ -536,26 +523,21 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	for index, record := range records {
 		ids[index], at[record.ID] = record.ID, index
 	}
-	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, searchRecordOpenedHits, ids)
-		if err != nil {
-			return fmt.Errorf("read the opened hits of the search records: %w", err)
+	rows, err := s.deps.Store.Pool.Query(ctx, searchRecordOpenedHits, ids)
+	if err != nil {
+		return fmt.Errorf("read the opened hits of the search records: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var search string
+		var hit searchRecordOpening
+		if err := rows.Scan(&search, &hit.Rank, &hit.Kind, &hit.ID, &hit.OpenedAt); err != nil {
+			return fmt.Errorf("scan an opened hit of the search records: %w", err)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var search string
-			var hit searchRecordOpening
-			if err := rows.Scan(&search, &hit.Rank, &hit.Kind, &hit.ID, &hit.OpenedAt); err != nil {
-				return fmt.Errorf("scan an opened hit of the search records: %w", err)
-			}
-			records[at[search]].OpenedHits = append(records[at[search]].OpenedHits, hit)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read the opened hits of the search records: %w", err)
-		}
-		return nil
-	}); err != nil {
-		return err
+		records[at[search]].OpenedHits = append(records[at[search]].OpenedHits, hit)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the opened hits of the search records: %w", err)
 	}
 	reading, err := s.readSearchRecordTargets(ctx, caller, viewer, records)
 	if err != nil {

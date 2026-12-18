@@ -57,16 +57,15 @@ func sharedAgentTokens(t *testing.T, setting string) *auth.SharedAgentTokens {
 }
 
 // withDocuments is options with a document service of the test's own, which BuildAppContext
-// requires: one over the options' system and request stores, event broker, identity and server URL,
-// shut down once the test ends. Options with no broker get one, which the router and the service
-// then share.
+// requires: one over the options' store, event broker, identity and server URL, shut down once
+// the test ends. Options with no broker get one, which the router and the service then share.
 func withDocuments(t testing.TB, options AppContextOptions) AppContextOptions {
 	t.Helper()
 	if options.Events == nil {
 		options.Events = events.NewBroker()
 	}
 	origins := text.ServerOrigins(options.ServerURL, options.ServedOrigins, options.FormerOrigins)
-	documents := docs.New(docs.Deps{Store: options.System, Request: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
+	documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
 	t.Cleanup(func() {
 		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -131,6 +130,7 @@ type memoryPeopleStore struct {
 // the last confirmation, zero for none.
 type memoryPerson struct {
 	RefreshToken string
+	Name         string
 	Subject      string
 	ConfirmedAt  time.Time
 }
@@ -164,17 +164,18 @@ func (s *memoryPeopleStore) runAfterSignIn() {
 	}
 }
 
-func (s *memoryPeopleStore) SignIn(_ context.Context, email, refreshToken string) error {
+func (s *memoryPeopleStore) SignIn(_ context.Context, email, refreshToken, name string) error {
 	defer s.runAfterSignIn()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.Name = name
 	s.people[email] = person
 	return nil
 }
 
-func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error {
 	defer s.runAfterSignIn()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -189,6 +190,7 @@ func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, r
 	}
 	person.Subject = subject
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.Name = name
 	s.people[email] = person
 	return nil
 }
@@ -287,7 +289,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	}
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", callback)
-	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain)
+	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
 	rig := &signInRig{
 		issuer: issuer, people: newMemoryPeople(),
 		sessions: &memorySessionStore{generations: map[string]int64{}},
@@ -295,7 +297,10 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	}
 	rig.people.sessions = rig.sessions
 	rig.people.now = rig.clock.Now
-	rig.membership = &identity.Membership{People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule}
+	rig.membership = &identity.Membership{
+		People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule,
+		Clock: clocktest.TimeoutsAtGiveUp(t, rig.clock),
+	}
 	rig.options = AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     rig.people,
@@ -423,6 +428,24 @@ func (r *signInRig) signIn(t *testing.T, claims map[string]any) *httptest.Respon
 	return callbackOn(r.handler, code, state, stateCookie)
 }
 
+func TestSignInRecordsProviderName(t *testing.T) {
+	t.Parallel()
+	rig := newDomainSignInRig(t)
+	claims := googleClaims("subject-1")
+	claims["name"] = "Sam Example"
+	response := rig.signIn(t, claims)
+	if response.Code != http.StatusFound {
+		t.Fatalf("sign-in: %d %s", response.Code, response.Body.String())
+	}
+	person, ok := rig.people.get("a.person@example.com")
+	if !ok {
+		t.Fatal("signed-in person was not recorded")
+	}
+	if person.Name != "Sam Example" {
+		t.Fatalf("stored person = %#v, want provider name", person)
+	}
+}
+
 func sessionCookie(response *httptest.ResponseRecorder) *http.Cookie {
 	for _, cookie := range response.Result().Cookies() {
 		if cookie.Name == "dsession" && cookie.Value != "" {
@@ -470,7 +493,7 @@ func TestSignInNamesThePersonByTheirUsernameNotTheEmailClaim(t *testing.T) {
 // the log; they get neither a session nor a recorded sign-in.
 func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	rig := newSignInRig(t, "")
@@ -517,7 +540,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 
 	rig.issuer.FailDiscovery(http.StatusServiceUnavailable)
 	options := rig.options
-	options.SignIn = oidc.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", "")
+	options.SignIn = oidc.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", "", oidc.WithWaitArm(testwait.BoundArm(t)))
 	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build the undiscovered process's context: %v", err)
@@ -673,9 +696,9 @@ func googleClaims(subject string) map[string]any {
 }
 
 // captureRouterLogs sends slog's default logger to a buffer until t ends.
-func captureRouterLogs(t *testing.T) *bytes.Buffer {
+func captureRouterLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 	return &logs
 }
@@ -820,7 +843,7 @@ func TestDomainSignInUnderAnotherSubjectEndsTheAddressSessions(t *testing.T) {
 func TestDomainSignInEndsACookieFromBeforeTheSwitchToDomainMode(t *testing.T) {
 	t.Parallel()
 	rig := newDomainSignInRig(t)
-	if err := rig.people.SignIn(context.Background(), rigGoogleEmail, "old-refresh-token"); err != nil {
+	if err := rig.people.SignIn(context.Background(), rigGoogleEmail, "old-refresh-token", ""); err != nil {
 		t.Fatalf("sign in the pre-switch row: %v", err)
 	}
 	generation, err := rig.sessions.EnsureSession(context.Background(), rigGoogleEmail)
@@ -913,7 +936,7 @@ func TestDomainSignInGetsNoSessionWhenAnotherAccountTakesTheAddressBeforeItsCook
 	t.Parallel()
 	rig := newDomainSignInRig(t)
 	rig.people.afterSignIn = func() {
-		if err := rig.people.SignInSubject(context.Background(), rigGoogleEmail, "google-subject-2", "refresh-2"); err != nil {
+		if err := rig.people.SignInSubject(context.Background(), rigGoogleEmail, "google-subject-2", "refresh-2", ""); err != nil {
 			t.Errorf("the other account's sign-in: %v", err)
 		}
 	}
@@ -2439,7 +2462,7 @@ func TestAuthStartAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *memoryPeopleStore) {
 	t.Helper()
 	people := newMemoryPeople()
-	if err := people.SignIn(context.Background(), "sami@d.example", "refresh-token"); err != nil {
+	if err := people.SignIn(context.Background(), "sami@d.example", "refresh-token", ""); err != nil {
 		t.Fatalf("record sign-in: %v", err)
 	}
 	sessions := &memorySessionStore{generations: map[string]int64{"sami@d.example": 0}}

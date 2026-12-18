@@ -200,13 +200,6 @@ func (other *nodeOfAnotherIssue) Error() string { return "the node is part of " 
 // Two writes of one id at one time take turns: the insert that makes the node comes before the
 // read of what it holds, and that read locks the row (for update), so the second write waits for
 // the first to commit and then reads everything the first wrote.
-//
-// The insert makes the node holding its issue alone, so row security judges the node by that
-// issue's project from its first statement (dispatch_workflow_node_visible), whichever credential
-// the request's caller holds: a node that names no issue passes only the viewer whose session or
-// person made it, which a caller on the deployment's shared token, whose credential names neither,
-// never is. The write then states the issue again with every other attribute, as it states every
-// attribute of a node it made, so a node it made is read as one that held nothing.
 func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) ([]byte, bool, error) {
 	writer, err := json.Marshal(write.actor)
 	if err != nil {
@@ -217,10 +210,10 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) ([]byte, bool, err
 		var inserted string
 		err := tx.QueryRow(ctx, `
 			insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			values ($1, $2, $1, '`+VisibilityProject+`', '`+StateLive+`', jsonb_build_object('`+AttributeIssue+`', $6::text), $3, $4, $5)
+			values ($1, $2, $1, '`+VisibilityProject+`', '`+StateLive+`', '{}', $3, $4, $5)
 			on conflict (kind, id) do nothing
 			returning id
-		`, write.kind, write.id, write.at, writer, NoEvent, write.issue).Scan(&inserted)
+		`, write.kind, write.id, write.at, writer, NoEvent).Scan(&inserted)
 		switch {
 		case err == nil:
 			made = true
@@ -243,9 +236,7 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) ([]byte, bool, err
 	if err := json.Unmarshal(heldText, &held); err != nil {
 		return nil, false, fmt.Errorf("decode the attributes of %s %s: %w", write.kind, write.id, err)
 	}
-	if made {
-		held = map[string]json.RawMessage{}
-	} else {
+	if !made {
 		issue, err := heldString(held, AttributeIssue)
 		if err != nil {
 			return nil, false, fmt.Errorf("decode the issue of %s %s: %w", write.kind, write.id, err)
@@ -395,7 +386,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	for _, field := range []struct {
 		name  string
 		value *string
-	}{{AttributeAgent, write.Agent}, {AttributeSession, write.Session}, {AttributeModel, write.Model}, {AttributeSetModel, write.SetModel}} {
+	}{{AttributeAgent, write.Agent}, {AttributeSession, write.Session}, {AttributeModel, write.Model}, {AttributeSetModel, write.SetModel}, {AttributeProfile, write.Profile}} {
 		if value := text(field.name, field.value); value != "" && !contracts.StepAgentTextHolds(value) {
 			return "", nil, refusal(ErrStepInput, "%s %q is not an agent's text: %s", field.name, value, contracts.StepAgentTextRule)
 		}
@@ -682,6 +673,7 @@ type stepAttributes struct {
 	Session      string        `json:"session"`
 	Model        string        `json:"model"`
 	SetModel     string        `json:"set_model"`
+	Profile      string        `json:"profile"`
 	Answers      *[]StepAnswer `json:"answers"`
 	StartedAt    *time.Time    `json:"started_at"`
 	EndedAt      *time.Time    `json:"ended_at"`
@@ -709,7 +701,7 @@ func stepFrom(id string, attributes []byte) (Step, error) {
 	step := Step{
 		ID: id, Issue: held.Issue, Project: held.Project, Task: held.Task, Kind: held.Kind,
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
-		SetModel: held.SetModel, Answers: held.Answers, Result: held.Result, Report: held.Report,
+		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
 		StartedAt: held.StartedAt, EndedAt: held.EndedAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck,

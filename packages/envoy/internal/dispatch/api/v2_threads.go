@@ -23,22 +23,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-)
-
-// The authorities of the thread rows (authorities_v2.go): the comment states a
-// person decides need the person scope, and a resolve, which any caller may make, none.
-var (
-	commentOpenAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "open", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentAcceptedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "accepted", Scopes: routeScopeSet{model.ScopePerson},
-	}
-	commentRejectedAuthority = authorityRule{
-		Where: authorityWhere{In: partBody, Name: "state"}, Value: "rejected", Scopes: routeScopeSet{model.ScopePerson},
-	}
 )
 
 // The refusals of a missing object a thread route's path names (dispatch://INFRA-4071/spec R7).
@@ -160,9 +147,12 @@ type commentReadV2 struct {
 }
 
 // commentStateInput is the open, the accepted and the rejected arm of PUT
-// /api/v2/comments/{id}/state: the state alone, which a person moves the comment to.
+// /api/v2/comments/{id}/state: the state the comment moves to, and, for a bearer that names its
+// own session, who moves it (correctionActor). A person's own credential names them and carries
+// no actor at all.
 type commentStateInput struct {
-	State string `json:"state"`
+	State string       `json:"state"`
+	Actor *model.Actor `json:"actor,omitempty"`
 }
 
 // resolveCommentStateInput is the resolved arm of PUT /api/v2/comments/{id}/state, which any
@@ -301,20 +291,21 @@ type issueHandoffsV2Query struct {
 // caller that sent `Dispatch-Trees: 1`, as the read of one handoff gives them (handoffRead).
 type handoffV2 struct {
 	model.HandoffSummary
-	// Body is the handoff's body, the exact text written, with include=body.
+	// Body is the handoff's body, the text as stored, with include=body.
 	Body *string `json:"body,omitempty"`
 	// FieldTrees is handoffRead's FieldTrees of Body: the tree of each string the card draws from
 	// it, keyed by that string's JSON Pointer into it, only with include=body and the header.
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // createHandoffV2Input is POST /api/v2/issues/{key}/handoffs's body: createHandoffInput's
 // members, with the phase, which /api/v1 names in its path, as a field of the handoff (the route
 // map's row 105).
 type createHandoffV2Input struct {
-	Actor *model.Actor `json:"actor"`
-	Phase string       `json:"phase" required:"true"`
-	Body  *string      `json:"body" required:"true"`
+	Actor       *model.Actor `json:"actor"`
+	Phase       string       `json:"phase" required:"true"`
+	Body        *string      `json:"body" required:"true"`
+	StepSession *string      `json:"step_session"`
 }
 
 // requireHeldV2 answers whether the object a /api/v2 path names by the uuid id exists, and where
@@ -364,7 +355,8 @@ func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode
 }
 
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
-// /api/v1/comments/{id} reads them (readCommentThread), and its blocks with include=blocks.
+// /api/v1/comments/{id} reads them (readCommentThread), and with include=blocks its blocks, read
+// in the snapshot the comment is read in (readCommentThreadWithBlocks).
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -373,21 +365,20 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r))
+	who, trees := s.requestReader(r), wantsDisplayTrees(r)
+	var read commentRead
+	var blocks *model.ItemBlocks
+	var err error
+	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
+		read, blocks, err = s.readCommentThreadWithBlocks(r.Context(), who, id, trees)
+	} else {
+		read, err = s.readCommentThread(r.Context(), who, id, trees)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
-	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemComment, id)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		answer.Blocks = &blocks
-	}
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
 
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
@@ -401,7 +392,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input)
+	s.editCommentAs(w, r, actor, input, nil)
 }
 
 // deleteCommentV2 answers DELETE /api/v2/comments/{id}: the delete DELETE /api/v1/comments/{id}
@@ -585,9 +576,11 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 	case commentStateInput:
 		state = body.State
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.correctionActor(w, r, body.Actor)
 		unchanged = func(current string, setter putSetter) bool {
-			return putChangesNothing(body, commentStateInput{State: current}, setter, actorIdentity(actor))
+			present := body
+			present.State = current
+			return putChangesNothing(body, present, setter, actorIdentity(actor))
 		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
@@ -636,12 +629,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 // issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list: the
 // issue, its created_at (so an issue key recycled across resets never shares a validator with the
 // issue that held it before, as commentListETag hashes it), the artifact= scope, the list's
-// watermark and the issue's event sequence, and the page, under a line naming the version, so no
-// validator one version gave matches the other's answer.
+// watermark with the transaction that raised it, the start of the database server and the storage
+// (so a database taken back under the server never shares one either, commentListStamp), the
+// issue's event sequence, and the page, under a line naming the version, so no validator one
+// version gave matches the other's answer.
 func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.lastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
+		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
 	return s.listETag(hash, trees)
 }
 
@@ -650,9 +645,7 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 // validator of its own and kept under the /api/v2 route's own key (commentListV2Route), so a v1
 // read and a v2 read of one issue's comments each answer their own version's body. The validator's
 // own statement says whether the issue is there (readCommentListBasis), as an issue's event log
-// reads it (listIssueEventsV2), and only the page it answers is hydrated. A reader that does not
-// see every project takes neither the validator nor the kept answer (sightBound): its page is read
-// whole and tagged by the conditional-read layer (writeSightBoundListAnswer).
+// reads it (listIssueEventsV2), and only the page it answers is hydrated.
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -671,22 +664,16 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	bound := sightBound(r)
-	var kept listAnswerKey
-	if !bound {
-		etag := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
-		if answerNotModified(w, r, etag) {
-			return
-		}
-		kept = listAnswerKeyFor(r, commentListV2Route, key, etag)
-		if s.listAnswers.answer(w, kept) {
-			return
-		}
+	etag := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
+	if answerNotModified(w, r, etag) {
+		return
 	}
-	// A reader that sees every project is handed the answer kept for every reader whose request
-	// names this owner and ETag (listAnswers), so it is read as everyReader, as /api/v1's comment
-	// list is (answerCommentList). A sight-bound reader's answer, kept for nobody, is read the same
-	// way.
+	kept := listAnswerKeyFor(r, commentListV2Route, key, etag)
+	if s.listAnswers.answer(w, kept) {
+		return
+	}
+	// The answer is kept and handed to every reader whose request names this owner and ETag
+	// (listAnswers), so it is read as everyReader, as /api/v1's comment list is (answerCommentList).
 	listed, err := s.commentPageV2(r.Context(), everyReader, owner, artifact, query.pageQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -700,11 +687,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if bound {
-		s.writeSightBoundListAnswer(w, r, encoded, trees)
-		return
-	}
-	s.writeListAnswer(w, kept, encoded, basis.ownerHeld)
+	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
 // commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter
@@ -752,7 +735,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(v2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemMessage, id)
+		blocks, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, s.requestReader(r), refs.ItemMessage, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1159,5 +1142,5 @@ func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		writeHandoffPhaseError(w, r, input.Phase)
 		return
 	}
-	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body})
+	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body, StepSession: input.StepSession})
 }

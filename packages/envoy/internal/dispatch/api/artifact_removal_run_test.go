@@ -29,9 +29,7 @@ func newRunDocumentRig(t *testing.T, project string) runDocumentRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, project, "The issue a run makes a document on")
-	// The run is the fixture's, recorded as the server's own work (store.WithSystemWork): no
-	// request of alice's makes it, so no viewer of hers carries it.
-	run, err := directServer(deps).recordGoingRequest(store.WithSystemWork(context.Background()), runDocumentAuthor, "", "Make a notes document on the issue.")
+	run, err := directServer(deps).recordGoingRequest(context.Background(), runDocumentAuthor, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
@@ -80,7 +78,7 @@ func (r runDocumentRig) outOfDocument(t *testing.T, what, documentID string) []s
 func (r runDocumentRig) storedNode(t *testing.T, what, refKey string) (string, []graphstore.Tuple) {
 	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, r.database.Pool, graphstore.KindArtifact, refKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, r.database.Pool, graphstore.KindArtifact, refKey)
 	if err != nil || !held {
 		t.Fatalf("%s: read the node of %s: held=%t, %v", what, refKey, held, err)
 	}

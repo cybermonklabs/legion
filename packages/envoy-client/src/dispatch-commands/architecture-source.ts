@@ -2,6 +2,7 @@ import type { ArchitectureSource } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
 import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 
 function sourceLine(source: ArchitectureSource): string {
   const commit =
@@ -45,11 +46,14 @@ export async function architectureSourceCommand(
     }
     const repo = stringArg(args, "repo");
     if (action === "remove") {
-      await client.deleteArchitectureSource(project, repo, actor);
-      return {
-        text: `Removed ${repo} from the architecture sources of ${project}, with the components it projected.`,
-        details: { project, repo, removed: true },
-      };
+      const answer = await client.deleteArchitectureSource(project, repo, actor);
+      return withWriteRecipients(
+        {
+          text: `Removed ${repo} from the architecture sources of ${project}, with the components it projected.`,
+          details: { project, repo, removed: true },
+        },
+        answer
+      );
     }
     const source = await client.putArchitectureSource(
       project,
@@ -57,13 +61,16 @@ export async function architectureSourceCommand(
       stringArg(args, "branch"),
       actor
     );
-    return {
-      text:
-        `${project} takes ${source.repo}@${source.branch} as an architecture source. ` +
-        "Dispatch imports it on its five-minute schedule; " +
-        `${commandLine("dispatch_architecture_sync", { project, repo: source.repo })} imports it now.`,
-      details: { project, repo: source.repo, branch: source.branch, enabled: source.enabled },
-    };
+    return withWriteRecipients(
+      {
+        text:
+          `${project} takes ${source.repo}@${source.branch} as an architecture source. ` +
+          "Dispatch imports it on its five-minute schedule; " +
+          `${commandLine("dispatch_architecture_sync", { project, repo: source.repo })} imports it now.`,
+        details: { project, repo: source.repo, branch: source.branch, enabled: source.enabled },
+      },
+      source
+    );
   } catch (error) {
     throw refusalWithCode(error);
   }

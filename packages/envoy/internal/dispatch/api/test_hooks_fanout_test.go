@@ -16,12 +16,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +38,7 @@ func holdTestHookLock(t *testing.T, database *store.Store) (*pgx.Conn, int32) {
 	if err != nil {
 		t.Fatalf("open the silent process's connection: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	key := int32(conn.PgConn().PID())
 	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1, $2)`, testHookLockNamespace, key); err != nil {
 		t.Fatalf("take the silent process's test-hook lock: %v", err)
@@ -59,7 +61,7 @@ func startTestHookCall(t *testing.T, handler http.Handler) <-chan *httptest.Resp
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	t.Cleanup(func() { testwait.Receive(t, "the test hook's call to return", returned) })
+	testcleanup.Add(t, func() { testwait.Receive(t, "the test hook's call to return", returned) })
 	return answered
 }
 
@@ -195,11 +197,9 @@ func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 		t.Fatalf("close the silent process's connection: %v", err)
 	}
 	// The lock goes once the server has ended the closed connection's backend, which the third
-	// poll must find gone. The read runs as the hook call's own does, on the request store under
-	// the viewer of its caller, alice.
-	viewed := store.WithViewer(ctx, personViewer(t, served.deps.System, "alice"))
+	// poll must find gone.
 	testwait.Until(t, "the silent process's lock to go with its connection", func() ([]int32, bool) {
-		held, err := served.testHooks.heldKeys(viewed)
+		held, err := served.testHooks.heldKeys(ctx)
 		if err != nil {
 			t.Fatalf("read the held test-hook locks: %v", err)
 		}
@@ -229,11 +229,9 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	stores := testDeps(t, second)
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
-		Store:            stores.Store,
-		System:           stores.System,
+		Store:            second,
 		Identity:         headerIdentity(second),
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		ServerURL:        "https://dispatch.example",
@@ -247,14 +245,12 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	// The wait a hook call makes for its own lock (testHookFanout.call), under the viewer of the
-	// call's caller, alice.
-	if _, err := served.testHooks.awaitOwnLock(store.WithViewer(testwait.Context(t), personViewer(t, second, "alice"))); err != nil {
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	if _, err := served.testHooks.awaitOwnLock(testwait.Context(t)); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
 	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server
 }
 
@@ -268,7 +264,7 @@ func TestAFrameLargerThanOneNotificationReachesAViewerOnTheOtherProcessWhole(t *
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, agentStream: agentstream.NewMemory()})
 	other := secondHookProcess(t, database)
 
-	viewer := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(other.URL, "http")+"/ws/live", asUser("alice")).read()
+	viewer := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(other.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", asUser("alice")).read()
 	viewer.subscribeAgent(t, "agent", plannerSessionID)
 	if data := viewer.agentFrame(t, "agent", "responder"); data == "" {
 		t.Fatal("the viewer's first frame is not the responder verdict")

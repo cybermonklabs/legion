@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,7 +50,7 @@ func fileIssue(t *testing.T, handler http.Handler) string {
 func registerAnotherProcess(t *testing.T, mux *http.ServeMux, deps Deps) {
 	t.Helper()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 }
 
 type uploaded struct {
@@ -188,9 +189,8 @@ func TestARowStillHoldingItsBytesIsServedFromTheRow(t *testing.T) {
 	}
 
 	memory := filestest.NewMemory()
-	stores := testDeps(t, database)
 	deps, err := NewDeps(withDocumentService(t, DepsInput{
-		Store: stores.Store, System: stores.System, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example", Files: memory,
 	}))
 	if err != nil {
@@ -243,9 +243,8 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	}
 
 	// Without a store at all, a cleared row is a configuration the server names: 503.
-	stores := testDeps(t, database)
 	noStore, err := NewDeps(withDocumentService(t, DepsInput{
-		Store: stores.Store, System: stores.System, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example",
 	}))
 	if err != nil {
@@ -313,9 +312,8 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 				t.Fatalf("the row holds %d bytes; beside a %s it should hold the upload's %d", len(row), tc.name, len(image))
 			}
 
-			stores := testDeps(t, database)
 			bucketless, err := NewDeps(withDocumentService(t, DepsInput{
-				Store: stores.Store, System: stores.System, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+				Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 				ServerURL: "https://dispatch.example",
 			}))
 			if err != nil {
@@ -580,7 +578,7 @@ func TestAnUploadHoldsNoIssueLockWhileTheStoreWrites(t *testing.T) {
 	}()
 	// Registered after the server's own cleanups, so it runs before them: a failure below must
 	// not leave the upload parked in Put while the server's shutdown waits for it.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		release()
 		testwait.Receive(t, "the upload's handler to return once released", finished)
 	})

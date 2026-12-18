@@ -148,7 +148,7 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	t.Helper()
 	served := directServer(deps)
-	ctx := store.WithViewer(context.Background(), personViewer(t, deps.System, "alice"))
+	ctx := context.Background()
 	pool := deps.Store.Pool
 	issue, progress, err := served.loadIssueWithProgress(ctx, pool, key)
 	if err != nil {
@@ -158,7 +158,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err := pool.QueryRow(ctx, issueBlocksStatement, issue.Key).Scan(&blocks); err != nil {
 		t.Fatalf("read the issues it blocks: %v", err)
 	}
-	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key)
+	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key, false)
 	if err != nil {
 		t.Fatalf("load the artifacts: %v", err)
 	}
@@ -201,6 +201,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err := pool.QueryRow(ctx, issueCommentCountStatement, issue.Key).Scan(&comments); err != nil {
 		t.Fatalf("count the issue's comments: %v", err)
 	}
+	count := counts[issue.Key]
 	recorder := httptest.NewRecorder()
 	WriteJSON(recorder, http.StatusOK, issueDetail{
 		Issue:             issue,
@@ -212,7 +213,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 		OpenAsks:          issueOpenAsksOf(asks, replies, nil),
 		Children:          children,
 		DesignGates:       gates,
-		ReferencedByCount: counts[issue.Key],
+		ReferencedByCount: &count,
 	})
 	return recorder.Body.Bytes()
 }
@@ -421,16 +422,13 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 }
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
-// statement run on its own and one for each batch, whatever that batch holds. A request pool's
-// pipeline under a viewer, whose begin, viewer's settings and commit ride the caller's own round
-// trip, is counted as what its caller sent (store.RequestPipeline): one statement, or one
-// batch of the caller's statements. Beside that count it keeps the SQL of each statement of a
-// counted batch, as pgx reads the batch's results (TraceBatchQuery), so a test can say which
-// statements a batch held: of a pipeline, the statements of its caller's batch alone.
+// statement run on its own and one for each batch, whatever that batch holds. It also keeps each
+// batched statement's SQL and counts executed SET command tags as pgx reads the results.
 type roundTrips struct {
-	mu         sync.Mutex
-	statements []string
-	batched    []string
+	mu          sync.Mutex
+	statements  []string
+	batched     []string
+	setCommands int
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
@@ -449,6 +447,15 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	return trips, batched
 }
 
+// takeSetCommands returns the number of SET command tags executed since its last call.
+func (r *roundTrips) takeSetCommands() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := r.setCommands
+	r.setCommands = 0
+	return count
+}
+
 func (r *roundTrips) record(ctx context.Context, statement string) {
 	if ctx.Value(countedRead{}) == nil {
 		return
@@ -465,29 +472,9 @@ func (r *roundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (r *roundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// pipelineBatch is the context key under which TraceBatchStart hands TraceBatchQuery, for a
-// request pool's pipeline (store.RequestPipeline), the SQL it keeps: its caller's batch's.
-type pipelineBatch struct{}
-
 func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	queued, pipelined := store.RequestPipeline(data.Batch)
-	if !pipelined {
-		r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
-		return ctx
-	}
-	// The pipeline's begin, settings and commit are results of the batch too, which pgx reads as
-	// it reads the caller's: TraceBatchQuery keeps the statements of the caller's batch alone, and
-	// none of a statement its caller sent on its own, which is no batch.
-	kept := map[string]bool{}
-	if len(queued) == 1 {
-		r.record(ctx, queued[0].SQL)
-	} else {
-		r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
-		for _, query := range queued {
-			kept[query.SQL] = true
-		}
-	}
-	return context.WithValue(ctx, pipelineBatch{}, kept)
+	r.record(ctx, "batch of "+strconv.Itoa(data.Batch.Len())+" statements")
+	return ctx
 }
 
 // TraceBatchQuery keeps the SQL of one statement of a counted batch: pgx calls it with the
@@ -496,12 +483,12 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	if ctx.Value(countedRead{}) == nil {
 		return
 	}
-	if kept, pipelined := ctx.Value(pipelineBatch{}).(map[string]bool); pipelined && !kept[data.SQL] {
-		return
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)
+	if data.Err == nil && data.CommandTag.String() == "SET" {
+		r.setCommands++
+	}
 }
 
 func (r *roundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
@@ -517,8 +504,6 @@ func tracedIssueReadOptions(t *testing.T, counter *roundTrips) (testServerOption
 		// own statements and not the sign-in lookup every request makes, which runs on the
 		// request's own context and would otherwise be one of the statements it marks.
 		identity: headerIdentity(database),
-		// The request's viewer is resolved on the untraced system store too (access.Resolve).
-		system: database,
 		// A settlement of one of the issue's documents is database work of its own, on the same
 		// pool; a delay no test run reaches keeps it off the issue's rows, and the server's
 		// shutdown settles the documents after the counts.
@@ -652,7 +637,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
-	issue, err := directServer(rig.deps).loadIssue(store.WithViewer(context.Background(), personViewer(t, rig.deps.System, "alice")), rig.deps.Store.Pool, fixture.key)
+	issue, err := directServer(rig.deps).loadIssue(context.Background(), rig.deps.Store.Pool, fixture.key)
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.key, err)
 	}
@@ -780,13 +765,11 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := buildFullIssueRead(t, handler)
-	// The request store over one connection, as the server's own reads take it (storetest.Request
-	// opens it no larger than the pool beside it).
-	deps.Store = testDeps(t, storetest.SingleConnection(t, database)).Store
+	deps.Store = storetest.SingleConnection(t, database)
 	served := directServer(deps)
-	ctx := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
+	ctx := context.Background()
 
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
+	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}
 	prepared := preparedStatementNames(t, deps.Store)
@@ -794,7 +777,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 		t.Fatal("the read prepared no statement, so a deallocation would not show here")
 	}
 
-	if _, err := served.readIssue(ctx, model.Actor{}, "NOPE-1", false); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := served.readIssue(ctx, model.Actor{}, "NOPE-1", false, true); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a missing issue: %v, want pgx.ErrNoRows", err)
 	}
 	after := preparedStatementNames(t, deps.Store)
@@ -803,7 +786,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 			t.Fatalf("the missing key's read left %s deallocated: %v are prepared, %v were", name, after, prepared)
 		}
 	}
-	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
+	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, true); err != nil {
 		t.Fatalf("read the issue after the missing key: %v", err)
 	}
 	if again := preparedStatementNames(t, deps.Store); len(again) != len(after) {
@@ -816,9 +799,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 // (Conn.deallocateInvalidatedCachedStatements).
 func preparedStatementNames(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	// Under a viewer that sees no project, which a request store runs a statement under; the
-	// catalog view holds no row a policy decides.
-	rows, err := database.Pool.Query(store.WithViewer(context.Background(), model.Viewer{}), `select name from pg_prepared_statements order by name`)
+	rows, err := database.Pool.Query(context.Background(), `select name from pg_prepared_statements order by name`)
 	if err != nil {
 		t.Fatalf("read the connection's prepared statements: %v", err)
 	}

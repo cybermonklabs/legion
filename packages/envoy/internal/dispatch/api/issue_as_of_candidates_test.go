@@ -18,11 +18,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -31,7 +29,7 @@ import (
 // the issue's children: issueRowSelect with the other arguments issueRowStatementAtCut passes it.
 // requireTheRowAtCutArguments holds those arguments to issueRowStatementAtCut's.
 func issueRowAtCutSelect(progress string) string {
-	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritystore.PrioritiesLiveAtCut+`,
+	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)
 }
 
@@ -84,17 +82,16 @@ var (
 )
 
 // issueBlocksStatementAtCutKeepingLaterMatches is the wrong variant of ao-bounded:
-// issueBlocksStatementAtCut with the cut its candidate read passes its owner lookup taken off
-// (infinity in place of issueCutParameter), so its candidates also keep each whole-issue event
-// after the cut that names the issue. It builds the state at the cut of every such issue, and the
-// issue_links shadow's own target_key still decides the answer, so it answers what main's
-// statement answers. It takes the issue's key alone, as main's statements do. Spliced fails the
-// test where issueBlocksStatementAtCut does not pass the cut once, or where the splice changes
-// nothing.
+// issueBlocksStatementAtCut with its candidate read on public.events, the table, in place of the
+// events that Bind shadows, so its candidates also keep each whole-issue event after the cut that
+// names the issue. It builds the state at the cut of every such issue, and the issue_links shadow's
+// own target_key still decides the answer, so it answers what main's statement answers. Spliced
+// fails the test where issueBlocksStatementAtCut does not read events once, or where the splice
+// changes nothing.
 func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {
 	t.Helper()
 	return explaintest.Spliced(t, issueBlocksStatementAtCut, explaintest.Part{
-		Name: "the cut of the candidate read", Opens: issueCutParameter, Closes: ")", Text: "'infinity'::timestamptz",
+		Name: "the candidate read of the table events", Opens: "from events e ", Closes: "where ", Text: "from public.events e ",
 	})
 }
 
@@ -109,12 +106,10 @@ func boundAtCut(t testing.TB, statement string, cut asof.Cut) string {
 }
 
 // cutRows runs statement, bound to a cut or sent as written, with key on the pool under a context
-// that carries no cut, so the pool sends it as given, and answers every column of every row. cut is
-// the cut a candidate form takes after the key (issueCutParameter), and nothing for main's
-// statements and the wrong variant, which take the key alone.
-func cutRows(t testing.TB, database *store.Store, statement, key string, cut ...any) [][]any {
+// that carries no cut, so the pool sends it as given, and answers every column of every row.
+func cutRows(t testing.TB, database *store.Store, statement, key string) [][]any {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), statement, append([]any{key}, cut...)...)
+	rows, err := database.Pool.Query(context.Background(), statement, key)
 	if err != nil {
 		t.Fatalf("read %s: %v", key, err)
 	}
@@ -173,10 +168,10 @@ func blockedKeys(t testing.TB, answer [][]any) []string {
 }
 
 // cutIssueRow is the issue row statement's answer for key, scanned as the read scans it, and false
-// where it answers no row: an issue that did not exist at the cut. cut is as cutRows takes it.
-func cutIssueRow(t testing.TB, database *store.Store, statement, key string, cut ...any) (model.Issue, model.IssueProgress, bool) {
+// where it answers no row: an issue that did not exist at the cut.
+func cutIssueRow(t testing.TB, database *store.Store, statement, key string) (model.Issue, model.IssueProgress, bool) {
 	t.Helper()
-	issue, progress, err := scanIssueRow(database.Pool.QueryRow(context.Background(), statement, append([]any{key}, cut...)...))
+	issue, progress, err := scanIssueRow(database.Pool.QueryRow(context.Background(), statement, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Issue{}, model.IssueProgress{}, false
 	}
@@ -441,7 +436,7 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 		} {
 			answered[read.name] = map[string][][]any{}
 			for _, key := range w.keys() {
-				rows := cutRows(t, database, read.candidate, key, cut.Time())
+				rows := cutRows(t, database, read.candidate, key)
 				answered[read.name][key] = rows
 				mainRows := rowTexts(cutRows(t, database, read.main, key))
 				requireSameAnswers(t, fmt.Sprintf("the %s read of %s at %s", read.name, key, name), rowTexts(rows), mainRows)
@@ -475,7 +470,7 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 			t.Errorf("the rollup of %s, whose subtree is three levels deep, at %s is %v, want %s of %s done",
 				w.child, name, rows, want.subtreeDone, want.subtreeTotal)
 		}
-		issue, progress, found := cutIssueRow(t, database, candidates.row, w.subject, cut.Time())
+		issue, progress, found := cutIssueRow(t, database, candidates.row, w.subject)
 		if !found {
 			t.Fatalf("the subject has no row at %s", name)
 		}
@@ -495,7 +490,7 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 	}
 
 	first := w.cuts[0]
-	uncut := cutRows(t, database, issueChildrenStatementAtCut, w.subject, pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true})
+	uncut := cutRows(t, database, issueChildrenStatementAtCut, w.subject)
 	if keys := firstColumn(uncut); !slices.Contains(keys, w.added) || slices.Contains(expected[0].children[w.subject], w.added) {
 		t.Errorf("the children read with the cut taken off answers %v: want it to answer %s, the child added after the first cut", keys, w.added)
 	}
@@ -583,9 +578,16 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	key := `'` + b.project + `-' || n`
 	series := fmt.Sprintf(` from generate_series(%d, %d) n`, b.first, b.first+b.count-1)
 	newest := b.states[len(b.states)-1]
-	statements := []bulkStatement{{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
+	// The two deferred insert triggers would recompute issue_resolved and priority_members at commit
+	// one issue a call, thousands of calls a bulk; each recompute runs once instead, last, over the
+	// keys the triggers would have passed it, and writes the rows they would have written.
+	statements := []bulkStatement{
+		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`, nil},
+		{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
-		b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}}}
+			b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
+		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`, nil},
+	}
 	for index, state := range b.states {
 		kind := "issue.updated"
 		if index == 0 {
@@ -598,7 +600,9 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	}
 	statements = append(statements, bulkStatement{`insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `
-		cross join lateral unnest(` + newest.blocked + `) target`, nil})
+		cross join lateral unnest(` + newest.blocked + `) target`, nil},
+		bulkStatement{`select issue_resolved_recompute(array(select ` + key + series + `), false),
+			priority_members_recompute(array(select ` + key + series + ` where ` + newest.parent + ` is not null), null, true)`, nil})
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
 			t.Fatalf("write %d issues of %s from %d: %v\n%s", b.count, b.project, b.first, err, statement.text)
@@ -651,12 +655,10 @@ type boundedRead struct {
 }
 
 // boundedForm is the statements ao-bounded measures under one name: this change's three, main's
-// three, or the wrong variant's blocked-by read. cut is what its statements take after the
-// subject's key: the cut for this change's (issueCutParameter), nothing for the others.
+// three, or the wrong variant's blocked-by read.
 type boundedForm struct {
 	name  string
 	reads []*boundedRead
-	cut   []any
 }
 
 // newBoundedForm is the three statements of form, bound to the cut, measured under name.
@@ -898,7 +900,7 @@ func (r *boundedRig) measure(step boundedStep) {
 	used := []string{}
 	for _, form := range r.forms() {
 		for _, read := range form.reads {
-			blocks, plan := sharedBlocks(t, r.database, read.text, append([]any{r.subject}, form.cut...)...)
+			blocks, plan := sharedBlocks(t, r.database, read.text, r.subject)
 			read.blocks[step], read.plans[step] = blocks, plan
 			t.Logf("%s: %s %s read %.0f shared blocks", boundedStepNames[step], form.name, read.name, blocks)
 			for _, node := range explaintest.Nodes(t, plan) {
@@ -912,7 +914,7 @@ func (r *boundedRig) measure(step boundedStep) {
 	for _, form := range r.forms() {
 		answered[form] = map[string][][]any{}
 		for _, read := range form.reads {
-			answered[form][read.name] = cutRows(t, r.database, read.text, r.subject, form.cut...)
+			answered[form][read.name] = cutRows(t, r.database, read.text, r.subject)
 		}
 	}
 	for _, form := range []*boundedForm{r.candidates, r.wrong} {
@@ -927,7 +929,7 @@ func (r *boundedRig) measure(step boundedStep) {
 	if got := blockedKeys(t, answered[r.candidates][cutBlockedRead]); !slices.Equal(got, r.blockedBy) {
 		t.Errorf("the issues blocked by the subject at the cut %s are %v, want %v", boundedStepNames[step], got, r.blockedBy)
 	}
-	_, progress, _ := cutIssueRow(t, r.database, r.candidates.read(cutRowRead).text, r.subject, r.candidates.cut...)
+	_, progress, _ := cutIssueRow(t, r.database, r.candidates.read(cutRowRead).text, r.subject)
 	if done, total := childrenCount(progress); done != 1 || total != len(r.children) {
 		t.Errorf("the subject's row at the cut %s counts %d of %d children done, want 1 of %d", boundedStepNames[step], done, total, len(r.children))
 	}
@@ -1041,7 +1043,6 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 	subject := store.QuoteLiteral(rig.subject)
 	before := func(hours int) string { return fmt.Sprintf(`%s - interval '%d hours'`, cut.Literal(), hours) }
 	rig.candidates = newBoundedForm("this change's", candidateCutReads.at(t, cut))
-	rig.candidates.cut = []any{cut.Time()}
 	rig.main = newBoundedForm("main's", mainCutReads.at(t, cut))
 	rig.wrong = &boundedForm{name: "the wrong variant's", reads: []*boundedRead{
 		{name: cutBlockedRead, text: boundAtCut(t, issueBlocksStatementAtCutKeepingLaterMatches(t), cut)},

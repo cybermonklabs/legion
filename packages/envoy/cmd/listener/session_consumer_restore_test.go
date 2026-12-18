@@ -175,7 +175,7 @@ func TestASessionThatRacesADeleteThroughItsEntryWriteIsOfferedNothingItAcked(t *
 	rig := newRelayRig(t)
 	sessionID := "ses_entry_write_race_" + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
-	deleteDeps := &listenerDeps{registry: rig.harness.registry, sessions: rig.harness.sessions, delivery: allPublicDelivery()}
+	deleteDeps := &listenerDeps{registry: rig.harness.registry, sessions: rig.harness.sessions}
 
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -217,7 +217,7 @@ func TestASessionThatRacesADeleteThroughItsEntryWriteIsOfferedNothingItAcked(t *
 		t.Fatalf("delete the record of %s the delete below follows: %v", sessionID, err)
 	}
 	raceTheDeleteWithARegistration(t, rig.deps.consumers, func() {
-		if err := rig.harness.sessions.PutWithin(ctx, sessionID, registered); err != nil {
+		if _, err := rig.harness.sessions.PutWithin(ctx, sessionID, registered); err != nil {
 			t.Errorf("the entry write that raced the delete of %s: %v", sessionID, err)
 		}
 	})

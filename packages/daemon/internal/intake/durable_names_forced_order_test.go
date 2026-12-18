@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -28,7 +27,7 @@ import (
 // Each holds the server at one point and so forces an order the server's scheduling only sometimes
 // produces, then checks what the daemon's next boot makes of it. Each runs its control first: the
 // same order on fixed names, where it loses messages or fails the boot, so the hold is shown to
-// reach what it is meant to.
+// reach what it is meant to. On main's code the treatment is that control, and fails.
 
 // collisionOrder is one order of family 1 at the daemon's creation site, a missing current made
 // again: the predecessor's state write is held at predecessor, the predecessor is deleted, and the
@@ -213,7 +212,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 		cutover(t, pool, consumernames.CutoverDone)
 	}
 	spec := specFor(js)
-	wake := wakeConsumerName(spec.Project)
+	wake := WakeConsumerName(spec.Project)
 	current := func(pool *pgxpool.Pool) string {
 		if fresh {
 			return currentName(t, pool, wake)
@@ -494,7 +493,8 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 // boot finds the candidate nowhere, retires it once its reservation is two seconds old, and creates
 // another; the held create is then served and the candidate lands, late. A third boot keeps the
 // second boot's consumer, the candidate is never selected, no name is created twice, and the
-// operator's status lists the candidate as retired and cleanup deletes it.
+// operator's status lists the candidate as retired and cleanup deletes it. On main the hold is
+// never reached: main creates the fixed name, which is no fresh name.
 func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook), a
 	// process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a
@@ -507,7 +507,7 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	cutover(t, pool, consumernames.CutoverDone)
 	logs := &lockedBuffer{}
 	spec := freshSpec(t, logs, js)
-	wake := wakeConsumerName(spec.Project)
+	wake := WakeConsumerName(spec.Project)
 	calls := watchConsumerCalls(t, js.Conn())
 	createPrefix := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + wake + "~"
 
@@ -537,8 +537,8 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 		t.Fatalf("no publish of %s was reported", parked.Subject)
 	}
 	for _, event := range published {
-		if want := natsgrant.DaemonGenerationConnection(candidate); event.Client != want {
-			t.Fatalf("the create of %s was published on the connection %q, want %q", candidate, event.Client, want)
+		if event.Client != GenerationConnection(candidate) {
+			t.Fatalf("the create of %s was published on the connection %q, want %q", candidate, event.Client, GenerationConnection(candidate))
 		}
 	}
 

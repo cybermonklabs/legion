@@ -23,6 +23,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -1662,6 +1663,9 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// The test's own server: its store creates the copied buckets it finds missing, as a
+	// fixture's does, since no listener creates one.
+	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
@@ -1675,7 +1679,7 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
 	logs := &cmdtest.LockedBuffer{}
 	deps := &listenerDeps{registry: registry, repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
-		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", logs)), delivery: allPublicDelivery()}
+		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", logs))}
 
 	registry.Disconnected()
 	clock.Advance(staleBound + time.Second)

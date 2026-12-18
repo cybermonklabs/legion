@@ -139,6 +139,12 @@ export const artifactFields = {
   versions: z.array(VersionSchema),
   /** Document approval, derived from version-pinned reviews; absent for non-document artifacts. */
   approval: ArtifactApprovalSchema.optional(),
+  /** When the document was deleted, and who deleted it: the mark a delete writes and a restore
+   *  clears. Only a list read with `include_deleted=true` carries a deleted document, so both are
+   *  absent on every other read and on a live document. A read of a deleted document by its id,
+   *  slug or filename is refused `410 ARTIFACT_DELETED`, whose body carries the same two members. */
+  deleted_at: z.string().optional(),
+  deleted_by: ActorSchema.optional(),
 };
 
 export const ArtifactSchema = z.strictObject(artifactFields).readonly();
@@ -152,7 +158,6 @@ export type ArtifactCreatedEventPayload = z.output<typeof WrittenArtifactCreated
 /** What a reader of the bus makes of an `artifact.created` payload: the three fields of the
  *  document a renderer names it by, each optional, and everything else dropped. */
 export const ArtifactCreatedEventPayloadSchema = z.object({
-  withheld: referenceChangesFields.withheld,
   artifact: z
     .object({
       id: artifactFields.id.optional(),
@@ -167,22 +172,43 @@ export const ArtifactCreatedEventPayloadSchema = z.object({
  *  writes the name alone, so the slug and the reference key the document is cited by do not
  *  move. */
 export const ArtifactRenamedEventPayloadSchema = z
-  .strictObject({
-    artifact: ArtifactSchema,
-    previous_name: z.string(),
-    withheld: referenceChangesFields.withheld,
-  })
+  .strictObject({ artifact: ArtifactSchema, previous_name: z.string() })
   .readonly();
 
 export type ArtifactRenamedEventPayload = z.output<typeof ArtifactRenamedEventPayloadSchema>;
 
-/** `artifact.removed`: a document of an issue that was still untouched is gone. `artifact` is the
- *  document as it stood when it was removed; nothing of it is left to read. */
+/** `artifact.removed`: a document of an issue was removed. `artifact` is the document as it stood
+ *  before the removal, and the event's actor and time say who removed it and when. The removal
+ *  keeps no row of the document; an earlier build of the marked delete appended this event when it
+ *  marked a document deleted and kept its rows. */
 export const ArtifactRemovedEventPayloadSchema = z
-  .strictObject({ artifact: ArtifactSchema, withheld: referenceChangesFields.withheld })
+  .strictObject({ artifact: ArtifactSchema })
   .readonly();
 
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;
+
+/** `artifact.restored`: an earlier build of the marked delete brought a deleted document back with
+ *  every version, comment, ask, review and link it had. `artifact` is the document as the restore
+ *  left it, live; the event's actor and time say who restored it and when. This Dispatch restores
+ *  no document and appends no such event; the schema reads the events that build appended. */
+export const ArtifactRestoredEventPayloadSchema = z
+  .strictObject({ artifact: ArtifactSchema })
+  .readonly();
+
+export type ArtifactRestoredEventPayload = z.output<typeof ArtifactRestoredEventPayloadSchema>;
+
+/** A late block index publishes previously unlisted mentions at its own ownerless event. */
+export const ReferencesPublishedEventPayloadSchema = z
+  .strictObject({
+    artifact_id: z.string(),
+    version: z.number().int(),
+    version_event_id: z.number().int().nullable(),
+  })
+  .readonly();
+
+export type ReferencesPublishedEventPayload = z.output<
+  typeof ReferencesPublishedEventPayloadSchema
+>;
 
 export const artifactVersionEventPayloadFields = {
   artifact_id: z.string(),
@@ -201,7 +227,6 @@ export type ArtifactVersionEventPayload = z.output<typeof WrittenArtifactVersion
  *  each optional, and of the version only its number and summary. The version number is read as
  *  the stored field, so a fractional one is refused; no writer emits one. */
 export const ArtifactVersionEventPayloadSchema = z.object({
-  withheld: referenceChangesFields.withheld,
   artifact_id: artifactVersionEventPayloadFields.artifact_id.optional(),
   name: artifactVersionEventPayloadFields.name.optional(),
   version: z
@@ -264,7 +289,6 @@ export const ArtifactHumanEditedEventPayloadSchema = z.object({
  *  however many carries stand between, which its `reason` names too, and its `ask_id` is null
  *  unless a request was open at the carry, which it answers (see `ArtifactReview`). */
 export const artifactReviewEventPayloadFields = {
-  withheld: referenceChangesFields.withheld,
   artifact_id: z.string(),
   name: z.string(),
   version: z.number().int(),
@@ -290,8 +314,8 @@ export const WrittenArtifactReviewEventPayloadSchema = z
 export type ArtifactReviewEventPayload = z.output<typeof WrittenArtifactReviewEventPayloadSchema>;
 
 /** What a reader of the bus makes of an `artifact.approved` or `artifact.changes_requested`
- *  payload: every field optional, and the reviewer's `kind` an open string, since a frame
- *  retained from an earlier release may name a kind this one does not. */
+ *  payload: every field optional, because a frame is untrusted and a missing one must not
+ *  discard the event, and the actor an inbound writer, whose extra fields ride along. */
 export const ArtifactReviewEventPayloadSchema = z.object({
   artifact_id: artifactReviewEventPayloadFields.artifact_id.optional(),
   name: artifactReviewEventPayloadFields.name.optional(),
@@ -308,12 +332,7 @@ export const ArtifactReviewEventPayloadSchema = z.object({
 
 /** A server-owned typed-block attribute was restored from its indexed row. */
 export const BlockRepairedEventPayloadSchema = z
-  .strictObject({
-    withheld: referenceChangesFields.withheld,
-    block_id: z.string(),
-    version: z.number().int(),
-    disturbed_by: ActorSchema,
-  })
+  .strictObject({ block_id: z.string(), version: z.number().int(), disturbed_by: ActorSchema })
   .readonly();
 
 export type BlockRepairedEventPayload = z.output<typeof BlockRepairedEventPayloadSchema>;
@@ -324,7 +343,6 @@ export type BlockRepairedEventPayload = z.output<typeof BlockRepairedEventPayloa
  *  or the check's rule. An ask's event carries no `block_type`. */
 export const BlockInvalidEventPayloadSchema = z
   .strictObject({
-    withheld: referenceChangesFields.withheld,
     block_id: z.string(),
     version: z.number().int(),
     reason: z.string(),
@@ -355,7 +373,6 @@ export type DecisionKeptEventPayload = z.output<typeof DecisionKeptEventPayloadS
  *  `versions_through`, the document's newest version number when it was retired. */
 export const DocumentRetiredEventPayloadSchema = z
   .strictObject({
-    withheld: referenceChangesFields.withheld,
     artifact_id: z.string(),
     ref_key: z.string(),
     name: z.string(),
@@ -365,6 +382,7 @@ export const DocumentRetiredEventPayloadSchema = z
       .strictObject({
         review_id: z.string(),
         approved_version: z.number().int(),
+        carries_version: artifactReviewEventPayloadFields.carries_version,
         approved_by: ActorSchema,
         kind: ArtifactReviewKindSchema,
       })

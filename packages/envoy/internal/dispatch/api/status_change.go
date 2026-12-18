@@ -44,15 +44,12 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -208,6 +205,11 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeStatusChangeRefusal(w, r, err, none)
 		return
 	}
+	if resumed != nil {
+		// The earlier attempt's steps appended events this request never observed, so its answer
+		// names an unknown audience rather than one that leaves their recipients out.
+		partialWriteRecipients(ctx)
+	}
 	run := &statusChangeRun{
 		server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor),
 		outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
@@ -219,7 +221,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = plan.conflict
 	}
 	if err == nil && change.dryRun {
-		s.writeStatusChangeAnswer(w, r, plan.dryRunAnswer())
+		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
 		return
 	}
 	var ran []statusChangeEntry
@@ -274,11 +276,7 @@ type statusChangeRead struct {
 }
 
 // readStatusChange reads what the plan of change on the issue key is made from, with plain reads
-// through q. An issue no row has is pgx.ErrNoRows, which answers 404 as the PATCH answers it. The
-// ancestor and descendant walks read as the owner (refs.IssueAncestors, refs.IssueDescendantRows),
-// and the ancestors' rows are read through q: the ancestors end below the first one whose row q
-// does not read, which is one the request's viewer does not see, since the cascade reaches each
-// ancestor above it only through it (statusChangeRead.leftOut).
+// through q. An issue no row has is pgx.ErrNoRows, which answers 404 as the PATCH answers it.
 func readStatusChange(ctx context.Context, q queryer, key string, change statusChange) (statusChangeRead, error) {
 	read := statusChangeRead{named: ruleIssue{key: key}}
 	if err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.named.status, &read.named.parent); err != nil {
@@ -294,11 +292,9 @@ func readStatusChange(ctx context.Context, q queryer, key string, change statusC
 			return statusChangeRead{}, err
 		}
 		for _, ancestor := range above {
-			row, ok := rows[ancestor]
-			if !ok {
-				break
+			if row, ok := rows[ancestor]; ok {
+				read.ancestors = append(read.ancestors, ruleIssue{key: ancestor, status: row.status, parent: row.parent})
 			}
-			read.ancestors = append(read.ancestors, ruleIssue{key: ancestor, status: row.status, parent: row.parent})
 		}
 	}
 	if change.includeChildren || change.unlinkChildren {
@@ -384,13 +380,12 @@ func (read statusChangeRead) walked() []string {
 }
 
 // leftOut is the issues of read (walked) that a status change leaves out of its plan, where hidden
-// reports each issue that the request's viewer does not see or that is in a private project the
-// request's credential does not name: each such ancestor and descendant, and each issue that the
-// cascade reaches only through one, an ancestor above it or a descendant below it. It does not
-// judge the issue the call names: planStatusChangeUnderLocks decides that issue's scope once, under
-// the same locks, before it answers anything about it. The ancestors come parent first and the
-// descendants nearest first, so each issue is judged after the issue the cascade reaches it
-// through.
+// reports each issue in a private project that the request's credential does not name: each such
+// ancestor and descendant, and each issue that the cascade reaches only through one, an ancestor
+// above it or a descendant below it. It does not judge the issue the call names:
+// planStatusChangeUnderLocks decides that issue's scope once, under the same locks, before it
+// answers anything about it. The ancestors come parent first and the descendants nearest first,
+// so each issue is judged after the issue the cascade reaches it through.
 func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bool {
 	out := map[string]bool{}
 	judge := func(key string, through bool) {
@@ -418,12 +413,12 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 // is gone since the plain read, are 403 PROJECT_SCOPE, the answer of the route's pre-handler check
 // for an issue that does not exist. Then it loads the issue the call names and decides
 // expected_sequence (409 ISSUE_CHANGED), then the closed-issue gate as the PATCH has it (409
-// ISSUE_CLOSED), and reads the plan again. It asks about each other issue that the cascade walks,
-// read as the owner, and leaves out of the plan each step whose issue the request's viewer does not
-// see or, where the credential names one project, is in a private project that the credential
-// does not name, and each step whose issue the cascade reaches only through such an issue: a
-// descendant below it, or an ancestor above it (statusChangeRead.leftOut). Then it checks the whole
-// plan (refuseIssueWritePlan). A plan whose issues moved between the two reads, so that it needs a
+// ISSUE_CLOSED), and reads the plan again. Where the credential names one project, it asks
+// access.CredentialCovers about each other issue that the cascade walks, and leaves out of the
+// plan each step whose issue is in a private project that the credential does not name, and each
+// step whose issue the cascade reaches only through such an issue: a descendant below it, or an
+// ancestor above it (statusChangeRead.leftOut). Then it checks the whole plan
+// (parentStatusConflictOf). A plan whose issues moved between the two reads, so that it needs a
 // lock the transaction does not hold, starts over with what the second read found, as
 // lockPatchOwnersAndParent does, and a plan that moves at every attempt is 409 PARENT_CONTENDED
 // with nothing applied. The transaction rolls back before the first step, and each step takes its
@@ -439,13 +434,6 @@ func (s *server) planStatusChange(
 		return statusChangePlan{}, err
 	}
 	read, err := readStatusChange(ctx, pool, key, change)
-	if errors.Is(err, pgx.ErrNoRows) && writer.callerProject != "" {
-		// The plain read runs under the request's viewer, so an issue the viewer does not see
-		// reads as one no row holds: a caller whose credential names one project gets the answer
-		// of the route's pre-handler check for a target that does not exist, as it gets under the
-		// locks below.
-		return statusChangePlan{}, outsideProjectScopeError(writer.callerProject)
-	}
 	if err != nil {
 		return statusChangePlan{}, err
 	}
@@ -526,36 +514,40 @@ func (s *server) planStatusChangeUnderLocks(
 	if !locksHeld(held, steps) {
 		return statusChangePlan{}, &again, nil
 	}
-	// Each issue that the cascade walks is asked about here, as this transaction read it under the
-	// owner locks, before the first step and for a dry run as well: each step's issue, and each
-	// issue that the cascade passes on its way to one, which need not be a step's. The descendants'
-	// walk reads as the owner (refs.IssueDescendantRows), so it holds issues that the request's
-	// viewer does not see, and their rows are read as the owner here too (store.AsOwner): a step
-	// whose issue the viewer does not see is left out of the plan, and so is each step whose issue
-	// the cascade reaches only through such an issue (statusChangeRead.leftOut). A credential that
-	// names one project writes, in a step, an issue of every project that access.CredentialCovers
-	// covers. The check above decided the issue the path names, and a parent may be an issue of
-	// another project (validateIssueParent), so an ancestor that include_parent moves and a
-	// descendant that include_children moves or unlink_children unlinks can each belong to another:
-	// a step whose issue is in a private project that the credential does not name is left out the
-	// same way. The call does not move or unlink those issues, and neither its answer nor its dry
-	// run names them. The parent status rule still judges each pair that the plan changes, a
-	// left-out issue's included (parentStatusConflictOf reads it as it stands).
-	keys := again.walked()
-	var rows map[string]issueWriteRow
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-		var err error
-		rows, err = readIssueWriteRows(ctx, tx, keys)
-		return err
-	}); err != nil {
+	// A credential that names one project writes, in a step, an issue of every project that
+	// access.CredentialCovers covers. The check above decided the issue the path names, and a
+	// parent may be an issue of another project (validateIssueParent), so an ancestor that
+	// include_parent moves and a descendant that include_children moves or unlink_children unlinks
+	// can each belong to another. Each other issue that the cascade walks is asked about here, as
+	// this transaction read it under the owner locks, before the first step and for a dry run as
+	// well: each step's issue, and each issue that the cascade passes on its way to one, which need
+	// not be a step's. A step whose issue is in a private project that the credential does not name
+	// is left out of the plan, and so is each step whose issue the cascade reaches only through
+	// such an issue: a descendant below it, or an ancestor above it (statusChangeRead.leftOut). The
+	// call does not move or unlink those issues, and neither its answer nor its dry run names them.
+	// The parent status rule still judges each pair that the plan changes, a left-out issue's
+	// included (parentStatusConflictOf reads it as it stands).
+	var keys []string
+	if callerProject != "" {
+		keys = again.walked()
+	} else {
+		keys = make([]string, 0, len(steps))
+		for _, step := range steps {
+			keys = append(keys, step.key)
+		}
+	}
+	rows, err := readIssueWriteRows(ctx, tx, keys)
+	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
-	leftOut := again.leftOut(func(key string) bool {
-		row := rows[key]
-		return !viewerSees(ctx, row.project, row.private) ||
-			(callerProject != "" && !access.CredentialCovers(credential, row.project, row.private))
-	})
-	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps)), options: change.statusChangeOptions}
+	var leftOut map[string]bool
+	if callerProject != "" {
+		leftOut = again.leftOut(func(key string) bool {
+			row := rows[key]
+			return !access.CredentialCovers(credential, row.project, row.private)
+		})
+	}
+	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps))}
 	planned := steps[:0]
 	for _, step := range steps {
 		if leftOut[step.key] {
@@ -567,19 +559,9 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, writer, writes)
+	conflict, err := parentStatusConflictOf(ctx, tx, writes, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err
-	}
-	// The check of who writes an issue Legion runs (spec_writer.go), for every step of the plan
-	// under the plan's locks and before any step writes, so a call whose later step the check
-	// refuses writes no earlier step either. Each step's writeIssue checks again under its own
-	// locks.
-	specWriter := writer.specWriter()
-	for _, step := range writes.steps {
-		if err := refuseSpecWriterOfIssueWrite(ctx, tx, specWriter, step); err != nil {
-			return statusChangePlan{}, nil, err
-		}
 	}
 	return statusChangePlan{named: named, steps: steps, conflict: conflict}, nil, nil
 }
@@ -684,7 +666,7 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
-	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: issue, Changed: changed})
+	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
 }
 
 // namedIssue is the answer's issue, the named issue as its own step answered it, as the
@@ -872,7 +854,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
-			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key, options: run.change.statusChangeOptions,
+			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key,
 		},
 	}
 	if step.reparent {
@@ -965,15 +947,13 @@ func claimedSessionName(id string) string {
 
 // writeStatusChangeRefusal answers err as every other route answers it (writeAuthenticationError,
 // which answers every error that is not an identity's as writeHandlerError does), with changed
-// beside the refusal: the entries of the steps that committed before it, [] when changed is nil,
-// each parent the request's viewer does not see read as null (maskStatusChangeParents).
+// beside the refusal: the entries of the steps that committed before it, [] when changed is nil.
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 // layer's gets changed [] (addChangedToRefusals).
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	if changed == nil {
 		changed = []statusChangeEntry{}
 	}
-	changed = maskStatusChangeParents(r.Context(), s.maskPool(), nil, changed)
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.ParentStatusConflict)
@@ -991,37 +971,6 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	}
 	maps.Copy(w.Header(), refused.header)
 	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
-}
-
-// writeStatusChangeAnswer writes answer, the 200 of a status change or of its dry run, with each
-// parent it names that the request's viewer does not see read as null (maskStatusChangeParents).
-func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer statusChangeAnswer) {
-	answer.Changed = maskStatusChangeParents(r.Context(), s.maskPool(), &answer.Issue, answer.Changed)
-	WriteJSON(w, http.StatusOK, answer)
-}
-
-// maskStatusChangeParents is changed with each parent it names, each entry's own and its issue's,
-// and issue's where issue is not nil, set to null where the request's viewer does not see it, in
-// one read through q (maskHiddenIssuesOfAnswer): an entry of an ancestor that include_parent moved
-// can stand right below an issue the cascade left out. A status change answers what its steps
-// committed, which a failed read can no longer refuse. Each entry's issue is a copy, so a recovery
-// point the call resumed keeps what it holds.
-func maskStatusChangeParents(ctx context.Context, q queryer, issue *model.Issue, changed []statusChangeEntry) []statusChangeEntry {
-	masked := slices.Clone(changed)
-	fields := make([]**string, 0, 2*len(masked)+1)
-	if issue != nil {
-		fields = append(fields, &issue.Parent)
-	}
-	for index := range masked {
-		fields = append(fields, &masked[index].Parent)
-		if masked[index].Issue != nil {
-			copied := *masked[index].Issue
-			masked[index].Issue = &copied
-			fields = append(fields, &copied.Parent)
-		}
-	}
-	maskHiddenIssuesOfAnswer(ctx, q, fields...)
-	return masked
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides

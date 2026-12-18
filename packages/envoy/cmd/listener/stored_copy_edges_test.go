@@ -51,8 +51,8 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 	item := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_slow_read", Text: "read slowly"},
 		"notifications.team.slow-read", bus.PublishDedupePrefix+uuid.NewString())
 	sender := requestSender{source: item.Source, session: item.SourceSession}
-	duplicateVerdict := func(context.Context, string, contracts.Envelope) (contracts.StoredAck, error) {
-		return contracts.StoredAck{Sequence: seq, Duplicate: true}, nil
+	duplicateVerdict := func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+		return bus.StoredAck{Sequence: seq, Duplicate: true}, nil
 	}
 
 	t.Run("control: a read that answers the copy at once is the answer", func(t *testing.T) {
@@ -64,7 +64,7 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 		}
 		repeat := item
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: seq, Subject: item.Topic, Data: data}}
-		duplicate, err := publishHeld(context.Background(), reader, duplicateVerdict, item.Topic, &requestRecord{}, sender, &repeat)
+		duplicate, err := publishHeld(context.Background(), reader, duplicateVerdict, &requestRecord{}, sender, &repeat)
 		if err != nil || !duplicate || repeat.EventID != copied.EventID {
 			t.Fatalf("a read that answers answered duplicate %t, event %s (%v); want duplicate and the copy's %s", duplicate, repeat.EventID, err, copied.EventID)
 		}
@@ -75,7 +75,7 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 		reader := &standInReader{}
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
-		_, err := publishHeld(ctx, reader, duplicateVerdict, item.Topic, &requestRecord{}, sender, &repeat)
+		_, err := publishHeld(ctx, reader, duplicateVerdict, &requestRecord{}, sender, &repeat)
 		if reader.reads != 1 || !errors.Is(err, errStoredCopyUnread) || repeat.EventID != item.EventID {
 			t.Fatalf("a read that did not answer gave %d reads, error %v, event %s; want one read, errStoredCopyUnread and the request's own envelope untouched",
 				reader.reads, err, repeat.EventID)
@@ -184,17 +184,18 @@ func awaitARepeatStoredOnceForgotten(t *testing.T, rig *senderLimitRig, sender, 
 // stream updates: one to a second more than window, then one to window itself. config is the
 // stream's own, as StreamInfo answered it, and is left as it was.
 //
-// Two updates work around a defect of nats-server v2.15.1 and v2.15.3, not a choice of style. A
+// Two updates work around a defect of nats-server v2.15.1 to v2.15.4, not a choice of style. A
 // stream update whose duplicate window changes re-arms the stream's purge of remembered ids to
-// fire in a microsecond (server/stream.go:2795-2800) before it stores the new window
-// (server/stream.go:2979-2981). It holds the dedupe lock during each of those steps and drops it
-// between them; across both it holds the stream's own lock, which the purge
-// (server/stream.go:5628) never takes, so a purge can run between the two and read the window
-// being replaced. After a cut from 72 hours it keeps the id and re-arms itself for about 72
-// hours, and the duplicate check is a lookup of the id with no test of its age
-// (server/stream.go:5619), so the stream never forgets the id and every repeat answers the
-// stored-copy 503. The second update re-arms the purge once the first one's window is stored, so
-// whichever window that purge reads, the old or the new, is seconds long.
+// fire in a microsecond (server/stream.go:2795-2800 in v2.15.1, :2836-2840 in v2.15.4) before it
+// stores the new window (server/stream.go:2979-2981 in v2.15.1, :3023 in v2.15.4). It holds the
+// dedupe lock during each of those steps and drops it between them; across both it holds the
+// stream's own lock, which the purge (server/stream.go:5628 in v2.15.1) never takes, so a purge
+// can run between the two and read the window being replaced. After a cut from 72 hours it keeps
+// the id and re-arms itself for about 72 hours, and the duplicate check is a lookup of the id with
+// no test of its age (server/stream.go:5619 in v2.15.1), so the stream never forgets the id and
+// every repeat answers the stored-copy 503. The second update re-arms the purge once the first
+// one's window is stored, so whichever window that purge reads, the old or the new, is seconds
+// long.
 //
 // This cut can go back to one update when packages/envoy/go.mod moves to a nats-server release
 // that stores the new window before it re-arms the purge. The proof to run then is the
