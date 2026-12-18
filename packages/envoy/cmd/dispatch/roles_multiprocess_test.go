@@ -355,8 +355,6 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 		t.Run(set.String(), func(t *testing.T) {
 			database := storetest.Open(t)
 			server, natsURL := multiprocessNATS(t)
-			// The harness provisions the stream on a connection of its own before the boot.
-			before := namedNATSConnections(t, server.MonitorURL())
 			const tag = "role-extra-caller"
 			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
 				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
@@ -374,42 +372,28 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			if reserved != fmt.Sprintf("%q", want) {
 				t.Errorf("reserved caller names = %s, want %q", reserved, want)
 			}
-			// Closed connections matter too: the process has already exited. The dedicated NATS
-			// server may have its own unnamed probes, but no Dispatch client should appear.
-			if after := namedNATSConnections(t, server.MonitorURL()); after > before {
-				t.Errorf("NATS recorded %d named connections after the refused boot, %d before it: the boot connected", after, before)
+			// Closed connections matter too: the process has already exited. Every client of the
+			// server is named dispatch (bus.WithName), and the harness's own, such as
+			// bustest-provision, are not. A count taken before the boot would not do: a client the
+			// harness just closed can be in neither of /connz's lists for a moment.
+			if names := dispatchNATSConnections(t, server.MonitorURL()); len(names) > 0 {
+				t.Errorf("NATS recorded the server's connections %q after the refused boot: the boot connected", names)
 			}
 		})
 	}
 }
 
-// namedNATSConnections counts the named connections, open or closed, that the NATS server whose
-// monitor is at monitorURL has recorded.
-func namedNATSConnections(t *testing.T, monitorURL string) int {
+// dispatchNATSConnections names the connections, open or closed, whose name starts with dispatch,
+// that the NATS server whose monitor is at monitorURL has recorded.
+func dispatchNATSConnections(t *testing.T, monitorURL string) []string {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, monitorURL+"/connz?state=any", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("read NATS /connz: %v", err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	var report struct{ Connections []struct{ Name string } }
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("NATS /connz answered %s", response.Status)
-	}
-	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
-		t.Fatalf("decode NATS /connz: %v", err)
-	}
-	named := 0
-	for _, client := range report.Connections {
-		if client.Name != "" {
-			named++
+	var names []string
+	for _, connection := range natsConnections(t, monitorURL, "state=any") {
+		if strings.HasPrefix(connection.Name, "dispatch") {
+			names = append(names, connection.Name)
 		}
 	}
-	return named
+	return names
 }
 
 func requireRoleBootRefused(t *testing.T, p *dispatchProcess, database *store.Store) {

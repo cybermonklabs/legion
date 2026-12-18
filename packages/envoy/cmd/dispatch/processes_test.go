@@ -392,6 +392,40 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	})
 }
 
+// natsConnection is one client connection of the NATS server's own listing (/connz), so a row
+// reads what each process connected rather than what it logged.
+type natsConnection struct {
+	Cid           uint64   `json:"cid"`
+	Name          string   `json:"name"`
+	Subscriptions []string `json:"subscriptions_list"`
+}
+
+// natsConnections reads that listing at the server's monitor URL with query, such as state=any
+// for the closed connections too, or subs=1 for each connection's subjects.
+func natsConnections(t *testing.T, monitorURL, query string) []natsConnection {
+	t.Helper()
+	endpoint := monitorURL + "/connz?" + query
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	if err != nil {
+		t.Fatalf("GET %s: %v", endpoint, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s answered %s", endpoint, response.Status)
+	}
+	var listing struct {
+		Connections []natsConnection `json:"connections"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&listing); err != nil {
+		t.Fatalf("decode %s: %v", endpoint, err)
+	}
+	return listing.Connections
+}
+
 // streamHead is the last sequence the notification stream holds when a row begins, read before
 // that row publishes anything: readStreamFrom reads past it, so nothing already on the stream is
 // counted as the row's. A row starts a NATS server of its own, whose stream begins empty, so the

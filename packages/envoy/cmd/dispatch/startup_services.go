@@ -395,7 +395,8 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	// A process whose roles include worker runs the search items worker (startStoreLoops,
-	// api.RunSearchItemsWorker), so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
+	// api.RunSearchItemsWorker) for the whole database, so no search in any process, whatever its
+	// roles, drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL

@@ -172,3 +172,41 @@ func TestASettlementTimeoutIsTheCutoffOnlyOnceTheCutoffIsReached(t *testing.T) {
 		})
 	}
 }
+
+// boundRecordingTx answers each Exec of a settlement and keeps its arguments; a settlement's
+// before calls nothing else of pgx.Tx.
+type boundRecordingTx struct {
+	pgx.Tx
+	args [][]any
+}
+
+func (r *boundRecordingTx) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+	r.args = append(r.args, args)
+	return pgconn.CommandTag{}, nil
+}
+
+// Each settlement statement's lock and statement bounds are the time left before the cutoff, in
+// whole milliseconds rounded up, so a bound fires at or after the cutoff, where settlementBoundHit
+// reads it as the cutoff. Rounded down, the 1.5 ms row would set 1 and fire before it.
+func TestASettlementBoundIsTheTimeLeftRoundedUp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		left time.Duration
+		ms   string
+	}{
+		{1500 * time.Microsecond, "2"},
+		{time.Millisecond, "1"},
+		{time.Nanosecond, "1"},
+		{1999 * time.Millisecond, "1999"},
+	} {
+		ticks := clocktest.New(time.Now())
+		recorded := &boundRecordingTx{}
+		settlement := &settlementTx{Tx: recorded, cutoff: sweepCutoff{clock: ticks, at: ticks.Now().Add(row.left)}}
+		if err := settlement.before(t.Context()); err != nil {
+			t.Fatalf("before with %s left: %v", row.left, err)
+		}
+		if len(recorded.args) != 1 || len(recorded.args[0]) != 1 || recorded.args[0][0] != row.ms {
+			t.Errorf("before with %s left set the bounds %v, want [[%s]]", row.left, recorded.args, row.ms)
+		}
+	}
+}

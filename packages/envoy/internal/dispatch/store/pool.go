@@ -476,8 +476,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
 // window's evaluator one more, the search items fill one more, the meaning vector fill one more,
 // the check states settler one more, the HNSW freeze one more and the delivery resume one more.
-// The HNSW freeze also opens one direct work connection (HNSWFreezeConnections), so a process
-// running all roles at the default sizes opens at most 129 connections (ConnectionsPerProcess).
+// The HNSW freeze also opens one direct work connection (HNSWFreezeConnections), so
+// ConnectionsPerProcess, the budget of a process running all roles at the default sizes, is 129.
 // Three such processes need 387 connections against the Dispatch deployment's configured 800. A
 // tier with max_connections=500 and three reserved slots admits three processes at that ceiling,
 // not four: 4*129=516 exceeds 497. A tier with 800 admits six (774 of 797), not seven. Count
@@ -819,21 +819,21 @@ const ListenerConnections = int(poolKindCount - hubListener)
 const HNSWFreezeConnections = 1
 
 // ConnectionsPerProcess is the connection budget for a process running all roles at their default
-// sizes, ConnectionsFor of all roles at the default sizes: every pool's size -
-// the shared, rooms, room-appends, health, lease, outbox, compaction and display-tree-fill pools,
-// the registry's own pool (processes.Register) and the event horizon's (Horizon) - the listener
-// connections it may hold at once (ListenerConnections), which the listener pool dials and hands
-// off rather than holds, and the HNSW freeze's direct connection (HNSWFreezeConnections). A process
-// given larger sizes opens more; ConnectionsFor gives the demand of other role sets and sizes. A
-// test process given DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes).
-// The server's start check multiplies ConnectionsFor of its roles at its pool sizes by
+// sizes, ConnectionsFor of all roles: every pool's size - the shared, rooms, room-appends, health,
+// lease, outbox, compaction and display-tree-fill pools, the registry's own pool
+// (processes.Register) and the event horizon's (Horizon) - the listener connections it may hold at
+// once (ListenerConnections), which the listener pool dials and hands off rather than holds, and
+// the HNSW freeze's direct connection (HNSWFreezeConnections). A process given larger sizes opens
+// more; ConnectionsFor gives the demand of other role sets and sizes. A test process given
+// DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The server's
+// start check multiplies ConnectionsFor of its roles at its pool sizes by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, resolveConnectionBudget). One connection is not in it:
 // while a migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials
 // a connection of its own beside the migration's, to read what the migration's backend waits for,
-// and closes it when the migration's statement returns. So the infra component's connection
-// budget counts the lock watch as a process kind of its own, of one connection, beside the
-// server's processes.
+// and closes it when the migration's statement returns. So the infra component's connection budget
+// counts the lock watch as a process kind of its own, of one connection, beside the server's
+// processes.
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared

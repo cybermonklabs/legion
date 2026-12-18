@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -712,7 +711,7 @@ func (t *settlementTx) before(ctx context.Context) error {
 	}
 	// Rounded up, so each bound fires at or after the cutoff, where settlementBoundHit reads it as
 	// the cutoff (sweepStopped).
-	ms := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10)
+	ms := strconv.FormatInt(postgresMilliseconds(left), 10)
 	// set_config(..., true) is SET LOCAL: these settings disappear at commit or rollback.
 	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
 		return err

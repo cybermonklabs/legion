@@ -133,9 +133,9 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 }
 
 // runCheckStates is the settler's loop (Background.RunCheckStates), which each process whose roles
-// include worker runs on its reservation of the lease pool and its wake on CheckStatesOwedChannel. wake is a wake of the
-// process's shared LISTEN connection (pglisten.Hub.Wake), signalled on each notification of the
-// channel and after each LISTEN that succeeds, the first one included.
+// include worker runs on its reservation of the lease pool and its wake on CheckStatesOwedChannel.
+// wake is a wake of the process's shared LISTEN connection (pglisten.Hub.Wake), signalled on each
+// notification of the channel and after each LISTEN that succeeds, the first one included.
 func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	newCheckStatesSettler(s.deps, leases, s.checkStatesSchedule, s.checkStatesHooks).run(ctx, wake)
 }
