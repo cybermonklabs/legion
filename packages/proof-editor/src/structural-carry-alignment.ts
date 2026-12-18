@@ -59,6 +59,11 @@ export interface TargetToken {
   readonly live: boolean;
   readonly fresh: boolean;
   readonly marks?: string;
+  /**
+   * Whether its writer wrote it before an item of its own already there: after its copy, where
+   * the replacer typed into the copy it had written.
+   */
+  readonly later?: boolean;
 }
 
 /**
@@ -146,9 +151,11 @@ export interface UnitOrder {
  * back, as at `main`.
  * It explains one live character the replacer inserted that the first alignment left over,
  * equal to it in content and marks, between the counterparts of the nearest matched characters
- * on either side, and that character is deleted by its id (case 8). A character the update kept
- * explains nothing (case 7), and a copy that already lacks the logged character leaves nothing
- * over to explain. Answers each explained character with the logged one that explains it and
+ * on either side, and that character is deleted by its id (case 8). A character the replacer
+ * wrote into its copy afterwards (`later`) is never the copy of a logged one, so it is no
+ * candidate. A character the update kept explains nothing (case 7), and a copy that already
+ * lacks the logged character leaves nothing over to explain. Answers each explained character
+ * with the logged one that explains it and
  * its index in `target`, and puts in `refused`, where given, each placed logged character that
  * explains nothing because a character around its place equals it, or because its window's
  * candidates number otherwise than the logged characters sharing it.
@@ -218,6 +225,7 @@ export function explainLogged<Logged extends LoggedPlace>(
     for (let at = from; at < to; at++) {
       const token = target[at];
       if (used[at] === 1 || !token.live || !token.fresh || token.client !== replacer) continue;
+      if (token.later === true) continue;
       if (token.key === content && token.marks === marks) candidates.push(at);
     }
     if (candidates.length !== sharing.length) {

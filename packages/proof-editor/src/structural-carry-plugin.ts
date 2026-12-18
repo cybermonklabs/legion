@@ -366,6 +366,13 @@ export class StructuralCarry {
    * `ySyncPluginKey`, meta `addToHistory` false, so neither Undo brings back a character the person
    * deleted, and `STRUCTURAL_CARRY_META` naming what it deleted. Deletes only live text and
    * elements, through `deleteItemRanges`. Reports each delete it made to the host.
+   *
+   * In the same transaction it removes the format items that Yjs's cleanup after a remote
+   * transaction (`cleanupYTextAfterTransaction` in yjs `YText.js`) removes on every other page and
+   * the server once the delete reaches them: those the gap around each deleted character no longer
+   * needs, and those `cleanupYTextFormatting` finds. They remove them in transactions of their own,
+   * which the runs this page writes next have not seen, and y-prosemirror sets a run's marks by
+   * place, so a letter whose marks rest on such a format item here would lose them everywhere.
    */
   private applyDeletes(deletes: readonly CarryDelete[]): void {
     if (deletes.length === 0) return;
@@ -375,12 +382,22 @@ export class StructuralCarry {
     this.marker.mark("carry", () => {
       this.doc.transact((transaction) => {
         if (fresh) transaction.meta.set("addToHistory", false);
+        const characters: Y.Item[] = [];
         deleteItemRanges(
           transaction,
           deletes,
           ({ content }) => content instanceof Y.ContentString || content instanceof Y.ContentType,
-          (_item, range) => made?.add(range)
+          (item, range) => {
+            made?.add(range);
+            if (item.parent instanceof Y.XmlText) characters.push(item);
+          }
         );
+        const texts = new Set<Y.XmlText>();
+        for (const item of characters) {
+          cleanupGapAround(transaction, item);
+          texts.add(item.parent as Y.XmlText);
+        }
+        for (const text of texts) Y.cleanupYTextFormatting(text);
       }, ySyncPluginKey);
     });
     if (made === undefined || reporter === undefined) return;
@@ -640,6 +657,23 @@ function excludedItems(transaction: Y.Transaction): ItemRange[] {
   const carried: readonly ItemRange[] = transaction.meta.get(STRUCTURAL_CARRY_META) ?? [];
   const yielded: readonly ItemRange[] = transaction.meta.get(PROMOTION_YIELD_META) ?? [];
   return [...carried, ...yielded];
+}
+
+/**
+ * Deletes each format item, in the gap of format items and deleted items around `item`, that a
+ * format item of the same key after it in the gap overrides: what Yjs's
+ * `cleanupContextlessFormattingGap` (yjs `YText.js`, not exported) does there on a page that
+ * receives the delete of `item`.
+ */
+function cleanupGapAround(transaction: Y.Transaction, item: Y.Item): void {
+  let at: Y.Item | null = item;
+  while (at.right !== null && (at.right.deleted || !at.right.countable)) at = at.right;
+  const keys = new Set<string>();
+  for (; at !== null && (at.deleted || !at.countable); at = at.left) {
+    if (at.deleted || !(at.content instanceof Y.ContentFormat)) continue;
+    if (keys.has(at.content.key)) at.delete(transaction);
+    else keys.add(at.content.key);
+  }
 }
 
 /**

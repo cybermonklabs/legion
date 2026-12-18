@@ -44,8 +44,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - The carry is one undo step of the page that typed; the deletes that keep a page's deliberate delete deleted, and the yield of a doubled header promotion, remove Yjs items by ID outside both undo histories, so neither writer's Undo brings back what they removed.
 
 - The log of a page's deliberate deletes places each deleted character between two neighbours it keeps visible: after every transaction that changes a textblock holding a logged character, the page's or another writer's, each neighbour is the textblock's start or end, or a character or inline node visible then that no compensating delete waits for.
-  A delete of a neighbour hands over the visible one past it, and y-prosemirror's rewrite of a neighbour, when an inline node splits or merges two texts, hands over the new item.
-  Where the neighbour that the entry's place is read from hands over past such a rewrite, the entry retires and the character comes back, as at `main`, since its place beside the rewritten text is unknown.
+  A delete of a neighbour hands over the nearest token past it that the transaction kept or wrote again, the latter as its new item, and y-prosemirror's rewrite of a neighbour, when an inline node splits or merges two texts, hands over the new item.
+  Where the neighbour that the entry's place is read from is deleted and hands over such a rewrite, the entry retires and the character comes back, as at `main`, since its place beside the rewritten text is unknown.
 
 - A host counts those deletes through the reporter it passes the editor (`deliberateDeleteReporter`): the editor asks `enabled()` first and builds nothing when it is false, and a report carries only its kind and, for an alignment fallback, two lengths, never text, a block ID or a Yjs item ID.
 

@@ -1166,8 +1166,11 @@ class Carry {
         });
         order?.origins.push({
           child: childOf(item),
-          origin: clock > item.id.clock ? { client, clock: clock - 1 } : item.origin,
-          rightOrigin: item.rightOrigin,
+          origin:
+            clock > item.id.clock
+              ? { client, clock: clock - 1 }
+              : pastFormats(this.transaction.doc, item.origin, -1),
+          rightOrigin: pastFormats(this.transaction.doc, item.rightOrigin, 1),
         });
       },
       (type, item) => {
@@ -1332,6 +1335,8 @@ class Carry {
         else current.set(content.key, value);
         marks = marksKey(Object.fromEntries(current));
       } else if (content instanceof Y.ContentString) {
+        const right = item.rightOrigin;
+        const later = right !== null && right.client === client && right.clock < clock;
         let at = 0;
         for (const character of content.str) {
           tokens.push({
@@ -1339,6 +1344,7 @@ class Carry {
             clock: clock + at,
             fresh,
             key: character,
+            later,
             length: character.length,
             live,
             marks,
@@ -1466,12 +1472,25 @@ class Carry {
    * Nor is a character whose marks name its author, where such a spare stands anywhere in the
    * update: the replacer copied it, and the alignment paired the letters around it otherwise.
    * Without an authorship mark, a spare equal to it can be another writer's letter, so it is
-   * carried.
+   * carried. A character of the replacer's that the alignment matched to another writer's in
+   * other marks counts as a spare too: the alignment ranks another writer's match above equal
+   * marks, so that writer's equal letter beside the page's takes the replacer's copy of the
+   * page's.
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];
     let anchor = 0;
     let spare: Set<number> | undefined;
+    let unlike: Set<number> | undefined;
+    const take = (pool: Set<number>, token: UnitCharacter): boolean => {
+      for (const at of pool) {
+        const { key, marks } = unit.targetTokens[at];
+        if (key !== token.key || marks !== token.marks) continue;
+        pool.delete(at);
+        return true;
+      }
+      return false;
+    };
     const takeSpare = (token: UnitCharacter): boolean => {
       if (spare === undefined) {
         const taken = new Set(unit.matches);
@@ -1482,13 +1501,18 @@ class Carry {
           if (!deleted.has(`${client}:${clock}`)) spare.add(at);
         }
       }
-      for (const at of spare) {
-        const { key, marks } = unit.targetTokens[at];
-        if (key !== token.key || marks !== token.marks) continue;
-        spare.delete(at);
-        return true;
+      if (take(spare, token)) return true;
+      if (unlike === undefined) {
+        const pool = new Set<number>();
+        unit.matches.forEach((index, at) => {
+          const matched = index < 0 ? undefined : unit.targetTokens[index];
+          const { marks, own } = unit.tokens[at];
+          if (matched === undefined || own || marks === matched.marks) return;
+          if (matched.live && matched.fresh && matched.client === unit.replacer) pool.add(index);
+        });
+        unlike = pool;
       }
-      return false;
+      return take(unlike, token);
     };
     unit.tokens.forEach((token, at) => {
       const index = unit.matches[at];
@@ -1696,6 +1720,29 @@ function liveElementOf(item: Y.Item): Y.XmlElement | undefined {
   if (item.deleted || !(item.content instanceof Y.ContentType)) return undefined;
   const type = item.content.type;
   return type instanceof Y.XmlElement ? type : undefined;
+}
+
+/**
+ * The origin `id` of a character in `doc`, where it names no format item; else the nearest item
+ * past the format items there, in the direction `step` (-1 for a left origin, 1 for a right one),
+ * by its code unit next to them. A character stands after its left origin and before its right
+ * one, so after, or before, that item too; a format item is neither a token nor a hidden run, by
+ * which `ownGap` reads a place. `id` itself where only format items lie past it.
+ */
+function pastFormats(doc: Y.Doc, id: Y.ID | null, step: -1 | 1): ItemId | null {
+  if (id === null) return null;
+  const named = Y.getItem(doc.store, id);
+  if (!(named instanceof Y.Item) || !(named.content instanceof Y.ContentFormat)) return id;
+  let item: Y.Item | null = named;
+  while (item !== null && item.content instanceof Y.ContentFormat) {
+    carryWork.walked += 1;
+    item = step < 0 ? item.left : item.right;
+  }
+  if (item === null) return id;
+  return {
+    client: item.id.client,
+    clock: step < 0 ? item.id.clock + item.length - 1 : item.id.clock,
+  };
 }
 
 /**

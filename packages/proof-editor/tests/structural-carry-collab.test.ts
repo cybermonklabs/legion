@@ -1846,6 +1846,28 @@ describe("a neighbour of Bob's deleted character that a later edit deletes or ty
       });
     });
   }
+  // The second edit deletes the break and y, a's neighbours, and merges the texts, writing z and
+  // w again after x: y hands a over to the z written again, beside which it stays deleted. Handed
+  // past z and w to the unit's end, a's place would be uncertain and a would come back.
+  for (const relay of ["sender", "room"] as const) {
+    for (const via of VIAS) {
+      for (const order of ORDERS) {
+        const which = order === "the typing first" ? "Bob's deletes" : "Alice's Tab";
+        test(`in x<hard break>ayzw Bob deletes a, then the break and y in one edit; Alice, stale, Tabs; ${which} first, through the ${relay} relay, ${via}: x<hardbreak>zw`, async () => {
+          await withRoom("- first\n- x\\\n  ayzw\n- last\n", { relay }, async (room) => {
+            const remove = (view: EditorView, unitId: string): void => {
+              deletesAt(view, unitId, 2);
+              const from = positionIn(view.state.doc, unitId, 1);
+              view.dispatch(view.state.tr.delete(from, from + 2));
+              expect(textOf(elementById(room.bob.doc, unitId))).toBe("xzw");
+            };
+            const unitId = await deleteBesideATab(room, remove, "x\nayzw", relay, via, order);
+            expectHeld(room, unitId, { text: "x<hardbreak>zw" });
+          });
+        });
+      }
+    }
+  }
 });
 
 /** Alice types `text` at `offset` of the unit in her stale view. */
@@ -2209,6 +2231,88 @@ describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", 
           });
         }
       }
+    }
+  }
+});
+
+describe("a run the carry writes after its deletes keeps the marks that rest on a format item beside a deleted letter", () => {
+  // Bob's page deletes Alice's copy of d, then writes his strong c after x: y-prosemirror's diff
+  // puts the new item after her copy of the seed's c and sets his marks on that copy by place,
+  // its strong resting on the format item that made d strong, since the seed's text names no
+  // author. Every other page and the server clean the format items around the deleted d once the
+  // delete reaches them, which drops that one.
+  for (const relay of ["sender", "room"] as const) {
+    for (const via of VIAS) {
+      for (const order of ORDERS) {
+        test(`in x**d**cz Bob types a strong c after x and deletes d; Alice, stale, Tabs; ${order}, through the ${relay} relay, ${via}: x, Bob's strong c, c, z`, async () => {
+          await withRoom("- first\n- x**d**cz\n- last\n", { relay }, async (room) => {
+            const unitId = await deleteBesideATab(
+              room,
+              (view, id) => {
+                typesAs(view, id, 1, "c", "human:bob", "strong");
+                deletesAt(view, id, 2);
+              },
+              "xdcz",
+              relay,
+              via,
+              order
+            );
+            expectHeld(room, unitId, { text: "xccz" });
+            for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+              expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+                "x",
+                "c (by human:bob, strong)",
+                "c",
+                "z",
+              ]);
+            }
+          });
+        });
+      }
+    }
+  }
+});
+
+describe("a letter Bob deleted at a text's start stays deleted where letters typed there name its format item", () => {
+  // The seed's text names its author, so its text starts with a format item, and both Bob's c and
+  // Alice's x, typed at the start, are written before that item: each names it as its right
+  // origin, and the a Bob deleted stands after it. Alice's x reaches Bob before her Tab, and her
+  // copy holds it, so only the origins place a.
+  for (const relay of ["sender", "room"] as const) {
+    for (const order of ORDERS) {
+      test(`in adc Bob deletes a and types c at the start; Alice types x at the start and Tabs; ${order}, through the ${relay} relay, separate frames: x, Bob's c, d, c`, async () => {
+        const options = {
+          author: SEED_AUTHOR,
+          clients: { alice: 3, bob: 4, carol: 2 },
+          relay,
+        };
+        await withRoom("- first\n- adc\n- last\n", options, async (room) => {
+          const unitId = await deleteBesideATab(
+            room,
+            (view, id) => {
+              deletesAt(view, id, 0);
+              typesAs(view, id, 0, "c", "human:bob");
+            },
+            "adc",
+            relay,
+            "separate frames",
+            order,
+            [
+              (writers, id) => typesAs(writers.alice.view, id, 0, "x", "human:alice"),
+              alicePresses("Tab"),
+            ]
+          );
+          expectHeld(room, unitId, { text: "xcdc" });
+          for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+            expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+              "x (by human:alice)",
+              "c (by human:bob)",
+              `d (by ${SEED_AUTHOR})`,
+              `c (by ${SEED_AUTHOR})`,
+            ]);
+          }
+        });
+      });
     }
   }
 });
@@ -6897,6 +7001,81 @@ describe("case 1: a third writer's duplicate character, with the third writer's 
         });
       });
     }
+  }
+});
+
+describe("a letter the page put back, beside another writer's equal letter in other marks, is carried once", () => {
+  for (const relay of ["sender", "room"] as const) {
+    test(`in ab Bob deletes b and undoes the delete; Carol, unseen, types b after it; Alice, who saw neither, Tabs, through the ${relay} relay: her copy of b and Carol's b stay, and Bob's b is not carried again`, async () => {
+      await withRoom(
+        "- A\n- ab\n",
+        { carol: true, clients: { alice: 2, bob: 3, carol: 4 }, relay, undo: "local" },
+        async (room) => {
+          const { alice, bob, carol } = room;
+          if (carol === undefined) throw new Error("the room has no third page");
+          const unit = textblockId(bob.view.state.doc, "ab");
+          deletesAt(bob.view, unit, 1);
+          bob.view.dispatch(closeHistory(bob.view.state.tr));
+          expect(pressKey(bob.view, "Mod-z").defaultPrevented).toBe(true);
+          typesAs(carol.view, unit, 2, "b", "human:carol");
+          alicePresses("Tab")(room, unit);
+          room.send(carol);
+          room.send(bob);
+          room.send(alice);
+          await room.settle();
+          expectConverged(room);
+          const names = new Map([
+            [alice.doc.clientID, "alice"],
+            [bob.doc.clientID, "bob"],
+            [carol.doc.clientID, "carol"],
+          ]);
+          for (const doc of [alice.doc, bob.doc, carol.doc, room.server]) {
+            // Carol's b takes the copy of b on Bob's page, ranked above equal marks; Bob's b still
+            // matches it in content and marks.
+            expect(liveCharacterIds(doc, unit, "b").map(({ client }) => names.get(client))).toEqual(
+              ["alice", "carol"]
+            );
+          }
+        }
+      );
+    });
+  }
+});
+
+describe("a letter the replacer copied is carried once where another writer's equal letter in other marks takes its copy", () => {
+  for (const relay of ["sender", "room"] as const) {
+    test(`in B Bob and Carol, unseen by each other, each type y at the end as themselves; Alice, who saw only Bob's y, Tabs, through the ${relay} relay: her copy of Bob's y and Carol's y stay, and Bob's y is not carried again`, async () => {
+      await withRoom(
+        "- A\n- B\n",
+        { carol: true, clients: { alice: 2, bob: 3, carol: 4 }, relay },
+        async (room) => {
+          const { alice, bob, carol } = room;
+          if (carol === undefined) throw new Error("the room has no third page");
+          const unit = textblockId(bob.view.state.doc, "B");
+          typesAs(bob.view, unit, 1, "y", "human:bob");
+          typesAs(carol.view, unit, 1, "y", "human:carol");
+          room.disconnect(carol);
+          room.send(bob);
+          alicePresses("Tab")(room, unit);
+          room.reconnect(carol);
+          room.send(alice);
+          await room.settle();
+          expectConverged(room);
+          const names = new Map([
+            [alice.doc.clientID, "alice"],
+            [bob.doc.clientID, "bob"],
+            [carol.doc.clientID, "carol"],
+          ]);
+          for (const doc of [alice.doc, bob.doc, carol.doc, room.server]) {
+            // Carol's y takes Alice's copy of Bob's y on Bob's page, ranked above equal marks; Bob's
+            // y still matches it in content and marks, authorship included.
+            expect(liveCharacterIds(doc, unit, "y").map(({ client }) => names.get(client))).toEqual(
+              ["alice", "carol"]
+            );
+          }
+        }
+      );
+    });
   }
 });
 

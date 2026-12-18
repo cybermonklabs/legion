@@ -1624,7 +1624,7 @@ describe("the cases the rules decide wrongly", () => {
   });
 
   for (const delivery of ["one catch-up batch", "one SyncStep2"] as const) {
-    test(`case 8: c's fresh z after its copy, in ${delivery}, is deleted as the page's logged delete explains it, and the item reads ab`, () => {
+    test(`case 8 in one merged frame, ${delivery}: c's fresh z, typed after her copy, is no copy of the page's logged delete, and the item reads azb`, () => {
       const list = seed("- A\n- azb\n");
       const unit = textblockId(list.doc, "azb");
       const { page, watch } = bookedPage(list);
@@ -1639,11 +1639,9 @@ describe("the cases the rules decide wrongly", () => {
         .write(typing(unit, "z", 1));
       const fresh = characterId(alice.doc, unit, "z", ALICE);
       deliver(page, room, alice.flush(), delivery);
-      const planned = onlyPlan(watch);
-      expect(planned.plan).toMatchObject({ attributes: [], blocks: [], units: [] });
-      expect(planned.plan.deletes).toEqual([{ id: fresh, kind: "fresh-character", length: 1 }]);
-      expect(textOf(elementById(documentOf(planned.state), unit))).toBe("azb");
-      expect(textOf(elementById(carried(planned), unit))).toBe("ab");
+      expect(watch.plans).toEqual([]);
+      expect(characterId(page.doc, unit, "z", ALICE)).toEqual(fresh);
+      expect(textOf(elementById(page.doc, unit))).toBe("azb");
     });
   }
 

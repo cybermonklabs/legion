@@ -269,12 +269,14 @@ export class DeliberateDeleteLog implements DeletionLog {
    * Hands each entry of `reading`'s textblock whose neighbour the transaction deleted a visible
    * one in its place, under the same number and time, so the entry keeps its place among the
    * entries and its 60 s. A neighbour the transaction wrote again (`rewrites`) hands over its new
-   * id; any other hands over the visible token past it. New content the transaction inserted at
-   * the deleted neighbour's place hands over nothing: Yjs places it after the whole deleted run,
-   * the entry's own item included, so it stands between the entry's neighbours, and the planner
-   * places the entry beside it only where Yjs origins make that certain. The entry retires, and
-   * its character comes back as at `main`, where the neighbour `placingNeighbour` names hands over
-   * past a character the transaction wrote again.
+   * id; any other hands over the nearest token past it that the transaction kept or wrote again,
+   * the latter as its new id (`rewrittenNeighbour`), as a character deleted beside it would take:
+   * a delete of a hard break with the neighbour writes the text past it again.
+   * New content the transaction inserted at the deleted neighbour's place hands over nothing: Yjs
+   * places it after the whole deleted run, the entry's own item included, so it stands between the
+   * entry's neighbours, and the planner places the entry beside it only where Yjs origins make
+   * that certain. The entry retires, and its character comes back as at `main`, where the
+   * neighbour `placingNeighbour` names hands over a character the transaction wrote again.
    */
   private handOver(reading: UnitReading, rewrites: ReadonlyMap<string, ItemId>): void {
     const characters = this.characterEntries.get(reading.blockId);
@@ -292,10 +294,6 @@ export class DeliberateDeleteLog implements DeletionLog {
       rewritten[at + 1] = rewritten[at] + (again ? 1 : 0);
     }
     const rewroteBetween = (from: number, to: number) => rewritten[to] - rewritten[from + 1] > 0;
-    const visible = (at: number): ItemId | null => {
-      const token = tokens[at];
-      return token?.kind === "visible" ? token.id : null;
-    };
     const deletedHere = (id: ItemId | null) => (id === null ? undefined : deletedAt.get(idKey(id)));
     const rewriteOf = (id: ItemId | null) => (id === null ? undefined : rewrites.get(idKey(id)));
     for (const [number, entry] of [...characters]) {
@@ -305,8 +303,13 @@ export class DeliberateDeleteLog implements DeletionLog {
       const beforeNew = rewriteOf(entry.before);
       const afterNew = rewriteOf(entry.after);
       const before =
-        beforeAt === undefined ? entry.before : (beforeNew ?? visible(previous[beforeAt]));
-      const after = afterAt === undefined ? entry.after : (afterNew ?? visible(next[afterAt]));
+        beforeAt === undefined
+          ? entry.before
+          : (beforeNew ?? rewrittenNeighbour(reading, rewrites, beforeAt, -1));
+      const after =
+        afterAt === undefined
+          ? entry.after
+          : (afterNew ?? rewrittenNeighbour(reading, rewrites, afterAt, 1));
       const unsure =
         placingNeighbour({ after, before }) === "before"
           ? beforeAt !== undefined &&
