@@ -89,7 +89,8 @@ function issuesSeed(
       await api.createProject({ key: "CORE", name: "Core" });
       const made: SeededIssue[] = [];
       for (const { spec, title } of issues) {
-        const issue = await api.createIssue({ project: "CORE", spec, title });
+        // Several issues share a title, which an unforced create refuses as a possible duplicate.
+        const issue = await api.createIssue({ force: true, project: "CORE", spec, title });
         const { markdown } = await api.getArtifactText(issue.primary_artifact_id);
         made.push({
           key: issue.key,
