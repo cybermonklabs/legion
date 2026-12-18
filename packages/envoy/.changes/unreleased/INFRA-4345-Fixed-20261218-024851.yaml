@@ -1,11 +1,15 @@
 kind: Fixed
 body: |-
-  Dispatch's document edits store what their writer sent in six more cases, with no change to how
+  Dispatch's document edits store what their writer sent in seven more cases, with no change to how
   Markdown is written. A `move`'s answer names the block it moved: one moved into a typed block, a
-  list item or a quote as `moved into <type> <id>`, and one moved out of such a block as moved, not
-  as new. A `replace` whose `find` and `with` begin or end with the same space changes nothing
-  beside its match, where a space beside a code span or a bold run was doubled before. A row a
-  `doc-edit` insert adds to a table takes each column's alignment, and the insert is read back as
+  list item or a quote as `moved into <type> <id>`, one moved out of such a block as moved, not as
+  new, and one moved from one typed block into another as `<id> <type>: moved into <type> <id>`. A
+  block that a batch moves out of a typed block and also changes reads back as its new text. A
+  `replace` whose `find` and `with` begin or end with the same space changes nothing beside its
+  match, where a space beside a code span or a bold run was doubled before. A `doc-edit` `find`
+  that ends in a space, or in the `&#32;` that `doc-read` prints at a block's end, now reaches that
+  space, so a replace leaves none and a delete removes the block. A row a `doc-edit` insert adds to
+  a table takes each column's alignment, and the insert is read back as
   every other write is: a row whose stored Markdown would read back differently is refused
   `400 INVALID_OP`. A `replace` whose `with` is blocks, in a paragraph that has no block id yet,
   takes the spaces off the cut as it does in a paragraph that has one. `dispatch edit-ask` takes an
