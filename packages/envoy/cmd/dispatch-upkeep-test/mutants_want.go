@@ -92,11 +92,11 @@ var wantWrongBuilds = []wantWrongBuild{
 	{wrongBuild{"no-turn", []substitution{{upkeepWorker, "if r.state.cycleTurn || cut.applies {", "if cut.applies {"}}},
 		upkeepPackage, "TestAStreamOfWantsCannotStarveADueCycle", "did not complete within eight passes"},
 	// The turns alternate past half the deadline.
-	{wrongBuild{"alternate-past-half", []substitution{{upkeepWorker,
+	{wrongBuild{"alternate-past-half", []substitution{{upkeepWants,
 		"case CycleTakesEveryTurn(cycle.dueAt, now, deadline):", "case CycleTakesEveryTurn(cycle.dueAt, now, 1000*deadline):"}}},
 		upkeepPackage, "TestWantsAlternateUntilHalfTheDeadlineThenWait", "past half the deadline the starts are"},
 	// No want-held line.
-	{wrongBuild{"no-held-line", []substitution{{upkeepWorker,
+	{wrongBuild{"no-held-line", []substitution{{upkeepWants,
 		"func (u *Upkeep) holdWant(ctx context.Context, want, cycle candidate, cut wantCut) error {\n",
 		"func (u *Upkeep) holdWant(ctx context.Context, want, cycle candidate, cut wantCut) error {\n\tif want.table != \"\\x00\" {\n\t\treturn nil\n\t}\n"}}},
 		upkeepPackage, "TestWantsAlternateUntilHalfTheDeadlineThenWait", "the want-held lines are"},
@@ -113,24 +113,24 @@ var wantWrongBuilds = []wantWrongBuild{
 		"if name != table && row.statementEndedAt != nil", "if name != \"\\x00\" && row.statementEndedAt != nil"}}},
 		upkeepPackage, "TestACycleWhoseOwnCleanupIsCancelledStartsAgainPastTheWindow", "after the cycle's own cleanup was cancelled past the window"},
 	// The room cut leaves the cycle's remainder out.
-	{wrongBuild{"room-ignores-remainder", []substitution{{upkeepWorker,
+	{wrongBuild{"room-ignores-remainder", []substitution{{upkeepWants,
 		"case !WantLeavesRoom(cycle.dueAt, now, deadline, cut.remaining, cut.taken):", "case !WantLeavesRoom(cycle.dueAt, now, deadline, 0, cut.taken):"}}},
 		upkeepPackage, "TestAWantThatLeavesTheCycleNoRoomWaits", "--- FAIL: TestAWantThatLeavesTheCycleNoRoomWaits/no_room "},
 	// A statement of the cycle with no recorded duration counts at a fixed 2,100 s.
 	{wrongBuild{"fixed-fallback", []substitution{
 		{upkeepCycle, "\t\tif s == nil {\n\t\t\treturn 0, false\n\t\t}\n", "\t\tif s == nil {\n\t\t\tsum += 2100 * time.Second\n\t\t\tcontinue\n\t\t}\n"},
-		{upkeepWorker, "\tcase cut.unrecorded != \"\":\n\t\tcut.applies, cut.reason = true, \"unrecorded\"\n", ""}}},
+		{upkeepWants, "\tcase cut.unrecorded != \"\":\n\t\tcut.applies, cut.reason = true, \"unrecorded\"\n", ""}}},
 		upkeepPackage, "TestAWantThatLeavesTheCycleNoRoomWaits", "--- FAIL: TestAWantThatLeavesTheCycleNoRoomWaits/unrecorded "},
 	// The want's own rebuild with no recorded duration counts as 0.
-	{wrongBuild{"want-unrecorded-free", []substitution{{upkeepWorker, "\tnote(wanted, string(StatementRebuild)+\" \"+want.step.Target)\n", ""}}},
+	{wrongBuild{"want-unrecorded-free", []substitution{{upkeepWants, "\tnote(wanted, string(StatementRebuild)+\" \"+want.step.Target)\n", ""}}},
 		upkeepPackage, "TestAWantThatLeavesTheCycleNoRoomWaits", "--- FAIL: TestAWantThatLeavesTheCycleNoRoomWaits/the_want_unrecorded "},
 	// The remainder counts the graphs the cycle has rebuilt.
-	{wrongBuild{"counts-rebuilt", []substitution{{upkeepWorker,
+	{wrongBuild{"counts-rebuilt", []substitution{{upkeepWants,
 		"\tfor _, graph := range catalog[cycle.table].graphs {\n\t\tif slices.Contains(row.rebuilt, graph.qualified()) {\n\t\t\tcontinue\n\t\t}\n",
 		"\tfor _, graph := range catalog[cycle.table].graphs {\n"}}},
 		upkeepPackage, "TestAWantThatLeavesTheCycleNoRoomWaits", "--- FAIL: TestAWantThatLeavesTheCycleNoRoomWaits/rebuilt "},
 	// A want of the head cycle's own table meets the cut.
-	{wrongBuild{"own-table-cut", []substitution{{upkeepWorker,
+	{wrongBuild{"own-table-cut", []substitution{{upkeepWants,
 		"\tif want.table == cycle.table && !slices.Contains(row.rebuilt, want.step.Target) {\n\t\treturn wantCut{}\n\t}\n", ""}}},
 		upkeepPackage, "TestAWantThatLeavesTheCycleNoRoomWaits", "--- FAIL: TestAWantThatLeavesTheCycleNoRoomWaits/the_cycle's_own_table "},
 	// No completed statement records its duration.
@@ -183,10 +183,10 @@ var wantWrongBuilds = []wantWrongBuild{
 	{wrongBuild{"want-overwrites-refusal", []substitution{{upkeepWorker, "\t\t\theld = \"\"\n", "\t\t\theld = cycle.table\n"}}},
 		upkeepPackage, "TestARefusedCycleKeepsItsGuardAsWhatHeldIt", "want the disk guard"},
 	// A clean horizon equal to a want's transaction ID serves it.
-	{wrongBuild{"equal-horizon-serves", []substitution{{upkeepWorker, "wanted_xid < $2::text::xid8", "wanted_xid <= $2::text::xid8"}}},
+	{wrongBuild{"equal-horizon-serves", []substitution{{upkeepWants, "wanted_xid < $2::text::xid8", "wanted_xid <= $2::text::xid8"}}},
 		upkeepPackage, "TestAWantCommittedAfterTheHorizonReadSurvivesThatRebuild", "want the second want to stand"},
 	// A want has priority while a transaction older than it is open.
-	{wrongBuild{"priority-despite-older", []substitution{{upkeepWorker, "if chosen != \"\" || w.xid >= xmin {", "if chosen != \"\" || xmin == 0 {"}}},
+	{wrongBuild{"priority-despite-older", []substitution{{upkeepWants, "if chosen != \"\" || w.xid >= xmin {", "if chosen != \"\" || xmin == 0 {"}}},
 		upkeepPackage, "TestAWantWaitsForAnOlderTransaction", "two rebuilds of the wanted index record one horizon"},
 	// A wanted rebuild skips the guards.
 	{wrongBuild{"want-skips-guards", []substitution{{upkeepWorker, "\tif !admission.Admitted {\n", "\tif !admission.Admitted && step.WantedXID == 0 {\n"}}},

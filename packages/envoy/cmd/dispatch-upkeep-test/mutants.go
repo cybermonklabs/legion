@@ -29,6 +29,8 @@ const (
 	upkeepLeftover  = "dispatch/indexupkeep/leftover.go"
 	upkeepKey       = "dispatch/indexupkeep/upkeep.go"
 	upkeepNaming    = "dispatch/indexupkeep/naming.go"
+	upkeepWants     = "dispatch/indexupkeep/wants.go"
+	upkeepWarnings  = "dispatch/indexupkeep/warnings.go"
 	fixedGauge      = "dispatch/dbgauge/fixed.go"
 	lockWatch       = "pgmigrate/lock.go"
 	lockDeadlock    = "pgmigrate/deadlock.go"
@@ -113,13 +115,13 @@ var rebuildWrongBuilds = []wrongBuild{
 		{upkeepWorker,
 			"const LinePass = \"dispatch: index upkeep pass\"\n",
 			"const LinePass = \"dispatch: index upkeep pass\"\n\nvar processStart = time.Now()\n"},
-		{upkeepWorker,
+		{upkeepWarnings,
 			"!Overdue(*row.cycleDueAt, now, deadline) {",
 			"!Overdue(processStart, now, deadline) {"},
-		{upkeepWorker,
+		{upkeepWarnings,
 			"\"due_at\", row.cycleDueAt.UTC().Format(time.RFC3339Nano), \"deadline\", deadline,",
 			"\"due_at\", processStart.UTC().Format(time.RFC3339Nano), \"deadline\", deadline,"},
-		{upkeepWorker,
+		{upkeepWarnings,
 			"\tif state.firstPassAt != nil {\n\t\tfirst = *state.firstPassAt\n\t}\n",
 			"\tfirst = processStart\n"},
 	}},
@@ -129,7 +131,7 @@ var rebuildWrongBuilds = []wrongBuild{
 		"\t_ = u.exec(ctx, \"forget what held each cycle\", `update public.index_upkeep_tables set held = null`)\n" +
 			"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, u.config.Interval, duty.TickAtStart, u.Pass)\n"}}},
 	// The overdue warning cancels the cycle's running statement.
-	{"cancels-past-deadline", []substitution{{upkeepWorker,
+	{"cancels-past-deadline", []substitution{{upkeepWarnings,
 		"\t\theld, heldAt, heldReading := heldFields(row.held)\n",
 		"\t\t_, _ = u.store.Pool.Exec(ctx, `select pg_catalog.pg_cancel_backend(pid) from pg_catalog.pg_locks\n" +
 			"\t\t\twhere locktype = 'advisory' and granted and classid = $1 and objid = 0 and objsubid = 2`, uint32(KeyNamespace))\n" +
