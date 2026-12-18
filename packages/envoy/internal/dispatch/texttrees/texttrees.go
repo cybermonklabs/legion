@@ -97,12 +97,12 @@ func ModeOfKind(kind string) pmdoc.DisplayMode {
 }
 
 // StoreFor stores the display trees of texts read in mode through st's pool, under the policy
-// every path that writes a stored text keeps (docs' storeVersionTrees, architecture's
-// storeComponentTrees, and api's writes, which run their Store on a goroutine of the server's
-// background work): the store stands behind that write's own commit, never inside its
-// transaction, and what it answers is logged by its caller under a subject of that caller's and
-// changes no answer, because a tree that cannot be stored costs a later reader a markdown read and
-// nothing more.
+// every eager stored-text writer keeps (architecture's storeComponentTrees, and api's writes,
+// which run their Store on a goroutine of the server's background work): the store stands behind
+// that write's own commit, never inside its transaction, and what it answers is logged by its
+// caller under a subject of that caller's and changes no answer, because a tree that cannot be
+// stored costs a later reader a markdown read and nothing more. A document version's tree is
+// stored by the first display read that misses it, not by its write.
 //
 // It stores nothing and answers nil in the two cases that are no failure. There is no text to
 // store; or the caller still holds a pooled connection, where taking a second one is the
