@@ -1,15 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { generateKeyPairSync } from "node:crypto"
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, relative, resolve } from "node:path"
+import { join, relative, resolve } from "node:path"
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
-import {
-  RETRY_FIRST_WAIT_MS,
-  TRADE_ATTEMPT_MS,
-  TRADE_ATTEMPT_VARIABLE,
-} from "@legion/cipher-client/token-client"
+import { TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -26,10 +21,14 @@ import {
 } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import {
+  brokerRequestRecorder,
   KEPT_ON_SECOND_SEND,
   keptLogin,
-  LONGEST_DEVICE_LOGIN_HOLD_MS,
   loginRefreshedOnSecondSend,
+  loginSaved,
+  printed,
+  processTree,
+  readerDone,
 } from "./device-login-hooks"
 import type { Census, TimedWait } from "./hook-timed-waits"
 import { reachedModules, type WaitSite, waitSites } from "./hook-wait-sites"
@@ -209,130 +208,157 @@ test("summarises the session's open asks into context and records the session id
   }
 })
 
+const codexHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
+
+/** The two hooks a session's start runs that read its open asks: the program and release each
+ *  names itself to Dispatch as, its command, its input, and the kill its host makes of a hook it
+ *  ends (`tree`: SIGTERM to every process whose parent chain leads to the hook, as runs of Claude
+ *  Code 2.1.332 to 2.1.352 did at a hook's timeout; `group`: SIGKILL to the hook's process group,
+ *  Codex's `ProcessTreeGuard`, codex-rs/hooks/src/engine/command_runner.rs, at a timeout or a
+ *  cancel). */
+const SESSION_START_HOOKS = [
+  {
+    name: "the open-asks hook",
+    program: "claude-envoy-hooks",
+    version: packageVersion,
+    args: [hookEntry, "open-asks"],
+    input: (home: string) => ({ ...hookInput, cwd: home }),
+    kill: "tree",
+  },
+  {
+    name: "the Codex session-start hook",
+    program: "codex-envoy-hooks",
+    version: codexPackageVersion,
+    args: [codexHookEntry, "session-start"],
+    input: (home: string) => ({ session_id: "s-1", cwd: home }),
+    kill: "group",
+  },
+] as const
+
 // Each hook names itself by its program and the release of the package its harness runs: Claude
 // Code's session hooks as claude-envoy-hooks, Codex's session hook (`hooks/codex-hook.ts`, whose
 // session-start reads the open asks) as codex-envoy-hooks, at `@sjawhar/codex-envoy`'s release.
-// The Codex hook is started as `runHook` starts Claude Code's: its transpiler cache off, and its
-// exit and its output waited on until the row's deadline (`hookOutcome`).
-test.each([
-  [
-    "claude-envoy-hooks",
-    packageVersion,
-    (env: Record<string, string> & { readonly HOME: string }) => runHook(hookInput, env),
-  ],
-  [
-    "codex-envoy-hooks",
-    codexPackageVersion,
-    (env: Record<string, string> & { readonly HOME: string }) =>
-      hookOutcome(
-        Bun.spawn(
-          ["bun", resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
-          {
-            env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
-            stdin: new TextEncoder().encode(JSON.stringify({ session_id: "s-1", cwd: env.HOME })),
-            stdout: "pipe",
-            stderr: "pipe",
-          },
-        ),
-        "the Codex session-start hook",
-      ),
-  ],
-] as const)("names itself to Dispatch as %s and its release", async (program, version, run) => {
-  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-agent-"))
-  const sent: { readonly path: string; readonly userAgent: string | null }[] = []
-  const server = Bun.serve({
-    port: 0,
-    fetch: (request) => {
-      sent.push({
-        path: new URL(request.url).pathname,
-        userAgent: request.headers.get("user-agent"),
-      })
-      return Response.json({
-        session_id: "s-1",
-        as_of: "2026-09-14T00:00:00Z",
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      })
-    },
-  })
-  try {
-    const result = await run({
-      HOME: scratch,
-      CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
-      DISPATCH_TOKEN,
+// Each is started as `runHook` starts Claude Code's: its transpiler cache off, and its exit and its
+// output waited on until the row's deadline (`hookOutcome`).
+test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
+  "%s names itself to Dispatch as its program and release",
+  async (name, { program, version, args, input }) => {
+    const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-agent-"))
+    const sent: { readonly path: string; readonly userAgent: string | null }[] = []
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        sent.push({
+          path: new URL(request.url).pathname,
+          userAgent: request.headers.get("user-agent"),
+        })
+        return Response.json({
+          session_id: "s-1",
+          as_of: "2026-09-14T00:00:00Z",
+          opened_since: false,
+          count: 0,
+          waiting_on_human: 0,
+          waiting_on_agent: 0,
+          asks: [],
+        })
+      },
     })
-
-    expect(result.exitCode).toBe(0)
-    expect(sent).toEqual([{ path: "/api/v1/asks/open", userAgent: `${program}/${version}` }])
-  } finally {
-    server.stop(true)
-    await rm(scratch, { recursive: true, force: true })
-  }
-})
-
-/** The trade attempt the held-refresh rows name: a device login's refresh is sent again at half of
- *  it (`BROKER_REQUEST_MS`), 6 s after the first send, when the read that started the trade has
- *  given up on its credential within its 3 s (`OPEN_ASKS_TIMEOUT_MS`) and the hook has printed. */
-const HELD_REFRESH_ATTEMPT_MS = 12_000
-
-// A hook whose own trade refreshes this machine's device login spends the login's refresh token
-// and holds the login's lock until it has kept what the refresh answered (cipher-client's
-// device-login.ts). Here the first refresh's answer never reaches the hook, whose read gives up and
-// prints: only a hook still running when the refresh's own bound sends it again keeps the login
-// and lets go of the lock. One that exits once its output is out leaves the spent token unsaved
-// and its lock behind, for every other process of the machine to wait out.
-test.each([
-  [
-    "the open-asks hook",
-    (env: Record<string, string> & { readonly HOME: string }) => runHook(hookInput, env),
-  ],
-  [
-    "the Codex session-start hook",
-    (env: Record<string, string> & { readonly HOME: string }) =>
-      hookOutcome(
-        Bun.spawn(
-          ["bun", resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
-          {
-            env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
-            stdin: new TextEncoder().encode(JSON.stringify({ session_id: "s-1", cwd: env.HOME })),
-            stdout: "pipe",
-            stderr: "pipe",
+    try {
+      const result = await hookOutcome(
+        Bun.spawn(["bun", ...args], {
+          env: {
+            PATH: process.env["PATH"] ?? "",
+            ...NO_TRANSPILER_CACHE,
+            HOME: scratch,
+            CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
+            DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+            DISPATCH_TOKEN,
           },
-        ),
-        "the Codex session-start hook",
-      ),
-  ],
-] as const)(
-  "%s, holding the device-login lock once its output is out, exits only after it kept the refreshed login",
-  async (_what, run) => {
-    const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-held-refresh-"))
+          stdin: new TextEncoder().encode(JSON.stringify(input(scratch))),
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+        name,
+      )
+
+      expect(result.exitCode).toBe(0)
+      expect(sent).toEqual([{ path: "/api/v1/asks/open", userAgent: `${program}/${version}` }])
+    } finally {
+      server.stop(true)
+      await rm(scratch, { recursive: true, force: true })
+    }
+  },
+)
+
+// A read whose credential is a trade of this machine's device login is the detached reader's
+// (`hooks/detached-reader.ts`): the hook's own process sends the broker nothing, and the reader has
+// left the hook's process tree before the hook waits on it. So the kill a host makes of a hook it
+// ends right after the hook printed leaves the login whole: the reader finishes the refresh, keeps
+// its answer and lets go of the lock. The broker withholds the first refresh's answer until the
+// reader sends it again, 6 s on, past the hook's 3 s wait.
+test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
+  "%s sends the broker nothing, and its host's kill once it printed leaves the device login whole",
+  async (name, { args, input, kill }) => {
+    const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-"))
+    const state = join(scratch, "state")
     const dispatch = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch: () => new Response("not found", { status: 404 }),
     })
     const login = join(scratch, "legion", "device-login.json")
-    const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(
-      login,
-      HELD_REFRESH_ATTEMPT_MS,
-    )
+    const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 12_000)
+    const recorder = await brokerRequestRecorder()
     try {
-      const result = await run({
-        HOME: scratch,
-        DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
-        ...env,
+      const run = Bun.spawn(["bun", "--preload", recorder.preload, ...args], {
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          ...NO_TRANSPILER_CACHE,
+          HOME: scratch,
+          DISPATCH_STATE_DIR: state,
+          DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+          ...env,
+          ...recorder.env,
+        },
+        stdin: new TextEncoder().encode(JSON.stringify(input(scratch))),
+        stdout: "pipe",
+        stderr: "pipe",
+        detached: true,
       })
-      expect(result.exitCode).toBe(0)
-      // The read gave up on its credential while the refresh was unanswered.
-      expect(result.stdout).toContain("Dispatch authored-ask summary unavailable: ")
+      const stdout = collected(run.stdout)
+      collected(run.stderr)
+      await settled(
+        `${name}'s summary`,
+        printed(stdout, "Dispatch authored-ask summary unavailable: "),
+      )
+      expect(await recorder.requests(), "broker requests of the hook's own process").toEqual([])
+      const reader = Number(
+        readFileSync(join(state, "sessions", "s-1", "answers-refresh.lock"), "utf8"),
+      )
+      expect(processTree(run.pid), "the hook's process tree").not.toContain(reader)
+      if (kill === "group") {
+        try {
+          process.kill(-run.pid, "SIGKILL")
+        } catch {
+          // The group ended with the hook, the reader being in no group of the hook's.
+        }
+      } else {
+        for (const pid of processTree(run.pid)) {
+          try {
+            process.kill(pid, "SIGTERM")
+          } catch {
+            // The process ended before its signal.
+          }
+        }
+      }
+      await settled(`${name}'s exit`, run.exited)
+      await settled("the device login kept by the reader", loginSaved(login, refreshToken))
+      await settled("the reader's end", readerDone(state, "s-1"))
       expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
     } finally {
       broker.stop()
       dispatch.stop(true)
+      await recorder.remove()
       await rm(scratch, { recursive: true, force: true })
     }
   },
@@ -1409,13 +1435,10 @@ const HOOK_START_ALLOWANCE_MS = 2_000
 // Claude Code kills the open-asks hook at the timeout hooks.json gives it, and the session then
 // loses its exports and its summary. After Bun's start-up the hook runs three waits one after the
 // other: jj's config chain, the resolution of Dispatch (a `!` dispatch.token command runs for up
-// to `COMMAND_TIMEOUT_MS`), and the Dispatch read. A hook whose own trade still holds the
-// device-login lock once its output is out then runs until the lock is let go
-// (`endOnceWritten`), for at most `LONGEST_DEVICE_LOGIN_HOLD_MS`. Their bounds and the start-up
-// must end inside that timeout together: a fact of the constants and the file, which no clock of
-// this machine's could show. The rows below hold that the hook's own waits are these and run to
-// these bounds.
-test("the hook's start-up, its jj, token command and Dispatch bounds and the device-login lock's longest hold end inside the timeout hooks.json gives open-asks", async () => {
+// to `COMMAND_TIMEOUT_MS`), and the Dispatch read. Their bounds and the start-up must end inside
+// that timeout together: a fact of the constants and the file, which no clock of this machine's
+// could show. The rows below hold that the hook's own waits are these and run to these bounds.
+test("the hook's start-up and its jj, token command and Dispatch bounds end inside the timeout hooks.json gives open-asks", async () => {
   const config = JSON.parse(
     await readFile(resolve(import.meta.dir, "..", "hooks", "hooks.json"), "utf8"),
   ) as { hooks: Record<string, { hooks: { args?: string[]; timeout?: number }[] }[]> }
@@ -1430,7 +1453,6 @@ test("the hook's start-up, its jj, token command and Dispatch bounds and the dev
     jj: JJ_BASE_CHAIN_TIMEOUT_MS,
     tokenCommand: COMMAND_TIMEOUT_MS,
     dispatchRead: OPEN_ASKS_TIMEOUT_MS,
-    deviceLoginHold: LONGEST_DEVICE_LOGIN_HOLD_MS,
   }
   const total = Object.values(spent).reduce((sum, ms) => sum + ms, 0)
   expect(total, JSON.stringify(spent)).toBeLessThan((timeouts[0] ?? 0) * 1000)
@@ -2018,78 +2040,6 @@ const OPENID_CLIENT_SOURCE = relative(
     Bun.resolveSync("openid-client", resolve(repositoryRoot, "packages", "cipher-client", "src")),
   ),
 )
-const TOKEN_CLIENT_SOURCE = "packages/cipher-client/src/token-client.ts"
-const DEVICE_LOGIN_SOURCE = "packages/cipher-client/src/device-login.ts"
-const DEVICE_LOGIN_LOCK_SOURCE = "packages/cipher-client/src/device-login-lock.ts"
-
-/** The trade attempt the device-login rows name in the hook's environment
- *  (`TRADE_ATTEMPT_VARIABLE`), in place of the 30 s default, at which each row took 30 s. The
- *  device login's request bound and its lock's heartbeat are fractions of it and shorten with it.
- *  It is twice the read's 3 s bound, so the read still ends before the trade gives up, as it does
- *  at the default; and a multiple of six, so the heartbeat, a sixth of it, is whole milliseconds. */
-const DEVICE_TRADE_ATTEMPT_MS = 6_000
-const DEVICE_TRADE_ENV = { [TRADE_ATTEMPT_VARIABLE]: String(DEVICE_TRADE_ATTEMPT_MS) }
-
-/** The device-login route's waits, the one route the hook's exit leaves to run
- *  (`endOnceWritten`): its trade holds the login's lock and may yet save a rotated refresh token.
- *  So its waits run to their bounds: the trade's attempt, the refresh's two requests
- *  (device-login.ts's BROKER_REQUEST_MS, armed in brokerConfiguration's customFetch), the lock's
- *  heartbeat (device-login-lock.ts's LOCK_HEARTBEAT_MS) and the retry's jittered first wait. */
-const DEVICE_LOGIN_ROUTE: readonly CensusEntry[] = [
-  DISPATCH_READ,
-  CREDENTIAL_WAIT,
-  { file: TOKEN_CLIENT_SOURCE, kind: "AbortSignal.timeout", ms: DEVICE_TRADE_ATTEMPT_MS },
-  { file: DEVICE_LOGIN_SOURCE, kind: "AbortSignal.timeout", ms: DEVICE_TRADE_ATTEMPT_MS / 2 },
-  { file: DEVICE_LOGIN_SOURCE, kind: "AbortSignal.timeout", ms: DEVICE_TRADE_ATTEMPT_MS / 2 },
-  { file: DEVICE_LOGIN_LOCK_SOURCE, kind: "setInterval", ms: DEVICE_TRADE_ATTEMPT_MS / 6 },
-  { file: TOKEN_CLIENT_SOURCE, kind: "setTimeout", atMost: RETRY_FIRST_WAIT_MS },
-]
-
-/**
- * What the device-login rows check beyond the census: the hook ran its trade to the end and then
- * ended, from its own records rather than a clock. The trade's attempt ran to its bound; every wait
- * that ended after it is the trade's own wind-down (the refresh's request, the lock's heartbeat,
- * cleared as the lock is let go); the one wait left running at the exit is the retry's first, made
- * after the attempt ended; and the hook left no lock beside the login at `login`. These hold under
- * any load, since each is an order of events in the one process. A hook that exits while its trade
- * holds the lock fails here: its attempt never fires, and its lock stays.
- */
-async function leftAfterTheTrade(census: Census, login: string): Promise<void> {
-  const named = (wait: TimedWait) => `${wait.kind} in ${madeIn(wait)}, ${wait.outcome}`
-  const attempt = census.waits.find(
-    (wait) =>
-      madeIn(wait) === TOKEN_CLIENT_SOURCE &&
-      wait.kind === "AbortSignal.timeout" &&
-      wait.ms === DEVICE_TRADE_ATTEMPT_MS,
-  )
-  expect(attempt?.outcome, "the trade's attempt").toBe("fired")
-  const gaveUp = attempt?.endedAt ?? Number.POSITIVE_INFINITY
-  const windDown = (wait: TimedWait) =>
-    (madeIn(wait) === DEVICE_LOGIN_SOURCE && wait.kind === "AbortSignal.timeout") ||
-    (madeIn(wait) === DEVICE_LOGIN_LOCK_SOURCE && wait.kind === "setInterval")
-  expect(
-    census.waits
-      .filter((wait) => wait.endedAt !== undefined && wait.endedAt > gaveUp && !windDown(wait))
-      .map(named),
-    "waits that ended after the trade gave up, beyond its own wind-down",
-  ).toEqual([])
-  const heartbeat = census.waits.find(
-    (wait) => madeIn(wait) === DEVICE_LOGIN_LOCK_SOURCE && wait.kind === "setInterval",
-  )
-  expect(heartbeat?.outcome, "the lock's heartbeat").toBe("cleared")
-  expect((heartbeat?.endedAt ?? 0) >= gaveUp, "the lock let go after the trade gave up").toBe(true)
-  expect(
-    census.waits
-      .filter((wait) => wait.outcome === "armed" || wait.outcome === "repeating")
-      .map(
-        (wait) =>
-          `${named(wait)}, made ${wait.armedAt >= gaveUp ? "after" : "before"} the trade gave up`,
-      ),
-    "waits still running at the exit",
-  ).toEqual([`setTimeout in ${TOKEN_CLIENT_SOURCE}, armed, made after the trade gave up`])
-  expect(existsSync(`${login}.lock`), "a lock left beside the login").toBe(false)
-}
-
 /** Every route by which the open-asks hook gets a Dispatch credential with no bearer token set:
  *  the secrets broker's trade (`dispatch-config.ts:551-567`) for each machine identity
  *  (`@legion/cipher-client/environment`: kubernetes, metadata, pool, device-login) and for a
@@ -2190,43 +2140,6 @@ const BROKER_ROUTES: readonly {
     ],
   },
   {
-    name: "a device login (device-login) its variable names",
-    env: async (scratch, silent) => ({
-      AGENT_SECRETS_URL: `http://${silent}`,
-      AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
-      AGENT_SECRETS_DEVICE_LOGIN_FILE: await writeDeviceLogin(
-        join(scratch, "legion", "device-login.json"),
-        `http://${silent}`,
-      ),
-      ...DEVICE_TRADE_ENV,
-    }),
-    check: (census, scratch) =>
-      leftAfterTheTrade(census, join(scratch, "legion", "device-login.json")),
-    clockReads: 16 + 4,
-    expected: DEVICE_LOGIN_ROUTE,
-  },
-  // The login where cipher-client keeps it when no variable names one (`deviceLoginFile`): the
-  // path `dispatch login --device` writes on a person's machine. The hook must find the lock there
-  // too, or it exits holding it and cuts the refresh (Legion's review 6012608384).
-  {
-    name: "a device login (device-login) at its default path",
-    env: async (scratch, silent) => {
-      await writeDeviceLogin(
-        join(scratch, ".config", "legion", "device-login.json"),
-        `http://${silent}`,
-      )
-      return {
-        AGENT_SECRETS_URL: `http://${silent}`,
-        AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
-        ...DEVICE_TRADE_ENV,
-      }
-    },
-    check: (census, scratch) =>
-      leftAfterTheTrade(census, join(scratch, ".config", "legion", "device-login.json")),
-    clockReads: 16 + 4,
-    expected: DEVICE_LOGIN_ROUTE,
-  },
-  {
     name: "a person signed in on the machine",
     env: async (scratch, silent) => {
       const secret = join(scratch, "client-secret")
@@ -2267,27 +2180,6 @@ const BROKER_ROUTES: readonly {
     ],
   },
 ]
-
-/** Writes a device login for `broker` at `file`, as `dispatch login --device` leaves one: a fresh
- *  P-256 key as base64 PKCS#8 DER, a credential id, a random refresh token, an expiry 30 days on and
- *  the broker, in a 0600 file in a 0700 directory (cipher-client's `writeDeviceLoginFile` writes
- *  the same). Returns `file`. */
-async function writeDeviceLogin(file: string, broker: string): Promise<string> {
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
-  await writeFile(
-    file,
-    JSON.stringify({
-      key: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
-      credential_id: "cred-1",
-      refresh_token: fixtureSecret("refresh"),
-      expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-      broker,
-    }),
-    { mode: 0o600 },
-  )
-  return file
-}
 
 async function projectedTokenFile(scratch: string): Promise<string> {
   const file = join(scratch, "projected-token")
@@ -2373,12 +2265,18 @@ const REVIEWED_WAIT_SITES: readonly {
   bound: string
 }[] = [
   {
-    file: "packages/claude-envoy/hooks/session-hook.ts",
-    text: 'Bun.spawn([process.execPath, Bun.main, "answers-refresh"',
+    file: "packages/claude-envoy/hooks/detached-reader.ts",
+    text: 'Bun.spawn([process.execPath, "-e", START_DETACHED',
     count: 1,
     bound:
-      "the answers hook's refresher, started detached and unref'd in the answers mode: no hook " +
-      "waits on it",
+      "startReader's one-line `bun -e` starter, which starts the detached reader (stdio ignored, a " +
+      "session of its own) and exits once it has written the reader's pid",
+  },
+  {
+    file: "packages/claude-envoy/hooks/detached-reader.ts",
+    text: "new Response(starter.stdout)",
+    count: 1,
+    bound: "the starter's stdout, the reader's pid, which ends as the starter exits",
   },
   {
     file: "packages/claude-envoy/hooks/session-hook.ts",
@@ -2479,9 +2377,9 @@ const REVIEWED_WAIT_SITES: readonly {
     file: "packages/claude-envoy/hooks/session-hook.ts",
     text: "fetch",
     kind: "fetch handed on as a value",
-    count: 1,
+    count: 2,
     bound:
-      "the fetch handed to the open-asks read's DispatchClient (openAsks), whose every request is made in dispatch-http.ts's #sendOnce under a signal this scan traces to AbortSignal.timeout, or in #attempt, whose bound is reviewed above",
+      "the fetch handed to the open-asks read's DispatchClient (openAsksClient) and to the reader's (readerOpenAsks), whose every request is made in dispatch-http.ts's #sendOnce under a signal this scan traces to AbortSignal.timeout, or in #attempt, whose bound is reviewed above",
   },
   {
     file: "packages/envoy-client/src/dispatch-http.ts",
@@ -2631,8 +2529,7 @@ test(
   "every place the open-asks hook's code can wait on a process, a fetch, a socket or a stream carries a bound the census sees, or a reviewed one",
   async () => {
     const modules = reachedModules(hookEntry, repositoryRoot)
-    // A bound counts only up to the hook's budget for its own work: the timeout hooks.json gives
-    // open-asks, less the room it leaves for a trade's hold of the device-login lock.
+    // A bound counts only up to the hook's budget, the timeout hooks.json gives open-asks.
     const config = JSON.parse(
       await readFile(resolve(import.meta.dir, "..", "hooks", "hooks.json"), "utf8"),
     ) as { hooks: Record<string, { hooks: { args?: string[]; timeout?: number }[] }[]> }
@@ -2645,7 +2542,7 @@ test(
       modules,
       repositoryRoot,
       packageTsconfig,
-      (budgetSeconds ?? 0) * 1000 - LONGEST_DEVICE_LOGIN_HOLD_MS,
+      (budgetSeconds ?? 0) * 1000,
       SCAN_ROW_LIMIT_MS,
     )
     expect(

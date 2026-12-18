@@ -401,6 +401,19 @@ test("whether a process holds the lock is read as every caller reads it: no lock
   expect(loginLockHeldBy(path, process.pid)).toBe(false);
 });
 
+test("this process holds the lock from before its pid is in the lock file, so an exit decided on the read never leaves it empty", async () => {
+  // The lock is created, then its pid written one step later: a read between the two, by a process
+  // that exits on a "no", would leave an empty lock that every other process waits out as stale.
+  const path = loginPath();
+  await writeDeviceLoginFile(path, "http://127.0.0.1:1");
+  const read = await withDeviceLoginLock(path, async () => {
+    await writeFile(`${path}.lock`, "");
+    return loginLockHeldBy(path, process.pid);
+  });
+  expect(read).toBe(true);
+  expect(loginLockHeldBy(path, process.pid)).toBe(false);
+});
+
 test("a take-over that finds the holder back just before it moves the lock puts the lock back", async () => {
   const path = loginPath();
   await writeDeviceLoginFile(path, "http://127.0.0.1:1");

@@ -1120,6 +1120,53 @@ test("a read with the device login is left to the refresher: the hook exits by i
   expect(dispatch.requests).toEqual([])
 }, 60_000)
 
+// The reader's outcome cannot be written here: a directory stands at its path, so the rename that
+// writes it whole fails. Its read gives up on the credential first (9 s), while its trade still
+// holds the device-login lock, waiting on the refresh's second send (12 s, half the trade attempt
+// named here). The reader must still reach `endOnceWritten`, keep the refreshed login and let go of
+// the lock before it exits, saying what failed on its stderr.
+test("a reader whose outcome cannot be written still keeps the refreshed login and lets go of the lock before it exits", async () => {
+  const dispatch = standinDispatch()
+  const { home, state, config, tmp } = await scratch()
+  const login = join(home, "legion", "device-login.json")
+  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 24_000)
+  cleanup.push(async () => broker.stop())
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({ dispatch: { serverUrl: dispatch.base } }),
+  )
+  await mkdir(join(state, "sessions", SESSION, "answers-refresh.json", "in-the-way"), {
+    recursive: true,
+  })
+  rowGoesOn()
+  const reader = Bun.spawn(["bun", bundle, "answers-refresh", SESSION, home, "--host", "claude"], {
+    env: {
+      PATH: process.env["PATH"] ?? "",
+      ...NO_TRANSPILER_CACHE,
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      CLAUDE_CONFIG_DIR: config,
+      TMPDIR: tmp,
+      ...env,
+    },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const ran = Promise.all([
+    reader.exited,
+    new Response(reader.stdout).text(),
+    new Response(reader.stderr).text(),
+  ])
+  currentRow().hooks.push({ process: reader, settled: ran.then(() => {}) })
+  const [exitCode, , stderr] = await ran
+  expect({ exitCode, failed: stderr.startsWith("envoy: answers-refresh: ") }).toEqual({
+    exitCode: 0,
+    failed: true,
+  })
+  expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
+}, 60_000)
+
 test("with a slow token command, a list read from another Dispatch than envoy.json names now never stands in", async () => {
   const before = standinDispatch()
   const beforeItems = [answer("ask-a", "Read from the Dispatch before.", 1)]

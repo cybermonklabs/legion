@@ -149,7 +149,7 @@ describe("the built Codex plugin", () => {
       {
         type: "command",
         command: `bun "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
-        timeout: 80,
+        timeout: 20,
       },
     ])
     const commands: string[] = Object.values(hooks.hooks)

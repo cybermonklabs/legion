@@ -21,14 +21,10 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   server. Omitting the key would not work — omp would fall through to `.mcp.json`. Skills are
   unaffected: both harnesses resolve them from `.claude-plugin/plugin.json`.
 - `hooks/hooks.json` runs `dist/session-hook.js open-asks` on every `SessionStart` (startup,
-  resume, clear, compact, fork). Each of its hooks that resolves Dispatch with commands run has at
-  least a 20 s `timeout` (Claude Code's field is in seconds): a `!` `dispatch.token` may run for up
-  to 10 s in the hook's own process after Bun starts, so the hook outlasts it and says why rather
-  than being killed silently. The hooks that read Dispatch in their own process, open-asks and
-  stop-open-asks, get 80 s: a trade of this machine's device login may still hold the login's
-  lock once their output is out, for at most 60 s (the trade's 30 s attempt, then a refresh of
-  two 15 s sends), and the hook waits until it is let go, since a host that kills it first cuts a
-  refresh that spent the login's refresh token. It writes `export DISPATCH_HOST=claude` and
+  resume, clear, compact, fork). Each of its hooks that resolves Dispatch with commands run has a
+  20 s `timeout` (Claude Code's field is in seconds): a `!` `dispatch.token` may run for up to 10 s
+  in the hook's own process after Bun starts, so the hook outlasts it and says why rather than being
+  killed silently. It writes `export DISPATCH_HOST=claude` and
   `export ENVOY_CONFIG_FILE='<path>'` (the session's envoy.json, below) to `CLAUDE_ENV_FILE` once
   each, which Claude Code sources into every later Bash command of the session, records the current
   session id for the channel server, and puts the session's open Dispatch asks into the model's
@@ -70,14 +66,21 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   never the bound, and still runs to its end (or its 10 s timeout, its output file removed either
   way) in that process, which reads the list with its token for the next hook; until then only a
   list read from the Dispatch URL envoy.json names now stands in, never one another Dispatch
-  answered. A read whose credential is a trade of this machine's device login is left to that
-  process too: the trade may refresh the login, which spends its refresh token and holds its lock
-  for up to a minute. That process runs in a session of its own with no stdio of the hook's, so
-  neither host waits on it or kills it with the hook, and it exits only once the lock is let go.
-  On every `UserPromptSubmit`, `dist/session-title-hook.js` records the name a person
+  answered. A read whose credential is a trade of this machine's device login goes to that
+  process too, from the answers, open-asks and stop-open-asks hooks and from Codex's session-start
+  hook (`hooks/detached-reader.ts`): such a trade may refresh the login, which spends its refresh
+  token and holds its lock until the answer is kept. The process is started through a one-line
+  `bun -e` that starts it in a session of its own with no stdio and exits, so it is no process of
+  the hook's tree, group or session, and it exits only once the lock is let go. Each hook waits on
+  its result within its own read bound; tests/open-asks-hook.test.ts and
+  tests/stop-open-asks-hook.test.ts end a hook as each host was seen to (SIGKILL to its process
+  group for Codex, `codex-rs/hooks/src/engine/command_runner.rs` `ProcessTreeGuard`; SIGTERM to
+  every process whose parent chain leads to it, as runs of Claude Code 2.1.332 to 2.1.352 did at a
+  hook's timeout) and find the login whole. On every `UserPromptSubmit`,
+  `dist/session-title-hook.js` records the name a person
   gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
-  `dist/session-hook.js stop-open-asks` (80 s `timeout`) checks the session's open Dispatch asks
+  `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
   and continues the turn once when any is due (below, "Turn-end stale-ask check").
 - The answers hook leaves a message with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
@@ -332,8 +335,8 @@ human approval surface.
 ## Turn-end stale-ask check
 
 At the end of a main-conversation turn (`Stop`), both Claude Code (`hooks/hooks.json`,
-`dist/session-hook.js stop-open-asks`, 80 s `timeout`) and Codex (`codex/hooks/hooks.json`,
-`dist/session-hook.js stop-open-asks --host codex`, 80 s `timeout`) read the open Dispatch asks the
+`dist/session-hook.js stop-open-asks`, 20 s `timeout`) and Codex (`codex/hooks/hooks.json`,
+`dist/session-hook.js stop-open-asks --host codex`, 20 s `timeout`) read the open Dispatch asks the
 session authored (`GET /api/v1/asks/open?author_session=<session_id>`). When at least one open ask
 is at or past the age threshold and outside its per-ask cooldown, the hook prints one
 `{"decision":"block","reason":...}` JSON object, continuing the turn once with a reminder that
@@ -354,8 +357,8 @@ leave open each due ask (`@legion/envoy-client/stale-asks`).
   `ready_for_update` answers (`src/update-answered-marker.ts`, cleared at the next
   `UserPromptSubmit` before the claim gate). Dispatch outages and read timeouts (`3 s`) print one
   `envoy:` line to stderr and exit 0 with empty stdout; a pending secrets-broker credential trade
-  with no device-login lock held is cut once output drains (`endOnceWritten`). A trade that holds
-  that lock is left to finish, at most 60 s, inside the 80 s timeout.
+  with no device-login lock held is cut once output drains (`endOnceWritten`), so the hook never
+  stalls past its 20 s timeout.
 - **Codex wording:** Codex runs the same bundle with `--host codex`, so it reads Codex's
   `envoy.json` (ignoring `CLAUDE_CONFIG_DIR`) and includes the `dispatch` MCP tool guidance
   (`args: [...]`) rather than shell `dispatch` commands alone.
@@ -423,7 +426,7 @@ and does not register.
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
   Each shared thread shows on the Agents page with its directory name and short id. It leaves
   when Codex unloads it and registers again under the same id when resumed.
-  SessionStart limits its shared-record gate acquisition to three seconds, inside the 20 s its own work gets of Codex's 80-second hook timeout; the other 60 s are for a trade of the machine's device login that still holds the login's lock once the hook's output is out.
+  SessionStart limits its shared-record gate acquisition to three seconds, before Codex's 20-second hook timeout.
   The hook says why the thread was not recorded and never publishes that timed-out record later.
   Other record-write failures keep their original diagnostic, even if the acquisition signal expires before the write fails.
   Codex unloads a thread after `thread_unload_delay_secs` of idle time with no connected client.

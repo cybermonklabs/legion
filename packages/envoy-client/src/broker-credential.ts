@@ -18,6 +18,7 @@
 // token — is resolved first and unchanged, so a session that has a token by any of those routes
 // behaves exactly as it did before this module existed.
 
+import { DeviceLoginIdentity } from "@legion/cipher-client/device-login";
 import type { DpopKey } from "@legion/cipher-client/dpop";
 import {
   BROKER_URL_VAR,
@@ -33,7 +34,7 @@ import type { BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token
 import { BrokerRefusedError, isFinalRefusal } from "@legion/cipher-client/token-errors";
 import { PROXY_APPROVE_NAME, SCOPE_APPROVE } from "@legion/cipher-client/wire";
 import type { ApproveRoute, RequestCredential } from "./bearer";
-import { LoggableError } from "./errors";
+import { LoggableError, messageFor } from "./errors";
 
 /**
  * The session a trade writes under, which the broker records the minted token against and the
@@ -76,6 +77,23 @@ export function brokerRouteConfigured(env: BrokerEnvironment): BrokerRoute {
     return { traded: false, gap: `${IDENTITY_VAR} names no identity this machine proves` };
   }
   return { traded: true };
+}
+
+/**
+ * Whether a broker credential made under `env` trades this machine's device login, as
+ * `brokerTokenClient` decides it (`machineIdentity(env) instanceof DeviceLoginIdentity`): such a
+ * trade may refresh the login, which spends its refresh token and holds the login's lock until the
+ * answer is kept. Where the identity cannot be read, why, so that a caller can take the stricter
+ * answer and say so.
+ */
+export function brokerTradesDeviceLogin(
+  env: BrokerEnvironment
+): boolean | { readonly unknown: string } {
+  try {
+    return machineIdentity(env) instanceof DeviceLoginIdentity;
+  } catch (error) {
+    return { unknown: messageFor(error) };
+  }
 }
 
 /** A client the factory made, and the sign-in it trades as {@link signInName} names one, or ""

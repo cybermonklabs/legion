@@ -331,7 +331,7 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
   const stopEntry = stopEntries[0]
   expect(stopEntry).toBeDefined()
   if (stopEntry === undefined) throw new Error("expected one Stop entry in codex hooks.json")
-  expect(stopEntry.timeout).toBe(80)
+  expect(stopEntry.timeout).toBe(20)
   expect(stopEntry.command).toContain(`\${PLUGIN_ROOT}`)
   expect(stopEntry.command).toContain("--host codex")
 

@@ -1,15 +1,18 @@
 kind: Fixed
 body: |-
-  A hook no longer exits in the middle of a refresh of this machine's device login. Such a refresh
-  has already spent the login's refresh token, so an exit before it saved the new one ended the
-  login at the next refresh made more than five minutes later. The answers hook, which Claude Code
-  and Codex stop at its 5 s `timeout`, no longer trades the device login itself: it leaves that
-  read to the detached refresher it already starts for a `!` token command. No host waits on that
-  refresher or stops it, and it now exits only once the login's lock is let go. The answers hook
-  still prints within 800 ms and exits at once. Codex's session-start hook now waits, as the
-  open-asks and turn-end hooks already did, for a refresh that still holds the lock once its
-  output is out. Those three hooks get an 80 s `timeout` in place of 20 s: the lock's longest hold
-  is 60 s, the trade's 30 s attempt and then a refresh of two 15 s sends.
+  No hook process trades this machine's device login any more, so no host that ends a hook can cut
+  a refresh of it. Such a refresh spends the login's refresh token, and an end before it saved the
+  new one ended the login at the next refresh made more than five minutes later. The answers,
+  open-asks and turn-end hooks and Codex's session-start hook hand every read with the device login
+  to one detached process per session, started so that it is no process of the hook's tree, group
+  or session, and wait on its result within their own bounds. That process exits only once the
+  login's lock is let go, a failed write of its result included. The hooks keep their timeouts.
+  The answers hook on a machine with a device login no longer reads Dispatch itself: the first
+  hook of a new session shows the line that says the list could not be read whenever that process
+  takes longer than about 800 ms to start, trade and read, and each such hook starts one more Bun
+  process. With no result within the read's 3 s, the open-asks hook says the summary is
+  unavailable, and the turn-end hook sends no reminder at that turn's end and reads again at the
+  next.
 time: 2026-12-18T17:31:22Z
 custom:
   Issue: LINUX-2709
