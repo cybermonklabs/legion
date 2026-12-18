@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -17,8 +16,10 @@ import (
 func TestCandidateExclusionLookupUsesItsHeadIndex(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	id := uuid.Must(uuid.NewV7())
-	if _, err := pool.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits) values('acme/widgets',$1,$1,'base','[]','[]')`, id); err != nil {
+	// Each departure is a staging of its own, ended, as a group of one member that left is: a
+	// failed_alone departure excludes its head only while its whole staging's departures match.
+	if _, err := pool.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at)
+		select 'acme/widgets',md5('staging-'||n)::uuid,md5('staging-'||n)::uuid,'base','[]','[]','leaves',now() from generate_series(1,3000)n`); err != nil {
 		t.Fatal(err)
 	}
 	reasons := []struct{ reason, index string }{
@@ -29,7 +30,7 @@ func TestCandidateExclusionLookupUsesItsHeadIndex(t *testing.T) {
 	var candidates []mergebot.Member
 	for i, r := range reasons {
 		first := i*1000 + 1
-		if _, err := pool.Exec(t.Context(), `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test) select 'acme/widgets',$1,n,'head-'||n,'',$2,1,'//pkg:test' from generate_series($3::int,$3::int+999)n`, id, r.reason, first); err != nil {
+		if _, err := pool.Exec(t.Context(), `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test) select 'acme/widgets',md5('staging-'||n)::uuid,n,'head-'||n,'',$1,1,'//pkg:test' from generate_series($2::int,$2::int+999)n`, r.reason, first); err != nil {
 			t.Fatal(err)
 		}
 		candidates = append(candidates, mergebot.Member{Number: first, Head: fmt.Sprintf("head-%d", first)})
