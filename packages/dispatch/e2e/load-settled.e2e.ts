@@ -4,9 +4,9 @@
 
 /*
  * The control of `expectQueriesSettled`. The rows count exactly what `load-settled-expected.ts`
- * says, and the planted faults of `planted-faults/b6/` each add one read that the page starts
- * 300 ms after its reads have all answered, timed afresh whenever a read starts first, so nothing
- * is in flight in those 300 ms:
+ * says, and the two late faults of `planted-faults/b6/` each add one read that the page starts
+ * 300 ms after its reads have all answered, so nothing is in flight in those 300 ms (the query's
+ * timer starts afresh whenever a read starts first; the notification is queued once, at idle):
  *
  * - `late-notification.patch` puts off by 300 ms the notify scheduler's run
  *   (`web/src/api/notify-scheduler.ts`) that tells a real notification, queued once the page's
