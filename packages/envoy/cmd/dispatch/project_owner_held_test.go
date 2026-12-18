@@ -15,7 +15,7 @@ import (
 
 // heldSessionsStatement is the session-level statement `envoy-dispatch project-owner` waits on,
 // outside its transaction, for the sessions of the person it takes a project from (the
-// store.SessionOwnerLock of that login). The tests write it out rather than reading the store's
+// accessrule.SessionOwnerLock of that login). The tests write it out rather than reading access's
 // key, so each runs as it stands against a build that waits for that lock inside the transaction.
 const heldSessionsStatement = `select pg_advisory_lock(hashtext('dispatch-session-owner'), hashtext($1::text))`
 

@@ -368,7 +368,7 @@
     },
     {
       "id": "session-owners-lock",
-      "title": "a person's sessions lock (store.SessionOwnerLock: RecordReachedProjects, the head's sessionOwnerKey)",
+      "title": "a person's sessions lock (accessrule.SessionOwnerLock: RecordReachedProjects, the head's access.sessionOwnerKey)",
       "role": "moved-wait",
       "wait": "session-owners",
       "kinds": [],
@@ -978,6 +978,7 @@
     "title": "any other transaction that opens holding its first locks, which it waited for before it began (store.Pool.BeginHolding)",
     "frames": [
       "access.transferProjectOnce",
+      "access.waitForSessionOwners",
       "api.checkStatesSettler.publishHeld",
       "api.checkStatesSettler.recordCIExpiry",
       "api.MergeBotTeller.Tell",
@@ -1110,8 +1111,7 @@
       "store.Store.DrainSearchItemsQueue",
       "store.Store.drainSearchItemsQueue",
       "store.Store.fillSearchItemsBatch",
-      "store.WaitForSessionOwners",
-      "store.giveOnce",
+      "projectowners.giveOnce",
       "store.GitHubSnippets.Publish",
       "store.GitHubSnippets.Claim",
       "store.GitHubSnippets.Release",

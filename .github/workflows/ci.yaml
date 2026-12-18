@@ -102,9 +102,11 @@ jobs:
       # Each test job's leg numbers, 1 to as many as its selection needs (at least one, since
       # GitHub fails a job whose matrix has no row): read by that job's strategy.matrix alone.
       legs: ${{ steps.select.outputs.legs }}
-      # Each leg's timeout-minutes, by `<job>-<leg>`; read by timeout-minutes alone. No if: reads
-      # either output.
+      # Each leg's timeout-minutes, and its test step's (its limit less setup and the steps after),
+      # by `<job>-<leg>`; read by timeout-minutes alone. No if: reads any output.
       timeouts: ${{ steps.select.outputs.timeouts }}
+      ordinary-timeouts: ${{ steps.select.outputs.ordinary-timeouts }}
+      daily-timeouts: ${{ steps.select.outputs.daily-timeouts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -636,32 +638,44 @@ jobs:
         id: held-test
         name: Start no tests for a group the queue no longer holds
         run: .github/scripts/group-held.sh
+      # ci-leg.sh interrupts Bazel a minute before this limit, so the step fails and the steps
+      # below keep its evidence; exec lets the runner's signals reach it too on a host leg.
       - &ordinary
         name: Run this leg's ordinary bazel test
+        id: ordinary
+        timeout-minutes: ${{ fromJSON(needs.targets.outputs.ordinary-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: &test-env
           CI_LEG_FRESH: ${{ inputs.fresh }}
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
-        run: bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
+        run: exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
+      # The evidence, its upload and the verdict run after a failed test step, but not once the
+      # run is cancelled, so a run a newer push replaced ends in about a minute.
+      # why: .github/ci-notes/ci-job-test-arm64.md#execution-evidence-and-verdict
       - &evidence
         name: Keep the ordinary run's evidence
-        if: always()
+        if: ${{ !cancelled() }}
         run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}" ordinary
+      # On a run that owes the daily pair, its run from nothing has a limit of its own, the pair's
+      # minutes past the test step's, so a cut test step and a cut daily step still leave the upload
+      # and the verdict their minutes inside the job's limit.
       - &daily
         name: Run the daily pair from nothing and compare it
-        if: always() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true)
+        if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
+        timeout-minutes: ${{ fromJSON(needs.targets.outputs.daily-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: *test-env
         run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
       # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
       # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
-      # a leg, the newest attempt's. A leg the re-run did not run keeps its artifact. It keeps 90
-      # days, as the selection does, so a group run's evidence stays readable after the week ends.
+      # a leg, the newest attempt's, unless a cut leg uploaded nothing. A leg the re-run did not
+      # run keeps its artifact. It keeps 90 days, as the selection does, so a group run's
+      # evidence stays readable after the week ends.
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - &upload
         name: Keep this leg's evidence
         id: upload
-        if: always()
+        if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -674,11 +688,11 @@ jobs:
           overwrite: true
       - &upload-warning
         name: Warn that this leg's evidence was not kept
-        if: always() && steps.upload.outcome != 'success'
+        if: ${{ !cancelled() && steps.upload.outcome != 'success' }}
         run: echo "::warning::bazel-bep-${{ github.job }}-${{ matrix.leg }} was not kept, its upload ended ${{ steps.upload.outcome }}"
       - &verdict
         name: Judge this leg
-        if: always()
+        if: ${{ !cancelled() }}
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
       # why: .github/ci-notes/ci-job-test-arm64.md#the-failed-targets
       - &failed-targets
@@ -958,7 +972,7 @@ jobs:
       - *daily
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - name: Keep this leg's evidence
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: *upload-with
       - *verdict
@@ -972,17 +986,19 @@ jobs:
     uses: ./.github/workflows/ci-job-daily-report.yaml
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
-  # every route that starts every job, and on no dispatch that names a job or a release. A
-  # re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only
-  # re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group
-  # the queue already dropped.
+  # every route that starts every job, and on no dispatch that names a job or a release; after a
+  # failed job too. It does not run on a cancelled run (`!cancelled()`), except a merge group's
+  # (`always()`): main's queue builds one entry at a time and waits up to 180 minutes for this
+  # check, so a merge group cancelled by hand must still post ci-ok's failure. A re-run attempt of
+  # a merge group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs
+  # attempt 1 passed, so without the refusal attempt 2 could pass a group the queue already dropped.
   # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
     needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
+    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -1028,7 +1044,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/group-held.sh --withhold
       - name: Judge every job of this run
-        if: always()
+        if: ${{ github.event_name == 'merge_group' && always() || !cancelled() }}
         env:
           NEEDS: ${{ toJSON(needs) }}
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}

@@ -4437,8 +4437,9 @@ function quantiles(values: number[]): Record<string, number | null> {
  *   (prioritystore.lockRankAllocation, the head's RankAllocationKey), which a priority's create
  *   and its move take;
  * - session-owners: the sessions of one person, the hashtext of `dispatch-session-owner` and of
- *   the person's login (store.SessionOwnerLock), which a project's transfer takes for the owner
- *   it takes the project from (store.RecordReachedProjects, the head's sessionOwnerKey);
+ *   the person's login (accessrule.SessionOwnerLock), which a project's transfer takes for the
+ *   owner it takes the project from (accessrule.RecordReachedProjects, the head's
+ *   access.sessionOwnerKey);
  * - claim: an older claim of one delivery's effect, an uncommitted `insert into
  *   applied_deliveries (delivery_id, effect)` in a transaction of the holder's, as a delivery in
  *   flight on another process holds it: a redelivery's claim of the same effect waits for that
@@ -8832,7 +8833,7 @@ export const SITES: Site[] = [
   },
   {
     id: "project-owner-session-owners",
-    site: "access.TransferProject's wait for the sessions of the owner it takes the project from, `envoy-dispatch project-owner <KEY> <email>` (access/store.go:296-306, store.WaitForSessionOwners store/access_rule.go:119 at 26e34e65; store.RecordReachedProjects's lockSessionOwnersSQL inside the transfer at 605c67fb)",
+    site: "access.TransferProject's wait for the sessions of the owner it takes the project from, `envoy-dispatch project-owner <KEY> <email>` (access/store.go:295-308, access.waitForSessionOwners access/store.go:316; accessrule.RecordReachedProjects's lockSessionOwnersSQL inside the transfer at 605c67fb)",
     lock: "session-owners",
     key: (c) => c.o.ownerBefore ?? "",
     setup: ["project-owner-target"],
@@ -17172,7 +17173,7 @@ export async function setupSite(
       const owned: { owner: string | null }[] = await phase.watch`
         select owner from projects where key = ${c.otherProject}`;
       const before = owned[0]?.owner ?? "";
-      // The owner the command takes the project from, whose sessions it takes (store.SessionOwnerLock).
+      // The owner the command takes the project from, whose sessions it takes (accessrule.SessionOwnerLock).
       c.o.ownerBefore = before;
       if (before !== "" && phase.bootScript !== undefined) {
         const script = phase.bootScript;

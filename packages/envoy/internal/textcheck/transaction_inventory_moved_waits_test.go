@@ -132,7 +132,7 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/store.(*GitHubConnections).releaseRefresh":   {way: acquiredBegin, bound: githubAccountTry},
 	"internal/dispatch/store.(*GitHubConnections).completionStands": {way: acquiredBegin, bound: githubOutcomeRead},
 	"internal/dispatch/store.(*GitHubConnections).refreshStands":    {way: acquiredBegin, bound: githubOutcomeRead},
-	"internal/dispatch/store.(*PgPeopleStore).signIn": {way: "Pool.Begin", bound: transactionBound{text: "none",
+	"internal/dispatch/store/peoplestore.(*PgPeopleStore).signIn": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "its browser_principals row, which main's principal sign-in added, is written only by a sign-in of the same address, which holds that address's people row first, so its FOR UPDATE waits for nothing; " +
 			"the people row's own wait is the build before's; no statement_timeout"}},
 }
