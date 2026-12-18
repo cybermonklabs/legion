@@ -38,13 +38,13 @@ import { harnessPorts } from "./harness-ports";
 // branch read a source's save makes, the commit/tree/blob reads a sync walks, the commits read
 // whose 422 says a repository holds no such commit, empty delivery listings, and a seeded pull
 // request, read as a pull request and as the issue GitHub also answers it as, with its head's check
-// runs (each with its commit and the pull requests it lists), check suites and workflow runs, its
-// commits, and the GraphQL read of a GitHub snippet. Tests seed per-repository state through
-// /__fixture/repos and read /__fixture/requests for the check_runs counts by repository and
-// commit, each snippet's file reads, and the paths counts of non-fixture GETs by pathname; a
-// commit's check-suites read is counted under the route family `check_suites`, keyed
-// `<owner>/<repo>@<sha>`, as every route below is. The server reaches this via
-// DISPATCH_GITHUB_API_BASE.
+// runs (each with its commit and the pull requests it lists), check suites, commit statuses and
+// workflow runs, its commits, and the GraphQL read of a GitHub snippet. Tests seed per-repository
+// state through /__fixture/repos and read /__fixture/requests for the check_runs counts by
+// repository and commit, each snippet's file reads, and the paths counts of non-fixture GETs by
+// pathname; a commit's check-suites read is counted under the route family `check_suites`, and its
+// combined-status read under `commit_status`, each keyed `<owner>/<repo>@<sha>`, as every route
+// below is. The server reaches this via DISPATCH_GITHUB_API_BASE.
 //
 // Every request outside the fixture routes is also counted by the dependency it reads (its route
 // family, its key, its page and its attempt), which /__fixture/requests answers beside those
@@ -137,6 +137,16 @@ interface FakeCheckSuite {
   readonly updated_at?: string;
 }
 
+/** One commit status of a commit, as GitHub's combined-status read lists the newest of each
+ *  context: its id, context and state (`pending`, `success`, `failure` or `error`), and when it was
+ *  created ("2026-01-01T00:00:00Z" when unset). */
+interface FakeCommitStatus {
+  readonly id: number;
+  readonly context: string;
+  readonly state: string;
+  readonly created_at?: string;
+}
+
 /** GitHub's minimal pull request, as a check run or a check suite of repository `own` lists each
  *  of `numbers`: its id, number and API URL, and its base and head branches with their
  *  repositories' names and API URLs. `base` is the base repository's full name, `own` where
@@ -210,6 +220,9 @@ interface FakeRepo {
   /** Actions and Pull-requests permissions a delivery reconcile needs. */
   readonly actions?: string;
   readonly pull_requests?: string;
+  /** Commit statuses permission the installation reports ("read" grants the token it, which a mint
+   *  then answers among the token's permissions); unset grants none, so no read lists statuses. */
+  readonly statuses?: string;
   readonly installation_id: number;
   /** Markdown files inside .dispatch/architecture/, keyed by file name. The
    *  branch commit is derived from their content, so a re-seed with different
@@ -226,6 +239,9 @@ interface FakeRepo {
   /** Check suites keyed by commit sha, which the check-suites read pages as the check-runs read
    *  pages runs. A commit with none answers an empty list. */
   readonly check_suites?: Record<string, readonly FakeCheckSuite[]>;
+  /** Commit statuses keyed by commit sha, which the combined-status read pages as the check-runs
+   *  read pages runs. A commit with none answers an empty list. */
+  readonly commit_statuses?: Record<string, readonly FakeCommitStatus[]>;
   /** What the check-runs read of a commit does instead of answering at once, keyed by commit
    *  sha; a commit not here answers at once. */
   readonly check_run_faults?: Record<string, FakeCheckRunFault>;
@@ -301,6 +317,7 @@ function heldCommits(repo: FakeRepo): Set<string> {
     ...Object.values(repo.branch_commits ?? {}).flat(),
     ...Object.keys(repo.check_runs ?? {}),
     ...Object.keys(repo.check_suites ?? {}),
+    ...Object.keys(repo.commit_statuses ?? {}),
     ...Object.keys(repo.workflow_runs ?? {}),
     ...(repo.commits ?? []),
   ]);
@@ -308,7 +325,12 @@ function heldCommits(repo: FakeRepo): Set<string> {
 
 /** The permissions an installation reports for a repository, in both installation answers. */
 function permissionsOf(repo: FakeRepo): Record<string, string | undefined> {
-  return { actions: repo.actions, contents: repo.contents, pull_requests: repo.pull_requests };
+  return {
+    actions: repo.actions,
+    contents: repo.contents,
+    pull_requests: repo.pull_requests,
+    statuses: repo.statuses,
+  };
 }
 
 /** The events an installation subscribes to, in both installation answers. */
@@ -688,6 +710,7 @@ function requestKeyOf(method: string, url: URL): RequestKey {
     [/^\/issues\/(\d+)$/, "issue", (m) => `${repo}#${m[1]}`, false],
     [/^\/commits\/([^/]+)\/check-runs$/, "check_runs", (m) => `${repo}@${m[1]}`, true],
     [/^\/commits\/([^/]+)\/check-suites$/, "check_suites", (m) => `${repo}@${m[1]}`, true],
+    [/^\/commits\/([^/]+)\/status$/, "commit_status", (m) => `${repo}@${m[1]}`, true],
     [/^\/commits\/([^/]+)\/pulls$/, "commit_pulls", (m) => `${repo}@${m[1]}`, false],
     [/^\/compare\/(.+)$/, "compare", (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`, false],
     [
@@ -1152,9 +1175,20 @@ const fake = {
       /^\/app\/installations\/\d+\/access_tokens$/.test(url.pathname)
     ) {
       bootstrap.token_mint++;
+      // GitHub answers the permissions the token holds. The fake names them only for an
+      // installation one of whose repositories grants Commit statuses, and then as the mint asked
+      // for them, so every other installation's token answers no permissions, as before.
+      const id = Number(url.pathname.split("/")[3]);
+      const grantsStatuses = [...repos.values()].some(
+        (repo) => repo.installation_id === id && repo.statuses !== undefined
+      );
+      const asked: { permissions?: Record<string, string> } = grantsStatuses
+        ? ((await request.json().catch(() => ({}))) as { permissions?: Record<string, string> })
+        : {};
       return Response.json(
         {
           expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          ...(asked.permissions === undefined ? {} : { permissions: asked.permissions }),
           token: `ghs_fake_${url.pathname.split("/")[3]}`,
         },
         { status: 201 }
@@ -1372,6 +1406,36 @@ const fake = {
           })
         ),
         total_count: suites.length,
+      });
+    }
+
+    // A commit's combined status, of which Dispatch reads only `statuses`, paged as the check-runs
+    // read pages runs; GitHub's combined `state` is `pending` while any status is, or none exists.
+    const commitStatus = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)\/status$/);
+    if (request.method === "GET" && commitStatus !== null) {
+      const repo = repos.get(`${commitStatus[1]}/${commitStatus[2]}`);
+      if (repo === undefined) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const sha = commitStatus[3] ?? "";
+      const statuses = repo.commit_statuses?.[sha] ?? [];
+      const states = statuses.map((status) => status.state);
+      const state =
+        states.length === 0 || states.includes("pending")
+          ? "pending"
+          : states.some((one) => one === "failure" || one === "error")
+            ? "failure"
+            : "success";
+      return Response.json({
+        sha,
+        state,
+        statuses: pageOf(statuses, url).map(({ created_at, ...status }) => ({
+          ...status,
+          created_at: created_at ?? "2026-01-01T00:00:00Z",
+          description: null,
+          target_url: null,
+        })),
+        total_count: statuses.length,
       });
     }
 

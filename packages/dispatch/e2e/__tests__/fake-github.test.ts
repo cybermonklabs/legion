@@ -198,3 +198,81 @@ process.exit(0);`,
   },
   rowLimit("short")
 );
+
+// A repository whose installation grants Commit statuses answers a commit's combined status, each
+// status as GitHub lists it, counted by commit under `commit_status`, and its token mint answers
+// the permissions the mint asked for; an installation that grants none answers a mint with no
+// permissions, as before.
+test(
+  "the combined-status read answers seeded statuses and a granting installation's token holds them",
+  async () => {
+    const module = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
+    const run = await runBounded({
+      argv: [
+        process.execPath,
+        "--eval",
+        `import { strict as assert } from "node:assert";
+let origin = "";
+const log = console.log;
+console.log = (line) => {
+  const match = /fake github listener on (127\\.0\\.0\\.1:\\d+)/.exec(String(line));
+  if (match) origin = "http://" + match[1];
+  log(line);
+};
+// Static import would boot the side-effectful listener before its ready-line capture is installed.
+await import(${JSON.stringify(module)});
+assert.ok(origin, "fake GitHub did not report its address");
+const sha = "7".repeat(40);
+const bare = "8".repeat(40);
+const seed = {
+  "acme/gizmos": {
+    installation_id: 2, contents: "read", pull_requests: "read", statuses: "read",
+    commit_statuses: {[sha]: [
+      {id: 1, context: "ci/legacy", state: "pending"},
+      {id: 2, context: "ci/lint", state: "success", created_at: "2026-12-01T00:00:00Z"}
+    ]}
+  },
+  "acme/widgets": {installation_id: 1, contents: "read", pull_requests: "read"}
+};
+assert.equal((await fetch(origin + "/__fixture/repos", {
+  method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(seed)
+})).status, 200);
+const get = async (path) => {
+  const response = await fetch(origin + path);
+  assert.equal(response.status, 200, path);
+  return response.json();
+};
+const combined = await get("/repos/acme/gizmos/commits/" + sha + "/status");
+assert.equal(combined.state, "pending");
+assert.equal(combined.total_count, 2);
+assert.deepEqual(combined.statuses.map((s) => [s.id, s.context, s.state]), [[1, "ci/legacy", "pending"], [2, "ci/lint", "success"]]);
+assert.equal(combined.statuses[0].created_at, "2026-01-01T00:00:00Z");
+assert.deepEqual((await get("/repos/acme/gizmos/commits/" + bare + "/status")).statuses, []);
+assert.equal((await fetch(origin + "/repos/acme/gadgets/commits/" + sha + "/status")).status, 404);
+assert.equal((await get("/repos/acme/gizmos/installation")).permissions.statuses, "read");
+const mint = async (id) => {
+  const response = await fetch(origin + "/app/installations/" + id + "/access_tokens", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({permissions: {contents: "read", statuses: "read"}})
+  });
+  assert.equal(response.status, 201);
+  return response.json();
+};
+assert.deepEqual((await mint(2)).permissions, {contents: "read", statuses: "read"});
+assert.equal((await mint(1)).permissions, undefined);
+const counters = await get("/__fixture/requests");
+assert.equal(counters.routes.commit_status["acme/gizmos@" + sha].requests, 1);
+assert.equal(counters.routes.commit_status["acme/gizmos@" + bare].requests, 1);
+console.log("PASS combined-status read, granted token permissions, counted by commit");
+process.exit(0);`,
+      ],
+      bound: "short",
+      env: withoutHarnessPort("fakeGithub"),
+      from: import.meta.url,
+    });
+    console.log(run.stdout);
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("PASS combined-status read, granted token permissions");
+  },
+  rowLimit("short")
+);
