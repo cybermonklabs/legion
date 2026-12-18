@@ -130,8 +130,8 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 // commit's pull requests, for a compare and for check runs, and stores a pull request head, a
 // branch answer and the head's attribution event. The read at the cut is a writer's read, made
 // with GitHub shut: it answers each check and result of the cut, leaves out every field of the
-// comparison and of CI's run, each check's version and digest and whether the words of each
-// result moved, and names each in Dispatch-As-Of-Absent. The tracer finds no write of it to
+// comparison and of CI's run, each check's version, digest and repository and whether the words
+// of each result moved, and names each in Dispatch-As-Of-Absent. The tracer finds no write of it to
 // pull_request_heads, branch_commits or events, and the counts of those rows do not move. ?at=
 // with a cut is refused 400 AS_OF_NOT_SERVED naming at, and asks GitHub nothing either.
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
@@ -196,7 +196,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut holds %d checks, want k1, k2 and c1: %s", len(answer.Checks), response.Body.String())
 	}
 	for _, check := range answer.Checks {
-		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256"} {
+		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"} {
 			if value, given := check[member]; given {
 				t.Errorf("check %v gives %s %v at the cut, want it left out", check["block_id"], member, value)
 			}
