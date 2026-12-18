@@ -5,10 +5,16 @@
  *  The bearer goes on every request of each page, a socket's upgrade included, through a CDP
  *  session's `Network.setExtraHTTPHeaders`, so this runs in Chromium alone. The context's own
  *  `extraHTTPHeaders` option would also put it on the context's request client (`context.request`),
- *  which no route stops. Chromium adds the header to a request to any host, so the context aborts
- *  every request and every socket to an origin other than Dispatch's before it leaves the browser.
- *  A service worker is blocked, so each request the page makes leaves from the page itself, where
- *  the header and the routes apply. */
+ *  which no route stops. Chromium adds the header to a request to any host, each hop of a redirect
+ *  included, so nothing the page loads may leave for an origin other than Dispatch's:
+ *  - The same session pauses every request of the page, each redirect hop included, and fails one
+ *    to another origin. Playwright's routes see only the first address of a redirect chain, and
+ *    Dispatch's own sign-in link, `/auth/start`, redirects to the sign-in issuer.
+ *  - `context.routeWebSocket` closes a socket to another host before it connects, since a socket's
+ *    upgrade is no request that session pauses.
+ *  - `context.route` aborts the first hop to another origin of a page the page opens itself, such
+ *    as a popup, before its session attaches; its requests carry no bearer until then.
+ *  A service worker is blocked, so each request the page makes leaves from the page itself. */
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 
 export async function openBearerContext(
@@ -42,6 +48,19 @@ export async function openBearerContext(
     if (set === undefined) {
       set = (async () => {
         const session = await context.newCDPSession(page);
+        session.on("Fetch.requestPaused", ({ request, requestId }) => {
+          const elsewhere = new URL(request.url).origin !== dispatch.origin;
+          // A command the browser refuses, as for a page that has closed, leaves the request
+          // paused, so it is never sent.
+          session
+            .send(
+              elsewhere ? "Fetch.failRequest" : "Fetch.continueRequest",
+              elsewhere ? { errorReason: "BlockedByClient", requestId } : { requestId }
+            )
+            .catch(() => undefined);
+        });
+        // The guard is up before the header is set, so no request bears it unguarded.
+        await session.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
         await session.send("Network.enable");
         await session.send("Network.setExtraHTTPHeaders", { headers });
       })();
@@ -49,9 +68,9 @@ export async function openBearerContext(
     }
     return set;
   };
-  // A page the page itself opens, such as a popup, gets the header as soon as its session
-  // attaches; a request it sends before then carries no credential, so it is answered as nobody's.
-  // A page that closed before its session attached needs no header.
+  // A page the page itself opens, such as a popup, gets the guard and the header as soon as its
+  // session attaches; a request it sends before then carries no credential, so it is answered as
+  // nobody's. A page that closed before its session attached needs neither.
   context.on("page", (page) => {
     withBearer(page).catch((error: unknown) => {
       if (!page.isClosed()) throw error;

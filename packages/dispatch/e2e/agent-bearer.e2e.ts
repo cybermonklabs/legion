@@ -4,7 +4,7 @@
  *  bearer's live socket and edits, signs in nobody for a bearer without the person scope, and
  *  closes a revoked bearer's document socket at its next heartbeat; the context reaches no host
  *  but the server */
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -80,14 +80,15 @@ async function agentDocument(): Promise<{ readonly id: string; readonly path: st
   return { id: artifact.id, path: `/issues/${issue.key}/artifacts/${artifact.slug}` };
 }
 
-/** Opens a context of the agent's browser with `token` as its bearer, runs `use` on a page of it,
- *  and closes the context. */
+/** Opens a context of the agent's browser with `token` as its bearer, for `origin` (the server's
+ *  by default), runs `use` on a page of it, and closes the context. */
 async function withAgentPage(
   browser: Browser,
   token: MintedToken,
-  use: (page: Page, context: BrowserContext) => Promise<void>
+  use: (page: Page, context: BrowserContext) => Promise<void>,
+  origin = baseUrl
 ): Promise<void> {
-  const context = await openBearerContext(browser, { bearer: token.token, origin: baseUrl });
+  const context = await openBearerContext(browser, { bearer: token.token, origin });
   try {
     await use(await context.newPage(), context);
   } finally {
@@ -155,6 +156,24 @@ function liveSocketOutcomes(page: Page): () => readonly string[] {
   return () => outcomes;
 }
 
+/** `server` listening on a port of its own on this machine, so at an origin of its own. */
+async function listening(
+  server: Server
+): Promise<{ readonly origin: string; readonly close: () => Promise<void> }> {
+  const up = Promise.withResolvers<void>();
+  server.listen(0, "127.0.0.1", up.resolve);
+  await up.promise;
+  const { port } = server.address() as AddressInfo;
+  return {
+    close: () => {
+      const closed = Promise.withResolvers<void>();
+      server.close((error) => (error === undefined ? closed.resolve() : closed.reject(error)));
+      return closed.promise;
+    },
+    origin: `http://127.0.0.1:${port}`,
+  };
+}
+
 /** A second server on this machine, at an origin that is not Dispatch's, that records each request
  *  and socket upgrade it receives as its method and path, and whether it carried an
  *  `Authorization` header. */
@@ -176,19 +195,29 @@ async function otherHost(): Promise<{
     record(request, " (socket upgrade)");
     socket.destroy();
   });
-  const listening = Promise.withResolvers<void>();
-  server.listen(0, "127.0.0.1", listening.resolve);
-  await listening.promise;
-  const { port } = server.address() as AddressInfo;
-  return {
-    close: () => {
-      const closed = Promise.withResolvers<void>();
-      server.close((error) => (error === undefined ? closed.resolve() : closed.reject(error)));
-      return closed.promise;
-    },
-    origin: `http://127.0.0.1:${port}`,
-    received: () => received,
-  };
+  return { ...(await listening(server)), received: () => received };
+}
+
+/** A server that plays the agent's origin for a redirect, which Dispatch's test stack sends to no
+ *  other origin (in production its sign-in link, `/auth/start`, sends the page to Google):
+ *  `/redirect-<name>` answers 302 to `<target>/landed-<name>`, and any other path a page whose
+ *  link `Through the redirect` goes to `/redirect-link`. */
+async function redirectingOrigin(
+  target: string
+): Promise<{ readonly origin: string; readonly close: () => Promise<void> }> {
+  const server = createServer((request, response) => {
+    const path = new URL(request.url ?? "/", "http://origin.invalid").pathname;
+    if (path.startsWith("/redirect-")) {
+      response.writeHead(302, { Location: `${target}/landed-${path.slice("/redirect-".length)}` });
+      response.end();
+      return;
+    }
+    response.writeHead(200, { "Content-Type": "text/html" });
+    response.end(
+      '<!doctype html><title>origin</title><a href="/redirect-link">Through the redirect</a>'
+    );
+  });
+  return listening(server);
 }
 
 // SLOW(>=2s): a page load of the document, its typing, and the stored text read until it holds
@@ -280,11 +309,18 @@ test("a revoked bearer's document socket closes, and the text its page had not s
   const document = await agentDocument();
   const token = await mint("The agent's page", ["person"]);
   await withAgentPage(browser, token, async (page) => {
-    const documentSockets: WebSocket[] = [];
+    // Each document socket, with when it last received a frame and when it closed.
+    const documentSockets: { socket: WebSocket; heard?: number; closed?: number }[] = [];
     page.on("websocket", (socket) => {
-      if (new URL(socket.url()).pathname === `/ws/doc/${document.id}`) {
-        documentSockets.push(socket);
-      }
+      if (new URL(socket.url()).pathname !== `/ws/doc/${document.id}`) return;
+      const seen: (typeof documentSockets)[number] = { socket };
+      documentSockets.push(seen);
+      socket.on("framereceived", () => {
+        seen.heard = Date.now();
+      });
+      socket.on("close", () => {
+        seen.closed = Date.now();
+      });
     });
     await page.goto(document.path);
     await expect(documentEditor(page)).toContainText(SHOWS);
@@ -314,15 +350,26 @@ test("a revoked bearer's document socket closes, and the text its page had not s
       window.__dispatchHoldSocketSends = undefined;
     });
 
-    const open = documentSockets.filter((socket) => !socket.isClosed());
+    const open = documentSockets.filter(({ socket }) => !socket.isClosed());
     expect(open, "the page holds its document socket open").not.toEqual([]);
     await revoke(token);
     await expect
-      .poll(() => open.every((socket) => socket.isClosed()), {
+      .poll(() => open.every(({ socket }) => socket.isClosed()), {
         message: "the document socket open at the revoke closes",
         timeout: 40_000,
       })
       .toBe(true);
+    // The provider closes a socket itself once it has received no frame for 30 s
+    // (`messageReconnectTimeout`, @hocuspocus/provider), so a close sooner after the last frame is
+    // the server's.
+    for (const { closed, heard } of open) {
+      expect(heard, "the document socket received a frame").toBeDefined();
+      expect(closed, "the document socket's close was seen").toBeDefined();
+      expect(
+        (closed ?? 0) - (heard ?? 0),
+        "the server closed the socket, not the provider's 30 s idle drop"
+      ).toBeLessThan(30_000);
+    }
     await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
       timeout: 40_000,
     });
@@ -334,10 +381,11 @@ test("a revoked bearer's document socket closes, and the text its page had not s
   });
 });
 
-test("an agent's page reaches no host but the server: a fetch and a socket it opens to another origin are aborted", async ({
+test("an agent's page reaches no host but the server: a fetch and a socket it opens to another origin, and a redirect there, are aborted", async ({
   browser,
 }) => {
   const other = await otherHost();
+  const redirecting = await redirectingOrigin(other.origin);
   try {
     const token = await mint("The agent's page", ["person"]);
     await withAgentPage(browser, token, async (page) => {
@@ -360,13 +408,49 @@ test("an agent's page reaches no host but the server: a fetch and a socket it op
       expect(attempts.socket, "the page's socket to the other host closes unopened").toMatch(
         /^closed /u
       );
-
-      // The other host's record is read after a request of this process's own reaches it, so a
-      // record that stays empty for every request cannot pass.
-      await (await fetch(`${other.origin}/probe`)).text();
-      expect(other.received(), "no request reaches the other host").toEqual(["GET /probe"]);
     });
+
+    // A same-origin address that redirects to the other host, reached by a fetch, an image, a
+    // link press and a navigation of a page whose origin is the redirecting server.
+    let navigation = "";
+    await withAgentPage(
+      browser,
+      token,
+      async (page) => {
+        await page.goto(`${redirecting.origin}/`);
+        await page.evaluate(async () => {
+          await fetch("/redirect-fetch").catch(() => undefined);
+          const loaded = Promise.withResolvers<void>();
+          const image = new Image();
+          image.onload = () => loaded.resolve();
+          image.onerror = () => loaded.resolve();
+          image.src = "/redirect-image";
+          await loaded.promise;
+        });
+        await Promise.all([
+          page.waitForEvent(
+            "framenavigated",
+            (frame) => frame === page.mainFrame() && frame.url() !== `${redirecting.origin}/`
+          ),
+          page.getByRole("link", { name: "Through the redirect" }).click(),
+        ]);
+        navigation = await page.goto(`${redirecting.origin}/redirect-navigation`).then(
+          () => "loaded",
+          (error: unknown) => String(error)
+        );
+      },
+      redirecting.origin
+    );
+
+    // The other host's record is read after a request of this process's own reaches it, so a
+    // record that stays empty for every request cannot pass.
+    await (await fetch(`${other.origin}/probe`)).text();
+    expect(other.received(), "no request reaches the other host").toEqual(["GET /probe"]);
+    expect(navigation, "the navigation through the redirect is blocked").toContain(
+      "net::ERR_BLOCKED_BY_CLIENT"
+    );
   } finally {
     await other.close();
+    await redirecting.close();
   }
 });
