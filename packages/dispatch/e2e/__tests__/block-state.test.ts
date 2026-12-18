@@ -526,11 +526,19 @@ test.skipIf(!superuser)(
       );
       expect(await sql("select duty from duty_holds")).toBe("index");
       expect(await insertIssue("lima")).toBeGreaterThan(madeBefore);
-      // The worker's first restore of the template carries every table, since it has not read
-      // the template's rows yet; the next carries only the one whose rows differ from them.
+      // A table no restore carried yet, written after the template: the next restore carries it.
+      await sql("update duty_holds set duty = 'search'");
+      await states.state(seed);
+      expect(await sql("select duty from duty_holds")).toBe("search");
+      expect(await sql("select id || ' ' || heartbeat from server_processes")).toBe(
+        "this server 3"
+      );
+      // Each restore carries only the tables whose rows differ from the template's: the duty
+      // stays as the template holds it until it is written.
       expect(carried).toEqual([
-        "blockState copy: duty_holds server_processes",
         "blockState copy: server_processes",
+        "blockState copy: server_processes",
+        "blockState copy: duty_holds server_processes",
       ]);
     } finally {
       await states.dispose();

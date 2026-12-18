@@ -699,10 +699,10 @@ interface SequenceAt {
 }
 
 /** What a restore reads of a database in one query (`readFacts`): where each sequence stands, and
- *  a fingerprint of the rows of each table of `kept` it holds. */
+ *  a mark of each table of `kept` it holds that any write to the table changes (`marksOf`). */
 interface DatabaseFacts {
   readonly sequences: readonly SequenceAt[];
-  readonly prints: Readonly<Record<string, string>>;
+  readonly marks: Readonly<Record<string, string>>;
 }
 
 /** The query whose one value is the `DatabaseFacts` of the database the session is on, `tables`
@@ -711,13 +711,29 @@ function readFacts(label: string, tables: readonly string[]): string {
   return (
     `select '${label}:' || json_build_object('sequences', (select coalesce(json_agg(json_build_object(` +
     "'schemaname', schemaname, 'sequencename', sequencename, 'value', last_value::text)), '[]') " +
-    `from pg_sequences where last_value is not null), 'prints', ${printsOf(tables)})::text`
+    `from pg_sequences where last_value is not null), 'marks', ${marksOf(tables)})::text`
   );
 }
 
-/** A JSON object of a fingerprint of each table of `tables` (`readFacts`): its rows' count and the
- *  sum of their 64-bit hashes, which no order changes, so two tables print alike where they hold
- *  the same rows, and two that hold other rows print alike by a hash collision alone. */
+/** A JSON object of a mark of each table of `tables` (`readFacts`): its rows' count and the newest
+ *  transaction that wrote one of them. A copy of a template holds the template's rows as its
+ *  transactions wrote them, so it marks each table as the template does; an insert or an update
+ *  writes a row in a newer transaction, and a delete alone lowers the count. It reads no row's
+ *  text: with each table's fingerprint (`printsOf`) in its place, the read took 7.7 to 11.3 ms of
+ *  each whole-text-input restore (INFRA-8839 B0's runs bj-20261218t230233-6897e630-4fb0 to
+ *  bj-20261218t230303-6897e630-17ea), and the sequences alone 1.5 to 1.6 ms
+ *  (bj-20261218t222216-5b6a8141-ef17, bj-20261218t222219-5b6a8141-da09). */
+function marksOf(tables: readonly string[]): string {
+  const marks = tables.map(
+    (table) =>
+      `'${table}', (select count(*) || ':' || coalesce(max(t.xmin::text::bigint), 0) from public.${table} t)`
+  );
+  return `json_build_object(${marks.join(", ")})`;
+}
+
+/** A JSON object of a fingerprint of the rows of each table of `tables`: their count and the sum of
+ *  their 64-bit hashes, which no order changes, so two tables print alike where they hold the same
+ *  rows, and two that hold other rows print alike by a hash collision alone. */
 function printsOf(tables: readonly string[]): string {
   const prints = tables.map(
     (table) =>
@@ -834,12 +850,16 @@ export function databaseCopies(url: string, kept: readonly string[] = []): Datab
   let keptHere: Promise<string[]> | undefined;
   let carried: string | undefined;
   // What each template holds, read in this worker's first restore of it: a copy of it holds the
-  // same, so a restore carries only the tables of `kept` whose rows have changed since the
-  // template, and moves only the sequences that have moved past it. Carrying every table took 18
-  // to 19 ms of whole-text-input's 55 to 59 ms copy, 12 to 14 ms of it the load into the copy just
-  // swapped in, on a session new to it (INFRA-8839 B0's runs bj-20261218t222216-5b6a8141-ef17 and
+  // same, so a restore takes out over the swap only the tables of `kept` written since the
+  // template, puts back only those whose rows differ from the template's, and moves only the
+  // sequences that have moved past it. Carrying every table took 18 to 19 ms of
+  // whole-text-input's 55 to 59 ms copy, 12 to 14 ms of it the load into the copy just swapped
+  // in, on a session new to it (INFRA-8839 B0's runs bj-20261218t222216-5b6a8141-ef17 and
   // bj-20261218t222219-5b6a8141-da09, averages of 100 restores each).
-  const templateFacts = new Map<string, DatabaseFacts>();
+  const templateHolds = new Map<
+    string,
+    { readonly facts: DatabaseFacts; readonly prints: Readonly<Record<string, string>> }
+  >();
   return {
     async freeze(template) {
       templates.add(harnessDatabase(template));
@@ -870,16 +890,30 @@ export function databaseCopies(url: string, kept: readonly string[] = []): Datab
       const tables = await keptHere;
       const now = labelled<DatabaseFacts>(await inSession(readFacts("now", tables)), "now");
       lap("read");
-      const known = templateFacts.get(template);
-      const changed = tables.filter((table) => known?.prints[table] !== now.prints[table]);
+      // A worker's first restore of the template takes every table out, and puts back only those
+      // whose rows differ from the copy's; a table it puts back marks itself as written since the
+      // template, so each later restore takes and puts back the tables written since the template.
+      const known = templateHolds.get(template);
+      const out =
+        known === undefined
+          ? tables
+          : tables.filter((table) => known.facts.marks[table] !== now.marks[table]);
       carried ??=
         tables.length === 0 ? undefined : mkdtempSync(join(tmpdir(), "dispatch-e2e-kept-"));
       const file = (table: string): string => join(carried ?? "", table);
-      if (changed.length > 0) {
-        await inSession(
-          changed.map((table) => `\\copy public.${table} to '${file(table)}'`).join("\n")
-        );
-      }
+      // The rows taken out are printed before the swap, and the rows put back held to that.
+      const before =
+        out.length === 0
+          ? {}
+          : labelled<Readonly<Record<string, string>>>(
+              await inSession(
+                [
+                  ...out.map((table) => `\\copy public.${table} to '${file(table)}'`),
+                  `select 'before:' || ${printsOf(out)}::text;`,
+                ].join("\n")
+              ),
+              "before"
+            );
       lap("carry out");
       await connect("postgres");
       lap("to postgres");
@@ -891,27 +925,33 @@ export function databaseCopies(url: string, kept: readonly string[] = []): Datab
       lap("rename");
       await connect(name);
       lap("back");
-      // The first time, the copy's facts, which are the template's, are read before the rows go
-      // in. The rows go in with no trigger run on them, as `importBlockTemplate` loads its rows;
-      // psql runs on past a meta-command that fails, so the tables loaded are printed again and
-      // held to their prints before the swap.
-      const script = [
-        ...(known === undefined ? [`${readFacts("template", tables)};`] : []),
-        ...(changed.length === 0
-          ? []
-          : [
-              `set session_replication_role = replica; ${changed.map((table) => `delete from public.${table};`).join(" ")}`,
-              ...changed.map((table) => `\\copy public.${table} from '${file(table)}'`),
+      let holds = known;
+      if (holds === undefined) {
+        // The copy's facts and rows are the template's.
+        const read = await inSession(
+          `${readFacts("template", tables)};`,
+          `select 'prints:' || ${printsOf(tables)}::text`
+        );
+        holds = { facts: labelled(read, "template"), prints: labelled(read, "prints") };
+        templateHolds.set(template, holds);
+      }
+      const { prints } = holds;
+      const back = out.filter((table) => prints[table] !== before[table]);
+      if (back.length > 0) {
+        // The rows go in with no trigger run on them, as `importBlockTemplate` loads its rows.
+        // psql runs on past a meta-command that fails, so the tables loaded are printed again.
+        const after = labelled<Readonly<Record<string, string>>>(
+          await inSession(
+            [
+              `set session_replication_role = replica; ${back.map((table) => `delete from public.${table};`).join(" ")}`,
+              ...back.map((table) => `\\copy public.${table} from '${file(table)}'`),
               "reset session_replication_role;",
-              `select 'after:' || ${printsOf(changed)}::text;`,
-            ]),
-      ];
-      const output = script.length === 0 ? "" : await inSession(script.join("\n"));
-      const facts = known ?? labelled<DatabaseFacts>(output, "template");
-      templateFacts.set(template, facts);
-      if (changed.length > 0) {
-        const after = labelled<Readonly<Record<string, string>>>(output, "after");
-        const differ = changed.filter((table) => after[table] !== now.prints[table]);
+              `select 'after:' || ${printsOf(back)}::text;`,
+            ].join("\n")
+          ),
+          "after"
+        );
+        const differ = back.filter((table) => after[table] !== before[table]);
         if (differ.length > 0) {
           throw new Error(
             `The restore of ${template} put back other rows of ${differ.join(", ")} than the database held before it.`
@@ -920,7 +960,7 @@ export function databaseCopies(url: string, kept: readonly string[] = []): Datab
       }
       lap("carry in");
       const stood = new Map(
-        facts.sequences.map((each) => [`${each.schemaname}.${each.sequencename}`, each.value])
+        holds.facts.sequences.map((each) => [`${each.schemaname}.${each.sequencename}`, each.value])
       );
       const moved = now.sequences.filter((each) => {
         const there = stood.get(`${each.schemaname}.${each.sequencename}`);
@@ -935,7 +975,7 @@ export function databaseCopies(url: string, kept: readonly string[] = []): Datab
       }
       lap("sequences back");
       makeBeside([`drop database ${old(template)}`, ...copyOf(template)]);
-      return { carried: changed, ms };
+      return { carried: back, ms };
     },
     async adopt(template) {
       adopted.add(harnessDatabase(template));
