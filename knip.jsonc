@@ -147,15 +147,7 @@
         // README.md gives its command.
         "tools/module-timing-records.ts",
         // __tests__/row-map.test.ts runs it as a process.
-        "tools/row-map.ts",
-        // tools/upload-line/run-matrix.ts runs both as processes, and run-e2e.ts runs drive-page.ts.
-        "tools/upload-line/drive-client.ts",
-        "tools/upload-line/drive-page.ts",
-        // tools/upload-line/run-e2e.ts preloads it into the dispatch command it runs.
-        "tools/upload-line/record-attempts.ts",
-        // README.md gives their commands.
-        "tools/upload-line/run-e2e.ts",
-        "tools/upload-line/run-matrix.ts"
+        "tools/row-map.ts"
       ],
       "playwright": {
         // packages/dispatch/package.json's e2e scripts run
