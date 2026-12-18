@@ -8,7 +8,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import { compareRule, updateRuleBaseline } from "../tools/census/items";
@@ -322,6 +322,21 @@ test.skipIf(withoutGit)(
     expect(out).toContain("(0 items)");
     expect(out).not.toContain("shell.e2e.ts/inner.ts");
     expect(code, out).toBe(0);
+  },
+  rowLimit("short", "short", "short", "short", "short")
+);
+
+test.skipIf(withoutGit)(
+  "a spec path git lists that is no regular file fails as UNKNOWN, naming the path",
+  async () => {
+    // A symlink named like a spec is listed by git and read as no file: dropping it would take a
+    // spec out of the listing with no word, so the census stops on it instead.
+    const { repo, base } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
+    symlinkSync("clean.e2e.ts", join(repo.root, plantedSpec));
+    const { code, out } = await census(repo, ["--base", base]);
+    expect(out).toContain("error: UNKNOWN: ");
+    expect(out).toContain(`/${plantedSpec} is a path git lists and is no regular file`);
+    expect(code, out).toBe(1);
   },
   rowLimit("short", "short", "short", "short", "short")
 );
