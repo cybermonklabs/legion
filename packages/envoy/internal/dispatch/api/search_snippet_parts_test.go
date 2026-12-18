@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // snippetWordEmbedder embeds every text that holds word near the query word's own vector, and
@@ -130,5 +131,39 @@ func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 	body = searchResponse(t, handler, url.Values{"q": {"keeper slub"}}.Encode())
 	if got, want := snippetOf(t, body, "comment", joined), "The <mark>keeper</mark> refits R:DS-wq-queue.slub-flushwq-fallible.1 tonight."; got != want {
 		t.Errorf("the joined comment's snippet is %q; want %q", got, want)
+	}
+}
+
+// The second headline is cut only from a text that holds a lexeme of the query, in any case
+// (searchPartsGateSQL): a hit the meaning list found for words its text does not hold pays no
+// second ts_headline, however many names its text joins, while a joined name that holds the
+// query's word still gets one. A stem that is not the start of its word (`happi` of `happy`)
+// admits nothing, which leaves that part unmarked, as before the second headline.
+//
+// Negative control: the gate as the joined name alone (`src.text ~ '[[:alnum:]][.:/][[:alnum:]]'`)
+// admits the unrelated text and the `happy.go` text.
+func TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, row := range []struct {
+		text, query string
+		want        bool
+	}{
+		{"see R:DS-wq-queue.slub-flushwq-fallible.1 now", "fallible", true},
+		{"Notes on Slub.Cache sizing", "slub cache", true},
+		{"open example.com/x at 12:30 for the notes", "wibbleflorp", false},
+		{"plain words only, nothing joined", "plain", false},
+		{"see happy.go", "happy", false},
+	} {
+		var admitted bool
+		if err := database.Pool.QueryRow(ctx, `select `+searchPartsGateSQL+`
+			from (select $1::text as text) src, (select websearch_to_tsquery('english', $2) as tsq) q`,
+			row.text, row.query).Scan(&admitted); err != nil {
+			t.Fatalf("read the gate for %q and %q: %v", row.text, row.query, err)
+		}
+		if admitted != row.want {
+			t.Errorf("the gate admits %q for %q: %v; want %v", row.text, row.query, admitted, row.want)
+		}
 	}
 }

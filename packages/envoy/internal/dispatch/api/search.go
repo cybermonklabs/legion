@@ -532,13 +532,13 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 // alone.
 //
 // headline_parts is a second headline, cut only where the first marks nothing, the pair is free
-// and the text joins two letters or digits with a `.`, `:` or `/`: Postgres's parser reads such a
-// run as one host, file path or URL token, and ts_headline marks no part of it, so a hit found
-// through a part (the meaning list, or the words the search table adds) has nothing marked. It is
-// cut from text_parts, the text with each such `.`, `:` or `/` written as a space, a text of the
-// same length, and scanSearchRows sets its marks back onto the text as written
-// (pmdoc.PartsHeadline). ts_headline answers null for a null text, so both are null on every other
-// row.
+// and the text joins two letters or digits with a `.`, `:` or `/` and holds a lexeme of the query
+// (searchPartsGateSQL): Postgres's parser reads such a run as one host, file path or URL token, and
+// ts_headline marks no part of it, so a hit found through a part (the meaning list, or the words
+// the search table adds) has nothing marked. It is cut from text_parts, the text with each such
+// `.`, `:` or `/` written as a space, a text of the same length, and scanSearchRows sets its marks
+// back onto the text as written (pmdoc.PartsHeadline). ts_headline answers null for a null text, so
+// both are null on every other row.
 const (
 	searchHeadlineSelectSQL = `hl.headline,
        src.text, sel.start_sel, sel.stop_sel, sel.is_free,
@@ -561,7 +561,7 @@ const (
   ) hl on true
   left join lateral (
     select regexp_replace(src.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g') as text
-     where sel.is_free and strpos(hl.headline, sel.start_sel) = 0 and src.text ~ '[[:alnum:]][.:/][[:alnum:]]'
+     where sel.is_free and strpos(hl.headline, sel.start_sel) = 0 and ` + searchPartsGateSQL + `
   ) sp on true
   left join lateral (
     select ts_headline('english', sp.text, q.tsq,
@@ -569,6 +569,17 @@ const (
   ) hp on true
 `
 )
+
+// searchPartsGateSQL keeps the second headline off the rows it could mark nothing in: a hit the
+// meaning list found for words its text does not hold, which is most of them, and whose text joins
+// a name, as any URL, version or time does, would otherwise pay a second ts_headline over its
+// window for no mark. A stem is the start of the word it was cut from in nearly every case
+// (`fallibl` of `fallible`), so testing the stem as a substring of the text, in lower case, admits
+// the rows a part's word stands in; a stem that is not (`happi` of `happy`) leaves that part
+// unmarked, as before the second headline.
+const searchPartsGateSQL = `src.text ~ '[[:alnum:]][.:/][[:alnum:]]'
+       and exists (select from regexp_matches(q.tsq::text, '''([^'']+)''', 'g') as lexeme(word)
+                    where strpos(lower(src.text), lexeme.word[1]) > 0)`
 
 // searchPageAndTailReading is searchPageAndTailSQL with texts, the lateral join that gives each
 // hit of the page the text its snippet is cut from (txt.text): searchPresentTexts, or at a cut

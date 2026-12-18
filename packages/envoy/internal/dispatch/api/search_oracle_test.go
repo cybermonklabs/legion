@@ -2118,6 +2118,10 @@ totals as (
          false as capped
 ),
 `
+	// mainAt8853AsOfPage's select ends with two columns main did not cut, the headline of a joined
+	// name's parts and the text it is cut from (searchHeadlineSelectSQL): null, as the statement
+	// answers them for every row whose first headline marks something, so a comparison of rows
+	// still compares main's ranking, scores and totals.
 	mainAt8853AsOfPage = `ranked_page as (
   select l.*, f.score, f.own_lead
     from {page legs} l join fused f using (kind, id)
@@ -2160,7 +2164,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
        src.text, sel.start_sel, sel.stop_sel, sel.is_free,
-       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces, t.capped
+       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces, null::text, null::text, t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
