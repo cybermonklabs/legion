@@ -100,12 +100,12 @@ export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
  * give-up nobody heard of leaves the message on the stream (`failed`).
  *
  * The count is of this host's own failures of that frame, kept here per frame across its
- * deliveries (`troubled`), and deliberately not the frame's `delivered`, which is JetStream's
- * cumulative count and rises for reasons that are no failure at all: a claim the session
- * released, a frame that arrived while the host was switching or shutting down, every restart of
- * the relay at the ack floor, and each nak this give-up itself answers. Counting those would give
- * a returning session one attempt rather than three, and would make each give-up raise the number
- * that decides the next one.
+ * deliveries (`troubled`), and deliberately not the frame's `delivered`, which rises for reasons
+ * that are no failure at all: a claim the session released, a frame that arrived while the host
+ * was switching or shutting down, and each nak this give-up itself answers. `delivered` is also
+ * counted per consumer: an ack-floor restart of the relay creates the consumer again, which counts
+ * from 1. Counting those would give a returning session one attempt rather than three, and would
+ * make each give-up raise the number that decides the next one.
  */
 const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
 
@@ -149,7 +149,8 @@ export interface ConsumerFrame extends RelayFrame {
   /** The first arrival of this held frame on the host's monotonic clock, before the queue. */
   readonly receivedAtMonotonicMs: number;
   /**
-   * Delivered before (`delivered` > 1) or stored before the current epoch began: a late side
+   * Handed over before (`delivered` > 1, or a frame this client holds unwritten, which an
+   * ack-floor restart counts 1 again) or stored before the current epoch began: a late side
    * question never starts a side turn, it is shown as a card.
    */
   readonly late: boolean;
@@ -739,12 +740,16 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       return;
     }
 
+    // A frame this client already holds unwritten was handed over before, though an ack-floor
+    // restart of the relay, which creates the consumer again, counts it 1 again.
+    const late =
+      frame.delivered > 1 || held.has(frame.streamSeq) || frame.storedAtMs < currentEpoch.startedAt;
     held.add(frame.streamSeq);
     const entry: Entry = {
       frame,
       receivedAtMonotonicMs,
       identity,
-      late: frame.delivered > 1 || frame.storedAtMs < currentEpoch.startedAt,
+      late,
       replies: [frame.reply],
       key,
       stopProgress: () => undefined,

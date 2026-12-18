@@ -911,6 +911,52 @@ test("a late BTW is passed over and answered done, and the frame after it is sho
   }
 })
 
+// The relay's restart at the ack floor creates the session's consumer again, which counts from 1,
+// so a BTW this session failed to take comes back with `Envoy-Delivered: 1`. It was asked while
+// the session could not take it, so it is late and passed over, as one delivered a second time
+// is (dispatch://INFRA-9279).
+test("a BTW the session failed to take is passed over when an ack-floor restart counts it 1 again", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+    }),
+  )
+  try {
+    const btw = btwFrame("refused")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 3, raw: btw.raw, reply: "_INBOX.btw" })
+    await waitFor(async () => notifier.written.length === 1, "the BTW's write")
+    notifier.pending[0]?.reject(new Error("the session could not take the BTW"))
+    expect(await nats.settled("_INBOX.btw")).toBe("nak")
+
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 3,
+      raw: btw.raw,
+      reply: "_INBOX.btw-restarted",
+      delivered: 1,
+    })
+    const after = peerMessage("after-restarted-btw")
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 4, raw: after.raw, reply: "_INBOX.after" })
+    await waitFor(async () => notifier.written.length === 2, "the frame after the BTW")
+    expect(notifier.written.map((written) => written.eventId)).toEqual([btw.id, after.id])
+    // Passing the copy over places it, which ends the refusal episode the failed write opened.
+    expect(nats.repliesOn("_INBOX.btw-restarted")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:busy$/),
+      "done",
+    ])
+  } finally {
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
 // The acceptance line of dispatch://INFRA-771: no Envoy session receives from a plain NATS
 // subscription. The whole subscription set is asserted, never the presence of the relay subject,
 // so a core subscription added back on any followed subject fails here. Oh My Pi's plugin holds
