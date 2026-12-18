@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // askTurnEventTypes are the ask events a person's turn starts and ends with: the two that hand an
@@ -287,10 +288,10 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	// read-only transaction, so the trees, the block and the timelines answer one moment: an intake
 	// commit between two reads would give an issue a tree from a record its timeline does not hold,
 	// or a timeline past its tree. The transaction opens here, on a hold mark of its own
-	// (store.ForConcurrentRead), because the scope is chosen from its first read, and the read
+	// (poolguard.ForConcurrentRead), because the scope is chosen from its first read, and the read
 	// that takes the observations in the group below commits it (readSampled): it holds that one
 	// connection and waits on no other, so it is one of the reads side by side.
-	sampled, err := store.ForConcurrentRead(ctx)
+	sampled, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -314,9 +315,9 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	// The nine reads below write disjoint fields — eight take the keys above and write fields of
 	// those issues, the ninth the population's phase work — so they run together rather than
 	// one after another, as the delivery population's independent reads do (api/delivery.go).
-	// store.ReadSideBySide answers the first error recorded, so which of two failing reads names
+	// poolguard.ReadSideBySide answers the first error recorded, so which of two failing reads names
 	// the failure is no longer fixed.
-	if err := store.ReadSideBySide(ctx,
+	if err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) error { return population.readRoleEvents(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readStatusMarks(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readAskTurns(ctx, pool, keys) },
@@ -854,7 +855,9 @@ func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []stri
 // readPlans reads each version of the plan of each run of the issues (workflowstore.IssuesPlans), oldest first:
 // what the fallback timeline reads the order of a task's steps from (Issue.phaseLine), with the
 // count of the tuples of each issue's plan nodes that the same statement read (Issue.PlanTuples).
-// A plan whose tasks are not exactly one keeps no steps, which reads as the default steps.
+// A plan whose tasks are not exactly one keeps no steps, which reads as the default steps. A word
+// that joins steps that run together (`tester+reviewer`, workflowstore.JoinedSteps) is each of its
+// steps, each with its own role, as the run's records place them.
 func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []string) error {
 	plans, err := workflowstore.IssuesPlans(ctx, pool, keys)
 	if err != nil {
@@ -869,9 +872,11 @@ func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []str
 		for _, made := range held.Versions {
 			var steps []string
 			if len(made.Plan.Tasks) == 1 {
-				for _, step := range made.Plan.Tasks[0].Steps {
-					role, _, _ := strings.Cut(step, ":")
-					steps = append(steps, role)
+				for _, word := range made.Plan.Tasks[0].Steps {
+					for _, step := range workflowstore.JoinedSteps(word) {
+						role, _, _ := strings.Cut(step, ":")
+						steps = append(steps, role)
+					}
 				}
 			}
 			issue.Plans = append(issue.Plans, RunPlan{Made: made.Made, Steps: steps})

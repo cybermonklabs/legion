@@ -2,7 +2,7 @@ import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
-import { type CodeRange, codeRanges } from "./code-ranges";
+import { type CodeRange, codeRanges, leadingMarkLength } from "./code-ranges";
 import { type InlineLink, inlineLinks } from "./party-references";
 import { buildDispatchReference, referenceRouteFromHref } from "./routes";
 import { readTextReferences } from "./text-references";
@@ -84,6 +84,14 @@ const LONGEST_WHOLE_REFERENCE = 1024;
  * past it, may run further, so it is none the cut keeps whole, and is cut by length. A code span
  * that runs to that edge, or that the window opens and does not close in the paragraph it ends in,
  * may close past it, so it counts as crossing the cut (`windowSpans`).
+ *
+ * `text` is a whole text read from its start, as the server's cut reads it: a byte order mark it
+ * starts with is dropped before its links, its code and its bare candidates are read
+ * (`inlineLinks`, and `codeRanges` and `readTextReferences` with `TextExtent.wholeText`), as the
+ * browser's reader drops it, so the cut keeps whole what that reader draws. Each text those read
+ * here is a window of `text` from its start, so it is read as a whole text too. The head is still
+ * a cut of `text`, the mark included, and a head of the mark alone is a head of nothing, which the
+ * cut by length stands in for as it does at the start of a text without the mark.
  */
 export function headRefs(
   text: string,
@@ -108,14 +116,15 @@ export function headRefs(
     at += character.length;
   }
   if (!over) return text;
-  return `${headOf(text.slice(0, windowEnd), windowEnd < text.length, cut, 0, ellipsis, origins)}${ellipsis}`;
+  const floor = leadingMarkLength(text);
+  return `${headOf(text.slice(0, windowEnd), windowEnd < text.length, cut, floor, ellipsis, origins)}${ellipsis}`;
 }
 
 /** The head of `windowed`, the text's first characters, cut at `cut` (`headRefs`), without its
  *  ellipsis: `windowed` up to where the walk back ends (`headEnd`), or, where that leaves nothing
- *  past `floor`, the cut by length with what it leaves open closed (`closeCut`). `floor` is 0 for
- *  a whole head, and the first character of a link's words where those words are cut to leave
- *  room for the rest of the link. */
+ *  past `floor`, the cut by length with what it leaves open closed (`closeCut`). `floor` is where a
+ *  whole head's text starts, past the byte order mark the text may start with, and the first
+ *  character of a link's words where those words are cut to leave room for the rest of the link. */
 function headOf(
   windowed: string,
   truncated: boolean,
@@ -261,7 +270,9 @@ function closeSpan(windowed: string, span: CodeRange, cut: number): string {
 function windowSpans(windowed: string, truncated: boolean): CodeRange[] {
   if (!windowed.includes("`")) return [];
   const read = truncated ? `${windowed}${closingLine(windowed)}` : windowed;
-  return codeRanges(read).filter((range) => !range.block && range.start < windowed.length);
+  return codeRanges(read, { wholeText: true }).filter(
+    (range) => !range.block && range.start < windowed.length
+  );
 }
 
 /** A line to read after `windowed` that continues the paragraph it ends in, if one is open there,
@@ -319,7 +330,7 @@ function referenceExtents(text: string, origins: readonly string[]): Extent[] {
       add(span.start, span.start + span.value.length, buildDispatchReference(route));
     }
   }
-  for (const reference of readTextReferences(text, { origins }).references) {
+  for (const reference of readTextReferences(text, { origins }, { wholeText: true }).references) {
     if (reference.form === "key") {
       add(reference.start, reference.end, `dispatch://${reference.text}`);
     }

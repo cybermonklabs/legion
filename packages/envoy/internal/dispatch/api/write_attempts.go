@@ -274,7 +274,7 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			conflict := answered.conflict(status)
 			if !conflict || answer.passed || attempt.MadeDurable() {
 				if conflict {
-					logHandlerError(r, slog.LevelError, "dispatch: API handler failed", answered.err, "status", status, "attempt", number)
+					s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", answered.err, "status", status, "attempt", number)
 				}
 				answer.deliver()
 				return

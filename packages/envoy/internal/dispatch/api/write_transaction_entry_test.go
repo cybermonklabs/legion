@@ -25,6 +25,7 @@ var rawWriteExceptions = map[guardSite]string{
 	{"duty", "Hold.end"}:                        "Leases().For isolates background holds; this releases or lapses the holder's row and wakes the next worker.",
 	{"duty", "Hold.renew"}:                      "Leases().For isolates background holds; this extends only the current holder's row.",
 	{"events", "Horizon.writePersisted"}:        "Horizon() persists an already proven event cursor after observation waiters have their answer.",
+	{"hnswfreeze", "vacuum"}:                    "VACUUM cannot run inside a transaction block; the leased HNSW freeze pass runs it on its own direct connection (store.HNSWFreezeConnections), never inside a request.",
 	{"processes", "tryRegister"}:                "The registry's own pool serializes background process admission without taking a request connection.",
 	{"processes", "Registration.renew"}:         "The registry's own pool renews its process row independently of request work.",
 	{"processes", "Registration.RefreshSchema"}: "The registry's own pool updates the admitted process's schema range.",

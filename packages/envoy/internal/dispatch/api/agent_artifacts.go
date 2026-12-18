@@ -29,7 +29,7 @@ const agentOwnsFilesOnly = "an agent's conversation holds files and images; a do
 // so the partial index artifacts_session_id (0071) serves both lookups every upload makes under the
 // conversation's lock instead of a scan of every owner's artifacts.
 const (
-	agentArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts where session_id = $1 and $2 in (name, slug)
+	agentArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)
 		order by slug = $2 desc limit 1`
 	agentArtifactSlugTakenSQL = `select exists(select 1 from artifacts where session_id = $1 and slug = $2)`
 	// agentArtifactsSQL is the conversation's list, $1 the session id and $2 the most rows it
@@ -37,7 +37,7 @@ const (
 	// for the reason the two lookups above do, so the partial index artifacts_session_id (0071),
 	// keyed (session_id, created_at), serves it in its own order and stops at the limit rather
 	// than a scan of every owner's artifacts.
-	agentArtifactsSQL = `select ` + docs.ArtifactColumns + ` from artifacts where session_id = $1
+	agentArtifactsSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1
 		order by created_at desc, id desc limit $2`
 )
 
@@ -63,15 +63,6 @@ func requestSessionID(r *http.Request) (string, error) {
 			"session_id %q is not a session id: it must be non-empty and hold no /, ?, #, whitespace, control character or <>\"'`[]|", session)
 	}
 	return session, nil
-}
-
-// ownerLookup is the query a lookup of the target's artifacts runs, and its $1: the owners'
-// ownerQuery with the owner key, or for an agent's conversation agentQuery with the session id.
-func (target artifactTarget) ownerLookup(ownerQuery, agentQuery string) (query, owner string) {
-	if target.Session != "" {
-		return agentQuery, target.Session
-	}
-	return ownerQuery, target.refPrefix()
 }
 
 // lockAgentArtifacts serialises one conversation's uploads for the rest of tx. A conversation is
@@ -101,7 +92,7 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	return s.loadArtifactByRefKey(ctx, q, agentOwnerKey(session)+"/"+r.PathValue("slug"))
+	return s.loadArtifactAtSlug(ctx, q, artifactTarget{Session: session}, r.PathValue("slug"))
 }
 
 // POST /api/v1/agents/{session_id}/artifacts

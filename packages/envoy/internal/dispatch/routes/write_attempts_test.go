@@ -13,14 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	if err := store.NewPgPeopleStore(database.Pool, testSigningKey, nil).SignIn(t.Context(), "alice@d.example", "refresh-token", ""); err != nil {
+	if err := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil).SignIn(t.Context(), "alice@d.example", "refresh-token", ""); err != nil {
 		t.Fatal(err)
 	}
 	people := newMemoryPeople()

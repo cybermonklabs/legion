@@ -3,6 +3,7 @@ package api
 // status_change_recovery.go is the recovery point of a keyed status change (status_change.go).
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -54,6 +55,24 @@ type statusChangeRecovery struct {
 	// Issue is the answer's issue (statusChangeRun.namedIssue), written with the mark, which a
 	// replay answers.
 	Issue *model.Issue `json:"issue,omitempty"`
+}
+
+// UnmarshalJSON reads a recovery point for resumedStatusChange, refuseStatusChangeKey and the
+// route's replay (bindRecoveryRoute). Each stored issue's blocked_by supplies both response spellings.
+func (point *statusChangeRecovery) UnmarshalJSON(data []byte) error {
+	type stored statusChangeRecovery
+	if err := json.Unmarshal(data, (*stored)(point)); err != nil {
+		return err
+	}
+	if point.Issue != nil {
+		model.NormalizeIssueDependencies(&point.Issue.BlockedBy, &point.Issue.Needs)
+	}
+	for _, entry := range point.Changed {
+		if entry.Issue != nil {
+			model.NormalizeIssueDependencies(&entry.Issue.BlockedBy, &entry.Issue.Needs)
+		}
+	}
+	return nil
 }
 
 // holds reports whether the point holds the entry of key's step, which counts that step as made.

@@ -155,7 +155,7 @@ type unwrapping struct{ http.ResponseWriter }
 
 func (u unwrapping) Unwrap() http.ResponseWriter { return u.ResponseWriter }
 
-// hiding is a writer layer that offers neither Unwrap nor MarkClosedByClient.
+// hiding is a writer layer that offers neither Unwrap nor ClientWriter.
 type hiding struct{ http.ResponseWriter }
 
 // A request whose own context its client ended is marked closed through every layer that unwraps

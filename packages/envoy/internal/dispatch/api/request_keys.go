@@ -33,13 +33,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // One keyed path for every write (INFRA-258). A caller names the intent behind a write with an
 // Idempotency-Key header, the same on every retry of that intent (the IETF Idempotency-Key
 // draft; Google AIP-155): the dashboard mints one per press and the agents' client one per command,
-// and both retry a failed fetch, a timeout, a 5xx, a 408, a 429 and a 409 KEY_IN_FLIGHT under it
-// (retriesUnderKey in packages/contracts), none of which says whether the first attempt ran.
+// and both retry a failed fetch, a timeout, a 5xx but 503 CHECK_STATES_UNSETTLED, a 408, a 429 and
+// a 409 KEY_IN_FLIGHT under it (retriesUnderKey in packages/contracts), none of which says whether
+// the first attempt ran.
 // keyedWrites, which register wraps around every route keyedMethod keys - of the routes not
 // declared with NoRequestKey, every POST and PATCH, and every PUT and DELETE of a route the rules
 // of /api/v2 bind (apiRoute.v2Bound) - makes that retry safe with one request_keys row per key
@@ -71,14 +73,15 @@ import (
 //     background wait, so a client that gives up and asks again waits on the first run rather than
 //     starting over. The lease is renewed until that bound and no further, so a handler that runs
 //     on past it holds its key a lease longer at most. Clients wait for this same shared limit.
-//   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx or a 4xx is stored and
-//     the row finished in one statement; a 5xx, a 401 (a session that lapsed mid-write), a 408, a 429
-//     and a panic release the key, so the next attempt runs the handler again - unless the request
-//     committed a write (below), or its run kept its failure (keepKeyedFailure): a run that has done
-//     what a repeat must not do again and no commit records, a Define's model call, keeps a 5xx it
-//     answers from there as its key's answer, stored as a 4xx is, so a repeat is answered that 5xx,
-//     or from its recovery point where the run committed one, and the handler does not run again.
-//     Its 401, 408 and 429 still release the key.
+//   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx, a 4xx and
+//     503 CHECK_STATES_UNSETTLED, a verdict rather than an outage (storedAnswer), are stored and
+//     the row finished in one statement. Other 5xx, a 401 (a session that lapsed mid-write), a 408,
+//     a 429 and a panic release the key, so the next attempt runs the handler again, unless the
+//     request committed a write (below) or its run kept its failure (keepKeyedFailure). A run that
+//     has done what a repeat must not do again and no commit records, a Define's model call, keeps
+//     a 5xx it answers from there as its key's answer, stored as a 4xx is. A repeat is answered
+//     that 5xx, or from its recovery point where the run committed one, and the handler does not
+//     run again. Its 401, 408 and 429 still release the key.
 //   - Before a transaction commits, its statement record tells the store whether a write survived
 //     rollback. If it did and Postgres assigned a transaction ID, markRequestKeyCommitted marks
 //     the key in that same transaction. The first repeat past a dead holder's lease takes over
@@ -119,14 +122,14 @@ import (
 //     an answer (answerEvent, packages/envoy-client): a 2xx that names no key back, or another
 //     request's, is no answer of Dispatch's and leaves the write unsettled; an echoed 401 may
 //     follow a commit; and a non-2xx is final only where it echoes exactly its key - a replay, a
-//     409 KEY_COMMITTED, a 422 KEY_REUSED, or a fresh 4xx the handler stored. So a change that
-//     drops or moves the echo turns every stored write, and every such refusal, back into an
-//     unsettled one.
+//     409 KEY_COMMITTED, a 422 KEY_REUSED, or a fresh answer the handler stored, a 4xx or 503
+//     CHECK_STATES_UNSETTLED (isStoredKeyAnswer). So a change that drops or moves the echo turns
+//     every stored write, and every such refusal, back into an unsettled one.
 //
-// A write without the header runs as it always did, unkeyed, and is logged at DEBUG: a script, a
-// test and the Legion daemon's outbox send writes that name no intent, and are expected to. A write
-// with the header never runs unkeyed: a caller the layer cannot resolve is answered that refusal,
-// and a body past its route's limit the route's 413, and neither runs the handler.
+// A write without the header runs as it always did, unkeyed, and is logged at DEBUG. Scripts,
+// tests and some Legion daemon writes send no key. A write with the header never runs unkeyed: a
+// caller the layer cannot resolve is answered that refusal, and a body past its route's limit the
+// route's 413, and neither runs the handler.
 
 const (
 	// keyedAnswerKept is the largest answer a key keeps. A larger one is still answered in full, but
@@ -681,7 +684,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 // fails is logged and tried again at the next tick: the lease lapses only once renewals have
 // failed for all of it.
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
-	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(context.Background()), keyedBookkeeping)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), keyedBookkeeping)
 	defer cancel()
 	tag, err := s.deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
@@ -996,6 +999,7 @@ type heldRequestKey struct {
 	headers          http.Header
 	linkValues       map[string][]string
 	filePickerUpload filePickerUpload
+	recipients       *model.WriteRecipients
 	response         []byte
 	kept             bool
 	recovery         json.RawMessage
@@ -1442,7 +1446,11 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
 		body := s.refreshWriteRecipients(r.Context(), held.response)
-		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body); err == nil && held.filePickerUpload.artifactID != "" {
+		recipients := held.recipients
+		if recipients != nil && wantsWriteRecipients(r) {
+			recipients = s.replayedWriteRecipients(r.Context(), recipients)
+		}
+		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
@@ -1616,7 +1624,8 @@ func versionNumber(version any) (int64, bool) {
 // leaves the next attempt to run the request again. keepsFailure is set for a run that kept its
 // failure (keepKeyedFailure): it has done what the next attempt must not do again, so a 5xx it
 // answers is the key's answer. Its 401, 408 and 429 still leave the next attempt to run the
-// request again.
+// request again. storedAnswer also keeps 503 CHECK_STATES_UNSETTLED by its code, independently of
+// this flag.
 func storedStatus(status int, keepsFailure bool) bool {
 	if keepsFailure && status >= http.StatusInternalServerError {
 		return true
@@ -1624,21 +1633,39 @@ func storedStatus(status int, keepsFailure bool) bool {
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
-// settleRequestKey records what claim's handler answered: a stored status finishes the row with
-// it, and any other - or any answer of a route that never keeps one (answerHoldsSecret) - releases
-// the key (releaseRequestKey). keepsFailure is whether the run kept its failure (keepKeyedFailure),
-// which makes a 5xx a stored status (storedStatus): the row is finished with it as with a 2xx or a
-// 4xx. A row another attempt has taken over is left as it is. A failure to record the answer is
-// logged and the caller is still answered, since the handler has run: its row stays in flight, and
-// a repeat past the lease is answered KEY_COMMITTED (or from its recovery point) when the request
-// committed a write, and runs it again when it did not. The answer is kept with the values the
-// handler recorded on r for a /api/v1 answer's Link and with the facts of a marked file-picker
-// upload. Neither is part of the stored answer's public headers.
+// storedAnswer reports whether the answer of status whose kept body is body is a key's answer:
+// each storedStatus keeps, including a 5xx when keepsFailure is set, and 503 CHECK_STATES_UNSETTLED,
+// a test handoff whose wait ran out in a release whose test handoff waits for its issue's check
+// states. That verdict is kept so a repeat under the key, which a client sends after its attempt
+// fell silent, is answered the refusal again and never writes the handoff once the states settle
+// later. The caller writes it again under a new key. Other 503s release the key unless the run kept
+// its failure.
+func storedAnswer(status int, body []byte, keepsFailure bool) bool {
+	if storedStatus(status, keepsFailure) {
+		return true
+	}
+	if status != http.StatusServiceUnavailable {
+		return false
+	}
+	var refusal errorBody
+	return json.Unmarshal(body, &refusal) == nil && refusal.Code == contracts.CheckStatesUnsettled
+}
+
+// settleRequestKey records what claim's handler answered: a stored answer (storedAnswer) finishes
+// the row with it, and any other - or any answer of a route that never keeps one
+// (answerHoldsSecret) - releases the key (releaseRequestKey). keepsFailure is whether the run kept
+// its failure (keepKeyedFailure), which makes a 5xx a stored status (storedStatus): the row is
+// finished with it as with a 2xx or a 4xx. A row another attempt has taken over is left as it is.
+// A failure to record the answer is logged and the caller is still answered, since the handler
+// has run: its row stays in flight, and a repeat past the lease is answered KEY_COMMITTED (or from
+// its recovery point) when the request committed a write, and runs it again when it did not. The
+// answer is kept with the values the handler recorded on r for a /api/v1 answer's Link and with
+// the facts of a marked file-picker upload. Neither is part of the stored answer's public headers.
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
 ) {
 	status := answer.finalStatus()
-	if !storedStatus(status, keepsFailure) || !keepsAnswer {
+	if !storedAnswer(status, answer.body.Bytes(), keepsFailure) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
@@ -1654,6 +1681,15 @@ func (s *server) settleRequestKey(
 	defer cancel()
 	headers := withSuccessorValues(r, answer.Header())
 	if response != nil {
+		if answer.recipients != nil {
+			encoded, err := json.Marshal(answer.recipients)
+			if err != nil {
+				slog.Error("dispatch: store a keyed request's recipients", "error", err)
+				return
+			}
+			headers = maps.Clone(headers)
+			headers[storedWriteRecipients] = []string{string(encoded)}
+		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers = maps.Clone(headers)
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
@@ -1729,11 +1765,11 @@ func outlivingTheClient(r *http.Request) context.Context {
 
 // keyedAnswer holds a write attempt's answer until the runner chooses it, and a keyed request's
 // chosen answer until the key has stored it. An answer past writeAttemptAnswerHeld passes through
-// as it comes, except a canonical write value (canonicalWriteValueHeader): deliverWriteAnswer
+// as it comes, except one that names its write's recipients (recipients): deliverWriteAnswer
 // first negotiates it from the bytes held and the write that passed the bound. The writer's
 // headers are its own until delivery, so a discarded attempt leaves no headers and a replay
 // carries the headers the chosen answer kept. Delivery puts them on the client's header as
-// copyAnswerHeaders does, adding to the client's Vary rather than replacing it.
+// copyAnswerHeaders does, merging its Vary into the client's rather than replacing it.
 //
 // It has no Flush, Hijack or Unwrap: taking the connection could send an answer before the
 // attempt is chosen or the key has kept it.
@@ -1744,13 +1780,14 @@ type keyedAnswer struct {
 	status        int
 	body          bytes.Buffer
 	passed        bool
+	recipients    *model.WriteRecipients
 	beforeHeader  func()
 	followsClient bool
 }
 
 func (a *keyedAnswer) Header() http.Header {
 	if a.header == nil {
-		a.header = http.Header{}
+		a.header = a.w.Header().Clone()
 	}
 	return a.header
 }
@@ -1780,7 +1817,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 
 func (a *keyedAnswer) pass(p []byte) (int, error) {
 	a.passed = true
-	if a.Header().Get(canonicalWriteValueHeader) != "" {
+	if a.recipients != nil {
 		body := append(a.body.Bytes(), p...)
 		err := a.deliverBody(body)
 		a.body = bytes.Buffer{}
@@ -1813,7 +1850,7 @@ func (a *keyedAnswer) deliverBody(body []byte) error {
 	if a.beforeHeader != nil {
 		a.beforeHeader()
 	}
-	return deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body)
+	return deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body, a.recipients)
 }
 
 // finalStatus is the status the handler answered, 200 for one that wrote nothing.
@@ -1842,16 +1879,17 @@ func (a *keyedAnswer) transferTo(outer *keyedAnswer) {
 	if a.beforeHeader != nil {
 		a.beforeHeader()
 	}
-	outer.header, outer.status, outer.body = a.header, a.status, a.body
+	outer.header, outer.status, outer.body, outer.recipients = a.header, a.status, a.body, a.recipients
 	a.body = bytes.Buffer{}
 	a.passed = true
 	a.w = outer.w
 }
 
-// MarkClosedByClient lets logging recognize cancellation without letting a handler reach the
-// connection through Unwrap.
-func (a *keyedAnswer) MarkClosedByClient() bool {
-	return a.followsClient && accesslog.MarkClosedByClient(a.w)
+// ClientWriter lets logging recognize the client's cancellation of an unkeyed attempt without
+// letting a handler reach the connection through Unwrap. A write whose answer a key keeps does not
+// follow its client, so it names no writer.
+func (a *keyedAnswer) ClientWriter() (http.ResponseWriter, bool) {
+	return a.w, a.followsClient
 }
 
 // sweepRequestKeys deletes every key older than IdempotencyKeyTTL, the window a key is kept for,

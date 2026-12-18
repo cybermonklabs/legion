@@ -484,9 +484,9 @@ func writeRouteRoots(t *testing.T, s *writeGuardGraph) []*lockFunction {
 		var handlers []*lockFunction
 		if len(call.Args) == 3 {
 			handlers = s.bodies(call.Args[2])
-			if wrap, ok := ast.Unparen(call.Args[2]).(*ast.CallExpr); ok && len(wrap.Args) == 1 &&
+			if wrap, ok := ast.Unparen(call.Args[2]).(*ast.CallExpr); ok && len(wrap.Args) > 0 &&
 				guardPackage(s.called(wrap.Fun)) == guardDispatch+"api" && s.called(wrap.Fun).Name() == "TagGitHubCalls" {
-				handlers = s.bodies(wrap.Args[0])
+				handlers = s.bodies(wrap.Args[len(wrap.Args)-1])
 			}
 		}
 		if len(handlers) == 0 {
@@ -496,6 +496,9 @@ func writeRouteRoots(t *testing.T, s *writeGuardGraph) []*lockFunction {
 	}
 	if !slices.Contains(roots, s.named["routes.router.authLogout"]) {
 		t.Error("the write route inventory missed logout")
+	}
+	if !slices.Contains(roots, s.named["routes.router.apiGithubRest"]) {
+		t.Error("the write route inventory missed the GitHub proxy")
 	}
 	return roots
 }

@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,12 +63,12 @@ func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (Docum
 const (
 	// ColdReadBudgetDefault is the cache budget in bytes without a Go memory limit.
 	ColdReadBudgetDefault = 256 << 20
-	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit.
-	ColdReadBudgetDivisor = 16
+	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit (memorybudget.Share).
+	ColdReadBudgetDivisor = memorybudget.Divisor
 	// ColdReadBudgetMin is the floor in bytes. It lets the cache hold an 8 MiB document.
 	ColdReadBudgetMin = 64 << 20
 	// ColdReadBudgetMax is the ceiling in bytes.
-	ColdReadBudgetMax = 1 << 30
+	ColdReadBudgetMax = memorybudget.Ceiling
 )
 
 // readBudgetFor returns the cold-read cache budget in bytes for a process with this
@@ -76,7 +77,7 @@ func readBudgetFor(memoryLimit int64) int64 {
 	if memoryLimit == math.MaxInt64 {
 		return ColdReadBudgetDefault
 	}
-	return min(max(memoryLimit/ColdReadBudgetDivisor, ColdReadBudgetMin), ColdReadBudgetMax)
+	return memorybudget.Share(memoryLimit, ColdReadBudgetMin, ColdReadBudgetMax)
 }
 
 // coldReadTimeout bounds a cold read's fold of the stored history (LoadDocument), which belongs to
@@ -199,7 +200,7 @@ func (read *documentRead) measure() int64 {
 		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
 		for index := range block.Attributes {
 			attribute := &block.Attributes[index]
-			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind))
+			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind) + len(attribute.Minutes))
 		}
 		for _, id := range block.DescendantIDs {
 			weight += int64(len(id))

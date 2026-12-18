@@ -4,6 +4,7 @@ go_library(
     name = "kvwatchtest",
     srcs = [
         "following.go",
+        "held_stream_read.go",
         "kvwatchtest.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest",
@@ -11,5 +12,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

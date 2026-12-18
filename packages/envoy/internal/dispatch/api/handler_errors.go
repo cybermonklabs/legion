@@ -176,7 +176,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
 		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed && !ownConflict {
-			logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
+			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
 	}
@@ -185,6 +185,17 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.ParentStatusConflict)
 		WriteJSON(w, status, conflict.body(code))
+		return
+	}
+	// A request refused for a deleted document names who deleted it and when
+	// (artifactDeletedError, artifact_removal.go). A browser keeps a 410 that carries no
+	// Cache-Control as fresh for ever, so without no-store a restored document would keep reading
+	// deleted in that browser.
+	var deleted *artifactDeletedRefusal
+	if errors.As(err, &deleted) {
+		code, status := refusalPair(r, apicode.ArtifactDeleted)
+		w.Header().Set("Cache-Control", "no-store")
+		WriteJSON(w, status, deleted.body(code))
 		return
 	}
 	// An acceptance write refused for an open child of another project names each such child
@@ -202,7 +213,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
-		logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		// The message is the document's own (docs.NewerContentError), the same on every route.
@@ -217,7 +228,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		// The operator's line names the elements the document holds and nothing taken from the
 		// error: its chain carries whatever the request wrapped it in, the caller's own identity
 		// among it, which no log of ours writes (CodeQL go/clear-text-logging).
-		slog.Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
+		s.log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
 	// The edit route's own ambiguity error names the operation and the quote; the bare pmdoc one
@@ -280,6 +291,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var invalidCICheck *docs.ErrInvalidCICheck
 	if errors.As(err, &invalidCICheck) {
 		writeError(w, r, apicode.InvalidCICheck, invalidCICheck.Error())
+		return
+	}
+	var invalidCheckBranches *docs.ErrInvalidCheckBranches
+	if errors.As(err, &invalidCheckBranches) {
+		writeError(w, r, apicode.InvalidCheckBranches, invalidCheckBranches.Error())
 		return
 	}
 	// A write that states a node's state or visibility at a value that attribute does not take.
@@ -379,7 +395,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if docs.IsTooLarge(err) {
 		writeError(w, r, apicode.CapExceededTooLarge, err.Error())
-		logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
 		return
 	}
 	// A tree outside the schema that the document holds answers 409 with its one message, the same
@@ -389,12 +405,12 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
 			writeError(w, r, apicode.DocSchema, outside.Error())
-			logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
+			s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
 			return
 		}
 		writeError(w, r, apicode.DocSchemaInternal, err.Error())
 		if !ownConflict {
-			logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
+			s.logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
 		}
 		return
 	}
@@ -420,13 +436,13 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
 	if !closed && !ownConflict {
-		logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
+		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
 }
 
 // logHandlerError records only a fault's classes, Go types, code site and registered route.
 // An error's message can quote document text even when its unwrap chain no longer identifies it.
-func logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
+func (s *server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
 	args = append(args, "error", docs.LoggedFault(err))
 	if site := handlerSite(); site != "" {
 		args = append(args, "site", site)
@@ -436,7 +452,7 @@ func logHandlerError(r *http.Request, level slog.Level, message string, err erro
 			args = append(args, "route", route)
 		}
 	}
-	slog.Log(context.Background(), level, message, args...)
+	s.log().Log(context.Background(), level, message, args...)
 }
 
 // handlerErrorWriters are forwarding helpers handlerSite reads past to find the handler's call.
