@@ -568,36 +568,6 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 	return out, nil
 }
 
-// TextsByID reads stored versions across artifacts by their artifact_versions.id UUIDs, keyed by
-// id string. Missing ids are omitted from the returned map.
-func TextsByID(ctx context.Context, q Querier, ids []string) (map[string]Stored, error) {
-	if len(ids) == 0 {
-		return map[string]Stored{}, nil
-	}
-	rows, err := q.Query(ctx, `
-		select `+storedColumns+`, v.id::text
-		  from artifact_versions v
-		 where v.id = any($1::uuid[])
-	`, ids)
-	if err != nil {
-		return nil, wrapReadError(err)
-	}
-	defer rows.Close()
-	out := make(map[string]Stored, len(ids))
-	for rows.Next() {
-		var id string
-		row, err := scanStored(rows, &id)
-		if err != nil {
-			return nil, err
-		}
-		out[id] = row
-	}
-	if err := rows.Err(); err != nil {
-		return nil, wrapReadError(err)
-	}
-	return out, nil
-}
-
 // Newest reads the highest-numbered version row of artifactID in one statement: the version's
 // Metadata, with its stored size (SizeOf), its Stored, and its doc_update_version.
 func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadata, stored Stored, docUpdateVersion int64, err error) {

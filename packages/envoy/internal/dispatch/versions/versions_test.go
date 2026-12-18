@@ -459,55 +459,6 @@ func TestMatchFindsTheNewestVersionHoldingTheText(t *testing.T) {
 	}
 }
 
-func TestTextsByIDReadsAcrossArtifacts(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := storetest.Open(t)
-
-	art1 := seedDocument(t, db, "BID", "BID-1", 1, "one")
-	art2 := seedDocument(t, db, "BID", "BID-2", 2, "two")
-
-	id1v1 := insertWholeVersion(t, db, art1, 1, "doc1 v1\n", 1)
-	id1v2 := insertWholeVersion(t, db, art1, 2, "doc1 v2\n", 2)
-	id2v1 := insertWholeVersion(t, db, art2, 1, "doc2 v1 日本語\n", 3)
-	id2v2 := insertWholeVersion(t, db, art2, 2, "doc2 v2 日本語\n", 3)
-
-	convertToDelta(t, db, art1, 1, "doc1 v2\n", "doc1 v1\n")
-	convertToDelta(t, db, art2, 1, "doc2 v2 日本語\n", "doc2 v1 日本語\n")
-
-	missingID := "00000000-0000-4000-8000-000000000099"
-	got, err := versions.TextsByID(ctx, db.Pool, []string{id1v1, id2v1, id1v2, id2v2, missingID})
-	if err != nil {
-		t.Fatalf("TextsByID: %v", err)
-	}
-	if len(got) != 4 {
-		t.Fatalf("TextsByID returned %d rows, want 4", len(got))
-	}
-	want := map[string]struct {
-		num    int
-		text   string
-		schema int
-	}{
-		id1v1: {1, "doc1 v1\n", 1},
-		id1v2: {2, "doc1 v2\n", 2},
-		id2v1: {1, "doc2 v1 日本語\n", 3},
-		id2v2: {2, "doc2 v2 日本語\n", 3},
-	}
-	for id, w := range want {
-		s, ok := got[id]
-		if !ok {
-			t.Errorf("missing id %s", id)
-			continue
-		}
-		if s.Number != w.num || s.Text != w.text || s.SchemaVersion != w.schema || s.File {
-			t.Errorf("id %s: got %+v, want number=%d text=%q schema=%d file=false", id, s, w.num, w.text, w.schema)
-		}
-	}
-	if _, ok := got[missingID]; ok {
-		t.Errorf("missing id %s should not be present", missingID)
-	}
-}
-
 func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
 	t.Parallel()
 	for _, bad := range []int{0, -1} {
