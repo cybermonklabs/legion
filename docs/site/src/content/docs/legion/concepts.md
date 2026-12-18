@@ -896,40 +896,17 @@ conflict it cannot resolve, or for a check the repository requires that the chan
 where the fix is a change to the change's own logic that no merge of the base resolves, saying why.
 A design change that makes the head stale still sends it back under the design gate's rule.
 
-The merger takes an entry out of the merge queue, or enters the same head again, only where its
-prompt says so, and never to change the entry's place in the queue: an entry taken out and entered
-again goes to the back, and a push to a queued head starts its checks again. A merge group's
-checks are never re-run: GitHub builds a new merge group for an entry and never runs an old one
-again. A merge queue that takes the pull request out because its checks failed comes to the merger
-as a check that failed. The merger reads each required check that failed on the removal's merge
-group commit, its `beforeCommit`. Before it reads any log, it leaves out a check that the removal
-itself ended, ending `cancelled` at or after the removal's time, and a check that its own run's
-cancel ended: neither is a sign of an outside fault. The log of the job that decided each
-remaining check decides the cause. A failure of the change itself sends the issue back. A failure
-the base's newer code causes takes a merge of the base that adapts the change, since a merge whose
-tree is git's own merge of the head and the base's tip gives the tree that already failed. A cause that is not the entry's fault has
-one of four signs: `runner shutdown`, `lost communication`, `cancelled from outside` (a cancel
-before the job's time limit, with no failed step) or `flaky test`. For it, the merger makes no
-re-run and enters the head the daemon's message names again, once for that removal. It records
-that entry in a comment on the issue whose first line starts
-`Merge queue entry entered again at <head> for removal <id>:` and that names the deciding job and
-the sign, so a second message of the same removal makes no second entry, and a later removal of
-the same head, with an id of its own, gets its own. The same failure, the same deciding job with
-the same sign, gets at most two entries again: at its third removal the merger enters nothing,
-posts a comment on the issue whose first line starts
-`Merge queue entry not entered again at <head> for removal <id>:` and that names the three
-removals' ids, the job and the sign, and tells the architect once. A sign that is not the entry's
-fault can come from the change itself, such as a hosted runner starved of CPU or memory by the
-change, so an entry again at every removal could spend a merge-group run at each one. Outside the
-queue, a job that failed outside the repository keeps its one more run.
+The merger takes no entry out of the merge queue, as the rule below says, and never moves an entry to change its place in the queue: an entry taken out and entered again goes to the back, and a push to a queued head starts its checks again.
+A merge group's checks are never re-run: GitHub builds a new merge group for an entry and never runs an old one again.
+Once GitHub takes an entry out, the pull request is no longer queued, and the merger takes it through its steps again: it enqueues the same head again, unless what it reads needs a merge of the base or sends the issue back.
+For a removal because checks failed, it reads the log of the job that failed on the merge group's commit, and the same check on the base.
+A failure of the change itself sends the issue back.
+A failure the base's newer code causes takes a merge of the base that adapts the change, since a merge whose tree is git's own merge of the head and the base's tip gives the tree that already failed.
+Outside the queue, a job that failed outside the repository keeps its one more run.
 
-A merge queue that takes the pull request out for a conflict says which conflict it was in the
-pull request's merge state, which GitHub computes once the entry is no longer queued. A head
-GitHub still merges conflicted with an entry queued ahead of it rather than with the base, so the
-merger enqueues that head once more, says so on the issue, and the issue stays in `merging`. A
-head whose conflict with the base itself `git merge-tree` confirms is one the merger merges
-forward; a merge state GitHub answers unknown is asked again on the merger's own backoff for up
-to five minutes and then read the same way.
+A merge queue that takes the pull request out for a conflict says which conflict it was in the pull request's merge state, which GitHub computes once the entry is no longer queued.
+A head GitHub still merges conflicted with an entry queued ahead of it rather than with the base, so the merger enqueues that head again, and the issue stays in `merging`.
+A head whose conflict with the base itself `git merge-tree` confirms is one the merger merges forward; a merge state GitHub answers unknown is asked again on the merger's own backoff for up to five minutes and then read the same way.
 
 GitHub can also keep an entry in the queue as `UNMERGEABLE` and not take it out: with no merge group, or with a merge group on which a required check failed.
 Then no removal comes, the merge state can stay unknown for many minutes, and the daemon's two conflict reads find nothing.
