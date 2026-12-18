@@ -152,7 +152,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under, and caller the request's credential as optionalActor resolves it, whose
-// projects, read once for the request and only where it needs them (withRequestViewer), decide
+// projects, read once for every request (withRequestViewer, requestViewer), decide
 // which documents the read names (hiddenDocumentRefs), which items its short ids name
 // (wholeReferences) and which targets it answers at all (unreadProjectTargets): a document of a
 // project it does not read is looked up as nothing and answered gone, and never ambiguous, and a
@@ -179,6 +179,14 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		parsed[index] = ref
 	}
 	ctx = withRequestViewer(ctx, caller)
+	// The caller's projects are read here, whatever the references name, so a read that names a
+	// record of a project the caller does not read runs the statements that the same read naming
+	// a record no row holds runs: neither the document check (hiddenDocumentRefs) nor the project
+	// check of every other target (unreadProjectTargets) reads them only where a record exists.
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
 	hidden, err := s.hiddenDocumentRefs(ctx, parsed)
 	if err != nil {
 		return nil, err
@@ -207,10 +215,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	unread, err := s.unreadProjectTargets(ctx, names)
-	if err != nil {
-		return nil, err
-	}
+	unread := unreadProjectTargets(viewer, names)
 	var unresolved []refs.DocumentBlockAddress
 	var unresolvedAnswers []int
 	for index, target := range named {
@@ -243,30 +248,19 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	return answers, nil
 }
 
-// unreadProjectTargets is each target of names whose node belongs to a project the caller ctx
-// carries does not read now (viewerReads, requestViewer), nil where none does: the project rule,
-// beside the node rule refs.TargetNames applies, for every kind it names - an issue, an ask, a
-// comment, a message, a block of any of them, a document, a component, a result and every node
-// the store holds - as readsProjectOf holds a route's own object to it. referenceTargets answers
-// such a target as a target no row holds, gone and carrying nothing but its reference and its
-// kind, so it reads neither the delete mark of a document's block nor a block's text for it. A
-// target of no project keeps its answer, as a document of none does (documentsHiddenFrom), and
-// the caller's projects are read only where some target belongs to one.
-func (s *server) unreadProjectTargets(ctx context.Context, names map[refs.Target]refs.TargetName) (map[refs.Target]bool, error) {
+// unreadProjectTargets is each target of names whose node belongs to a project viewer, the
+// projects the request's caller reads now (requestViewer), does not read (viewerReads), nil where
+// none does: the project rule, beside the node rule refs.TargetNames applies, for every kind it
+// names - an issue, an ask, a comment, a message, a block of any of them, a document, a
+// component, a result and every node the store holds - as readsProjectOf holds a route's own
+// object to it. referenceTargets answers such a target as a target no row holds, gone and
+// carrying nothing but its reference and its kind, so it reads neither the delete mark of a
+// document's block nor a block's text for it. A target of no project keeps its answer, as a
+// document of none does (documentsHiddenFrom).
+func unreadProjectTargets(viewer model.Viewer, names map[refs.Target]refs.TargetName) map[refs.Target]bool {
 	var unread map[refs.Target]bool
-	var viewer *model.Viewer
 	for target, name := range names {
-		if name.Project == "" {
-			continue
-		}
-		if viewer == nil {
-			reads, err := s.requestViewer(ctx)
-			if err != nil {
-				return nil, err
-			}
-			viewer = &reads
-		}
-		if viewerReads(*viewer, name.Project) {
+		if name.Project == "" || viewerReads(viewer, name.Project) {
 			continue
 		}
 		if unread == nil {
@@ -274,7 +268,7 @@ func (s *server) unreadProjectTargets(ctx context.Context, names map[refs.Target
 		}
 		unread[target] = true
 	}
-	return unread, nil
+	return unread
 }
 
 // nameTreeKinds are the kinds of node a reference names by the node's own id in the store (text's
