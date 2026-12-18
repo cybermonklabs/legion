@@ -5,7 +5,7 @@ name: Private names
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]
-    branches: [scratch/i8778-t-te-base]
+    branches: [scratch/i8778-t-te-s8x]
 
 # why: .github/ci-notes/private-names.md#what-a-newer-event-cancels
 concurrency:
@@ -37,7 +37,7 @@ jobs:
       - name: Check out main's commit, whose scripts run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: scratch/i8778-t-te-base
+          ref: scratch/i8778-t-te-s8x
           path: trusted
           persist-credentials: false
 
@@ -73,3 +73,19 @@ jobs:
           PR_TEXT_LIST_ONLY: ${{ steps.text-rules.outputs.list_only == 'yes' && 'yes' || 'no' }}
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"
+
+      # Scratch copy of c-pr-title-edits (tester, not for merge): one wait step after the text step
+      # and its receipt. While the branch scratch/i8778-t-te-s8x-hold exists, it waits until the tester pushes the
+      # branch scratch/i8778-t-te-s8x-release; without it (the pull request's opening) it waits for nothing.
+      - name: Wait for the tester's release
+        run: |
+          if ! git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/scratch/i8778-t-te-s8x-hold > /dev/null; then
+            echo "no hold at $(date -u +%FT%TZ)"; exit 0
+          fi
+          for i in $(seq 1 100); do
+            if git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/scratch/i8778-t-te-s8x-release > /dev/null; then
+              echo "released at $(date -u +%FT%TZ)"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::no release"; exit 1
