@@ -48,7 +48,9 @@ target in one leg. A test added, renamed or removed lands in a shard with no edi
 whose `srcs` is a glob, and `api_test_shards_test` holds each test the binary lists to exactly one
 shard (`bazel/go/shard-partition-check.sh`). The race parts that run apart (the access-plan check,
 the dispatch command's test, the tests that open no database) run the same binary (`shared`), and
-the plain parts run one plain binary, `api_norace_test`'s.
+the plain parts run one plain binary, `api_norace_test`'s. Each part's anchored `-test.run` and
+`api_test`'s `-test.skip` of those lists are held by `.github/scripts/go_name_lists.py` (rules 1, 4
+and 5): each test in one target of its build.
 
 The package's `EXPECTED_SKIPS` lines name tests of every shard. Each shard runs the database-skip
 count over its own log after its tests pass, as its `check` (bazel/go/defs.bzl):
