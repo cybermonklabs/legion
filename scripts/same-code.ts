@@ -6,8 +6,8 @@
 // each side the line number and text of the first token that differs. Exit 0 for same, 1 for a
 // difference. A comment a tool reads is code: Go's //go:, //line, //export, //extern, // +build and
 // //nolint, cgo's preamble, TypeScript's @ts- and triple-slash directives and lint suppressions,
-// Gazelle's # keep and # gazelle:, # shellcheck, Python's # noqa, # type: ignore, # pyright: ignore
-// and coding declaration, and a shebang. So is
+// Gazelle's # keep and # gazelle:, # shellcheck, Python's # noqa, # flake8: noqa, # ruff: noqa,
+// # type: ignore, # pyright: comments and coding declaration, and a shebang. So is
 // text that only looks like a comment inside a heredoc or a string. A port's comments commit is
 // checked with it: that commit may delete comments and nothing else.
 
@@ -246,12 +246,13 @@ interface LineState {
 // The # comments a tool reads, by the files it reads them in: Gazelle's `# keep` (alone, or
 // `# keep: <reason>`) and `# gazelle:` directives in a BUILD or .bazel file, ShellCheck's
 // `# shellcheck` directive in a shell script, and in a Python file or stub the linters' `# noqa`,
-// in any case as flake8 reads it, and the type checkers' `# type: ignore` and `# pyright: ignore`.
+// `# flake8: noqa` and `# ruff: noqa`, the type checkers' `# type: ignore`, and Pyright's
+// `# pyright:` comments, `ignore` and a setting such as `strict` alike, each matched in any case.
 // A Python directive is read after another comment on its line too, `# why  # noqa: F401`, as
 // flake8 and Pyright read it. A comment that merely starts with the word keep is prose.
 const gazelleDirective = /^#\s*(?:keep\s*$|keep:\s|gazelle:)/;
 const shellcheckDirective = /^#\s*shellcheck\s/;
-const pythonDirective = /#\s*(?:[Nn][Oo][Qq][Aa]\b|type:\s*ignore\b|pyright:\s*ignore\b)/;
+const pythonDirective = /#\s*(?:noqa\b|(?:flake8[:=]|ruff:)\s*noqa\b|type:\s*ignore\b|pyright:\s*\w)/i;
 // A Python file and a Python stub, which the same tools read.
 const python = /\.pyi?$/;
 
