@@ -6,19 +6,12 @@ body: |-
   token is answered as on `GET /ws/live`: a read-only token `403 READ_ONLY_TOKEN`, or
   `403 AS_OF_TOKEN_NOT_SERVED` where it carries a cut, a results token `403 RESULTS_ONLY_TOKEN`
   and an approve-only token `403 APPROVE_ONLY_TOKEN`. The connection is the session that the
-  token names, recorded as an API write with the same token records it. It may write only where
-  the same token may write the document through `POST /api/v1/artifacts/{id}/edits`: the token
-  names a person, and a token that names a project writes a document of every public project and
-  of each private project it names, and no document of no project. Every other token's
-  connection is read-only. No token's socket may take an open ask's block out of the document or
-  retype it, as the edits route refuses every token's write that does (`400 INVALID_ASK_BLOCK`),
-  and a socket whose credential does not hold the `person` scope may not do so to an answered
-  ask's block either (`409 ANSWERED_ASK_KEPT` on the edits route): the room refuses such an update
-  whole, stores and relays none of it, and closes the socket with `4413` and the reason
-  `DOC_ASK_BLOCK_KEPT`. Moving the block is not refused, and a person's browser and a socket
-  whose token holds the `person` scope take an answered ask's block out as that person's removal.
-  A token's socket may not send an update that inserts or deletes what the document has not
-  received either: it would wait and land later, unjudged, so the room refuses it the same way.
+  token names, recorded as an API write with the same token records it. A token's connection is
+  read-only for its whole life, whatever the token may write: its token message is answered
+  `readonly`, and the room takes no update it sends. A program writes a document through
+  `POST /api/v1/artifacts/{id}/edits`, the one write path that holds every document rule. A
+  person's sign-in opens the socket as before: writable where the issue is open and the live
+  servers admit the page.
 
   A token's socket reads its room's project as `GET /api/v1/artifacts/{id}` reads it for the same
   token: with the token's own list, never as the browser of the token's person. A room the token

@@ -180,16 +180,16 @@ type documentSocket interface {
 // seenDocumentSocket holds the document socket to the rule withinSeenDocument holds the document
 // routes to, for the credential that admitted the socket: the person a sign-in names, read as that
 // person's browser, or a broker-issued token's caller as the upgrade decided it, with the token's
-// credential and its list (documentSocketReaderKey, which the credential rule and the write
-// decision put on the request beside the caller they hand the service). It asks whether that
-// credential reads the room's document (roomReadBy). A room it reads is handed to the service,
-// which takes the caller handed on the request and reads no credential of its own; one it does not
-// read is refused as the service refuses a room no document has (docs.Service.RefuseHiddenDocument),
-// so the access log names the same caller for both refusals. A room the service refuses by its
-// spelling (no id as Dispatch writes it) goes on to the service, which refuses it before it reads
-// anything. A request that reaches this with no credential judged, which the mounted chain never
-// sends, is refused as a credential the socket does not admit, so the service opens no socket the
-// check did not judge.
+// credential and its list (documentSocketReaderKey, which the credential rule and the token's
+// caller (decideDocumentSocketCaller) put on the request beside the caller they hand the
+// service). It asks whether that credential reads the room's document (roomReadBy). A room it
+// reads is handed to the service, which takes the caller handed on the request and reads no
+// credential of its own; one it does not read is refused as the service refuses a room no
+// document has (docs.Service.RefuseHiddenDocument), so the access log names the same caller for
+// both refusals. A room the service refuses by its spelling (no id as Dispatch writes it) goes on
+// to the service, which refuses it before it reads anything. A request that reaches this with no
+// credential judged, which the mounted chain never sends, is refused as a credential the socket
+// does not admit, so the service opens no socket the check did not judge.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)

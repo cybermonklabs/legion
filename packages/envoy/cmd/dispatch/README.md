@@ -76,13 +76,9 @@ A request that presents no broker token and whose sign-in does not resolve is `4
 With no such header, it is answered as the API answers it: `401 NO_IDENTITY`, or `503 SIGNIN_UNAVAILABLE` for a sign-in whose lapsed confirmation the issuer cannot renew.
 Each refusal is JSON, names nothing of the credential, and carries `X-Dispatch-Process` (Which process served a socket, below).
 A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}` reads it for the same token, with the token's own list and never as the browser of the token's person, so a room of a project the token does not see answers `404` as a room no document has (`404 ARTIFACT_NOT_FOUND`, Document errors below).
-A broker token's socket may write only where the same token may write the document through `POST /api/v1/artifacts/{id}/edits`:
-the token names a person, and a token that names a project writes a document of every project `access.CredentialCovers` covers for it, every public project and each private project it names, and no document of no project, as the project check judges the edits route (below).
-Every other broker token's socket opens read-only, a token that names no person among them.
-No broker token's socket may take an open ask's block out of the document or retype it, as the edits route refuses every token's write that does (`400 INVALID_ASK_BLOCK`), and one whose credential does not hold `person` may not do so to an answered ask's block either (`409 ANSWERED_ASK_KEPT`, below):
-the room refuses such an update whole and closes the socket with `4413` and the reason `DOC_ASK_BLOCK_KEPT` (`DOCUMENT_ASK_BLOCK_KEPT_CLOSE_REASON` in `packages/contracts`), and moving the block is not refused (`docs.keptAsksCheck`).
-A broker token's socket may not send an update that inserts or deletes what the document has not received, whatever asks it holds: such an update would wait and land later where nothing judges it, so the room refuses it the same way.
-The document service's own conditions, an open issue and a fleet that admits the page (Two builds at once, below), apply to both credentials.
+A broker token's socket is read-only for its whole life, whatever the token may write: the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
+A program writes a document through `POST /api/v1/artifacts/{id}/edits`, the one write path that holds every document rule.
+A sign-in's socket is writable where the document service's own conditions let it: an open issue and a fleet that admits the page (Two builds at once, below).
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
 A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.
@@ -8870,7 +8866,6 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   The message names each such ask's node (`dispatch://KEY/ask/<id>`), quotes its question, and names its block's address and, for a retype, the type the write gave it.
   An edit (`POST /edits` and its slug variants) is held to it for the blocks its batch drops or retypes itself, and an upload of a new version for every answered ask whose block the version leaves out or retypes.
   A write that also drops the block of an open ask is `400 INVALID_ASK_BLOCK` first.
-  The document socket holds a broker token's socket to the same rule, with a close in place of this answer (`DOC_ASK_BLOCK_KEPT`, above).
 
 - `409 DOC_SCHEMA`
 

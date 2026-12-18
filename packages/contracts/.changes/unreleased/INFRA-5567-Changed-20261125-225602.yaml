@@ -7,13 +7,6 @@ body: |-
   `DISPATCH_AS_OF_TOKEN_NOT_SERVED` names the document socket beside `GET /ws/live`. No value
   changes.
 
-  `DOCUMENT_ASK_BLOCK_KEPT_CLOSE_REASON` (`DOC_ASK_BLOCK_KEPT`) is new: the reason Dispatch's
-  document socket closes with under `DOCUMENT_TOO_LARGE_CLOSE_CODE` (4413) when an update from a
-  socket a broker-issued token opened takes the block of an open ask out of the document or
-  retypes it, or does so to an answered ask's block where the token does not hold the `person`
-  scope, or sends an update that inserts or deletes what the document has not received. A
-  person's browser never receives it.
-
   The OpenAPI documents declare `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, with the `EditLostError`
   body, on `DELETE /api/v1/comments/{id}` and `DELETE /api/v2/comments/{id}`, and the
   description of `GET /api/v1/whoami` names `GET /ws/doc/{room}` among the routes that refuse a

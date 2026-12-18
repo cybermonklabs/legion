@@ -2411,26 +2411,23 @@ func (r *dispatchBrokerRig) openDocument(name string, credential func(target str
 
 // TestARoleOpensADocumentWithItsOwnToken runs against the real Dispatch through the proxy
 // DISPATCH_PROOF_ORIGINS names: the document socket GET /ws/doc/<room>
-// admits a broker-issued token with its DPoP proof, grants it the scope the API grants that token
-// on the document, and refuses every other credential before the upgrade, as JSON naming its
-// process. Each token's upgrade carries what the daemon's own Dispatch client puts on
-// GET <proxy>/ws/doc/<room>: the Authorization and DPoP headers of its token transport
-// (presentedBy), so each proof is fresh and names the upgrade's own method and URL. The room is
-// socket-notes.md, a document the rig's setup adds to the daemon's issue of P: the edits route lets
-// the daemon's token of P write it, since it is a document of P. The upgrade's
-// schema_version and the token message both carry the version GET /api/v1/schema/blocks answers,
-// the schema this server serves, so the fleet admits the page writable. Once a socket opens, the
-// test sends the room its token message and reads the scope the room grants.
+// admits a broker-issued token with its DPoP proof, opens it read-only, since a token's connection
+// writes nothing and a program writes a document through POST /api/v1/artifacts/{id}/edits, and
+// refuses every other credential before the upgrade, as JSON naming its process. Each token's
+// upgrade carries what the daemon's own Dispatch client puts on GET <proxy>/ws/doc/<room>: the
+// Authorization and DPoP headers of its token transport (presentedBy), so each proof is fresh and
+// names the upgrade's own method and URL. The room is socket-notes.md, a document the rig's setup
+// adds to the daemon's issue of P. The upgrade's schema_version and the token message both carry
+// the version GET /api/v1/schema/blocks answers, the schema this server serves, so the fleet would
+// admit a person's page writable. Once a socket opens, the test sends the room its token message
+// and reads the scope the room grants.
 //
 // The rows, in order, and why each is there:
-//   - The daemon's token of P: 101, X-Dispatch-Process and the scope read-write. It is the
-//     admission itself, and the control of every row after it: the document, the issue and the
-//     schema version are writable to a token that may write them, and the 101 names the process.
-//   - OtherProjectAccount's daemon token, of Q, on the same document: 101 and read-write. P is a
-//     public project, which the rig makes no other, and the edits route takes a write of a public
-//     project's document from a token of another project (K4 asserts the API's answer), so the
-//     socket follows the edits route and lets that token write there too. A socket that let a
-//     project's token write only its own project's documents answers readonly here.
+//   - The daemon's token of P: 101, X-Dispatch-Process and the scope readonly. It is the
+//     admission itself, and the control of every row after it: the 101 names the process.
+//   - OtherProjectAccount's daemon token, of Q, on the same document: 101 and readonly. P is a
+//     public project, which the rig makes no other, so the token of another project sees the
+//     document and opens its socket, read-only as every token's is.
 //   - The shared bearer alone: 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON, naming the process the
 //     101 named. The door the shared bearer once opened stays shut, and says why.
 //   - No credential: 401 NO_IDENTITY as JSON, naming the same process.
@@ -2480,12 +2477,12 @@ func TestARoleOpensADocumentWithItsOwnToken(t *testing.T) {
 	}
 	report.write("doc-socket")
 
-	if own.status != http.StatusSwitchingProtocols || own.process == "" || own.scopeErr != nil || own.scope != "read-write" {
-		t.Fatalf("%s on %s, a document of %s that token may write, was answered %s; want 101 naming its process in X-Dispatch-Process, and the room's scope read-write",
+	if own.status != http.StatusSwitchingProtocols || own.process == "" || own.scopeErr != nil || own.scope != "readonly" {
+		t.Fatalf("%s on %s, a document of %s, was answered %s; want 101 naming its process in X-Dispatch-Process, and the room's scope readonly, since a token's connection writes nothing",
 			own.credential, document, rigP, own)
 	}
-	if other.status != http.StatusSwitchingProtocols || other.scopeErr != nil || other.scope != "read-write" {
-		t.Errorf("%s on %s, a document of the public project %s, was answered %s; want 101 and the room's scope read-write, since the edits route takes that token's write of a public project's document",
+	if other.status != http.StatusSwitchingProtocols || other.scopeErr != nil || other.scope != "readonly" {
+		t.Errorf("%s on %s, a document of the public project %s, was answered %s; want 101 and the room's scope readonly, since a token's connection writes nothing",
 			other.credential, document, rigP, other)
 	}
 	for _, refused := range []struct {
