@@ -108,6 +108,7 @@ import {
   frameOwnsHandoff,
   isUserTurnCandidate,
   stopAnswerOwed,
+  UserTurnUndecidedError,
 } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
@@ -249,7 +250,6 @@ import {
   commandRecoveryAnswer,
   commandRecoveryTakes,
   createUserTurnRouter,
-  NativeWriteUnknownError,
   nativeWritesUnread,
   type PreparedUserTurn,
   pendingWrites,
@@ -3049,19 +3049,43 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   /**
+   * Whether recovery owns the frame that failed with `error`: a person's Send whose attempt this
+   * session holds reserved and has not counted written. Only the Send's own outcome settles that
+   * reservation, its take and write, a refusal with its reply, the cannot-tell reply, a Stop's
+   * withdrawal or Dispatch's gone deadline, which a recovery pass or a later frame of it reaches, so
+   * a give-up's notice that the Send is not coming back would be false whatever the error. A lasting
+   * drop (`InboxDropError`, `InboxGiveUpError.drop`) is the Send's own outcome too: the give-up's
+   * error reply settles it failed, so its frame counts toward the give-up.
+   */
+  const recoveryOwns = (owner: Relay, frame: ConsumerFrame, error: unknown): boolean => {
+    const state = routing?.state
+    if (state === undefined) return false
+    if (
+      (error instanceof InboxDropError || error instanceof InboxGiveUpError) &&
+      error.drop !== undefined
+    ) {
+      return false
+    }
+    const rendered = renderInbound(frame.data, owner.sessionID, frame.subject)
+    if (!isUserTurnCandidate(rendered)) return false
+    const key = handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)
+    return state.canRecover(key) && !state.nativeWritten(key)
+  }
+
+  /**
    * Hands one relay frame to the channel and answers it once Claude Code has it:
    * `done` once the host confirmed the write (`createChannelDelivery`) and the ledger recorded
    * the frame, or once it is skipped, suppressed (a late BTW), rejected (once the reply is
    * posted) or already shown. A write that fails throws, which the relay answers `nak`, so the
    * listener sends the frame again (from its third delivery on, `done` with a failure notice). A
-   * person's Send the bridge could not record (`InboxUnrecordedSendError`) is answered `nak` here
-   * instead, with no throw, so its refusals count toward no give-up and no notice ever names it. So
-   * is a frame whose line the bridge never answered before the inbox's connection ended
-   * (`InboxUnansweredError`): the bridge may hold that line still and hand it to Claude Code, so a
-   * give-up would tell the person of a message that may yet run. So too is a frame of an attempt
-   * whose native write this session cannot tell (`NativeWriteUnknownError`): recovery decides that
-   * attempt, and a give-up would tell the session that a Send it may have, or will get from
-   * recovery, is not coming back.
+   * frame recovery owns (`recoveryOwns`) is answered `nak` here instead, with no throw, so its
+   * failures count toward no give-up and no notice ever names it. So is a person's Send the bridge
+   * could not record (`InboxUnrecordedSendError`), and a frame whose line the bridge never answered
+   * before the inbox's connection ended (`InboxUnansweredError`): the bridge may hold that line
+   * still and hand it to Claude Code, so a give-up would tell the person of a message that may yet
+   * run. So too is a frame of a Send a release before write receipts recorded handled whose words
+   * or Dispatch's thread cannot be read yet (`UserTurnUndecidedError`): each redelivery reads
+   * again, and the first read that succeeds decides it.
    * Releasing a frame lets the next one prepare without settling this one. Both channel queues
    * stay within the relay's existing window of unacknowledged frames.
    */
@@ -3116,6 +3140,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         return
       }
       claim.release()
+      if (recoveryOwns(owner, frame, error)) {
+        frame.nak()
+        return
+      }
       if (error instanceof InboxGiveUpError) {
         await settleGivenUp(owner, frame, error)
         return
@@ -3123,7 +3151,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (
         error instanceof InboxUnrecordedSendError ||
         error instanceof InboxUnansweredError ||
-        error instanceof NativeWriteUnknownError
+        error instanceof UserTurnUndecidedError
       ) {
         frame.nak()
         return

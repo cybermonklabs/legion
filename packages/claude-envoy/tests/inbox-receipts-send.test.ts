@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { once } from "node:events"
 import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { connect, createServer, type Server, type Socket } from "node:net"
@@ -89,14 +89,16 @@ interface Line {
 }
 
 /** `legion claude-bridge`'s inbox, answering every line of a person's Send with `code` (`ok` for a
- *  take, undefined for a refusal that carries no code), once `answered` settles where it is given,
- *  and keeping each receipts connection. `answerWith` changes the answer of the lines after it, and
- *  when they are answered. A stop line is answered stopped, once the gate `holdStops` sets settles
- *  where one is set, and names the Send only while the bridge answers its line `withdrawn`. A card
- *  of an attempt, a line that names its rows and no message, is taken, or refused with `cardCode`
- *  where that is given. `dropEach` has Claude Code drop every prompt for good, as a hook that blocks
- *  each one does: a refusal with no code names that lasting drop (`drop`), and a card and the
- *  failure notice are refused so too. */
+ *  take, undefined for a refusal that carries no code, `malformed` for an answer that names the
+ *  line and says nothing of it), once `answered` settles where it is given, and keeping each
+ *  receipts connection. `answerWith` changes the answer of the lines after it, and when they are
+ *  answered. A stop line is answered stopped, once the gate `holdStops` sets settles where one is
+ *  set, and names the Send only while the bridge answers its line `withdrawn`. A card of an
+ *  attempt, a line that names its rows and no message, is taken, or refused with `cardCode` where
+ *  that is given. `refuseOthers` has every line that names no message but a failure notice, an
+ *  agent's message or a card, refused with no code. `dropEach` has Claude Code drop every prompt
+ *  for good, as a hook that blocks each one does: a refusal with no code names that lasting drop
+ *  (`drop`), and a card and the failure notice are refused so too. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -107,6 +109,7 @@ async function bridge(
   let gate = answered
   let stopGate: Promise<void> | undefined
   let dropping: string | undefined
+  let refusingOthers = false
   let takes = 0
   const lines: Line[] = []
   const receipts: Socket[] = []
@@ -150,7 +153,7 @@ async function bridge(
         const take =
           !cardRefused &&
           (line.message === undefined
-            ? !((notice || card) && dropping !== undefined)
+            ? !(refusingOthers && !notice) && !((notice || card) && dropping !== undefined)
             : answering === "ok")
         if (take && line.message !== undefined) takes += 1
         const notTaken = {
@@ -162,9 +165,11 @@ async function bridge(
           ? { ok: true }
           : cardRefused
             ? { ok: false, code: cardCode }
-            : answering === undefined || line.message === undefined
-              ? notTaken
-              : { ok: false, code: answering }
+            : line.message !== undefined && answering === "malformed"
+              ? {}
+              : answering === undefined || line.message === undefined
+                ? notTaken
+                : { ok: false, code: answering }
         const text = `${JSON.stringify({ id: line.id, ...answer })}\n`
         if (line.message === undefined || gate === undefined) socket.write(text)
         else void gate.then(() => socket.write(text))
@@ -206,6 +211,9 @@ async function bridge(
     },
     dropEach: (drop: string | undefined) => {
       dropping = drop
+    },
+    refuseOthers: () => {
+      refusingOthers = true
     },
     settle: (about?: Line, row?: string) =>
       receipt({ kind: "settled", ...(row === undefined ? {} : { row_uuid: row }) }, about),
@@ -277,7 +285,10 @@ const writtenAtDispatch = new Set<string>()
  *  Send's transcript row (`nativeRowSync`). With `dispatchReplies`, the router posts each reply
  *  through the session's own reply route, to the Dispatch `DISPATCH_URL` names, and records none.
  *  With `staleAccepts`, Dispatch refuses `ACCEPT_STALE` each accept that states no reason it comes
- *  late (`handled`), as for an attempt opened more than a minute before. */
+ *  late (`handled`), as for an attempt opened more than a minute before. With `unanswered`, each
+ *  accept and each recovery fails as one Dispatch gives no answer to does; with `noAcceptance`,
+ *  Dispatch answers each recovery that this session holds no acceptance of the attempt
+ *  (`RECOVER_NO_ACCEPTANCE`); and with `threadFails`, each read of the Send's thread fails. */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
@@ -291,6 +302,9 @@ async function pane(
     rowSync,
     dispatchReplies = false,
     staleAccepts = false,
+    unanswered = false,
+    noAcceptance = false,
+    threadFails = false,
   }: {
     readonly stops?: boolean
     /** Gates the saves of a bridge's take (`saveLateWrites`, `confirmTake`). */
@@ -303,6 +317,9 @@ async function pane(
     readonly rowSync?: () => NativeRowSync
     readonly dispatchReplies?: boolean
     readonly staleAccepts?: boolean
+    readonly unanswered?: boolean
+    readonly noAcceptance?: boolean
+    readonly threadFails?: boolean
   } = {},
 ) {
   const lifetime = new AbortController()
@@ -335,6 +352,7 @@ async function pane(
     ) => {
       dispatchCalls.push(["accept", id, attempt])
       acceptOptions.push(options)
+      if (unanswered) throw new Error("Dispatch gave no answer")
       if (staleAccepts && options?.handled === undefined) {
         throw new DispatchServiceError(
           "ACCEPT_STALE",
@@ -347,6 +365,14 @@ async function pane(
     },
     recoverMessageDelivery: async (id: string, attempt: number) => {
       dispatchCalls.push(["recover", id, attempt])
+      if (unanswered) throw new Error("Dispatch gave no answer")
+      if (noAcceptance) {
+        throw new DispatchServiceError(
+          "RECOVER_NO_ACCEPTANCE",
+          409,
+          "this session has no acceptance of this attempt to recover",
+        )
+      }
       if (acceptedWithoutReceiptAtDispatch.has(directory)) {
         const { write_receipt: _receipt, ...legacy } = accepted(id)
         return { ...legacy, accepted_as: "user_turn" }
@@ -380,7 +406,13 @@ async function pane(
       }
       return { ...accepted(id), handoff: "recorded" }
     },
-    getMessageThread: async (id: string) => ({
+    getMessageThread: async (id: string) => {
+      if (threadFails) throw new Error("Dispatch could not read the thread")
+      return threadOf(id)
+    },
+  } as unknown as DispatchClient
+  function threadOf(id: string) {
+    return {
       message: {
         id,
         deliveries: [
@@ -404,8 +436,8 @@ async function pane(
           },
         ],
       },
-    }),
-  } as unknown as DispatchClient
+    }
+  }
   const replies: unknown[] = []
   const takes: TakenMessage[] = []
   const warnings: string[] = []
@@ -1993,7 +2025,7 @@ for (const order of [
 // A bridge whose journal cannot record refuses a marked person's Send `frame_unrecorded`: it
 // handed nothing over and keeps nothing, so the relay offers the frame again until the bridge can
 // record it. Such a refusal counts toward no give-up, so no failure notice names the Send while it
-// waits; any other refusal counts toward it.
+// waits.
 test("a person's Send the bridge refuses frame_unrecorded past the third time gets no failure notice, stays owned, and is written once when the bridge takes it", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "frame_unrecorded")
@@ -2087,20 +2119,131 @@ for (const when of ["between two offers", "while an offer waits on the bridge"] 
   })
 }
 
-test("a person's Send the bridge refuses with no code counts toward the give-up: its third refusal shows the failure notice naming it", async () => {
+/** The state the session's turn file saves of the Send's attempt's reservation, or undefined where
+ *  it saves none. */
+async function savedReceipt(directory: string) {
+  const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  return saved.receipt_states?.find(([key]) => key === KEY)?.[1]
+}
+
+// A person's Send whose attempt this session holds reserved is recovery's, whatever fails its
+// frame: only its own outcome settles it, as a take and its write, a refusal with its reply, the
+// cannot-tell reply, a lasting drop's error reply, a Stop's withdrawal or Dispatch's gone deadline.
+// So each frame of it that fails meanwhile is answered nak, counting toward no give-up, and no
+// failure notice tells the session that the Send is not coming back. Here the bridge refuses each
+// line of it with no code, and each frame sent again hands it over again.
+test("a person's Send this session holds reserved that the bridge refuses with no code is answered nak past the third time, with no failure notice, and stays reserved", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), undefined)
   const session = await pane(directory)
   try {
+    for (let delivered = 1; delivered <= 5; delivered += 1) {
+      expect(await session.deliver(delivered)).toBe("nak")
+    }
+    expect(inbox.sends()).toHaveLength(5)
+    expect(inbox.notices()).toEqual([])
+    expect(inbox.takes()).toBe(0)
+    expect(session.replies).toEqual([])
+    expect(await savedReceipt(directory)).toBe("reserved")
+  } finally {
+    await session.close()
+  }
+})
+
+// The same where the bridge's inbox socket never opens, as before the bridge binds it: no line
+// reaches the bridge, and the relay never gives the frame up, though its notice could reach no one
+// either. Once the socket opens, the next frame hands the Send over.
+test("a person's Send this session holds reserved whose inbox socket never opens is answered nak past the third time, never given up, and stays reserved", async () => {
+  const directory = scratch()
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const session = await pane(directory)
+  try {
+    for (let delivered = 1; delivered <= 5; delivered += 1) {
+      expect(await session.deliver(delivered)).toBe("nak")
+    }
+    expect(written.filter((line) => line.includes("does not come again"))).toEqual([])
+    expect(await savedReceipt(directory)).toBe("reserved")
+    const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+    expect(await session.deliver(6)).toBe("done")
+    expect(inbox.takes()).toBe(1)
+    expect(inbox.notices()).toEqual([])
+  } finally {
+    await session.close()
+    stderr.mockRestore()
+  }
+})
+
+// The same where the bridge answers each line of the Send with the line's id alone, an answer the
+// inbox reads as a refusal.
+test("a person's Send this session holds reserved whose line the bridge answers malformed is answered nak past the third time, with no failure notice, and stays reserved", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "malformed")
+  const session = await pane(directory)
+  try {
+    for (let delivered = 1; delivered <= 5; delivered += 1) {
+      expect(await session.deliver(delivered)).toBe("nak")
+    }
+    expect(inbox.sends()).toHaveLength(5)
+    expect(inbox.notices()).toEqual([])
+    expect(session.replies).toEqual([])
+    expect(await savedReceipt(directory)).toBe("reserved")
+  } finally {
+    await session.close()
+  }
+})
+
+// A frame of which this session holds no reservation, as an agent's message or a card, is the
+// relay's to give up: the third refusal of its line shows the failure notice naming it.
+test("an agent's message the bridge refuses with no code counts toward the give-up: its third refusal shows the failure notice naming it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.refuseOthers()
+  const session = await pane(directory)
+  const deliver = (delivered: number): Promise<string> => {
+    const reply = `_INBOX.agent-${delivered}`
+    session.nats.emitRelay(SESSION, {
+      subject: directSubject,
+      raw: deliveryRaw,
+      seq: 1,
+      reply,
+      delivered,
+    })
+    return session.nats.settled(reply)
+  }
+  try {
+    expect(await deliver(1)).toBe("nak")
+    expect(await deliver(2)).toBe("nak")
+    expect(inbox.notices()).toEqual([])
+    expect(await deliver(3)).toBe("done")
+    expect(inbox.notices()).toHaveLength(1)
+    expect(inbox.notices()[0]?.content).toContain("evt-42")
+  } finally {
+    await session.close()
+  }
+})
+
+// So is a person's Send whose reservation has settled: Dispatch refused its accept for good, which
+// retired the reservation and leaves each frame of the Send its card.
+test("a card of a person's Send whose reservation Dispatch's refusal retired counts toward the give-up: its third refusal shows the failure notice naming the Send", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.refuseOthers()
+  const session = await pane(directory, undefined, { staleAccepts: true })
+  try {
     expect(await session.deliver(1)).toBe("nak")
+    expect(session.dispatchCalls).toEqual([["accept", MESSAGE, 1]])
+    expect(await savedReceipt(directory)).toBeUndefined()
     expect(await session.deliver(2)).toBe("nak")
     expect(inbox.notices()).toEqual([])
     expect(await session.deliver(3)).toBe("done")
+    expect(inbox.cards()).toHaveLength(3)
+    expect(inbox.sends()).toEqual([])
     expect(inbox.notices()).toHaveLength(1)
-    expect(inbox.notices()[0]?.content).toContain(`evt-${MESSAGE}-1`)
-    expect(inbox.takes()).toBe(0)
-    // A refusal that names no lasting drop, an older bridge's among them, gets no error reply.
-    expect(session.replies).toEqual([])
+    expect(inbox.notices()[0]?.content).toContain(MESSAGE)
   } finally {
     await session.close()
   }
@@ -2108,12 +2251,14 @@ test("a person's Send the bridge refuses with no code counts toward the give-up:
 
 // The Legion bridge keeps a person's Send's line under the Send's Dispatch message id, never under
 // its frame's event id, which is all the failure notice's header names. So the notice of a person's
-// Send's frame names its message and attempt in the two fields right after the event id, before
-// every field a sender sets, where the bridge reads them to keep the notice of a Send it holds from
-// Claude Code.
+// Send's frame, here its card's, names its message and attempt in the two fields right after the
+// event id, before every field a sender sets, where the bridge reads them to keep the notice of a
+// Send it holds from Claude Code.
 test("the failure notice of a person's Send names its Dispatch message and attempt in the fields right after its event id", async () => {
   const directory = scratch()
-  const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+  await handledWithNoReservation(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.refuseOthers()
   const session = await pane(directory)
   try {
     for (let delivered = 1; delivered <= 3; delivered += 1) await session.deliver(delivered)
@@ -2156,6 +2301,58 @@ test("a frame of a restored Send whose write the restore's failed read leaves un
     expect(session.state().nativeUnknown(KEY)).toBe(true)
     expect(session.dispatchCalls.filter(([call]) => call === "accept")).toEqual([])
     expect(session.replies).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// A Send a release before write receipts recorded handled and never accepted, of which this
+// session holds no reservation, stays undecided while Dispatch's thread of it cannot be read: each
+// redelivery reads again, and the first read that succeeds decides it. Its frames meanwhile hand
+// the bridge no line and are answered nak, counting toward no give-up, so no failure notice tells
+// the session that a Send still to be decided is not coming back.
+test("a frame of a Send recorded handled before write receipts whose thread cannot be read is answered nak past the third time, with no failure notice and no line", async () => {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [KEY], commands: [], rows: [] }))
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory, new Set(), { noAcceptance: true, threadFails: true })
+  try {
+    for (let delivered = 1; delivered <= 5; delivered += 1) {
+      expect(await session.deliver(delivered)).toBe("nak")
+    }
+    expect(inbox.notices()).toEqual([])
+    expect(inbox.sends()).toEqual([])
+    expect(inbox.cards()).toEqual([])
+    expect(session.dispatchCalls.filter(([call]) => call === "accept")).toEqual([])
+    expect(session.replies).toEqual([])
+    expect(await savedReceipt(directory)).toBeUndefined()
+  } finally {
+    await session.close()
+  }
+})
+
+// A Send whose accept Dispatch gives no answer to, nor the recovery each later frame of it asks
+// for, stays reserved and unresolved, which recovery settles: a later frame or a recovery pass asks
+// Dispatch again. Its frames meanwhile hand the bridge no line and are answered nak, counting
+// toward no give-up, so no failure notice tells the session that a Send Dispatch may hold accepted
+// is not coming back.
+test("a frame of a Send this session holds reserved whose accept and recovery Dispatch gives no answer to is answered nak past the third time, with no failure notice and no line", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory, undefined, { unanswered: true })
+  try {
+    for (let delivered = 1; delivered <= 5; delivered += 1) {
+      expect(await session.deliver(delivered)).toBe("nak")
+    }
+    expect(inbox.notices()).toEqual([])
+    expect(inbox.sends()).toEqual([])
+    expect(inbox.cards()).toEqual([])
+    expect(session.dispatchCalls.filter(([call]) => call === "accept")).toHaveLength(1)
+    expect(session.dispatchCalls.some(([call]) => call === "recover")).toBe(true)
+    expect(session.replies).toEqual([])
+    expect(await savedReceipt(directory)).toBe("reserved")
   } finally {
     await session.close()
   }
@@ -2219,9 +2416,11 @@ for (const drop of ["hook", "prompt_check"] as const) {
 // drop it refuses the line on the receipts connection, naming the hook's drop. Each refusal fails
 // the frame, and the bridge's third gives it up: the plugin posts the hook's error reply, which
 // settles the attempt, so the frame is answered done though the hook drops the notice too. A
-// refused line that names no drop, as an older bridge's record holds none, posts nothing.
+// refused line that names no drop, as an older bridge's record holds none, settles nothing: the
+// attempt stays reserved, recovery's to settle, so even the bridge's third refusal gives nothing up
+// and the frame is answered nak, with no error reply and no failure notice.
 for (const drop of ["hook", undefined] as const) {
-  test(`a person's Send the bridge holds undecided and then refuses ${drop === undefined ? "naming no drop" : `naming a lasting ${drop} drop`} at each of three offers ${drop === undefined ? "gets no error reply" : "gets the error reply that names the drop at the give-up"}`, async () => {
+  test(`a person's Send the bridge holds undecided and then refuses ${drop === undefined ? "naming no drop" : `naming a lasting ${drop} drop`} at each of three offers ${drop === undefined ? "gets no error reply and no failure notice, and stays reserved" : "gets the error reply that names the drop at the give-up"}`, async () => {
     const directory = scratch()
     const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
     if (drop !== undefined) inbox.dropEach(drop)
@@ -2234,7 +2433,7 @@ for (const drop of ["hook", undefined] as const) {
           return inbox.sends().length >= offer && holds !== undefined && holds.length > 0
         })
         await inbox.refuse(offer, "Claude Code did not take this delivery", drop)
-        expect(await settled).toBe(offer < 3 ? "nak" : "done")
+        expect(await settled).toBe(offer < 3 || drop === undefined ? "nak" : "done")
         await until(
           `offer ${offer}'s hold's end saved`,
           async () => (await session.savedHolds()) === undefined,
@@ -2243,6 +2442,8 @@ for (const drop of ["hook", undefined] as const) {
       expect(inbox.takes()).toBe(0)
       if (drop === undefined) {
         expect(session.replies).toEqual([])
+        expect(inbox.notices()).toEqual([])
+        expect(await savedReceipt(directory)).toBe("reserved")
         return
       }
       expect(session.posts).toEqual([["reply", { error: GIVEN_UP_REPLIES[drop], followUp: false }]])
@@ -2780,28 +2981,64 @@ for (const failure of ["answers 503", "cuts the connection"] as const) {
   })
 }
 
-// A person's Send that a guarded bridge holds back legacy_unknown comes back unresolved, and the
-// relay gives its frame up at its third delivery. That frame's summary is the Send's own words, so
-// its give-up notice never carries them into the session: where the transcript holds a row of the
-// Send, under its message's tag as an earlier release wrote it, the session has the Send, so no
-// notice is written and the frame is settled as shown; where it holds none, the notice names the
-// Send's message and attempt and not its words, and recovery still posts the cannot-tell reply that
-// Dispatch shows as not yet known. No line but the Send's own carries the frame's words or the body
-// Dispatch stored.
+// A person's Send that a guarded bridge holds back legacy_unknown is recovery's to answer: whether
+// Claude Code has it cannot be told, so no frame of it hands it over again, and while its
+// reservation holds each frame is answered nak with no failure notice. Recovery posts the
+// cannot-tell reply, which settles it, and the next frame is answered done. No line but the Send's
+// own carries the frame's words or the body Dispatch stored.
+test("a Send the bridge held back legacy_unknown is answered nak past the third time with no failure notice and none of its words in the session, until recovery's cannot-tell reply settles it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "legacy_unknown")
+  const session = await pane(directory, new Set<string>())
+  try {
+    for (let delivered = 1; delivered <= 5; delivered += 1) {
+      expect(await session.deliver(delivered)).toBe("nak")
+    }
+    expect(inbox.sends()).toHaveLength(1)
+    expect(inbox.notices()).toEqual([])
+    expect(await savedReceipt(directory)).toBe("reserved")
+    await session.router().recover()
+    expect(session.replies).toContainEqual(CANNOT_TELL)
+    expect(await session.deliver(6)).toBe("done")
+    expect(inbox.sends()).toHaveLength(1)
+    expect(inbox.notices()).toEqual([])
+    expect(
+      inbox.lines.filter(
+        (line) => line.message !== MESSAGE && /frame words|stored words/.test(line.content ?? ""),
+      ),
+    ).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// The give-up of a card of a Send the bridge holds back legacy_unknown: this session's record holds
+// the attempt handled with no reservation, as a turn file an earlier release wrote does, so the
+// frame is a card of the attempt, which the bridge holds back as it does a card whose row no read
+// finds. Dispatch's thread shows the attempt accepted, as that release's accept left it, so no
+// cannot-tell reply answers the card and the relay gives the frame up. The frame's summary is the
+// Send's own words, so its notice never carries them into the session: where the transcript holds a
+// row of the Send, under its message's tag as that release wrote it, the session has the Send, so
+// no notice is written and the frame is settled as shown; where it holds none, the notice names the
+// Send's message and attempt and not its words.
 for (const transcript of ["holds the Send's row", "holds no row of the Send"] as const) {
-  test(`the give-up of a Send the bridge held back legacy_unknown writes none of its words into the session where the transcript ${transcript}`, async () => {
+  test(`the give-up of a card of a Send the bridge held back legacy_unknown writes none of the Send's words into the session where the transcript ${transcript}`, async () => {
     const directory = scratch()
-    const inbox = await bridge(join(directory, "inbox.sock"), "legacy_unknown")
+    await handledWithNoReservation(directory, "before receipts")
+    acceptedAtDispatch.add(directory)
+    const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "legacy_unknown")
     const held = transcript === "holds the Send's row"
     const session = await pane(directory, new Set(held ? [inboxUserUUID(MESSAGE)] : []))
     try {
       expect(await session.deliver(1)).toBe("nak")
       expect(await session.deliver(2)).toBe("nak")
       expect(await session.deliver(3)).toBe("done")
-      expect(inbox.sends()).toHaveLength(1)
+      expect(inbox.cards()).not.toEqual([])
+      expect(inbox.sends()).toEqual([])
       expect(
         inbox.lines.filter(
-          (line) => line.message !== MESSAGE && /frame words|stored words/.test(line.content ?? ""),
+          (line) =>
+            line.legacy_uuid === undefined && /frame words|stored words/.test(line.content ?? ""),
         ),
       ).toEqual([])
       if (held) {
@@ -2811,45 +3048,12 @@ for (const transcript of ["holds the Send's row", "holds no row of the Send"] as
       } else {
         expect(inbox.notices()).toHaveLength(1)
         expect(inbox.notices()[0]?.content).toContain(MESSAGE)
-        await session.router().recover()
-        expect(session.replies).toContainEqual(CANNOT_TELL)
       }
     } finally {
       await session.close()
     }
   })
 }
-
-// The same give-up where the Send comes as its card: this session's record holds the attempt
-// handled with no reservation, as a turn file an earlier release wrote does, so the frame is a card
-// of the attempt, which the bridge holds back legacy_unknown, as it does a card whose row no read
-// finds. Dispatch's thread shows the attempt accepted, as that release's accept left it, so no
-// cannot-tell reply answers the card and the relay gives the frame up. The card's notice is the
-// Send's frame's, and names the Send without its words.
-test("the give-up of a card of a Send the bridge held back legacy_unknown writes none of the Send's words into the session", async () => {
-  const directory = scratch()
-  await handledWithNoReservation(directory, "before receipts")
-  acceptedAtDispatch.add(directory)
-  const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "legacy_unknown")
-  const session = await pane(directory, new Set<string>())
-  try {
-    expect(await session.deliver(1)).toBe("nak")
-    expect(await session.deliver(2)).toBe("nak")
-    expect(await session.deliver(3)).toBe("done")
-    expect(inbox.cards()).not.toEqual([])
-    expect(inbox.sends()).toEqual([])
-    expect(inbox.notices()).toHaveLength(1)
-    expect(inbox.notices()[0]?.content).toContain(MESSAGE)
-    expect(
-      inbox.lines.filter(
-        (line) =>
-          line.legacy_uuid === undefined && /frame words|stored words/.test(line.content ?? ""),
-      ),
-    ).toEqual([])
-  } finally {
-    await session.close()
-  }
-})
 
 // The same give-up where the bridge's first-start rule matched the card's words to a restored row:
 // it answers the card transcript_unread (`refuseByWords`), and Dispatch's thread shows the attempt
