@@ -22,7 +22,7 @@ func TestWorkPointQueuesTheBoundOwnersNotice(t *testing.T) {
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}
-	r.clock.Advance(120 * time.Second)
+	r.clock.Advance(time.Duration(limits.WorkDeliver) * time.Millisecond)
 	if n, err := runner.Sweep(t.Context()); err != nil || n != 1 {
 		t.Fatalf("the work point delivered = %d, %v; want 1, nil", n, err)
 	}
