@@ -469,6 +469,37 @@ func followingText(children []*Node, index int) string {
 	return text
 }
 
+// writesOnItsLine reports whether the inline nodes from index write anything but whitespace before
+// the line they start on ends: text or an HTML value up to its first line feed, a code span, whose
+// delimiter is written whatever it holds, or any other inline node but a hard break. A complete
+// tag at a line's start opens an HTML block only where nothing follows it on that line, and the
+// node after it can be another tag or a code span as well as text.
+func writesOnItsLine(children []*Node, index int) bool {
+	for _, node := range children[index:] {
+		var line string
+		var ends bool
+		switch {
+		case node.Type == "hardbreak":
+			return false
+		case node.Type == "text" && isCodeText(node):
+			return true
+		case node.Type == "text":
+			line, _, ends = strings.Cut(node.Text, "\n")
+		case node.Type == "html":
+			line, _, ends = strings.Cut(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+		default:
+			return true
+		}
+		if strings.TrimSpace(line) != "" {
+			return true
+		}
+		if ends {
+			return false
+		}
+	}
+	return false
+}
+
 // htmlNodes is a textblock's inline nodes with each HTML value spelled (nearestHTML). In a
 // textblock whose lines do not each start a line of markdown - a table cell, a heading written ATX -
 // a value holding a line break has no spelling, since the line break ends the cell or the heading,
@@ -481,7 +512,7 @@ func (w *spellWalk) htmlNodes(children []*Node, context blockContext, startsLine
 			continue
 		}
 		value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
-		after := strings.TrimSpace(followingText(children, index+1)) != ""
+		after := writesOnItsLine(out, index+1)
 		start, later, afterBreak := lineStartAt(children, index)
 		// A task item's checkbox stands ahead of its first paragraph's first line, so HTML there
 		// opens no block.

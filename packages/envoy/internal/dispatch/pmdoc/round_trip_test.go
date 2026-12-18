@@ -260,6 +260,8 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			{"a code span c\\nd in a level-one heading holding a hard break", roundTripDoc(roundTripHeading(1, roundTripText("h"), roundTripHardBreak(), roundTripCode("c\nd"))), "h\\\n`c\nd`\n===\n"},
 			{"an HTML span", roundTripDoc(roundTripParagraph(roundTripHTML("<b>"), roundTripText("bold"), roundTripHTML("</b>"))), "<b>bold</b>\n"},
 			{"an HTML tag first", roundTripDoc(roundTripParagraph(roundTripHTML("<b>"), roundTripText("x"))), "<b>x\n"},
+			{"a complete tag first, an HTML tag after it", roundTripDoc(roundTripParagraph(roundTripHTML(`<a id="x">`), roundTripHTML("</a>"), roundTripText("x"))), "<a id=\"x\"></a>x\n"},
+			{"a complete tag first, a code span after it", roundTripDoc(roundTripParagraph(roundTripHTML(`<a id="x">`), roundTripCode("c"))), "<a id=\"x\">`c`\n"},
 			{"an HTML tag across a line", roundTripDoc(roundTripParagraph(roundTripText("x "), roundTripHTML("<span\ntitle=\"x\">"), roundTripText(" y"))), "x <span\ntitle=\"x\"> y\n"},
 			{"front matter a: 1", roundTripDoc(roundTripFrontmatter("---\na: 1\n---"), roundTripParagraph(roundTripText("x"))), "---\na: 1\n---\n\nx\n"},
 			{"front matter of two lines", roundTripDoc(roundTripFrontmatter("---\na\nb\n---"), roundTripParagraph(roundTripText("x"))), "---\na\nb\n---\n\nx\n"},
