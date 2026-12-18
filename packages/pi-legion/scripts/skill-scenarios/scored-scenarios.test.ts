@@ -103,13 +103,16 @@ test("each row names a way the rig counts its quota by, and the rig refuses a ro
           rig("fail"),
           rig("scored_scenario"),
           stub,
-          "here=$1",
+          "here=$1 bun_bin=$3",
           'scored_scenario "$2"',
           'printf "%s\\n" "$quota"',
         ].join("\n"),
         "-",
         here,
         scenario,
+        // scored_scenario starts `$bun_bin`, which rig.sh sets at its top and this script does not
+        // run: the Bun that runs this file, or the stand-in `bun` above the call where one is given.
+        stub === "" ? process.execPath : "bun",
       ],
       "rig.sh scored_scenario"
     );

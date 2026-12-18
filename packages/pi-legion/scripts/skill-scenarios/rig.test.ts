@@ -4297,6 +4297,8 @@ describe("scored-job.sh", () => {
       path.join(here, "rig.sh"),
       String.raw`#!/usr/bin/env bash
 ${defs("fail", "map_run", "run_logs_dir", "scored_scenario")}
+# scored_scenario starts $bun_bin, which rig.sh sets at its top: here the planted bun first on PATH.
+bun_bin=$(command -v bun)
 work=$SKILL_SCENARIOS_WORK
 maps=$work/maps
 printf '%s\n' "$*" >>"$work/rig-calls"
