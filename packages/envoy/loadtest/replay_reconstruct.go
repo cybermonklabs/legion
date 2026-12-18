@@ -663,17 +663,6 @@ func dropResolvedOutsideText(st *replayState, texts map[string]string) {
 	}
 }
 
-// askBlockIDs are the block ids of the typed ask block directives in markdown.
-func askBlockIDs(markdown string) []string {
-	var ids []string
-	for _, line := range strings.Split(markdown, "\n") {
-		if m := askDirective.FindStringSubmatch(line); m != nil {
-			ids = append(ids, m[1])
-		}
-	}
-	return ids
-}
-
 // windowAnchor is the anchor a window comment.created or ask.opened payload carries.
 type windowAnchor struct {
 	ID     string        `json:"id"`

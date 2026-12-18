@@ -302,11 +302,12 @@ func sectionStarts(text string) []int {
 	return starts
 }
 
-// chooseRun picks the run of whole sections to remove. It considers the runs that hold no typed ask
-// block and whose markdown, JSON-encoded, takes at most maxJSON bytes (the restore edit re-inserts
-// the run whole, in one body): the shortest one of at least need bytes, else (none is long enough)
-// the longest one. Both ends are section starts (the end may be the text's end). It returns 0, 0
-// when need <= 0 or no run qualifies.
+// chooseRun picks the run of whole sections to remove. It considers the runs that hold no opener of
+// a block of a type that waits on a person (holdsWaitingOpener) and whose markdown, JSON-encoded,
+// takes at most maxJSON bytes (the restore edit re-inserts the run whole, in one body): the
+// shortest one of at least need bytes, else (none is long enough) the longest one. Both ends are
+// section starts (the end may be the text's end). It returns 0, 0 when need <= 0 or no run
+// qualifies.
 func chooseRun(text string, need, maxJSON int) (int, int) {
 	if need <= 0 {
 		return 0, 0
@@ -316,7 +317,7 @@ func chooseRun(text string, need, maxJSON int) (int, int) {
 	bestS, bestE, longS, longE := 0, 0, 0, 0
 	for i := 0; i < len(starts)-1; i++ {
 		for j := i + 1; j < len(starts); j++ {
-			if strings.Contains(text[starts[i]:starts[j]], ":::ask") || enc[starts[j]]-enc[starts[i]] > maxJSON {
+			if holdsWaitingOpener(text[starts[i]:starts[j]]) || enc[starts[j]]-enc[starts[i]] > maxJSON {
 				break
 			}
 			n := starts[j] - starts[i]
@@ -332,6 +333,16 @@ func chooseRun(text string, need, maxJSON int) (int, int) {
 		return bestS, bestE
 	}
 	return longS, longE
+}
+
+// holdsWaitingOpener reports whether text holds the opener mark of a type the installed manifest
+// makes wait on a person (pmdoc.WaitingTypes): the type's name between the last colon of a fence
+// and the opening brace of its attributes, the colon keeping a name from matching the end of
+// another.
+func holdsWaitingOpener(text string) bool {
+	return slices.ContainsFunc(pmdoc.WaitingTypes(), func(name string) bool {
+		return strings.Contains(text, ":"+name+"{")
+	})
 }
 
 // jsonCost is how many bytes encoding/json's Marshal writes, inside a string's quotes, for the
@@ -466,9 +477,6 @@ func planHistory(text string, sizes []int, final int, steps []askStep, versions 
 	return p, nil
 }
 
-// askDirective finds the id of an opener for askBlockIDs; it does not read its attributes.
-var askDirective = regexp.MustCompile(`^:::ask\{#([^ }]+)([^}]*)\}`)
-
 // stripAnswers is text with the typed ask blocks named in ids written as this build stores an
 // open block: it keeps neither the answer's state and authorship nor its words and selection.
 func stripAnswers(text string, ids map[string]bool) string {
@@ -505,19 +513,45 @@ func servedText(markdown string) string {
 	})
 }
 
+// waitingOpener reads line as the opener of a block of a type that waits on a person
+// (pmdoc.TypeWaitsOnPerson), past its indent and its block markers: the block's type and
+// attributes, the opener without trailing white space, and where the opener starts in line. ok is
+// false for any other line.
+func waitingOpener(line string) (kind string, attrs pmdoc.BlockValues, opener string, start int, ok bool) {
+	if !strings.Contains(line, ":::") {
+		return "", nil, "", 0, false
+	}
+	opener = withoutBlockMarkers(strings.TrimLeft(line, " \t"))
+	start = len(line) - len(opener)
+	opener = strings.TrimRight(opener, " \t\r")
+	kind, attrs, ok = pmdoc.ParseTypedDirectiveOpen(opener)
+	if !ok || !pmdoc.TypeWaitsOnPerson(kind) {
+		return "", nil, "", 0, false
+	}
+	return kind, attrs, opener, start, true
+}
+
+// askBlockIDs are the block ids of the openers in markdown of the blocks of a type that waits on a
+// person (waitingOpener).
+func askBlockIDs(markdown string) []string {
+	var ids []string
+	for _, line := range strings.Split(markdown, "\n") {
+		if _, attrs, _, _, ok := waitingOpener(line); ok {
+			if id, _ := attrs[pmdoc.BlockIDAttr].(string); id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
 // rewriteAskDirectives rewrites the attributes of the opener of a block of a type that waits on a
-// person (pmdoc.TypeWaitsOnPerson), an ask, only when rewrite changes them.
+// person (waitingOpener), an ask, only when rewrite changes them.
 func rewriteAskDirectives(text string, rewrite func(id string, attrs *pmdoc.BlockValues) bool) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		if !strings.Contains(line, ":::") {
-			continue
-		}
-		opener := withoutBlockMarkers(strings.TrimLeft(line, " \t"))
-		start := len(line) - len(opener)
-		opener = strings.TrimRight(opener, " \t\r")
-		kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opener)
-		if !ok || !pmdoc.TypeWaitsOnPerson(kind) {
+		kind, attrs, opener, start, ok := waitingOpener(line)
+		if !ok {
 			continue
 		}
 		id, _ := attrs[pmdoc.BlockIDAttr].(string)

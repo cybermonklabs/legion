@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 const anchorDoc = "# Title line\n\nThe first paragraph sentence is here. It has another sentence too.\n\n" +
@@ -225,5 +227,23 @@ func TestChooseRunFitsTheRestoreBody(t *testing.T) {
 	start, end = chooseRun(text, len(one)+len(two), enc-1)
 	if text[start:end] != "Intro.\n\n"+one {
 		t.Fatalf("bounded under the escaped section's %d encoded bytes: run %q", enc, text[start:end])
+	}
+}
+
+// TestTheReplayReadsTheBlocksOfAnotherWaitingType: under a manifest where poll, a copy of ask,
+// waits on a person and ask does not, the block ids the replay reads off a text are its poll
+// blocks', and no run of sections the restore edit removes holds a poll block.
+func TestTheReplayReadsTheBlocksOfAnotherWaitingType(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
+	poll := "## Poll\n\n:::poll{#p1 urgency=\"med\" multiple=\"false\"}\nWhich store?\n:::\n\n"
+	asked := "## Ask\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n\n"
+	plain := "## Plain\n\n" + strings.Repeat("plain words. ", 10) + "\n"
+	text := "Intro.\n\n" + poll + asked + plain
+	if ids := askBlockIDs(text); !slices.Equal(ids, []string{"p1"}) {
+		t.Errorf("the block ids of the waiting blocks are %q, want [p1]", ids)
+	}
+	start, end := chooseRun(text, len(text), 1<<20)
+	if run := text[start:end]; strings.Contains(run, ":::poll") || run != asked+plain {
+		t.Errorf("the run the restore edit removes is %q, want the ask and plain sections, which hold no waiting block", run)
 	}
 }

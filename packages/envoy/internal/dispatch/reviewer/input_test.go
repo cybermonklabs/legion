@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 // The user message shows each part of the record in its own tag, and the reader's words only
@@ -85,6 +86,23 @@ func TestTheDocumentShowsThePartAroundTheText(t *testing.T) {
 	own := Record{Text: Text{Kind: KindDocument, Body: "# Plan\n"}, Document: &Document{Name: "plan", Markdown: "# Plan\n", Holds: true}}
 	if strings.Contains(own.input(extra{}), "<document") {
 		t.Error("a document's own text is shown twice")
+	}
+}
+
+// Under a manifest where poll, a copy of ask, waits on a person and ask does not, a text whose
+// decision block is a poll block is shown with the part of the document around that block, as an
+// ask block's text is, and an ask block under the same id is no decision block.
+func TestTheDocumentShowsThePartAroundADecisionBlockOfAnotherWaitingType(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
+	before, after := strings.Repeat("b", 3*aroundLimit), strings.Repeat("a", 3*aroundLimit)
+	block := ":::poll{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n:::\n"
+	document := Document{Name: "plan", Markdown: before + block + after, Holds: true, BlockID: "blk"}
+	if around := document.around(); !strings.Contains(around, strings.Repeat("b", aroundLimit)+block) {
+		t.Errorf("the part around the poll decision block blk does not hold the block with %d characters before it", aroundLimit)
+	}
+	asked := Document{Name: "plan", Markdown: before + strings.Replace(block, ":::poll", ":::ask", 1) + after, Holds: true, BlockID: "blk"}
+	if at := asked.place(); at != -1 {
+		t.Errorf("an ask block blk, which waits on nobody under this manifest, is the decision block at %d", at)
 	}
 }
 

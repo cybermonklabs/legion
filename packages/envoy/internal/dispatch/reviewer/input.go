@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prompttags"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -175,12 +176,17 @@ func (d Document) around() string {
 }
 
 // place is the byte offset in the document of the text's decision block, else of its quote, -1
-// where it finds neither.
+// where it finds neither. The decision block is the block of a type the installed manifest makes
+// wait on a person (pmdoc.WaitingTypes) whose opener names the text's block id, as the markdown
+// writes it (pmdoc.TypedBlockIDAttribute), followed by another attribute or the closing brace.
 func (d Document) place() int {
 	if d.BlockID != "" {
-		for _, opening := range []string{":::ask{#" + d.BlockID + " ", ":::ask{#" + d.BlockID + "}"} {
-			if at := strings.Index(d.Markdown, opening); at >= 0 {
-				return at
+		id := pmdoc.TypedBlockIDAttribute(d.BlockID)
+		for _, typeName := range pmdoc.WaitingTypes() {
+			for _, end := range [...]string{" ", "}"} {
+				if at := strings.Index(d.Markdown, ":::"+typeName+"{"+id+end); at >= 0 {
+					return at
+				}
 			}
 		}
 	}

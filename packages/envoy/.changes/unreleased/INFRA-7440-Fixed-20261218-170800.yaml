@@ -7,6 +7,9 @@ body: |-
   from its question's row alone, which holds no type, is an `ask` block while `ask` waits; where it
   does not, that issue's restore is rolled back, and its error says that the block's type is
   unresolved.
+  Under such a manifest the reviewer's model call on a text that a decision block holds now reads
+  the part of its document around that block, of whichever type waits, where it read the
+  document's start because it looked for an `ask` block alone.
 time: 2026-12-18T17:08:00Z
 custom:
     Issue: INFRA-7440
