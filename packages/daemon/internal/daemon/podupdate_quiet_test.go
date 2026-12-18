@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // quietRig is a rig of two ready workers of one pod drifted on its image alone, a kind that
@@ -544,6 +546,66 @@ func TestQuietReplacementsAreChargedToTheRoundsPerMinute(t *testing.T) {
 				t.Fatalf("the pass answered its next judgment at %s (%t), want the moment the window frees, %s", next, ok, frees)
 			}
 		})
+	}
+}
+
+// heldReplaceRuntime is the fake runtime with the replacement of held's pod held, outside the
+// fake's pod turn as the Sandbox runtime's wait for that turn is, until release closes.
+type heldReplaceRuntime struct {
+	*fake.Runtime
+	held    claim.Token
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *heldReplaceRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+	if k.Claim == r.held {
+		r.once.Do(func() { close(r.entered) })
+		<-r.release
+	}
+	return r.Runtime.ReplacePod(ctx, k, due)
+}
+
+// One issue's quiet replacement holds back no other issue's: while the first issue's call waits
+// for its pod's launch turn, the pass replaces the second issue's quiet pod, and a walk beside the
+// waiting call leaves the first issue's record standing.
+func TestAQuietReplacementHoldsBackNoOtherIssuesReplacement(t *testing.T) {
+	t.Parallel()
+	keys := []string{"LEGION-1", "LEGION-2"}
+	rig := newLimitRig(t, keys...)
+	rig.s.quietWoken = make(chan struct{}, 1)
+	for _, key := range keys {
+		rig.driftsBy(key, driftOf(runtime.DriftImage))
+		c := rig.claimOf(key, claim.RoleArchitect)
+		if known, err := rig.sup.store.PutClaimActivity(rig.ctx, c.Token, c.Generation, claim.SessionActivity{At: rig.clock.Now().UTC()}); err != nil || !known {
+			t.Fatalf("report that nothing of %s's architect runs: known %v, %v", key, known, err)
+		}
+	}
+	held := &heldReplaceRuntime{Runtime: rig.rt, held: rig.token(keys[0], claim.RoleArchitect),
+		entered: make(chan struct{}), release: make(chan struct{})}
+	rig.s.runtime = held
+	if !rig.s.startQuietReplacements(rig.ctx) {
+		t.Fatal("the start did not write its quiet replacement rows")
+	}
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		rig.s.wakeDueQuiet(rig.worker())
+	}()
+	letGo := sync.OnceFunc(func() { close(held.release) })
+	t.Cleanup(func() { letGo(); <-passed; rig.s.wg.Wait() })
+	testwait.Receive(t, "the first issue's quiet replacement to reach its call", held.entered)
+	testwait.Eventually(t, "the second issue's quiet pod to be replaced while the first issue's call waits", func() bool {
+		return len(rig.replacementsOf(rig.pods[keys[1]])) == 1
+	})
+	rig.tick()
+	standing, err := rig.sup.store.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(standing, func(r store.PodReplacement) bool { return r.Issue == keys[0] }) {
+		t.Fatalf("the walk beside the first issue's waiting call left the records %+v, want that call's record standing", standing)
 	}
 }
 
