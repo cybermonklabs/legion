@@ -26,7 +26,7 @@ var _ = declareRoute(routeDecl{
 		"Combining marks, format characters, private-use characters, and whitespace do not count as visible. "+
 		"A name over %[1]d UTF-16 code units after trimming returns 400 CAP_EXCEEDED. A duplicate key returns "+
 		"409 PROJECT_EXISTS. The default assignee becomes the project's owner, so a restricted member is 400 "+
-		"OWNER_NOT_ALLOWED.",
+		"ASSIGNEE_NOT_ALLOWED too, with the one message a login nobody has signed in with gets, which names nobody.",
 		contracts.ProjectNameMax,
 	),
 	Handler:   (*server).createProject,

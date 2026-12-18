@@ -51,20 +51,6 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 	return canonical, nil
 }
 
-// allowedActingPerson is allowedLogin for person, the canonical login the request's credential
-// acts for (actorPerson) rather than one the caller typed. Its refusal names no login: the value
-// is the request's own identity, not the caller's input.
-func (s *server) allowedActingPerson(ctx context.Context, person string) (string, error) {
-	known, err := s.signedIn(ctx, person)
-	if err != nil {
-		return "", err
-	}
-	if !known {
-		return "", errorf(apicode.AssigneeNotAllowed, "the person this credential acts for has not signed in to Dispatch")
-	}
-	return person, nil
-}
-
 // signedIn reports whether canonical, a canonical login, names a person who has signed in; a blank
 // one names nobody. Its error names no login.
 func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {

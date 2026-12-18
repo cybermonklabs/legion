@@ -912,9 +912,12 @@ var (
 	// AccessNotOwned is an access write by a caller who is neither an administrator nor the
 	// project's owner, each a full member.
 	AccessNotOwned = Condition{"project access written by neither its owner nor an administrator"}
-	// AccessOwnerNotAllowed is a new project owner who is no full member who has signed in: a
-	// transfer's, or a create's default assignee, who becomes the project's owner.
+	// AccessOwnerNotAllowed is a transfer to an owner who is no full member who has signed in.
 	AccessOwnerNotAllowed = Condition{"new project owner no full member"}
+	// DefaultAssigneeNotOwner is a project create whose default assignee, who becomes its owner, is
+	// no full member who has signed in: a login nobody has signed in with and a restricted member's
+	// are one condition, so the create's answer tells no caller a person's member kind.
+	DefaultAssigneeNotOwner = Condition{"default assignee no full member who has signed in"}
 	// AccessListAtCapacity is a person added to an access list that names its most already.
 	AccessListAtCapacity = Condition{"project access list full"}
 	// MachineApprovalPending is a removal that owes a person's machine logins a revocation while an

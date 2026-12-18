@@ -12,7 +12,8 @@ body: |-
   Administrators, signed in as themselves, list the members (`GET /api/v2/members`) and make a
   person full or restricted (`PUT /api/v2/members/{email}`); a person who owns a project or a
   group is not made restricted. A project's create makes its default assignee its owner, so a
-  create whose default assignee is a restricted member is refused `400 OWNER_NOT_ALLOWED`.
+  create whose default assignee is a restricted member is refused `400 ASSIGNEE_NOT_ALLOWED`, with
+  the one message a login nobody has signed in with gets, which names nobody.
   A personal agent token's mint takes `projects`, the projects it lists, each one its maker sees: a
   restricted member's token lists at least one, and a full member's token reads a private project
   only where it lists it. `GET /api/v1/whoami` and `GET /api/v2/me` answer the caller's

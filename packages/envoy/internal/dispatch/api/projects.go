@@ -172,31 +172,17 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// actingPerson is deliberately not called for it: it refuses a caller holding no `person`
 	// scope (server.go), and this route is scopeDeployment (its route file) — the deployment's
 	// own token creates projects, and that token holds no scope at all. Such a caller acts for
-	// nobody, so it must name the person itself, which is the refusal below. Whichever step
-	// answers, the login is held to somebody who has signed in, as PUT
-	// /api/v1/projects/{key}/default-assignee holds one: a typo never becomes a stored default,
-	// and neither does the owner a broker-issued token names, which the broker decides rather
-	// than the people table. A login the call names is quoted back in its refusal
-	// (allowedLogin); the person the credential acts for is not (allowedActingPerson), since that
-	// is the request's own identity rather than anything the caller typed.
-	named := strings.TrimSpace(input.DefaultAssignee)
-	person, acts := actorPerson(actor)
-	var projectDefault string
-	var err error
-	switch {
-	case named != "":
-		projectDefault, err = s.allowedLogin(r.Context(), named)
-	case acts && person != "":
-		projectDefault, err = s.allowedActingPerson(r.Context(), person)
-	default:
-		writeError(w, r, apicode.InvalidProject,
-			"default_assignee is required: this credential acts for no person, so the call must name "+
-				"the person a project's unowned work lands on")
-		return createdProject{}, false
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
+	// nobody, so it must name the person itself, which is the refusal below.
+	candidate := strings.TrimSpace(input.DefaultAssignee)
+	if candidate == "" {
+		person, acts := actorPerson(actor)
+		if !acts || person == "" {
+			writeError(w, r, apicode.InvalidProject,
+				"default_assignee is required: this credential acts for no person, so the call must name "+
+					"the person a project's unowned work lands on")
+			return createdProject{}, false
+		}
+		candidate = person
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -205,15 +191,22 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	defer tx.Rollback(r.Context())
 	// The default assignee becomes the project's owner (the insert trigger
-	// projects_owner_from_default), so it is held to the rule every write that names an owner holds:
-	// an owner is a full member (access.OwnerAllowed). OwnerAllowed reads their people row for share
-	// until the create commits, so a change of their kind to restricted waits for the create and
-	// then reads the project they own (access.SetMemberKind).
-	if _, err := access.OwnerAllowed(r.Context(), tx, projectDefault); err != nil {
-		if errors.Is(err, access.ErrOwnerNotAllowed) {
-			writeError(w, r, apicode.OwnerNotAllowed, "the default assignee becomes the project's owner, and an owner is a full member")
-			return createdProject{}, false
-		}
+	// projects_owner_from_default), so whichever step named it, it is held to the rule every write
+	// that names an owner holds: a full member who has signed in (access.OwnerAllowed). A typo never
+	// becomes a stored default, nor does the owner a broker-issued token names, which the broker
+	// decides rather than the people table. OwnerAllowed reads their people row for share until the
+	// create commits, so a change of their kind to restricted waits for the create and then reads the
+	// project they own (access.SetMemberKind). A login nobody has signed in with and a restricted
+	// member's get one code and one message, which names nobody: two answers would tell any caller
+	// who may create a project the member kind of an email, which only an administrator reads (GET
+	// /members).
+	projectDefault, err := access.OwnerAllowed(r.Context(), tx, candidate)
+	if errors.Is(err, access.ErrOwnerNotAllowed) {
+		writeError(w, r, apicode.AssigneeNotAllowed,
+			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
+		return createdProject{}, false
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
