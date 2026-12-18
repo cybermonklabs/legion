@@ -562,6 +562,7 @@ go_library(
         "route_api_v2_asks_{id}+patch.go",
         "route_api_v2_asks_{id}_followers_{session_id}+delete.go",
         "route_api_v2_asks_{id}_followers_{session_id}+put.go",
+        "route_api_v2_asks_{id}_instructed-rewrites+post.go",
         "route_api_v2_asks_{id}_rewrites+post.go",
         "route_api_v2_asks_{id}_rewrites_stream+get.go",
         "route_api_v2_asks_{id}_state+put.go",

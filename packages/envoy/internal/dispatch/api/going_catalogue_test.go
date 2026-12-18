@@ -84,6 +84,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
+	"POST /api/v1/asks/{id}/instructed-rewrites",
 	"POST /api/v1/asks/{id}/rewrites",
 	"POST /api/v1/broadcasts",
 	// dispatch_accept_suggestion's accept, kept here for the reason the rename above is.
