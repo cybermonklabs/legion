@@ -163,10 +163,11 @@ func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 
 // Row 2, in one process: a sub to another session's relay subject and to the session's own
 // agent-stream control subject is answered subject_not_granted under its sid, and the replica
-// holds no subscription to either, so a frame published to the other session never reaches this
-// socket; a pub to a reply subject the socket never forwarded is publish_not_granted, and nothing
-// is published on it. Control: the replica also subscribes the other session's relay subject for
-// this socket's forward, after the count of its subscriptions; the row fails naming the frame.
+// holds no subscription to either, and the server lists none on the other session's relay subject,
+// so a frame published to the other session reaches no subscriber; a pub to a reply subject the
+// socket never forwarded is publish_not_granted, and nothing is published on it. Control: the
+// replica also subscribes the other session's relay subject for this socket's forward, after the
+// count of its subscriptions; the row fails naming the subscription the server lists.
 func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)
@@ -196,19 +197,13 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	if now := rig.client.Connection().NumSubscriptions(); now != held {
 		t.Errorf("the replica holds %d subscriptions after two refused subs, want the %d it held before", now, held)
 	}
-	publisher := testnats.Connect(t, rig.owner.url)
-	t.Cleanup(publisher.Close)
-	// The frame names an event of the token's project, which the edge's rule passes to this
-	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
-	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: relayFrameReceipt(session), Data: []byte(`{"stray":true}`),
-		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
-	if err := publisher.PublishMsg(stray); err != nil {
-		t.Fatalf("publish a frame for %s: %v", other, err)
+	// The flush's round trip has the server take every SUB the replica sent before it, so the list
+	// read next is what a frame published on the other session's relay subject would reach.
+	if err := rig.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the replica's connection: %v", err)
 	}
-	select {
-	case frame := <-client.frames:
-		t.Fatalf("the replica subscribed %s for this socket: the other session's frame reached it as %s", bus.DeliverSubject(other), frame.raw)
-	case <-time.After(time.Second):
+	if subs := testnats.Subscriptions(t, rig.client.Connection(), bus.DeliverSubject(other)); len(subs) != 0 {
+		t.Fatalf("the server lists %v on the other session's relay subject %s after the refused sub, want none", subs, bus.DeliverSubject(other))
 	}
 	if t.Failed() {
 		return
@@ -1377,7 +1372,12 @@ func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {
 		t.Fatalf("GET %s on a listener that is not an edge = %d, want 404", relaySocketPath(session), plain.StatusCode)
 	}
 	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
-	if _, response, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+relaySocketPath(session), nil); err == nil || response == nil || response.StatusCode != http.StatusNotFound {
+	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+relaySocketPath(session), nil)
+	if conn != nil {
+		// An admitted upgrade hijacks its connection, which server.Close then no longer closes.
+		t.Cleanup(func() { _ = conn.Close() })
+	}
+	if err == nil || response == nil || response.StatusCode != http.StatusNotFound {
 		t.Fatalf("an upgrade of %s on a listener that is not an edge = %v (%s), want 404", relaySocketPath(session), err, describeUpgrade(response))
 	}
 

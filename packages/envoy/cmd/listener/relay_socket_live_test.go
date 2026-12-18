@@ -534,11 +534,12 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 }
 
 // Row 2: a sub to another session's relay subject and to the session's own agent-stream control
-// subject are each answered subject_not_granted, so a frame published to the other session never
-// reaches the socket, and a pub to a receipt subject the socket never forwarded is
-// publish_not_granted. Control: B also subscribes the refused other session's relay subject,
-// flushes it before answering subject_not_granted, and forwards through the normal filters;
-// the agent-stream control stays refused, and the row fails naming the frame that reached it.
+// subject are each answered subject_not_granted, and a request on the other session's relay subject
+// is answered no responders, so a frame published to the other session reaches no subscriber; a pub
+// to a receipt subject the socket never forwarded is publish_not_granted. Control: B also
+// subscribes the refused other session's relay subject, flushes it before answering
+// subject_not_granted, and forwards through the normal filters; the agent-stream control stays
+// refused, and the row fails naming what the request was answered.
 func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -557,17 +558,10 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 			t.Errorf("a sub to %s was answered nothing in time, want err %s", subject, relayErrSubjectNotGranted)
 		}
 	}
-	// The frame names an event of the token's project, which the edge's rule passes to this
-	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
-	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: relayFrameReceipt(s.id), Data: []byte(`{"stray":true}`),
-		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relayLiveProject + "." + relayLiveProject + "-1.comment.created"}}}
-	if err := rig.dispatch.Connection().PublishMsg(stray); err != nil {
-		t.Fatalf("publish a frame of %s: %v", other, err)
-	}
-	select {
-	case frame := <-client.frames:
-		t.Fatalf("B subscribed %s for this socket: the other session's frame reached it as %s", bus.DeliverSubject(other), frame.raw)
-	case <-time.After(2 * time.Second):
+	// The server answers no responders when no subscription holds the subject, and Dispatch's
+	// connection is on the server that holds B's.
+	if _, err := rig.dispatch.Connection().RequestWithContext(testwait.Context(t), bus.DeliverSubject(other), nil); !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Fatalf("a request on the other session's relay subject %s was answered %v, want no responders", bus.DeliverSubject(other), err)
 	}
 
 	client.pub(bus.RelayReplyPrefix+"never.forwarded", relayReplyDone)
