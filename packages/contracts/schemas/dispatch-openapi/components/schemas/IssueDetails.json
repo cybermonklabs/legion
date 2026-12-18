@@ -212,7 +212,10 @@
       "type": "string"
     },
     "referenced_by_count": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "repo": {
       "type": [

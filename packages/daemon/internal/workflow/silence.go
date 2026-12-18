@@ -142,7 +142,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	// The root is the issue as recorded where the issue is its own root.
 	root := issue
 	issue = &worker.Scope.issue
-	owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, worker.Row)
+	owed, err := PhaseWorkerOwedTurn(ctx, e.store, e.cfg.RepositoryRenames, tx, *issue, worker.Row)
 	if err != nil || !owed {
 		return nil, err
 	}

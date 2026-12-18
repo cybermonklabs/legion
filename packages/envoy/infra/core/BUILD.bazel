@@ -16,6 +16,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/core",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nkeys//:nkeys",

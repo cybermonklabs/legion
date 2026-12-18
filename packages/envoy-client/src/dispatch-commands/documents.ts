@@ -37,7 +37,7 @@ import {
   refuseOpenDecisionBlocks,
   refuseRemovingOpenDecisionBlocks,
 } from "./decision-blocks";
-import { approvalLine, documentPlaysPlan, liveBlocks } from "./document-targets";
+import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
@@ -340,6 +340,7 @@ export async function docReadCommand(
       ? ownerArguments.ref.id
       : undefined);
   const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
   if (optionalBoolean(args, "blocks") === true) {
     if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
@@ -353,6 +354,7 @@ export async function docReadCommand(
     const trailer = [
       ...(listed.token === undefined ? [] : [`Document token: ${listed.token}`]),
       `Document version: ${listed.version === null ? "none yet" : listed.version}`,
+      ...retired,
     ];
     return {
       text: `${listed.text}\n\n${trailer.join("\n")}`,
@@ -396,7 +398,8 @@ export async function docReadCommand(
       version,
       resolved.owner.kind === "project" ? resolved.owner.project : resolved.owner.issue,
       shown,
-      cut
+      cut,
+      retired
     );
   }
   const documentPromise = client.docRead(resolved.artifact.id, version, cut);
@@ -411,7 +414,11 @@ export async function docReadCommand(
   const threadsResult = await threadsResultPromise;
   if (threadsResult.status === "rejected") throw threadsResult.reason;
   const threads = threadsResult.value;
-  const approval = approvalLine(resolved.artifact, typeof resolved.issue?.closed_at === "string");
+  const approval = approvalLine(
+    resolved.artifact,
+    typeof resolved.issue?.closed_at === "string",
+    resolved.retired === true
+  );
   // A live read's markdown holds no ask's state or answer: each answered ask is named beside the
   // token, and each resolved one, from the text's asks (liveTextAsks). A version read prints the
   // stored bytes, which are the record a person approved, and names none.
@@ -424,6 +431,7 @@ export async function docReadCommand(
     ...("sha256" in document && document.sha256 !== undefined
       ? [`Content: sha256:${document.sha256}`]
       : []),
+    ...retired,
     ...(approval === undefined ? [] : [approval]),
   ];
   return {

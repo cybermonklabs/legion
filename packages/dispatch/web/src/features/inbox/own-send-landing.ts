@@ -222,17 +222,21 @@ export function useInboxOwnSend({
    *  Reply's form (`settling`), or a composer Send's press (`composerHold`). It keeps it while the
    *  read its write's answer brought is out, while a newer press of the ask has overtaken it, for
    *  that press's own refusal (a composer's mark has no ask, so no press overtakes it), and while
-   *  the row is in the Inbox read the list draws, whatever its filters narrow it to (`inInbox`),
-   *  and the list does not draw the newest read yet (`readsAdopted`). A read can settle while a
-   *  pointer's travel or press over the list still draws the older one (`useMotionHold`), with
-   *  the row in it: so the form or the composer's box goes in the commit that takes its row away,
-   *  while its press is still live (`useHeldThroughAnswer`), and its hand-off finds the row gone
-   *  (`landAfterOwnSend`). The composer's press is kept from the answer on, not only once the
+   *  either the row is in the Inbox read the list draws, whatever its filters narrow it to
+   *  (`inInbox`), or it is open in the reading pane (`id === shownId`), and the list does not draw
+   *  the newest read yet (`readsAdopted`). The open pane stays kept while `!readsAdopted` holds
+   *  back selection hand-off. A read can settle while a pointer's travel or press over the list
+   *  still draws the older one or holds back the first read (`useMotionHold`): the form or the
+   *  composer's box goes in the commit that hands selection on, while its press is still live
+   *  (`useHeldThroughAnswer`), and its hand-off finds the row gone (`landAfterOwnSend`). The
+   *  composer's press is kept from the answer on, not only once the
    *  read settles: a hold begun then would begin in that commit's passive effects, which can run
    *  after the read's own hold has let the press end (`focus-place.ts`'s `afterComponents`). A
    *  mark that keeps nothing goes a commit later (`afterSelection`). */
   const keepsSend = (id: string, mark: SendMark): boolean =>
-    mark.settledAt === undefined || !noNewerPress(mark.ask) || (inInbox(id) && !readsAdopted);
+    mark.settledAt === undefined ||
+    !noNewerPress(mark.ask) ||
+    (!readsAdopted && (inInbox(id) || id === shownId));
 
   const markSent = (id: string, readBack: Promise<void>, ask?: AskSendMark, press?: WritePress) => {
     const mark: SendMark = { ask, press, settledAt: undefined };
@@ -267,7 +271,7 @@ export function useInboxOwnSend({
       row.kind === "thread" && row.thread.kind !== "ask" ? activeComposer(id) : undefined;
     if (send !== undefined) return send.status !== "refused";
     const mark = sentHere.current.get(id);
-    return mark !== undefined && mark.settledAt === undefined;
+    return mark !== undefined && (mark.settledAt === undefined || !readsAdopted);
   };
 
   const onAskSendStart = (press: AskPress) => {

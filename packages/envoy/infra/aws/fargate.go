@@ -4,9 +4,12 @@ import (
 	"errors"
 	"maps"
 
+	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
 // The parts both AWS components register identically: each child's options, its tags, the log
@@ -71,4 +74,38 @@ func (t fargateTask) args() *ecs.TaskDefinitionArgs {
 		ContainerDefinitions:    t.containerDefinitions,
 		Tags:                    t.tags,
 	}
+}
+
+// defaultLogRetentionDays is how long a component's log group keeps its logs when the consumer sets
+// no retention.
+const defaultLogRetentionDays = 30
+
+// orInt is *v, or def when v is nil.
+func orInt(v *int, def int) int {
+	if v == nil {
+		return def
+	}
+	return *v
+}
+
+// checkBothOrNeither refuses one of two inputs that come together given without the other, naming
+// the missing one.
+func checkBothOrNeither(a string, aGiven bool, b string, bGiven bool) error {
+	switch {
+	case aGiven && !bGiven:
+		return core.InputErrorf(b, "%s is required with %s: give both, or neither for the component's own", b, a)
+	case bGiven && !aGiven:
+		return core.InputErrorf(a, "%s is required with %s: give both, or neither for the component's own", a, b)
+	}
+	return nil
+}
+
+// resolveRegion is the region the consumer gives, or, when it gives none, the region of the aws
+// provider the component was given, read through it: invoke carries the component, whose providers
+// the read takes.
+func resolveRegion(ctx *pulumi.Context, given string, invoke pulumi.InvokeOption) pulumi.StringOutput {
+	if given != "" {
+		return pulumi.String(given).ToStringOutput()
+	}
+	return awssdk.GetRegionOutput(ctx, awssdk.GetRegionOutputArgs{}, invoke).Region()
 }

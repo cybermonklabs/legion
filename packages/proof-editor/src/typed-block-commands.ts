@@ -17,8 +17,9 @@ import {
   creatableValue,
 } from "./block-schema.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
+import { validateMinutesAttribute } from "./minutes-attribute.js";
 
-export type TypedBlockAttributeValue = string | boolean | readonly string[];
+export type TypedBlockAttributeValue = string | boolean | number | readonly string[];
 export type TypedBlockAttributes = Readonly<Record<string, TypedBlockAttributeValue>>;
 
 export interface TypedBlockCommandContext {
@@ -100,6 +101,9 @@ function validateValue(
         throw new Error(
           `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a boolean`
         );
+      return;
+    case "minutes":
+      validateMinutesAttribute(typeName, name, value);
       return;
     case "enum":
       if (typeof value !== "string" || !attribute.choices?.includes(value)) {

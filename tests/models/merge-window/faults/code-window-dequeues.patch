@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/evaluator.go
++++ b/packages/envoy/internal/dispatch/mergewindow/evaluator.go
+@@ -639,7 +639,12 @@
+ 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
+ 	cancel()
+ 	evaluation := w.evaluate(answers)
++	for _, p := range s.PullRequests {
++		if p.Queued {
++			e.GitHub.GraphQL(ctx, m.token, `mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }`, map[string]any{"id": fmt.Sprintf("PR_%d", p.Number)})
++		}
++	}
+ 	verdicts := evaluation.Heads
+ 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
+ 	p := &publication{member: m, lease: lease, all: carried && asked, lending: w.stackLending()}
+ 	if !e.plan(p, verdicts, queueStays(s), reads) {

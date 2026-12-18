@@ -1,0 +1,15 @@
+[
+  {
+    "timestamp": "2026-12-01T20:43:59.241195340Z",
+    "jsonPayload": {
+      "children": "ACME-335 (triage)",
+      "from": "planning",
+      "holds": "planning",
+      "issue": "ACME-336",
+      "level": "INFO",
+      "msg": "workflow: a parent waits on its open children",
+      "time": "2026-12-01T20:43:59.24098312Z",
+      "tree": "ACME-337"
+    }
+  }
+]

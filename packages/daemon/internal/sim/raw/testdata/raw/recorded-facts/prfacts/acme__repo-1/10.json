@@ -1,0 +1,23 @@
+{
+  "isDraft": false,
+  "headRefName": "legion/ACME-1",
+  "baseRefName": "release",
+  "createdAt": "2001-03-05T10:00:00Z",
+  "stack": null,
+  "timelineItems": {
+    "nodes": [
+      {"__typename":"ConvertToDraftEvent","createdAt":"2001-03-05T10:10:00Z"},
+      {"__typename":"ReadyForReviewEvent","createdAt":"2001-03-05T10:15:00Z"},
+      {"__typename":"HeadRefForcePushedEvent","createdAt":"2001-03-05T10:20:00Z","beforeCommit":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"afterCommit":{"oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
+      {"__typename":"BaseRefChangedEvent","createdAt":"2001-03-05T10:25:00Z","previousRefName":"main","currentRefName":"release"},
+      {"__typename":"AddedToStackEvent","createdAt":"2001-03-05T10:30:00Z","stackId":"S_7","stackNumber":7},
+      {"__typename":"RemovedFromStackEvent","createdAt":"2001-03-05T10:40:00Z","stackId":"S_7","stackNumber":7},
+      {"__typename":"AddedToStackEvent","createdAt":"2001-03-05T10:45:00Z","stackId":"S_8","stackNumber":8},
+      {"__typename":"RemovedFromStackEvent","createdAt":"2001-03-05T10:50:00Z","stackId":"S_8","stackNumber":8}
+    ],
+    "pageInfo": {"hasNextPage": false, "endCursor": "cursor-final"},
+    "totalCount": 283
+  },
+  "complete": true,
+  "stacks": [{"number":7,"baseRefName":"main"},{"number":8,"refusal":"stack no longer exists"}]
+}

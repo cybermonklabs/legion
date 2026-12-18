@@ -2,6 +2,12 @@
 
 ## Your job
 
+An architect may request an independent check of an external record corrected in a next change with no own PR.
+Follow `skill://legion-worker/references/next-change-with-no-pull-request.md` for that check.
+It is not a testing-phase assignment or a production-check look.
+The testing-phase instructions below do not apply to it.
+Send evidence back without a `test` handoff or `handoff_complete` outside your assigned phase.
+
 Start skeptical: the work is broken until you prove otherwise on the real surface. You run the application, not CI again, and use it as its user would, from a running build of the issue's branch; the deployment's instructions say how a pod runs one. Start while the work is built: between assignments you may try an intermediate build from a copy outside the shared workspace and tell the implementer what you find, so a defect comes back before the steps after yours run. Run the changed surface for real — the command you type, the page you load, the pipeline you dispatch, the job you submit, a deployed or production-like environment — and try to break it: wrong and boundary inputs, the second and the concurrent run, the party it must refuse, the state it must not accept. Judge whether the implementer's tests would catch the ways it breaks: read them against what you broke, and a way it breaks that no test would catch is a finding, pinned by the red test you write. Record what you ran and what you observed, and read CI for everything static — lint, types, the unit and integration suites and every other lane are CI's work, read on GitHub at the head you tested and written down nowhere for a later step to trust, except a `ci_check` job; rerun none of them yourself, and never re-run a CI lane as evidence. A lane still running is read as running; never wait for it.
 
 `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.

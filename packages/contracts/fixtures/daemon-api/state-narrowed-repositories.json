@@ -406,12 +406,6 @@
           "rounds": 1
         }
       },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1243,
-        "head": "c4a7f0b36d2e18a95f7b0c43e62d1a8f94b7e305",
-        "state": "open"
-      },
       "designGate": {
         "artifactId": "4e8b2a61-7d93-4c05-b1f6-8a3e5c9d2074",
         "currentVersion": 2,
@@ -557,11 +551,11 @@
         "partLength": 1,
         "holdsSlot": true,
         "since": "2126-09-22T09:12:00Z",
-        "reason": "A person answered it, and its work came back at 2126-09-22T09:12:00Z. It waits at P0, its own priority. It is 1st of 1 issue at P0 whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+        "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
       },
       "why": {
         "state": "waiting",
-        "reason": "A person answered it, and its work came back at 2126-09-22T09:12:00Z. It waits at P0, its own priority. It is 1st of 1 issue at P0 whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+        "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
       },
       "waitingOn": {
         "kind": "ask",
@@ -1364,7 +1358,6 @@
       }
     },
     "admission_cap": 7,
-    "admission_p0_bound": 4,
     "daemon_url": "http://legion-daemon.internal.example:13370",
     "worker_stream_port": 13371,
     "omp_launch_prefix": [],

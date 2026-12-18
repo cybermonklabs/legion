@@ -31,6 +31,7 @@ import {
   type SentDraft,
   type SentRequest,
   type StatementAnchor,
+  sameAnchor,
   sameStatement,
 } from "./send-request";
 
@@ -115,20 +116,6 @@ export function sameTarget(
 /** Whether a draft kept at `away` is the one kept for `at`: the same target and the same words. */
 function sameAway(away: AwayDraft, at: AwayAddress): boolean {
   return sameTarget(away, at) && sameAnchor(away.anchor, at.anchor);
-}
-
-/** Whether `a` and `b` name the same words of the same document: the same mark, or, where neither
- *  names one (a closed issue's document, which takes no mark), the same quote at the same reading
- *  of it. A composer with no anchor has none on either side. A kind switch writes the mark again
- *  under a new id, and the margin re-addresses that compose to it, so a draft the compose keeps
- *  is kept under the anchor it shows when it goes. */
-export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b;
-  return (
-    a.artifact === b.artifact &&
-    a.mark_id === b.mark_id &&
-    (a.mark_id !== undefined || (a.quote === b.quote && a.occurrence === b.occurrence))
-  );
 }
 
 /**

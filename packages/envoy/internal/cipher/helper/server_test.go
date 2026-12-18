@@ -133,6 +133,7 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 	for _, apply := range tune {
 		apply(r.srv)
 	}
+	exchangeUntilGiveUp(t, r.srv)
 	r.sock = filepath.Join(shortTempDir(t), "helper.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: r.sock, Net: "unix"})
 	if err != nil {
@@ -176,6 +177,16 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 		_ = r.srv.Serve(ctx, ln)
 	}()
 	return r
+}
+
+// exchangeUntilGiveUp gives a wall-clock rig the shared test give-up span for each exchange.
+// Counted from each handler's start, it ends after the rig's client calls, so a client held
+// between connect and write does not lose its call. A fake-clock rig keeps the five-second
+// default, whose deadlines only a move of the fake can end (registerWaits).
+func exchangeUntilGiveUp(t *testing.T, srv *Server) {
+	if srv.Clock == nil {
+		srv.ExchangeBound = testwait.UntilGiveUp(t)
+	}
 }
 
 // startRig is newRig plus an immediate machine login, so the returned rig's Broker already
@@ -253,10 +264,10 @@ func replyOf(t *testing.T, replies <-chan callAnswer, what string) Response {
 }
 
 // registerWaits accepts the deadlines of a register's own waits on the server's clock, for a
-// register with a wait of wait sent when that clock stood at start: the connection's first
-// deadline, 5 s on (server.go:183), the register's wait (waitForRegister, server.go:873), and the
-// connection's deadline for a register with a wait, the wait and 5 s on (server.go:213-215). A row
-// fires none of them: the register answers once its session enrolls.
+// register with a wait of wait sent when that clock stood at start, on a fake-clock rig:
+// handle's first connDeadline.set, 5 s on; the register's wait (waitForRegister); and handle's
+// post-register connDeadline.set, the wait and 5 s on. A row fires none of them: the register
+// answers once its session enrolls. The literals keep the production default independently checked.
 func registerWaits(start time.Time, wait time.Duration) func(at time.Time) bool {
 	waits := []time.Time{start.Add(5 * time.Second), start.Add(wait), start.Add(wait + 5*time.Second)}
 	return func(at time.Time) bool { return slices.ContainsFunc(waits, at.Equal) }
@@ -322,10 +333,9 @@ func TestUndrainTakesSessionsAgain(t *testing.T) {
 
 // TestADrainNoRestartFollowsEndsAtItsBound: a drain no restart follows — the install that sent it
 // died, or its restart reached another process — ends by itself once its bound passes, and the
-// helper logs that it did and takes registrations again. Before, such a helper refused every
-// registration on the machine until something restarted it (36 minutes on 2026-11-16,
-// dispatch://INFRA-3950). No clock decides the row. First, with the product's own timer, which
-// runs on the server's clock, a fake the row moves: a drain of a 1 s bound arms that timer for
+// helper logs that it did and takes registrations again. No clock decides the row. First,
+// with the product's own timer, which runs on the server's clock, a fake the row moves: a drain
+// of a 1 s bound arms that timer for
 // exactly its bound, still holds a moment short of it, and ends by itself and logs so when the
 // fake reaches it. A drain that ended early would let a session register in the gap before the
 // install restarts the helper, and that session would lose its grants. Then the test holds the

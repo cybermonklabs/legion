@@ -85,7 +85,7 @@ func (c catalogTrigger) writes() string {
 // function, fails here until its twin is created. It holds the analysis to what it must find: the
 // three deferred triggers of 20261203101732 and 20261203101733 and the four of issue_resolved
 // (20261205103100, 20261205103101), whose issue_resolved_recompute takes the lock exclusive, and
-// the three of 20261206010101 and events_session_title not.
+// the three of 20261206010101, the rank's of 20261206095643 and events_session_title not.
 //
 // Negative control: 20261206010000 without priority_tuples_priority_members_exclusive, and the test
 // fails naming priority_tuples_priority_members as a trigger with no twin.
@@ -168,7 +168,7 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 			t.Errorf("the analysis does not read %s as a trigger that takes the lock exclusive; it reads these: %v", want, names(exclusiveTriggers))
 		}
 	}
-	for _, want := range []string{"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_delete", "events_session_title"} {
+	for _, want := range []string{"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_delete", "issues_priority_members_rank", "events_session_title"} {
 		if !slices.Contains(names(notExclusive), want) {
 			t.Errorf("the analysis does not read %s as a deferred trigger that takes the lock shared or not at all; it reads these as exclusive: %v", want, names(exclusiveTriggers))
 		}

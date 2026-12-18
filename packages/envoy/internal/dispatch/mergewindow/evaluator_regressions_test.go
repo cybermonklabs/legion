@@ -60,6 +60,12 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
 	h := g.h
 	h.Evaluator.QueueCaps = mergewindow.QueueCaps{mergewindowtest.Repo: 1}
+	load := h.Evaluator.Load
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := load(ctx, repo, now)
+		s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+		return s, err
+	}
 	h.Pass()
 	requireHeads(t, "failure before the read gap bound", g.w, g.held+" failure")
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}
@@ -105,7 +111,7 @@ func TestEvaluatorPostOrderCountsWithheldSuccessesAndCappedFailuresAsDeferred(t 
 	h.Pass()
 	requireHeads(t, "the pass that could not mint o/r's check token", w)
 	prs["o/q"] = []mergewindow.PullRequest{
-		pull(1, issueRank(1, "ACME", "A"), atHead(free), failedChecks),
+		pull(1, issueAt("ACME", 10), atHead(free), failedChecks),
 		pull(2, mergewindow.DeliveryRank{}, atHead(failure), failedChecks),
 	}
 	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)

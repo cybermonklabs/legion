@@ -122,7 +122,7 @@ func TestATeardownReadsAnEntryStartOrACheckLookBesideAWakeAsWorkThePodWasGiven(t
 			st := migratedStore(t)
 			last := wakesBesideWork(t, st, tc.entry, tc.look)
 			decision, err := st.IssueRelease(context.Background(), "legion", IssueReleased{Issue: rootIssue, Tree: rootIssue,
-				IssueGeneration: 1, TreeGeneration: 1, Row: last}, record.OutOfWorkflow)
+				IssueGeneration: 1, TreeGeneration: 1, Row: last}, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("IssueRelease: %v", err)
 			}
@@ -404,7 +404,7 @@ func TestARecordedReleaseIsNeverCancelled(t *testing.T) {
 	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
 
 	decision, err := st.IssueRelease(ctx, "legion", IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1,
-		TreeGeneration: 1, Row: last}, record.OutOfWorkflow)
+		TreeGeneration: 1, Row: last}, record.OutOfWorkflowStatuses)
 	if err != nil || decision.Act != ReleaseActs || !decision.PodTaken {
 		t.Fatalf("the teardown's next attempt = %s for %s (pod taken %t), %v; want it to act: the pod is gone", decision.Act, decision.Cause, decision.PodTaken, err)
 	}
@@ -434,13 +434,13 @@ func TestACommittedReleaseIsNeverCancelled(t *testing.T) {
 	stoppedByTheRelease(t, st, claim.RoleImplementer, boundary)
 	stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
 	release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
-	committed, err := st.CommitIssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+	committed, err := st.CommitIssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses)
 	if err != nil || committed.Act != ReleaseActs || !committed.Committed || committed.PodTaken {
 		t.Fatalf("the runtime's read = %s (committed %t, pod taken %t), %v; want it to act and commit", committed.Act, committed.Committed, committed.PodTaken, err)
 	}
 	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
 
-	again, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+	again, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses)
 	if err != nil || again.Act != ReleaseActs || !again.Committed || again.PodTaken {
 		t.Fatalf("the teardown's next read = %s for %s (committed %t, pod taken %t), %v; want it to act on the committed release and ask the runtime again",
 			again.Act, again.Cause, again.Committed, again.PodTaken, err)
@@ -467,7 +467,7 @@ func TestARuntimeReadThatDoesNotActCommitsNothing(t *testing.T) {
 	stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
 	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
 	release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
-	read, err := st.CommitIssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+	read, err := st.CommitIssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses)
 	if err != nil || read.Act != ReleaseCancel || read.Committed {
 		t.Fatalf("the runtime's read after the takeover = %s (committed %t), %v; want a cancel that commits nothing", read.Act, read.Committed, err)
 	}

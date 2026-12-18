@@ -1,0 +1,43 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/rank.go
++++ b/packages/envoy/internal/dispatch/mergewindow/rank.go
+@@ -1,6 +1,10 @@
+ package mergewindow
+ 
+-import "github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
++import (
++	"math"
++
++	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
++)
+ 
+ // Order is how one delivery rank stands against another.
+ type Order int
+@@ -25,3 +29,20 @@
+ func CompareRank(a, b DeliveryRank) Order {
+-	return compareBy(a, b, deliveryrank.CompareRanked)
++	return compareBy(a, b, func(ar, br deliveryrank.Ranked) deliveryrank.Order {
++		ap, bp := math.MaxInt, math.MaxInt
++		if a.Priority != nil {
++			ap = *a.Priority
++		}
++		if b.Priority != nil {
++			bp = *b.Priority
++		}
++		switch {
++		case ap < bp:
++			return deliveryrank.Higher
++		case ap > bp:
++			return deliveryrank.Below
++		case a.Project != b.Project:
++			return deliveryrank.Same
++		}
++		return deliveryrank.Compare(ar.Own, br.Own)
++	})
+ }
+@@ -34,5 +55,3 @@
+ func compareEffective(a, b DeliveryRank) Order {
+-	return compareBy(a, b, func(a, b deliveryrank.Ranked) deliveryrank.Order {
+-		return deliveryrank.Compare(a.Effective, b.Effective)
+-	})
++	return CompareRank(a, b)
+ }

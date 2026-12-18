@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  On a local stack, a memory store `secret set`, `delete`, `restore` or `retag` whose sync of the
+  file's directory or read of the file back failed after it had replaced the file no longer prints
+  that error as a plain failure. The file may hold the write, so the error now says the store's
+  answer leaves open whether the write landed, and a `retag` asks the broker to reread the secret,
+  as after any retag whose outcome is open. A write that fails before it replaces the file still
+  answers a plain failure.
+time: 2026-12-08T05:24:43Z
+custom:
+    Issue: pr7933

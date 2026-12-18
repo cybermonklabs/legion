@@ -4,6 +4,11 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import {
+  answerAskAnswers,
+  answerAskHandOns,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError, type WriteBounds } from "../../api/client";
@@ -37,6 +42,10 @@ installAskCardApiMocks();
 // one does not keep pace with. So the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
+/** A fetch that failed, which the write is tried again after: it goes late, for the reader to
+ *  stop. */
+const dropped = (path: string) => new NetworkError(path, new TypeError("Failed to fetch"));
+
 /** The card's **Hand this question to…**, from its split button's menu, which opens the people
  *  picker (`PeoplePicker`); the people are read as it opens. The press of `person` hands the
  *  ask to them on the clock the case holds from there. */
@@ -63,9 +72,7 @@ async function askBack(user: UserEvent, container: HTMLElement) {
 // composer's and speak of a message: it says what its Retry does with the hand-on.
 test("a hand-on the reader stopped says what Retry does, not a message's words", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
-  const handAskTo = spyOn(api, "handAskTo").mockRejectedValue(
-    new NetworkError("/api/v1/asks/ask-1/asked-of", new TypeError("Failed to fetch"))
-  );
+  const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v1/asks/ask-1/asked-of"));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -94,19 +101,14 @@ test("a hand-on the reader stopped says what Retry does, not a message's words",
   }
 });
 
-/** A fetch that failed, which the write is tried again after: it goes late, for the reader to
- *  stop. */
-const dropped = (path: string) => new NetworkError(path, new TypeError("Failed to fetch"));
-
-/** An open question on its card over the held clock, its answer write `answerAsk`: the reader
- *  picks Ship and presses Answer. */
+/** An open question on its card over the held clock, its answer write answered by `answer`: the
+ *  reader picks Ship and presses Answer. Answers the route the write goes to, with the card. */
 async function answerOpenQuestion(
-  answerAsk: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>
+  answer: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>
 ) {
   const open = answeredAsk({ answer: null, state: "open" });
-  const rendered = renderCard(
-    <AskCard answerAsk={answerAsk} ask={open} initialThread={thread(open, [])} />
-  );
+  const answerAsk = answerAskAnswers().mockImplementation(answer);
+  const rendered = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const card = within(rendered.view.container);
@@ -118,7 +120,7 @@ async function answerOpenQuestion(
   );
   await user.click(await card.findByRole("radio", { name: "Ship" }));
   await user.click(card.getByRole("button", { name: "Answer" }));
-  return { ...rendered, card, open };
+  return { ...rendered, answerAsk, card, open };
 }
 
 // An answer the reader stopped may have been saved: the card says so, and that its Retry asks
@@ -173,7 +175,7 @@ test("an answer stopped on a question that closed promises no Retry the card doe
 // A question back the reader stopped may have been sent: the card says so, and that its Retry
 // asks again under its key, rather than a failure it cannot know of.
 test("a clarification the reader stopped says Retry asks again under its key, not that it failed", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
+  const createComment = answerIssueComments().mockRejectedValue(
     dropped("/api/v1/issues/CORE-1/comments")
   );
   const open = answeredAsk({ answer: null, state: "open" });
@@ -203,7 +205,7 @@ test("a clarification the reader stopped says Retry asks again under its key, no
 // A reply the reader stopped on an answered question may have been posted: the composer says so,
 // and that its Retry asks again under its key, rather than a failure it cannot know of.
 test("a reply the reader stopped says Retry asks again under its key", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
+  const createComment = answerIssueComments().mockRejectedValue(
     dropped("/api/v1/issues/CORE-1/comments")
   );
   const answered = answeredAsk();
@@ -268,9 +270,7 @@ function answersOnTheClock<T>(answer: T): () => Promise<T> {
 test("a stopped hand-on's Retry after the card moves to another ask hands on the ask it was pressed on", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const next = nextQuestion();
-  const handAskTo = spyOn(api, "handAskTo").mockRejectedValue(
-    dropped("/api/v1/asks/ask-1/asked-of")
-  );
+  const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v1/asks/ask-1/asked-of"));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -292,7 +292,7 @@ test("a stopped hand-on's Retry after the card moves to another ask hands on the
     expect(handAskTo).toHaveBeenCalledTimes(stopped + 1);
     const again = handAskTo.mock.calls.at(-1);
     expect(again?.[0]).toBe("ask-1");
-    expect(again?.[1]).toBe("bob");
+    expect(again?.[1]).toEqual({ asked_of: "bob" });
   } finally {
     realClock();
     view.unmount();
@@ -306,17 +306,16 @@ test("a stopped hand-on's Retry after the card moves to another ask hands on the
 // the ask the card shows, it would answer that ask with the first one's answer, or be refused
 // `422 KEY_REUSED` where the first had reached Dispatch, since the key covers the path.
 test("a stopped answer's Retry after the card moves to another ask answers the ask it was pressed on", async () => {
-  const answerAsk = mock((_id: string, _input: AnswerAskInput, _bounds: WriteBounds) =>
+  const { answerAsk, open, queryClient, rerender, view } = await answerOpenQuestion(() =>
     Promise.reject<Ask>(dropped("/api/v1/asks/ask-1/answer"))
   );
-  const { open, queryClient, rerender, view } = await answerOpenQuestion(answerAsk);
   try {
     await stopTheLateWrite(queryClient);
     const stoppedKey = answerAsk.mock.calls[0]?.[2].key;
     const stopped = answerAsk.mock.calls.length;
 
     const next = nextQuestion();
-    rerender(<AskCard answerAsk={answerAsk} ask={next} initialThread={thread(next, [])} />);
+    rerender(<AskCard ask={next} initialThread={thread(next, [])} />);
     answerAsk.mockImplementation(
       answersOnTheClock({ ...open, answer: firstAnswer, state: "answered" })
     );
@@ -341,15 +340,10 @@ test("an answer that lands after the card moves to another ask leaves that ask's
   const open = answeredAsk({ answer: null, state: "open" });
   const next = nextQuestion();
   const lands = answersOnTheClock<Ask>({ ...open, answer: firstAnswer, state: "answered" });
-  const answerAsk = mock((_id: string, _input: AnswerAskInput, _bounds: WriteBounds) => lands());
+  const answerAsk = answerAskAnswers().mockImplementation(() => lands());
   const onAnswered = mock((_id: string) => {});
   const { queryClient, rerender, view } = renderCard(
-    <AskCard
-      answerAsk={answerAsk}
-      ask={open}
-      initialThread={thread(open, [])}
-      onAnswered={onAnswered}
-    />
+    <AskCard ask={open} initialThread={thread(open, [])} onAnswered={onAnswered} />
   );
   try {
     jest.useFakeTimers();
@@ -360,14 +354,7 @@ test("an answer that lands after the card moves to another ask leaves that ask's
     await user.click(screen.getByRole("button", { name: "Answer" }));
 
     setAnswerDraft(next.id, "Hold until Friday");
-    rerender(
-      <AskCard
-        answerAsk={answerAsk}
-        ask={next}
-        initialThread={thread(next, [])}
-        onAnswered={onAnswered}
-      />
-    );
+    rerender(<AskCard ask={next} initialThread={thread(next, [])} onAnswered={onAnswered} />);
     await tick(1_000);
 
     expect(answerAsk).toHaveBeenCalledTimes(1);
@@ -388,7 +375,7 @@ test("an answer that lands after the card moves to another ask leaves that ask's
 // A question back's Retry posts the stopped text on the first ask's issue, under its key, and its
 // landing drops that text from the first ask's draft, where it was written.
 test("a stopped question back's Retry after the card moves to another ask posts on the ask it was pressed on", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
+  const createComment = answerIssueComments().mockRejectedValue(
     dropped("/api/v1/issues/CORE-1/comments")
   );
   const open = answeredAsk({ answer: null, state: "open" });

@@ -1,8 +1,6 @@
 package store
 
 import (
-	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -18,24 +16,15 @@ const outboxKindsRelease = "the release that keeps the outbox's kinds in a table
 // place of outbox_kind_check.
 const outboxKindKey = "outbox_kind_fkey"
 
+// outboxConstraintCount counts the constraints of the outbox named $1, as text.
+const outboxConstraintCount = `select count(*)::text from pg_constraint where conrelid = 'outbox'::regclass and conname = $1`
+
 // refusedForItsKind says whether err is the outbox's refusal of a row whose kind outbox_kinds does
-// not hold: the foreign key's, SQLSTATE 23503 (outboxKindKey). A database migrated through the
-// whole set refuses such a row so, where one below migrations.OutboxKinds refused it by the check
-// (23514 on outbox_kind_check).
+// not hold: the foreign key's, SQLSTATE 23503 (outboxKindKey). A database migrated through
+// migrations.OutboxKinds and below 20261207062440_drop_outbox_kinds refuses such a row so, where one
+// below migrations.OutboxKinds refused it by the check (23514 on outbox_kind_check).
 func refusedForItsKind(err error) bool {
 	return refusedBy(err, "23503", outboxKindKey)
-}
-
-// runTheOutboxKindsWayBack runs the way back of the outbox kinds' release on conn, as a rollback to
-// a release below a migration that writes outbox_kind_check runs it first: migrations.OutboxKinds
-// stands above each of them, and the ways back of a rollback run newest first, so the way back of
-// the task copies (runTheTaskCopiesWayBack) runs after this one, over the check this one writes
-// again from the table's rows.
-func runTheOutboxKindsWayBack(t *testing.T, conn *wayBackConn) {
-	t.Helper()
-	if _, err := conn.run(t, wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before the way back of every migration below it: %v", outboxKindsRelease, err)
-	}
 }
 
 // withoutTheKindCheck is shape without its line of outbox_kind_check, whose list the way back
@@ -52,34 +41,22 @@ func withoutTheKindCheck(shape []string) []string {
 // foreign key, in place of the check outbox_kind_check. The database is one the release before
 // wrote, migrated through every version below this one, with a pending row of each kind its check
 // admits, each read off the check (admittedOutboxKinds) and each on an issue of its own with a
-// payload, an attempt count, a due time and an error of its own. Migrated through this one and no
-// later migration, it keeps every row whole, the table holds exactly the kinds the check named,
-// forty-one, and the check is gone. After every embedded migration (Migrate) the table holds each
-// of the forty-one beside any kind a later migration inserted, the foreign key refuses a row of a
-// kind the table does not hold (23503), and a row inserted into the table, as a later migration
-// that adds a kind inserts one, admits its kind.
+// payload, an attempt count, a due time and an error of its own. Migrated through this one, it
+// keeps every row whole, the table holds exactly the kinds the check named, forty-one, the check is
+// gone, and the foreign key refuses a row of a kind the table does not hold (23503).
 //
 // The negative controls are the migration with a kind cut from its rows, which fails the upgrade
-// on the pending row of that kind, the migration without the foreign key, where the row of no
-// kind is taken, and the migration that keeps the check, which refuses the kind the inserted row
-// adds.
+// on the pending row of that kind, and the migration without the foreign key, where the row of no
+// kind is taken.
 func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, migrations.OutboxKinds-1)
 	named := admittedOutboxKinds(t, store)
 	if len(named) != 41 {
 		t.Fatalf("the check below the migration names %d kinds, want the 41 of 20261202072600: %v", len(named), named)
 	}
-	for i, kind := range named {
-		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, $2, jsonb_build_object('pending', $1::text), $3, now() + make_interval(mins => $3), $4)`,
-			kind, fmt.Sprintf("LEGION-%d", 300+i), i, fmt.Sprintf("attempt %d failed", i)); err != nil {
-			t.Fatalf("queue a pending %s row under the release before: %v", kind, err)
-		}
-	}
-	const pendingRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
+	queueOnIssues(t, store, 300, named)
 	before := rowsAsText(t, store, pendingRows)
 
 	migrateThrough(t, store, migrations.OutboxKinds)
@@ -95,27 +72,8 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 	if got := rowsAsText(t, store, check); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("outbox_kind_check after the migration = %v constraints, want none: the foreign key stands in its place", got)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through every embedded migration: %v", err)
-	}
-	held = rowsAsText(t, store, `select kind from outbox_kinds`)
-	for _, kind := range named {
-		if !slices.Contains(held, kind) {
-			t.Fatalf("outbox_kinds after every embedded migration lacks %s, want each kind the check named among its rows: %v", kind, held)
-		}
-	}
 	if err := queueRowOfKind(store, "nope"); !refusedForItsKind(err) {
 		t.Fatalf("queueing a row of a kind that is none = %v, want the foreign key to refuse it (23503)", err)
-	}
-	const later = "a_later_releases_kind"
-	if err := queueRowOfKind(store, later); !refusedForItsKind(err) {
-		t.Fatalf("queueing a %s row before the table holds it = %v, want the foreign key to refuse it (23503)", later, err)
-	}
-	if _, err := store.Pool().Exec(ctx, `insert into outbox_kinds (kind) values ($1) on conflict do nothing`, later); err != nil {
-		t.Fatalf("insert the kind %s, as a later migration that adds a kind does: %v", later, err)
-	}
-	if err := queueRowOfKind(store, later); err != nil {
-		t.Fatalf("queue a %s row once the table holds its kind: %v", later, err)
 	}
 }
 
@@ -162,13 +120,12 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 	if !slices.Equal(admitted, held) {
 		t.Fatalf("the check after the way back admits %v, want exactly the kinds the table held: %v", admitted, held)
 	}
-	const key = `select count(*)::text from pg_constraint where conrelid = 'outbox'::regclass and conname = $1`
 	for _, gone := range []struct {
 		what   string
 		stands bool
 	}{
 		{what: "the table outbox_kinds", stands: tableExists(t, store, "outbox_kinds")},
-		{what: "the foreign key " + outboxKindKey, stands: !slices.Equal(rowsAsText(t, store, key, outboxKindKey), []string{"0"})},
+		{what: "the foreign key " + outboxKindKey, stands: !slices.Equal(rowsAsText(t, store, outboxConstraintCount, outboxKindKey), []string{"0"})},
 		{what: "the version row", stands: timesRecorded(t, store, migrations.OutboxKinds) != 0},
 	} {
 		if gone.stands {

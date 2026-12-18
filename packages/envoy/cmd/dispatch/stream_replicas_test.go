@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -328,7 +329,8 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	// every member's (testnats.Cluster.AwaitStatistics), whichever of them leads.
 	cluster.AwaitStatistics(t)
 
-	var stdout, stderr bytes.Buffer
+	var stdout logtest.Buffer
+	var stderr bytes.Buffer
 	code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
 		"NATS_URLS":                cluster.URL(),
 		"DATABASE_URL":             database.Pool.Config().ConnString(),

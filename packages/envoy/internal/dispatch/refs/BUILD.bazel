@@ -24,6 +24,7 @@ go_library(
         "heads.go",
         "held_document_blocks.go",
         "interaction_nodes.go",
+        "issue_backlink_counts.go",
         "issues.go",
         "item_block_nodes.go",
         "item_blocks.go",
@@ -43,12 +44,14 @@ go_library(
         "target_prefixes.go",
         "target_texts.go",
         "typed_facts.go",
+        "version_texts.go",
         "visibility.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
@@ -58,6 +61,7 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_sync//singleflight",
     ],
 )
 
@@ -69,6 +73,8 @@ go_test(
         "ask_anchor_spelling_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
+        "backlink_comment_blocks_cost_test.go",
+        "backlink_comment_cost_test.go",
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "backlink_reasoning_test.go",
@@ -80,6 +86,7 @@ go_test(
         "blocks_test.go",
         "caused_lock_steps_test.go",
         "changed_by_run_edges_test.go",
+        "closure_hidden_nodes_test.go",
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
         "closure_test.go",
@@ -129,6 +136,7 @@ go_test(
         "statement_timing_test.go",
         "store_arm_kinds_test.go",
         "target_of_test.go",
+        "version_texts_test.go",
         "visibility_census_author_test.go",
         "visibility_census_seed_test.go",
         "visibility_census_test.go",
@@ -140,6 +148,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":refs"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",

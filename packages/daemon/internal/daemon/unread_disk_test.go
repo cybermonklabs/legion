@@ -355,7 +355,7 @@ type commitWatch struct {
 }
 
 func (s *commitWatch) CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased,
-	outOfWorkflow func(status string) bool) (store.ReleaseDecision, error) {
+	outOfWorkflow []string) (store.ReleaseDecision, error) {
 	decision, err := s.outboxTrees.CommitIssueRelease(ctx, project, release, outOfWorkflow)
 	if err == nil && decision.Committed {
 		s.commits.Add(1)
@@ -632,7 +632,7 @@ func TestAFailedReadsErrorIsQuotedAsData(t *testing.T) {
 	t.Run("the_round's_notices", func(t *testing.T) {
 		holdsQuoted(t, "roundKeptMessage", roundKeptMessage("LEGION-208", "pod-a", podUpdateDrift, nil, runtime.WorkspaceWork{}, failed))
 		holdsQuoted(t, "workspaceTakenMessage", workspaceTakenMessage("LEGION-208", "round-1", "pod-a", runtime.BreakingDrift+podUpdateDrift,
-			nil, runtime.WorkspaceWork{}, failed, false, repositoryMove{}))
+			nil, recordedRead{err: failed}, false, repositoryMove{}))
 		holdsQuoted(t, "launchTakenMessage", launchTakenMessage(runtime.TakenPod{Claim: mustClaimToken(t, "LEGION-208", claim.RoleReviewer),
 			Issue: "LEGION-208", PodUID: "pod-a", Why: "the stream moved", Err: failed}))
 	})

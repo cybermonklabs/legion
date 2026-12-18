@@ -11,6 +11,23 @@ exports_files(
     ],
 )
 
+# The merge-window model's files the tests of //packages/envoy/internal/dispatch/mergewindow read,
+# named in the data of mergewindow_test (and so of mergewindow_model_test): merge_window.qnt, which
+# each Quint file of that package's testdata imports, directly or through sequence_actions.qnt;
+# merge_window_checks.qnt, whose module merge_window_full the sample tests have Quint run
+# (modelFullSampled); and the model's saved race, which the replays and TestModelSavedRaceSchema
+# read (modelRacePath).
+# keep
+filegroup(
+    name = "reads_mergewindow",
+    srcs = [
+        "merge-window/merge_window.qnt",
+        "merge-window/merge_window_checks.qnt",
+        "merge-window/traces/accepted-race.itf.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/mergewindow:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -22,6 +39,13 @@ filegroup(
 filegroup(
     name = "fixture",
     srcs = glob(["fixture/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The native merge-window steps and build Jobs read all modules, patches and execution notes.
+filegroup(
+    name = "merge_window",
+    srcs = glob(["merge-window/**"]),
     visibility = ["//visibility:public"],
 )
 

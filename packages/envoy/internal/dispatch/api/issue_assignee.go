@@ -16,8 +16,8 @@ import (
 
 // parseIssueAssignee decodes the tri-state `assignee` field of an issue write. Absent →
 // (nil, false): leave it alone. JSON null → (nil, true): clear it, which only an update does; a
-// create reads a null as naming nobody, as it reads an absent field, and fills the assignee in
-// (defaultAssignee). A string → its canonical email, which must name a person who has signed in
+// create reads null as naming nobody, as it reads an absent field, and fills the default unless
+// unassigned is true. A string → its canonical email, which must name a person who has signed in
 // (400 ASSIGNEE_NOT_ALLOWED otherwise). Anything else → 400 INVALID_ISSUE.
 func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage) (assignee *string, provided bool, err error) {
 	if len(raw) == 0 {
@@ -81,9 +81,8 @@ func actorPerson(actor model.Actor) (string, bool) {
 // human sets through PUT /api/v1/projects/{key}/default-assignee or PATCH /api/v2/projects/{key}
 // with default_assignee). parent is nil for a parent of another project, which passes on no
 // assignee (createIssueFrom), so such an issue falls to its own project's default. A create that
-// names a person never reaches here: parseIssueAssignee checks that login instead. So no create
-// leaves an issue nobody holds, under a parent that holds nobody included; only PATCH
-// /api/v1/issues/{key} or PATCH /api/v2/issues/{key} with a null assignee does.
+// names a person never reaches here: parseIssueAssignee checks that login instead. A create
+// explicitly marked unassigned bypasses this rule.
 //
 // The last step is the stored column as it stands, which every project names
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql): a shared token
@@ -139,6 +138,35 @@ func (s *server) signedInUsers(ctx context.Context) ([]dispatchUser, error) {
 		return nil, fmt.Errorf("list people: %w", err)
 	}
 	return users, nil
+}
+
+type directoryPerson struct {
+	Name  *string `json:"name"`
+	Email string  `json:"email"`
+}
+
+func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (directoryPerson, error) {
+		var person directoryPerson
+		err := row.Scan(&person.Name, &person.Email)
+		return person, err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if people == nil {
+		people = []directoryPerson{}
+	}
+	WriteJSON(w, http.StatusOK, people)
 }
 
 // whoamiUser is the body GET /api/v1/whoami answers a person at a browser.

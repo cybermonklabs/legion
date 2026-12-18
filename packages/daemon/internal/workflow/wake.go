@@ -129,7 +129,7 @@ type Pods interface {
 	// an issue waits in the admission line, and the slot's start is what brings its worker back,
 	// so its backstop wakes no one (podBackstopDue). An older such start brings no one back, since
 	// admission finishes it without acting, so it silences no backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow []string) (bool, error)
 	// CancelPodBackstops drops every open backstop of issue: a parent that moves into
 	// awaiting_children has no phase for one to wake a role of it into (awaitChildren).
 	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
@@ -890,7 +890,7 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || !found {
 		return intake.Result{}, err
 	}
-	waits, err = e.cfg.Pods.WaitsForItsSlot(ctx, tx, fact.Issue)
+	waits, err = e.cfg.Pods.WaitsForItsSlot(ctx, tx, fact.Issue, record.OutOfWorkflowStatuses)
 	if err != nil {
 		return intake.Result{}, err
 	}

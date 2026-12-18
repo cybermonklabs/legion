@@ -1,7 +1,7 @@
 # Acceptance, the merge and the close
 
-Read the section for your step of `skill://legion-architect`, sections 4 to 7.
-Where it says to ask a person, a child's own architect sends the question to the architect above it.
+Read your step in `skill://legion-architect`, sections 4 to 7.
+A child architect sends questions for a person to the architect above it.
 
 ## Retro's result
 
@@ -103,8 +103,9 @@ When GitHub refuses its `resolveReviewThread`, open a `dispatch ask` with the th
 
 ## The close
 
-The merge puts the issue in `verifying`, and the daemon closes it (`done`) once each check passes.
+The daemon closes a merged issue (`done`) when all close conditions hold.
 A root's close lingers the tree for `linger_hours`.
+For a no-PR next change, follow `skill://legion-worker/references/results.md`.
 
 ## Hand-over at a root's linger
 

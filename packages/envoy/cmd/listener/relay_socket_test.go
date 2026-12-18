@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -189,7 +190,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	client.subscribeOwn(session)
 
 	prober := rig.client
-	logger := logging.NewWithWriter("prober", &bytes.Buffer{})
+	logger := logging.NewWithWriter("prober", &logtest.Buffer{})
 	if !probeSessionConnection(t.Context(), clock.Real(), prober, session, logger) {
 		t.Fatal("the probe of a session whose socket subscribes its relay subject read stopped, want connected")
 	}
@@ -1169,7 +1170,7 @@ func TestARelaySocketCarriesEveryValueOfAHeaderInOrder(t *testing.T) {
 func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {
 	t.Parallel()
 	routes := http.NewServeMux()
-	logger := logging.NewWithWriter("not-edge", &bytes.Buffer{})
+	logger := logging.NewWithWriter("not-edge", &logtest.Buffer{})
 	registerV1Routes(routes, &listenerDeps{}, "not-edge", logger)
 	server := httptest.NewServer(apiAuth(listenerAPIAuth{logger: logger}, routes))
 	t.Cleanup(server.Close)

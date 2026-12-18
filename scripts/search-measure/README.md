@@ -28,7 +28,7 @@ The measurement scripts harvest and measure the server through its read API, wit
 
 `load_fixture.py` creates a database, migrates it and loads the corpus.
 
-- The migration is this tree's own: `envoy-dispatch census` calls `store.Migrate` before it counts anything, the same call the server makes at boot, so the fixture's schema is the schema the server being measured expects.
+- The migration is this tree's own: `envoy-dispatch backfill-block-ids` calls `store.Migrate` before it does anything else, the same call the server makes at boot, so the fixture's schema is the schema the server being measured expects.
 
 - The rows go in with `COPY`, which fires every row-level trigger, and the triggers fill every `search` vector.
 
@@ -114,7 +114,8 @@ A run refuses a case whose text has moved since the descriptors were built, and 
 `score_set.py` measures the relevance of Dispatch search results against a frozen labelled set.
 
 - `read-set` validates a frozen set and reports its query counts and agreement with the second judge.
-With `--show-prompt`, it checks that the selected set contains the query before reading the prompt or context. It does not read the second-judge sample.
+With `--show-prompt`, it checks that the selected set contains the query before reading the prompt or context.
+It does not read the second-judge sample.
 
 - `run` sends the set's queries to one Dispatch server in one search mode and saves the ranked answers.
 Before searching, it checks the URL, bearer file, mode, pace, output path, and local set.

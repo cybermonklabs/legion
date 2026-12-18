@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -265,7 +266,7 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 		}
 
 		answer := treesRequest(t, handler, "/api/v1/me/replies", true)
-		var list model.MyRepliesResponse
+		var list displaymodel.MyRepliesResponse
 		if err := json.Unmarshal(answer.Body.Bytes(), &list); err != nil {
 			t.Fatalf("decode /api/v1/me/replies: %v", err)
 		}
@@ -339,12 +340,12 @@ func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 		t.Fatalf("create the message: status=%d body=%s", res.Code, res.Body.String())
 	}
 
-	var answer model.SearchResponse
+	var answer displaymodel.SearchResponse
 	raw := treesRequest(t, handler, "/api/v1/search?q="+term, true)
 	if err := json.Unmarshal(raw.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the search answer: %v", err)
 	}
-	byKind := make(map[string]model.SearchResult, len(answer.Results))
+	byKind := make(map[string]displaymodel.SearchResult, len(answer.Results))
 	for _, result := range answer.Results {
 		byKind[result.Kind] = result
 	}

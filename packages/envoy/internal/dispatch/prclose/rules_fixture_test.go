@@ -134,7 +134,7 @@ func (r *rulesRig) priority(key string, gone bool) {
 	if _, exists, err := prioritystore.Read(r.ctx, tx, id); err != nil {
 		must(r.t, err)
 	} else if !exists {
-		must(r.t, prioritystore.Create(r.ctx, tx, id, map[string]string{"title": "Ship widgets"}, fixtureActor, r.now))
+		must(r.t, prioritystore.Create(r.ctx, tx, id, prioritystore.Attributes{Title: "Ship widgets"}, fixtureActor, r.now))
 	}
 	must(r.t, prioritystore.Advance(r.ctx, tx, key, id, fixtureActor, r.now))
 	if gone {

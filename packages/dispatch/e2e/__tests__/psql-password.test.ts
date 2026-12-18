@@ -5,6 +5,7 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
+import { shellQuote } from "../../scripts/shell-quote";
 import { handOverMessage } from "../local-instance-support";
 import { DatabaseUrlRefused, splitDatabaseUrl } from "../pg-url";
 import { resetSession, sql, sqlAt } from "../psql";
@@ -159,14 +160,14 @@ function runScriptPsql(script: string, names: readonly string[], url: string, ca
   const definitions = names
     .map(
       (name) =>
-        `eval "$(sed -n '/^${name}() {.*}$/p;/^${name}() {$/,/^}$/p' '${join(e2e, script)}')"`
+        `eval "$(sed -n '/^${name}() {.*}$/p;/^${name}() {$/,/^}$/p' ${shellQuote(join(e2e, script))})"`
     )
     .join("\n");
   const run = Bun.spawnSync(
     [
       "bash",
       "-c",
-      `. '${join(e2e, "../../envoy/scripts/lib/pg-url.sh")}'\n${definitions}\n${call}`,
+      `. ${shellQuote(join(e2e, "../../envoy/scripts/lib/pg-url.sh"))}\n${definitions}\n${call}`,
     ],
     { env: { ...process.env, DATABASE_URL: url, database_url: url } }
   );
@@ -239,15 +240,17 @@ test.skipIf(process.platform !== "linux")(
       join(work, "broker"),
       [
         "#!/bin/sh",
-        `tr '\\0' ' ' </proc/$$/cmdline >'${work}/cmdline'`,
-        `printf '%s' "$BROKER_DATABASE_URL" >'${work}/database-url'`,
+        `tr '\\0' ' ' </proc/$$/cmdline >${shellQuote(join(work, "cmdline"))}`,
+        `printf '%s' "$BROKER_DATABASE_URL" >${shellQuote(join(work, "database-url"))}`,
         "",
       ].join("\n"),
       { mode: 0o755 }
     );
+    const real = realTools.env;
+    if (real === null) throw new Error("this host has no env on PATH that is no mise shim");
     writeFileSync(
       join(work, "bin", "env"),
-      `#!/bin/sh\nprintf '%s\\n' "$*" >>'${work}/env-args'\nexec ${Bun.which("env")} "$@"\n`,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >>${shellQuote(join(work, "env-args"))}\nexec ${shellQuote(real)} "$@"\n`,
       { mode: 0o755 }
     );
     const url = "postgres://tester:not-a-secret%40broker@127.0.0.1:5999/dispatch_broker";
@@ -255,7 +258,7 @@ test.skipIf(process.platform !== "linux")(
       [
         "bash",
         "-c",
-        `eval "$(sed -n '/^exec_broker() {$/,/^}$/p' '${join(e2e, "run-broker.sh")}')"\nexec_broker`,
+        `eval "$(sed -n '/^exec_broker() {$/,/^}$/p' ${shellQuote(join(e2e, "run-broker.sh"))})"\nexec_broker`,
       ],
       {
         env: {
@@ -319,7 +322,7 @@ for (const signIn of serverSignIns) {
         if (real === null) throw new Error(`this host has no ${tool} on PATH that is no mise shim`);
         writeFileSync(
           join(work, "bin", tool),
-          `#!/bin/sh\nprintf '%s\\n' "${tool} $*" >>'${work}/argv'\nexec ${real} "$@"\n`,
+          `#!/bin/sh\nprintf '%s\\n' "${tool} $*" >>${shellQuote(join(work, "argv"))}\nexec ${shellQuote(real)} "$@"\n`,
           { mode: 0o755 }
         );
       }
@@ -327,10 +330,10 @@ for (const signIn of serverSignIns) {
         join(work, "server"),
         [
           "#!/bin/sh",
-          `tr '\\0' ' ' </proc/$$/cmdline >'${work}/server-cmdline'`,
+          `tr '\\0' ' ' </proc/$$/cmdline >${shellQuote(join(work, "server-cmdline"))}`,
           `printf '%s\\n' "$DATABASE_URL" "\${#DISPATCH_APP_PEM_B64}" ${secretNames
             .map((name) => `"$${name}"`)
-            .join(" ")} >'${work}/server-env'`,
+            .join(" ")} >${shellQuote(join(work, "server-env"))}`,
           "",
         ].join("\n"),
         { mode: 0o755 }

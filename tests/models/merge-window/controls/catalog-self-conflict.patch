@@ -1,0 +1,7 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -197,3 +197,3 @@
+   // A commit never conflicts with itself: git's merge-tree of two identical commits finds no conflict.
+-  pure val CATALOG = Set(initialFacts.conflicts, Set(), tuples(HEADS, HEADS).filter(e => e._1 != e._2))
++  pure val CATALOG = Set(initialFacts.conflicts, Set(), tuples(HEADS, HEADS))
+   // The planted faults, each a change of one field at the evaluator's call and nowhere else

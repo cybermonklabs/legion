@@ -138,7 +138,7 @@ jobs:
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
       - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       # The screenshots' Chromium, under the runner's HOME, which the site's target reads
       # (--test_env=HOME below).
       - name: Install Playwright Chromium
@@ -183,6 +183,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: docs
           changes: ${{ inputs.ci-ok-changes }}
           unit: docs
@@ -198,6 +199,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: docs
           changes: ${{ inputs.ci-ok-changes }}
           unit: site

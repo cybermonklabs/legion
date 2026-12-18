@@ -104,6 +104,16 @@ check "builds spec-check from the tree it is in" \
 check "lists the job's checks of the tree's .dispatch/spec" \
   "$(is "$(cat "$root/spec-check.args")" "checks --dir $root/.dispatch/spec --job model-fixture / model-fixture")"
 
+echo "case: an undecided checker is could_not_run, not a property failure or a pass"
+root=$(fixture undecided "$(list "$(models fixture fixture-none fixture-timeout fixture-property)")")
+run_script "$root" '{"check-fixture-none":{"outcome":"failure","outputs":{"verdict":"none","result_kind":"infrastructure"}},
+  "check-fixture-timeout":{"outcome":"success","outputs":{"verdict":"none","result_kind":"timeout"}},
+  "check-fixture-property":{"outcome":"failure","outputs":{"verdict":"fail","result_kind":"property"}}}' \
+  fixture 'model-fixture / model-fixture'
+check "keeps undecided results separate from a property failure" \
+  "$(is "$(outcomes)" "$(joined fixture-none=could_not_run fixture-timeout=could_not_run fixture-property=failure)")"
+check "keeps a complete census" "$(is "$status" 0)"
+
 echo "case: passing, with --leg: only the leg's check steps and the leg's checks"
 root=$(fixture leg "$deep_checks")
 run_script "$root" '{"check-fixture-simulate":{"outcome":"success","conclusion":"success","outputs":{"seed":"1"}},
@@ -172,7 +182,8 @@ run_script "$root" '{"check-fixture-typechecks":{"outcome":"success","conclusion
 check "exits 1" "$(is "$status" 1)"
 check "names the check and the step it lacks" \
   "$(contains "$out" '::error title=Model outcomes::check fixture-mutex-holds of .dispatch/spec for the job model-fixture / model-fixture, model fixture has no step: the job has no step check-fixture-mutex-holds$')"
-check "still writes the lines of the steps it has" "$(is "$(outcomes)" "$(joined fixture-typechecks=success fixture-agrees=success)")"
+check "writes missing checks as could_not_run after the observed steps" \
+  "$(is "$(outcomes)" "$(joined fixture-typechecks=success fixture-agrees=success fixture-mutex-holds=could_not_run)")"
 root=$(fixture no-step-leg "$deep_checks")
 run_script "$root" '{"check-fixture-simulate":{"outcome":"success","conclusion":"success","outputs":{}}}' \
   fixture 'formal-models-deep / formal-models-deep' --leg fixture

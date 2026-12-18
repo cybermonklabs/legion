@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -126,8 +127,8 @@ func (l *collaboratorsListener) serve(t *testing.T) testServerOptions {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(release) })
+	testcleanup.Add(t, server.Close)
+	testcleanup.Add(t, func() { close(release) })
 	options := testServerOptions{envoyURL: server.URL}
 	if l.kind == listenerHolding {
 		options.envoyTimeout = 100 * time.Millisecond

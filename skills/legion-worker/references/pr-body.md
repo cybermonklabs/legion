@@ -38,8 +38,8 @@ With no reviewer step, the implementer writes the pair as the one line `thermonu
 **Checks:** one line per `check` block of the issue's Verification document, in the document's
 order. Each is the line `dispatch result` printed when the result was recorded, or the
 `Pull request line` that `dispatch results` prints for a check with `ci_check`:
-- Check <block id> (<when>): <pass|fail> at <the commit>, recorded by <role>. <the reading that role recorded, cut with an ellipsis where it is long>
-- Check <block id> (<when>): <pass|fail> at <the commit>, recorded with no role of the issue. <the reading that session recorded, cut with an ellipsis where it is long>
+- Check <block id> (<when>): <pass|fail> at <the commit>, recorded by <role>. <the plain words of the reading that role recorded, with … where words are left out and where it is long>
+- Check <block id> (<when>): <pass|fail> at <the commit>, recorded with no role of the issue. <the plain words of the reading that session recorded, with … where words are left out and where it is long>
 - Check <block id> (before_merge): <pass|fail> at <the commit>, from CI run <name>. <the check's words>
 - Check <block id> (before_merge): CI run <name> has no result (<case>)
 - Check <block id> (after_merge): not yet run
@@ -49,7 +49,7 @@ order. Each is the line `dispatch result` printed when the result was recorded, 
 **Chain:** stacked on <base bookmark> frozen at <sha> / not stacked.
 ```
 
-GitHub refuses a body over 65,536 characters: past about 48,000, link evidence rather than inline it.
+Past about 48,000 characters, link evidence rather than inline it.
 
 ## The brief for the human
 

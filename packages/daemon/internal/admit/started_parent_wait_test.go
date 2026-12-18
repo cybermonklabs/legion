@@ -434,8 +434,8 @@ func TestASecondPassOverAMovedParentSendsNothingAgain(t *testing.T) {
 // start and its reason and, since the parent has a Dispatch child, asks for the round on the head
 // merged with its base's tip once (pnBaseMerge). No task asks for a forward merge. The start
 // raises a new phase entry, marked a move back's, clears the starting role's handoff, counts no
-// pass and no round, and reads no design gate (none is registered here). The parent holds no
-// slot, so with the cap full its start waits in the line among the issues whose work came back.
+// pass and no round, and reads no design gate (none is registered here). The permitted parent
+// takes its row back above the full ceiling, so its start is claimable in the return's commit.
 // The seeded wait records no children (record.ChildrenWait.Children), so no task names one.
 func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 	t.Parallel()
@@ -454,7 +454,7 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
 			seedStarted(t, pool, spFiller, phase.Implementing, nil)
-			heldTask := "Continue LEGION-300. Issue: LEGION-300. Phase: " + string(tc.held) + ". Handoff commit: head. Pull request: #42."
+			heldTask := "Continue LEGION-300. Issue: LEGION-300. Phase: " + string(tc.held) + ". Handoff commit: head. Pull request: acme/widgets#42."
 			waited := spWaiting(t, pool, spParent, tc.held, heldTask, reason, nil)
 			seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 			seedMirrorChild(t, pool, spChild, "done", spParent)
@@ -470,8 +470,8 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 					got.Phase, got.ChildrenWait, got.ChildrenWaitedAt, got.Status, tc.to, workflow.PhaseStatus(tc.to))
 			}
 			starts := startsOf(t, pool, spParent)
-			if len(starts) != 1 || starts[0].role != role || !starts[0].needsSlot || starts[0].claimable {
-				t.Fatalf("starts of %s = %+v, want one %s start waiting for a slot", spParent, starts, role)
+			if len(starts) != 1 || starts[0].role != role || !starts[0].needsSlot || !starts[0].claimable {
+				t.Fatalf("starts of %s = %+v, want one %s start claimable on the continuation's restored row", spParent, starts, role)
 			}
 			work := starts[0].task
 			pnAsksNoForwardMerge(t, "the "+string(role)+"'s task", work)
@@ -491,14 +491,100 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 				row.HandoffCommit != "" || row.Summary != "" || row.Pass != 3 || row.Rounds != 1 {
 				t.Fatalf("the %s's phases row = %+v, want entry 3 raised on this task and marked a move back out of awaiting_children, the handoff cleared, pass 3 and round 1 as they were", role, row)
 			}
-			entry := spEntry(spLine(t, pool), spParent)
-			if entry == nil || entry.Kind != record.LineReturning || entry.Part != record.PartReturned {
-				t.Fatalf("the parent's place in the line = %+v, want a returning entry among the issues whose work came back", entry)
+			if entry := spEntry(spLine(t, pool), spParent); entry != nil {
+				t.Fatalf("the permitted parent's place in the line = %+v, want none after its immediate return", entry)
 			}
+			assertRowHolders(t, pool, spParent, spFiller)
 			if told := spNotices(t, pool, spParent); len(told) != 0 {
 				t.Fatalf("awaiting-children notices = %+v, want none: the return tells no move into the wait", told)
 			}
 		})
+	}
+}
+
+// A same-tree child's recorded close ends a started parent's wait even while the mirror still
+// shows testing: the daemon's own close changes neither the record's Dispatch status nor its
+// sequence. The active child is the control. A newer mirror reading with the same status keeps the
+// parent released. A mirror reading of the reopen holds the parent again before intake applies the
+// reopen's event, and that event restores the child's workflow record in the next generation.
+func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedStarted(t, pool, spFiller, phase.Implementing, nil)
+	const heldTask = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Handoff commit: head. Pull request: #42."
+	const reason = "the start of implementing waited while LEGION-301 (testing) was open"
+	waited := spWaiting(t, pool, spParent, phase.Implementing, heldTask, reason, nil)
+	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 1,
+		EntryTask: heldTask, EntryRaisedAt: waited.Add(-time.Hour)})
+	putIssue(t, pool, record.Issue{Key: spChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: testProject, Title: spChild, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Testing,
+		Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: spChild, LastDispatchSeq: 1})
+	seedMirrorChild(t, pool, spChild, "testing", spParent)
+
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || got.ChildrenWait.Task != heldTask {
+		t.Fatalf("the parent while its same-tree child works = phase %s, held start %+v; want awaiting_children holding implementing's task", got.Phase, got.ChildrenWait)
+	}
+	if got := startsOf(t, pool, spParent); len(got) != 0 {
+		t.Fatalf("the parent's starts while its child works = %+v, want none", got)
+	}
+
+	closed := issue(t, pool, spChild)
+	closed.Phase, closed.Status = phase.Done, "done"
+	putIssue(t, pool, closed)
+	// The daemon's own close keeps the record's Dispatch status (testing) and sequence (1), and
+	// the mirror still shows testing.
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil ||
+		got.Status != "in_progress" || got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(waited) {
+		t.Fatalf("the parent after its child's recorded close = phase %s, held start %+v, status %s, waited at %v; want implementing, no held start, in_progress and the wait's moment kept",
+			got.Phase, got.ChildrenWait, got.Status, got.ChildrenWaitedAt)
+	}
+	if got := startsOf(t, pool, spParent); len(got) != 1 || got[0].role != claim.RoleImplementer ||
+		got[0].task != heldTask || !got[0].needsSlot {
+		t.Fatalf("the parent's starts after its child's recorded close = %+v, want implementing's held task waiting for a slot", got)
+	}
+
+	// Dispatch moved on with the same status, as a comment moves it.
+	spMirror(t, pool, spChild, "testing", spParent, 2)
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
+		t.Fatalf("the parent after a newer mirror reading of the same status = phase %s, held start %+v; want implementing and no held start",
+			got.Phase, got.ChildrenWait)
+	}
+	if got := startsOf(t, pool, spParent); len(got) != 1 || got[0].role != claim.RoleImplementer ||
+		got[0].task != heldTask || !got[0].needsSlot {
+		t.Fatalf("the parent's starts after a newer mirror reading of the same status = %+v, want implementing's one held task waiting for a slot", got)
+	}
+
+	// A read of Dispatch writes the reopen to the mirror before intake applies its event.
+	spMirror(t, pool, spChild, "todo", spParent, 3)
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
+		t.Fatalf("the parent after the mirror showed its child reopened = phase %s, held start %+v; want awaiting_children holding implementing for %s (todo)",
+			got.Phase, got.ChildrenWait, spChild)
+	}
+
+	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
+		Seq: 3, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
+
+	if got := issue(t, pool, spChild); got.Tree != spParent || got.Generation != closed.Generation+1 ||
+		got.Phase != phase.Admitted || got.Status != "todo" || !record.InWorkflow(got) {
+		t.Fatalf("the reopened child = tree %s, generation %d, phase %s, status %s; want generation %d admitted at todo in %s's workflow",
+			got.Tree, got.Generation, got.Phase, got.Status, closed.Generation+1, spParent)
+	}
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
+		t.Fatalf("the parent after its child reopened = phase %s, held start %+v; want awaiting_children holding implementing for %s (todo)",
+			got.Phase, got.ChildrenWait, spChild)
 	}
 }
 
@@ -513,7 +599,7 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 	t.Run("a held testing starts its tester", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
-		const heldTask = "Continue LEGION-300. Issue: LEGION-300. Phase: testing. Handoff commit: head. Pull request: #42."
+		const heldTask = "Continue LEGION-300. Issue: LEGION-300. Phase: testing. Handoff commit: head. Pull request: acme/widgets#42."
 		spWaiting(t, pool, spParent, phase.Testing, heldTask, "the implementer completed implementing", nil)
 		seedPullRequest(t, pool, spParent, 42, record.PullRequestMerged)
 		seedMirrorChild(t, pool, spChild, "done", spParent)
@@ -537,7 +623,7 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 	t.Run("a held accepting tells its architect", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
-		spWaiting(t, pool, spParent, phase.Accepting, "Continue LEGION-300. Issue: LEGION-300. Phase: accepting. Pull request: #42.",
+		spWaiting(t, pool, spParent, phase.Accepting, "Continue LEGION-300. Issue: LEGION-300. Phase: accepting. Pull request: acme/widgets#42.",
 			"a review approved the head", nil)
 		seedPullRequest(t, pool, spParent, 42, record.PullRequestMerged)
 		seedMirrorChild(t, pool, spChild, "done", spParent)
@@ -667,10 +753,10 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 	}
 }
 
-// The return takes no slot it does not have: under a full cap the returned parent's start waits
-// in the line, among the issues whose work came back and so ahead of a root whose first phase has
-// never started, and the first slot that comes free is the parent's.
-func TestAReturnedParentWaitsForASlotAheadOfWorkThatNeverStarted(t *testing.T) {
+// A permitted parent returns before work that has never started, without waiting for capacity.
+// Its row and next start return above a full ceiling, without changing the original holder.
+// Accepting still counts that holder; only its actual end releases its row.
+func TestAReturnedParentResumesAboveTheCeilingBeforeWorkThatNeverStarted(t *testing.T) {
 	t.Parallel()
 	const unstarted = "LEGION-395"
 	pool := migratedPool(t)
@@ -680,30 +766,42 @@ func TestAReturnedParentWaitsForASlotAheadOfWorkThatNeverStarted(t *testing.T) {
 	spWaiting(t, pool, spParent, phase.Implementing, "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", "a review asked for changes", nil)
 	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 	seedMirrorChild(t, pool, spChild, "done", spParent)
+	original := slots(t, pool)[0]
 
 	spPass(t, pool, admission)
 
-	assertSlots(t, pool, []record.Slot{{Issue: spFiller, Index: 0, AdmittedAt: fixedNow}})
-	if got := waitingLine(t, pool, testProject, nil); !slices.Equal(got, []string{spParent, unstarted}) {
-		t.Fatalf("the waiting line = %v, want the returned parent ahead of the root that never started", got)
+	assertRowHolders(t, pool, spParent, spFiller)
+	restored := slots(t, pool)
+	if !slices.ContainsFunc(restored, func(slot record.Slot) bool {
+		return slot.Issue == original.Issue && slot.Index == original.Index && slot.AdmittedAt.Equal(original.AdmittedAt)
+	}) {
+		t.Fatalf("slots = %+v, want the original holder's row %+v unchanged", restored, original)
 	}
-	if starts := startsOf(t, pool, spParent); len(starts) != 1 || !starts[0].needsSlot || starts[0].claimable {
-		t.Fatalf("starts of %s = %+v, want one waiting for a slot", spParent, starts)
+	assertWaiting(t, pool, []string{unstarted})
+	unstartedAtCeiling(t, pool, unstarted)
+	if starts := startsOf(t, pool, spParent); len(starts) != 1 || !starts[0].needsSlot || !starts[0].claimable {
+		t.Fatalf("starts of %s = %+v, want one claimable immediately on its restored row", spParent, starts)
 	}
 
-	// The filler's work passes its review, so its slot comes free.
+	// Passing review changes no capacity: acceptance is runnable work too.
 	moved := issue(t, pool, spFiller)
 	moved.Phase, moved.Status = phase.Accepting, "needs_review"
 	putIssue(t, pool, moved)
 	spPass(t, pool, admission)
 
-	if got := slots(t, pool); len(got) != 1 || got[0].Issue != spParent {
-		t.Fatalf("slots = %+v, want the returned parent's alone", got)
-	}
+	assertSlots(t, pool, restored)
 	if starts := startsOf(t, pool, spParent); len(starts) != 1 || !starts[0].claimable {
-		t.Fatalf("starts of %s = %+v, want its start released by the slot", spParent, starts)
+		t.Fatalf("starts of %s = %+v, want its start still claimable above the ceiling", spParent, starts)
 	}
-	if got := issue(t, pool, unstarted); got.Phase != phase.Admitted {
-		t.Fatalf("%s = %s, want it still waiting at admitted", unstarted, got.Phase)
-	}
+	unstartedAtCeiling(t, pool, unstarted)
+
+	// The filler ends, taking its row with it. The parent's runnable row still fills the
+	// ceiling, so the new run remains held rather than taking the parent's permission.
+	ended := issue(t, pool, spFiller)
+	ended.Phase, ended.Status = phase.Done, "done"
+	putIssue(t, pool, ended)
+	spPass(t, pool, admission)
+	assertRowHolders(t, pool, spParent)
+	onItsSlot(t, pool, spParent, claim.RoleImplementer, "the original holder's end does not change the continuation's start")
+	unstartedAtCeiling(t, pool, unstarted)
 }

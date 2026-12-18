@@ -16,6 +16,7 @@ manifests, patches/ and .bun-version), so a change to any of them reaches it.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/sh:defs.bzl", "test_tags")
 
 _PINS = [
     "@bun//:bun",
@@ -75,7 +76,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     if before:
         # Bazel expands Make variables in env: each $ of the script is written $$ for it.
         env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
-    tags = list(tags or [])
+    tags = test_tags(list(tags or []))
     if not install:
         # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
         # every Bun target but these.

@@ -1,0 +1,7 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -1076,3 +1076,3 @@
+-  action enter(n: int, delivered: bool): bool = enterWith(n, delivered, SOUND)
++  action enter(n: int, delivered: bool): bool = enterWith(n, delivered, { ...SOUND, loseEntry: true })
+   action enterWith(n: int, delivered: bool, faults: Faults): bool = all {
+     admissible(n), lossAllowed(delivered),

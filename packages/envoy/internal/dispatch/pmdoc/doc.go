@@ -35,8 +35,10 @@
 // so two of one type may cover one character: each is stored under its own
 // Y.Text attribute key (markAttributeKey) and found by its type and id.
 //
-// pmdoc has no Postgres, HTTP, or ygo-server dependency; it imports only
-// crdt, goldmark, and the standard library. The Dispatch server composes it.
+// pmdoc imports no Postgres or HTTP package, and of ygo it imports only its crdt package, not
+// its server.
+//
+// The Dispatch server uses pmdoc.
 //
 // # Equivalence with the browser
 //
@@ -108,8 +110,9 @@
 // No Go test runs the engine. testdata/engine-answers.json holds the engine's
 // answer to each question the tests ask it (a markdown's reading, an Update
 // result's y-prosemirror decoding, the browser edit of one document, the
-// entity names the engine decodes and the markdown the live Proof editor
-// writes for a document's JSON (serialize)), each beside its input, and gen.ts
+// entity names the engine decodes, the markdown the live Proof editor writes
+// for a document's JSON (serialize) and the markdown its headless engine
+// writes for one (serialize-headless)), each beside its input, and gen.ts
 // writes and checks it with the other fixtures. A test whose question the file
 // does not answer fails; record and answer the questions again with
 //

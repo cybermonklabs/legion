@@ -7,8 +7,7 @@ import {
   LEGION_PHASES,
   LEGION_WORKFLOW_PHASES,
   type LegionPhase,
-  LegionProjectP0BoundClearRequest,
-  LegionProjectP0BoundRequest,
+  LegionPodReleaseConfirmationRequest,
   type LegionState,
   LegionStateResponse,
 } from "@legion/contracts/legion-api";
@@ -282,6 +281,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "read_state",
         "set_status",
         "replace_pod",
+        "confirm_pod_release",
         "fresh_session",
         "compact",
         "stop",
@@ -290,8 +290,6 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "resume_agent",
         "pause",
         "resume",
-        "set_p0_bound",
-        "clear_p0_bound",
         "replay_give_up",
         "discard_give_up",
       ],
@@ -346,8 +344,9 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     giveUp: { type: "number" },
     consumer: { type: "string" },
     throughSeq: { type: "number" },
-    bound: { type: "number" },
-    unbounded: { type: "boolean" },
+    pod_uid: { type: "string" },
+    confirmed_by: { type: "string" },
+    source: { type: "string" },
   },
   required: ["op"],
   additionalProperties: false,
@@ -367,8 +366,7 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "retry_or_escalate",
     "withdraw_defect",
     "pause",
-    "set_p0_bound",
-    "clear_p0_bound",
+    "confirm_pod_release",
     "register_gate",
     "discard_give_up",
     "replay_give_up",
@@ -385,8 +383,9 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   giveUp: ["replay_give_up", "discard_give_up", "consumer", "throughSeq"],
   consumer: ["replay_give_up", "discard_give_up", "read_state", "throughSeq"],
   throughSeq: ["consumer", "replay_give_up", "discard_give_up", "read_state"],
-  bound: ["set_p0_bound", "unbounded"],
-  unbounded: ["set_p0_bound", "true", "legion.yaml", "admission_p0_bound"],
+  pod_uid: ["confirm_pod_release", "workspace-no-reader"],
+  confirmed_by: ["confirm_pod_release", "Dispatch"],
+  source: ["confirm_pod_release", "dispatch://<KEY>/ask/<id>"],
 };
 
 test("the legion tool's parameter schema serializes to the exact schema Oh My Pi agents are given, for every session", () => {
@@ -1036,6 +1035,10 @@ const basisCall = {
   reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
 };
 
+/** The reads of an issue the Dispatch client sends: `getIssue` asks for no backlink count. */
+const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none";
+const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none";
+
 /**
  * A Dispatch holding the root LEGION-208 and its ancestor LEGION-100, each with a spec and a
  * Verification document. The root's spec holds one ask block, as `block` gives it, and none
@@ -1146,7 +1149,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
   await expect(run("spec")).resolves.toMatchObject({ details: {} });
   await expect(run(ROOT_SPEC)).resolves.toMatchObject({ details: {} });
   expect(registrations(calls)).toEqual([registration, registration]);
-  expect(paths).toEqual(["/api/v1/issues/LEGION-208"]);
+  expect(paths).toEqual([ROOT_READ]);
 
   // A reference the lookup refuses registers nothing, and so does one in a pane with no
   // Dispatch. So does a call from anyone but the tree root's own architect, refused before any
@@ -1170,7 +1173,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
     expect(JSON.stringify(result.content)).toContain(message);
   }
   expect(calls).toHaveLength(sent);
-  expect(paths).toEqual(["/api/v1/issues/LEGION-208", "/api/v1/issues/LEGION-208"]);
+  expect(paths).toEqual([ROOT_READ, ROOT_READ]);
 });
 
 // A basis names the ancestor's document for the same step (dispatch://INFRA-3320, R1). Its
@@ -1211,9 +1214,9 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
   };
 
   expect(await register("spec", 4, "spec", "dispatch://LEGION-100/spec", 3)).toEqual([
-    "/api/v1/issues/LEGION-208",
+    ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    "/api/v1/issues/LEGION-100",
+    ANCESTOR_READ,
   ]);
   expect(
     await register(
@@ -1223,13 +1226,9 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
       "dispatch://LEGION-100/artifact/verification-md@v5",
       5
     )
-  ).toEqual([
-    "/api/v1/issues/LEGION-208",
-    `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`,
-    "/api/v1/issues/LEGION-100",
-  ]);
+  ).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`, ANCESTOR_READ]);
   expect(await register(ROOT_SPEC, 4, "spec", ANCESTOR_SPEC, 3)).toEqual([
-    "/api/v1/issues/LEGION-208",
+    ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
   ]);
 
@@ -1298,11 +1297,7 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     isError: true,
   });
   expect(calls).toEqual([]);
-  expect(paths).toEqual([
-    "/api/v1/issues/LEGION-208",
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    "/api/v1/issues/LEGION-100",
-  ]);
+  expect(paths).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_SPEC}/blocks`, ANCESTOR_READ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
     details: {},
@@ -1402,7 +1397,7 @@ test("register_gate refuses a basis while the root's document holds an open ask 
   // The root's document was read as the approval request reads it; the ancestor never was.
   expect([...paths].sort()).toEqual(
     [
-      "/api/v1/issues/LEGION-208",
+      ROOT_READ,
       `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
       "/api/v1/issues/LEGION-208/asks",
       `/api/v1/artifacts/${ROOT_SPEC}/versions/4`,
@@ -3455,16 +3450,122 @@ test("the controller asks for the replacement of an issue's pod with its own gra
   ]);
 });
 
+// The controller's confirm_pod_release (the workspace-release-confirmation entry): the controller
+// records a person's confirmation that the workspace of an issue pod no path can read may go, under
+// its own grant, with the exact pod, the person and the reference to that person's answer. It goes
+// through the real daemon client, so the request is the one the contract describes, and the answer
+// the controller reads is the golden that the daemon's own route test,
+// TestPodReleaseConfirmationRouteGolden in packages/daemon/internal/api, wrote from its real
+// answer. A call that leaves out a field the daemon records, or names one it does not take, is
+// refused before any grant is minted. A daemon that answers 404 with no code is named as older than
+// the operation, and a refusal of the daemon's is the tool's failure, its code as the daemon gave it.
+test("confirm pod release uses the controller identity", async () => {
+  const route = "/legion/v1/issues/pod-release-confirmation";
+  const { posted, daemon } = goldenDaemon({ [route]: "pod-release-confirmation.json" });
+  const minted: string[] = [];
+  const tool = controllerTool(daemon, minted);
+  const run = (parameters: Record<string, unknown>) =>
+    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
+  const reason = "The person answered the ask and lets the workspace go.";
+  const confirmation = {
+    issue: "LEGION-208",
+    pod_uid: "pod-a",
+    reason,
+    confirmed_by: "a person",
+    source: "dispatch://ACME-1115/ask/7",
+  };
+
+  const confirmed = await run({ op: "confirm_pod_release", ...confirmation });
+  expect(confirmed.isError).toBeUndefined();
+  expect(confirmed.details).toEqual(daemonFixture("pod-release-confirmation.json"));
+  expect(posted).toEqual([
+    [
+      route,
+      {
+        grantId: "controller-grant-1",
+        issue: "LEGION-208",
+        podUid: "pod-a",
+        reason,
+        confirmedBy: "a person",
+        source: "dispatch://ACME-1115/ask/7",
+      },
+    ],
+  ]);
+  expect(LegionPodReleaseConfirmationRequest.safeParse(posted[0]?.[1]).success).toBeTrue();
+  expect(minted).toEqual(["ses_controller"]);
+
+  for (const field of Object.keys(confirmation)) {
+    const without = Object.fromEntries(
+      Object.entries(confirmation).filter(([key]) => key !== field)
+    );
+    for (const parameters of [without, { ...confirmation, [field]: " " }]) {
+      await expect(run({ op: "confirm_pod_release", ...parameters })).resolves.toEqual({
+        content: [{ type: "text", text: `confirm_pod_release requires ${field}` }],
+        details: {},
+        isError: true,
+      });
+    }
+  }
+  const extra = await run({ op: "confirm_pod_release", ...confirmation, role: "tester" });
+  expect(extra.isError).toBe(true);
+  expect(extra.content).toEqual([
+    {
+      type: "text",
+      text: expect.stringContaining('confirm_pod_release does not accept field "role"'),
+    },
+  ]);
+  expect(posted).toHaveLength(1);
+  expect(minted).toHaveLength(1);
+
+  const older = goldenDaemon({ [route]: { status: 404, body: { error: "no route" } } });
+  const unknown = await controllerTool(older.daemon, []).execute(
+    "",
+    { op: "confirm_pod_release", ...confirmation },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(unknown.isError).toBe(true);
+  expect(unknown.content).toEqual([
+    {
+      type: "text",
+      text: "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded.",
+    },
+  ]);
+
+  const refusing = goldenDaemon({
+    [route]: {
+      status: 409,
+      body: {
+        code: "POD_NOT_NO_READER",
+        error:
+          "The daemon does not keep the pod pod-a of LEGION-208 because no path can read its workspace. Nothing is recorded.",
+      },
+    },
+  });
+  const refused = await controllerTool(refusing.daemon, []).execute(
+    "",
+    { op: "confirm_pod_release", ...confirmation },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(refused.isError).toBe(true);
+  expect(refused.content).toEqual([
+    { type: "text", text: expect.stringContaining("POD_NOT_NO_READER") },
+  ]);
+});
+
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
 // phase ops and read_build, which every session holds; the controller's read_state, set_status,
-// replace_pod, the six agent actions, pause, resume, set_p0_bound, clear_p0_bound and the
+// replace_pod, confirm_pod_release, the six agent actions, pause, resume and the
 // intake's replay_give_up and discard_give_up stay the controller's alone.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(31);
+  expect(declared).toHaveLength(30);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -3679,120 +3780,44 @@ test("the controller pauses the project with its reason and resumes it, and each
   expect(minted).toHaveLength(2);
 });
 
-// The P0 bound (C3 of dispatch://INFRA-5636, check c-bound-tool). The controller sets the bound
-// with one operation, which sends exactly the request the daemon API contract describes, a bound or
-// none with its reason, and clears it with another. Each goes through the real daemon client, so
-// the answer the controller reads is the golden the daemon's own route test wrote, parsed by the
-// contract's schema: the set of 2, then the set of none, whose bound in force and live bound are
-// null, then the clear. A call the tool can tell is wrong is refused before a grant is minted.
-test("the controller sets and clears the P0 bound, each request the contract's and each answer the daemon's golden", async () => {
-  const { posted, daemon } = goldenDaemon({
-    "/legion/v1/project/p0-bound": ["p0-bound.json", "p0-bound-none.json"],
-    "/legion/v1/project/p0-bound/clear": "p0-bound-clear.json",
-  });
+// Retired operations use the ordinary unavailable-operation refusal before a grant or request.
+test("the retired P0 bound operations are unavailable and write nothing", async () => {
+  const { posted, daemon } = goldenDaemon({});
   const minted: string[] = [];
   const tool = controllerTool(daemon, minted);
-  const run = (parameters: Record<string, unknown>) =>
-    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
-  const reason = "the P0 issues outran the gateway";
-
-  const set = await run({ op: "set_p0_bound", bound: 2, reason });
-  expect(set.isError).toBeUndefined();
-  expect(set.details).toEqual(daemonFixture("p0-bound.json"));
-  const none = await run({ op: "set_p0_bound", unbounded: true, reason });
-  expect(none.isError).toBeUndefined();
-  expect(daemonFixture("p0-bound-none.json")).toMatchObject({ bound: null, live: { bound: null } });
-  expect(none.details).toEqual(daemonFixture("p0-bound-none.json"));
-  const cleared = await run({ op: "clear_p0_bound", reason: "back to the file" });
-  expect(cleared.details).toEqual(daemonFixture("p0-bound-clear.json"));
-  expect(posted).toEqual([
-    ["/legion/v1/project/p0-bound", { grantId: "controller-grant-1", bound: 2, reason }],
-    ["/legion/v1/project/p0-bound", { grantId: "controller-grant-1", unbounded: true, reason }],
-    [
-      "/legion/v1/project/p0-bound/clear",
-      { grantId: "controller-grant-1", reason: "back to the file" },
-    ],
-  ]);
-  // Each request is one the contract describes, as the daemon's request-shape records do.
-  expect(LegionProjectP0BoundRequest.safeParse(posted[0]?.[1]).success).toBeTrue();
-  expect(LegionProjectP0BoundRequest.safeParse(posted[1]?.[1]).success).toBeTrue();
-  expect(LegionProjectP0BoundClearRequest.safeParse(posted[2]?.[1]).success).toBeTrue();
-
-  const refusals = [
-    [
-      { op: "set_p0_bound", reason },
-      "set_p0_bound requires bound, a whole number from 1 to 2147483647, or unbounded true, not both",
-    ],
-    [
-      { op: "set_p0_bound", bound: 2, unbounded: true, reason },
-      "set_p0_bound requires bound, a whole number from 1 to 2147483647, or unbounded true, not both",
-    ],
-    [
-      { op: "set_p0_bound", bound: 0, reason },
-      "set_p0_bound's bound is a whole number from 1 to 2147483647",
-    ],
-    [
-      { op: "set_p0_bound", bound: 2147483648, reason },
-      "set_p0_bound's bound is a whole number from 1 to 2147483647",
-    ],
-    [{ op: "set_p0_bound", bound: 2 }, "set_p0_bound requires reason"],
-    [{ op: "clear_p0_bound" }, "clear_p0_bound requires reason"],
-  ] as const;
-  for (const [parameters, text] of refusals) {
-    await expect(run(parameters)).resolves.toEqual({
-      content: [{ type: "text", text }],
-      details: {},
-      isError: true,
+  for (const op of ["set_p0_bound", "clear_p0_bound"]) {
+    const result = await tool.execute(
+      "",
+      { op, bound: 2, reason: "an old caller" },
+      undefined,
+      undefined,
+      context("ses_controller")
+    );
+    expect(result.isError).toBeTrue();
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining("not available to"),
     });
   }
-  expect(posted).toHaveLength(3);
-  expect(minted).toHaveLength(3);
+  expect(posted).toEqual([]);
+  expect(minted).toEqual([]);
 });
 
-// read_state's summary gives the P0 holders, the bound in force and the live value that stands,
-// on one line after the admission cap's, and no such line for a body served below the P0 start's
-// contract entry, which carries neither key, nor for a body that carries one key and not the
-// other, which no daemon serves: it writes the two together.
-test("the read_state summary gives the P0 holders and the P0 bound in force", async () => {
+test("the read_state summary omits retired P0 bound displays from mixed-build state", async () => {
   const base = daemonFixture("state.json") as LegionState;
-  const summaryOf = async (state: LegionState) => {
-    const { daemon } = recordingDaemon({ state });
-    return (
-      await controllerTool(daemon, []).execute(
-        "",
-        { op: "read_state" },
-        undefined,
-        undefined,
-        context("ses_controller")
-      )
-    ).content[0];
-  };
-  const admission = base.admission;
-  const live = admission?.p0Bound?.live;
-  if (
-    admission?.p0Holders === undefined ||
-    live === undefined ||
-    live.setBy.kind !== "controller"
-  ) {
-    throw new Error(
-      "state.json carries no P0 holders or no live P0 bound set by the controller: this test proves nothing"
-    );
-  }
-  expect(await summaryOf(base)).toMatchObject({
-    text: expect.stringContaining(
-      `\np0 holders ${admission.p0Holders} bound ${admission.p0Bound?.bound} set ${live.bound} by the controller (session ${live.setBy.session}) at ${live.setAt}: ${live.reason}\n`
-    ),
-  });
-
-  const { p0Holders: _held, p0Bound: _bound, ...older } = admission;
-  for (const body of [
-    older,
-    { ...older, p0Holders: admission.p0Holders },
-    { ...older, p0Bound: admission.p0Bound },
+  for (const admission of [
+    base.admission,
+    { ...base.admission, p0Holders: 3, p0Bound: { bound: 2, configured: 4 } },
   ]) {
-    const summary = await summaryOf({ ...base, admission: body });
-    expect(summary).toMatchObject({ text: expect.stringContaining("\nadmission cap ") });
-    expect(summary).toMatchObject({ text: expect.not.stringContaining("\np0 holders") });
+    const { daemon } = recordingDaemon({ state: { ...base, admission } });
+    const result = await controllerTool(daemon, []).execute(
+      "",
+      { op: "read_state" },
+      undefined,
+      undefined,
+      context("ses_controller")
+    );
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining("\nadmission cap ") });
+    expect(result.content[0]).toMatchObject({ text: expect.not.stringContaining("\np0 holders") });
   }
 });
 
@@ -4569,17 +4594,14 @@ test("read_state's summary prints the slots line", async () => {
 
 // The slots line gives the number of P0 holders after the slots in use: every holder is
 // a slot in use, a P0 holder too, so a project can stand at `160 of 157 in use (3 P0)`. The
-// summary prints the daemon's line as it wrote it, so the number the controller reads is the
-// body's own: the line's P0 count, `admission.slots.p0` and `admission.p0Holders` are one number,
-// and the reader keeps `p0` rather than dropping a key it does not name.
+// The summary prints the daemon's slots line unchanged. Its P0 count is part of that reading,
+// not a capacity exception or a separate active P0-holder display.
 test("read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap", async () => {
   const line =
     "slots: 160 of 157 in use (3 P0): 100 working (oldest 2026-11-20T09:00Z), 1 stopped, 0 person, 0 issue, 59 idle (oldest 2026-11-20T08:00Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot.";
   const state = legionState({
     admission: {
       cap: 157,
-      p0Holders: 3,
-      p0Bound: { bound: null },
       active: [],
       waiting: [],
       blocked: [],
@@ -4607,11 +4629,10 @@ test("read_state's summary prints a slots line that counts its P0 holders, and s
   expect(capLine).toBeGreaterThan(0);
   expect(lines[capLine + 1]).toBe(line);
   expect(lines[capLine + 1]).toContain("160 of 157 in use (3 P0):");
-  expect(lines[capLine + 2]).toBe("p0 holders 3 bound none");
+  expect(lines.some((each) => each.startsWith("p0 holders "))).toBeFalse();
   expect(lines.filter((each) => each.startsWith("slots: "))).toEqual([line]);
-  // The P0 count the summary prints is the body's own `admission.p0Holders`.
+  // The P0 count belongs to the slots reading, already included in inUse.
   const printedP0 = Number(/in use \((\d+) P0\)/.exec(lines[capLine + 1] ?? "")?.[1]);
-  expect(state.admission?.p0Holders).toBe(printedP0);
   expect(state.admission?.slots?.p0).toBe(printedP0);
 });
 

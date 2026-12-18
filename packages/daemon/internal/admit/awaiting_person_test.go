@@ -130,10 +130,9 @@ func superviseRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.
 	return got
 }
 
-// awaiting_person: its architect stays live while the root waits, the root keeps the row it took
-// at its admission, so the root waiting behind it waits on, and the controller is told nothing:
-// its skill does nothing for the wait, and the state names it (#4065).
-func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
+// A person wait keeps permission, not capacity. The next root can use the freed row, while the
+// waiting architect remains live and no suspension or special controller action is needed.
+func TestARootWaitingOnAPersonGivesBackItsRowAndKeepsPermission(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
@@ -146,9 +145,12 @@ func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 	if root.Awaiting.AnsweredAt != nil {
 		t.Fatalf("awaiting = %+v, want it unanswered", root.Awaiting)
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}})
-	if behind := issue(t, pool, "LEGION-300"); behind.Phase != phase.Admitted || behind.Status != "todo" {
-		t.Fatalf("the root waiting behind it = %+v, want it still waiting in line: the wait frees no row", behind)
+	assertRowHolders(t, pool, "LEGION-300")
+	if !record.Continues(root) {
+		t.Fatal("the person wait ended the started run's permission")
+	}
+	if behind := issue(t, pool, "LEGION-300"); behind.Status != "in_progress" {
+		t.Fatalf("the root behind the wait = %+v, want it using the freed row", behind)
 	}
 	var architectState string
 	if err := pool.QueryRow(context.Background(), `select state from claims where token = $1`, string(awaitingArchitect(t, "LEGION-208"))).Scan(&architectState); err != nil {
@@ -166,16 +168,12 @@ func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 	}
 }
 
-// A person's answer resumes the root in the pass that reads it, with the cap full. The root
-// stands in the line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, holding the row it
-// took at its admission and kept through the wait, so its promotion takes no second row and
-// the cap holds it back for nothing. The resume is a handout: what it handed back before is
-// cleared, so only its next hand-back starts the next wait.
-func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
+// A person's answer resumes the permitted root in that pass, above a full ceiling if the row it
+// released is already in use. The resume is a handout, so only the next hand-back starts a wait.
+func TestAnAnsweredRootResumesAtOnceAndRestoresItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	// Two rows and two holders: the waiting root's own, and another issue's that fills the cap,
-	// so nothing below turns on a row the root's wait freed.
+	// The other holder and LEGION-300 use both rows while the root waits.
 	admission := awaitingRig(t, pool, 2)
 	seedSlotted(t, pool, "LEGION-400", "T")
 	tick(t, pool, admission, "tick-1")
@@ -184,13 +182,22 @@ func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
 	}
 	held := slots(t, pool)
 	if len(held) != 2 {
-		t.Fatalf("rows = %#v, want the cap's two, the waiting root holding one of them", held)
+		t.Fatalf("rows = %#v, want the two other runs using capacity while the root waits", held)
 	}
 
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-	assertWaiting(t, pool, []string{"LEGION-208", "LEGION-300"})
+	assertWaiting(t, pool, []string{"LEGION-208"})
 
-	tick(t, pool, admission, "tick-2")
+	// Apply the tick itself, not a fixture rank-reader round trip. This pass resumes the
+	// continuation before a rank answer, changing the line that any earlier ask described.
+	// drainRank's general discarded-decision guard remains correct for tests of new admission.
+	if result, err := intake.ApplyFact(t.Context(), pool, "controller", "tick-2",
+		intake.ControllerTick{}, engineStub{}, admission); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the answer's tick = %+v, %v", result.Refusal, err)
+	}
+	if state := readTestRank(t, pool, admission); state.Unread == nil {
+		t.Fatal("the answer's tick unexpectedly required a current rank decision")
+	}
 	root := issue(t, pool, "LEGION-208")
 	if root.Phase != phase.Admitted || root.Awaiting != nil {
 		t.Fatalf("root = %+v (awaiting %+v), want it admitted again with no wait", root, root.Awaiting)
@@ -201,9 +208,9 @@ func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
 	if root.DeclaredSeq != 0 || root.HandoutSeq < 5 {
 		t.Fatalf("handout_seq = %d, declared_seq = %d, want the resume recorded as a handout", root.HandoutSeq, root.DeclaredSeq)
 	}
-	assertSlots(t, pool, held)
-	// The root resumed, so the line no longer names it; LEGION-300 still waits for a row.
-	assertWaiting(t, pool, []string{"LEGION-300"})
+	assertRowHolders(t, pool, "LEGION-208", "LEGION-300", "LEGION-400")
+	// The root resumes on its permit above the ceiling; the new run keeps the row it took.
+	assertWaiting(t, pool, nil)
 	requests := superviseRequests(t, pool, "LEGION-208")
 	if len(requests) != 1 || requests[0].Op != "start" || requests[0].Role != claim.RoleArchitect {
 		t.Fatalf("supervise requests = %+v, want the live architect's resume task", requests)

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -139,7 +140,7 @@ type ArchitectStart struct {
 // send of an entry the derivation raised (SendArchitectStart) and the daemon's narrowing of a
 // held task at its send (NarrowRootTask, the daemon's rootTask) each read the members as they
 // stand when that send is made.
-func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep,
+func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, renames ghrepo.Renames, steps []record.DesignStep,
 	root record.Issue,
 ) (ArchitectStart, error) {
 	start := ArchitectStart{Root: root, Gate: record.TreeGate{Steps: steps}}
@@ -147,7 +148,13 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 	if start.Gate.Rows, err = store.GatesOf(ctx, tx, root.Key); err != nil {
 		return ArchitectStart{}, err
 	}
-	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, root.Tree); err != nil {
+	// The root is the reading daemon's own record, so its key's project is the daemon's, whose
+	// claim answers where two claim projects hold a root architect claim of it.
+	project, err := claim.ProjectToken(claim.ProjectOfKey(root.Key))
+	if err != nil {
+		return ArchitectStart{}, err
+	}
+	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, project, root.Tree); err != nil {
 		return ArchitectStart{}, err
 	}
 	if start.Resting, err = restingRootsTask(ctx, tx, store, root.Key); err != nil {
@@ -165,7 +172,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 	}
 	if handed != nil {
 		start.Carried, start.GateCarried = true, handed.GateCarried
-		finishedBy, err := phaseFinishedBy(ctx, store, tx, root)
+		finishedBy, err := phaseFinishedBy(ctx, store, renames, tx, root)
 		if err != nil {
 			return ArchitectStart{}, err
 		}

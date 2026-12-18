@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -206,23 +208,45 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	return result
 }
 
-// rankText is a rank as a line prints it: "P1, ACME-123", "no priority, ACME-9", "no Dispatch
-// issue", or the fact not read.
+// rankText is a rank as a line prints it: its issue at its board rank, and, where the issue
+// inherits a higher rank from an unfinished issue that waits on it through blocked_by, that issue
+// at its board rank, as in "ACME-3 at board rank V, inheriting the rank of ACME-1 at board rank A,
+// which waits on it through blocked_by"; "no Dispatch issue"; or the fact not read. GitHub shows
+// the run to every reader of the repository, so it names nothing of an issue of a private project,
+// neither its key nor its board rank: "an issue of a private project, inheriting the rank of ACME-1
+// at board rank A, which waits on it through blocked_by" where the pull request's own issue is of
+// one, and "ACME-3 at board rank V, inheriting a higher rank from an unfinished issue that waits on
+// it through blocked_by" where the issue it inherits from is.
 func rankText(r DeliveryRank) string {
+	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
+}
+
+// rankWords is rankText with each place written by place, which answers false for an issue whose
+// place the text must not name, and the text then names nothing of that issue.
+func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) string {
 	switch {
 	case !r.Known:
 		return r.Unread + " not read"
 	case !r.HasIssue:
 		return "no Dispatch issue"
-	case r.Priority == nil:
-		return "no priority, " + r.IssueKey
 	}
-	return fmt.Sprintf("P%d, %s", *r.Priority, r.IssueKey)
+	words := "an issue of a private project"
+	if at, named := place(r.Ranked.Own); named {
+		words = r.IssueKey + " at " + at
+	}
+	if !r.Ranked.Inherits() {
+		return words
+	}
+	source := r.Ranked.Effective
+	if at, named := place(source); named {
+		return words + fmt.Sprintf(", inheriting the rank of %s at %s, which waits on it through blocked_by", source.Issue, at)
+	}
+	return words + ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
 }
 
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
-// ready layer above it in its stack whose rank it also counts at, as in "P3, ACME-3, at the
-// rank of #2 above it".
+// ready layer above it in its stack whose rank it also counts at, as in "ACME-3 at board rank V,
+// at the rank of #2 above it".
 func (w *window) effectiveRankText(i int) string {
 	text := rankText(w.prs[i].Rank)
 	lenders := w.sources[i][1:]
@@ -234,15 +258,15 @@ func (w *window) effectiveRankText(i int) string {
 }
 
 // admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
-// counts at (sources), its own first, with its board rank, so the log alone orders two of them.
+// counts at (sources), its own first, each place with its board rank and its issue's creation
+// time, so the log alone orders two of them. Only operators read the log, so it names every issue.
 func (w *window) admissionRank(i int) string {
+	place := func(b deliveryrank.Base) (string, bool) {
+		return "board rank " + b.Board + " made " + b.CreatedAt.UTC().Format(time.RFC3339), true
+	}
 	ranks := make([]string, len(w.sources[i]))
 	for k, s := range w.sources[i] {
-		r := w.prs[s].Rank
-		ranks[k] = rankText(r)
-		if r.Known && r.HasIssue && r.BoardRank != "" {
-			ranks[k] += ", board rank " + r.BoardRank
-		}
+		ranks[k] = rankWords(w.prs[s].Rank, place)
 		if k > 0 {
 			ranks[k] = fmt.Sprintf("at the rank of #%d above it, %s", w.prs[s].Number, ranks[k])
 		}

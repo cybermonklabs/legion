@@ -16,7 +16,6 @@ go_test(
     srcs = [
         "embed_test.go",
         "next_number_test.go",
-        "outbox_kind_check_test.go",
         "way_back_test.go",
     ],
     embed = [":migrations"],

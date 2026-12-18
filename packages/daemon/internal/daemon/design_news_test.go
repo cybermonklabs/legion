@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -39,17 +42,25 @@ var reconcilePair = record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}
 // changeSetDispatch is a Dispatch that answers the two reads the reconcile of a tree's news makes,
 // and records each: what changed between two versions (answer, which defaults to one section and
 // one requirement changed) and the version approved before one (before, which refuses by default,
-// so a case that does not expect the review history read fails if it is made). It shows every
-// document's approval standing, as the read before a merger's start asks it
-// (designGateStandsInDispatch), so the record's gate alone holds the merger here. Every other call
-// reaches the nil Client it embeds.
+// so a case that does not expect the review history read fails if it is made), beside the
+// approved reviews that are no person's which that read passed over (passed, nil where a case sets
+// none). It shows every document's approval standing, as the read before a merger's start asks it
+// (designGateStandsInDispatch), so the record's gate alone holds the merger here. It serves no
+// stored Dispatch event, so a read-back through it fails t (IssueEvent), which a rig that hands
+// the fake to a consumer sets. Every other call reaches the nil Client it embeds.
 type changeSetDispatch struct {
 	dispatch.Client
 	mu      sync.Mutex
 	answer  func(pair record.VersionPair) (dispatch.ArtifactChanges, error)
 	before  func(artifact string, version int) (int, error)
+	passed  []dispatch.Review
 	changes []record.VersionPair
 	history []int
+	t       testing.TB
+}
+
+func (d *changeSetDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "changeSetDispatch", key, id)
 }
 
 func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, from, to int) (dispatch.ArtifactChanges, error) {
@@ -65,14 +76,15 @@ func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, 
 		Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
 }
 
-func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, error) {
+func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, []dispatch.Review, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.history = append(d.history, version)
 	if d.before == nil {
-		return 0, errors.New("this case reads no review history")
+		return 0, nil, errors.New("this case reads no review history")
 	}
-	return d.before(artifact, version)
+	approved, err := d.before(artifact, version)
+	return approved, d.passed, err
 }
 
 func (d *changeSetDispatch) Approval(ctx context.Context, artifact string) (dispatch.Approval, error) {
@@ -702,6 +714,52 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 			}
 		})
 	}
+
+	// The told row that knows no version is a member's, not the root's: the reconcile logs each
+	// approval that is no person's that the history read passed over,
+	// naming the tree and the document and no issue, since neither the question nor Dispatch's
+	// review list names one, and the member's row takes the person's version.
+	t.Run("a member's row, past approvals that are no person's", func(t *testing.T) {
+		r := newNewsReconcileRig(t)
+		logs := &syncBuffer{}
+		r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+		r.member(reconcileRoot, "", phase.Reviewing)
+		r.member(reconcileChild, reconcileRoot, phase.Implementing)
+		r.told(reconcileRoot, record.AudienceHolder, 4)
+		r.told(reconcileChild, record.AudienceHolder, -1)
+		r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+		r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+		r.client.before = func(artifact string, version int) (int, error) {
+			if artifact != reconcileDoc || version != 5 {
+				return 0, fmt.Errorf("asked the history of %s before %d, want %s before 5", artifact, version, reconcileDoc)
+			}
+			return 3, nil
+		}
+		r.client.passed = []dispatch.Review{
+			{Version: 4, State: "approved", Actor: dispatch.Actor{Kind: "session", ID: "session-architect"}, Kind: new("person"), CarryKnown: true},
+			{Version: 2, State: "approved", Actor: dispatch.Actor{Kind: "github_app", ID: "legion-implement"}, Kind: new("person"), CarryKnown: true},
+		}
+
+		if err := r.reconcile(0); err != nil {
+			t.Fatalf("reconcile the tree's news: %v", err)
+		}
+
+		if took, known := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec); !known || took != 3 {
+			t.Fatalf("the member's told version = %d (known %t), want 3 written from the review history", took, known)
+		}
+		lines := loggedMessages(t, logs.String(), intake.NotAPersonsApprovalLine)
+		var named []string
+		for _, line := range lines {
+			if _, issue := line["issue"]; issue || line["read"] != "design_news" || line["tree"] != reconcileRoot || line["artifact"] != reconcileDoc {
+				t.Fatalf("line %q = %v, want read design_news, tree %s, artifact %s and no issue", intake.NotAPersonsApprovalLine, line, reconcileRoot, reconcileDoc)
+			}
+			named = append(named, fmt.Sprintf("v%v %v", line["version"], line["actor"]))
+		}
+		slices.Sort(named)
+		if want := []string{"v2 github_app:legion-implement", "v4 session:session-architect"}; !slices.Equal(named, want) {
+			t.Fatalf("lines %q name %v, want one for each review passed over, %v", intake.NotAPersonsApprovalLine, named, want)
+		}
+	})
 }
 
 // A phase start carries the news its role is owed, read from the record when the start runs: the

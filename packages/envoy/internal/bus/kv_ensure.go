@@ -302,7 +302,7 @@ func awaitBucketApplied[T any](ctx context.Context, logger *slog.Logger, bucket 
 // BucketMissing reports whether err is an answer that the bucket's stream is not there, however
 // the legacy or the jetstream package names it: the answer a member that has not applied a create
 // of it gives (bucketAppliedInterval), and the answer to the lookup of a bucket nobody has created
-// yet (the listener's task relay, which never creates the bucket it opens).
+// yet.
 func BucketMissing(err error) bool {
 	return errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, jetstream.ErrBucketNotFound) || streamNotFound(err)
 }

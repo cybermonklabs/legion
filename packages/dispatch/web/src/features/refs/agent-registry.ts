@@ -7,10 +7,11 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent } from "../../api/types";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 
 /**
  * The agent registry (`GET /api/v1/agents`: the sessions the Envoy listener lists, as of
@@ -257,14 +258,22 @@ export interface AgentRegistry {
  * agent's name in many places, and each of them would ask a failed registry again with every
  * try the dashboard's retry rule allows, where the poller's own interval already asks it again
  * every 15 s.
+ *
+ * Under a hold (`ReferenceReadsHeld`: a card far off the screen in a long list) the reader stays
+ * unsubscribed and keeps the poller off: it reads the list the cache holds as it renders, and
+ * follows the list again once the hold ends. Every byline's `AgentName` and every
+ * `useAgentText` of a card reads it, so on the largest issue's Conversation each answer of the
+ * list would draw every name of a thousand cards again, in one task.
  */
 export function useAgentRegistry(enabled: boolean): AgentRegistry {
-  useRegistryPolling(enabled);
+  const held = useContext(ReferenceReadsHeld);
+  useRegistryPolling(enabled && !held);
   const { data, error, errorUpdateCount, status } = useQuery({
     ...agentsQuery(),
     enabled,
     refetchOnMount: false,
     retryOnMount: false,
+    subscribed: !held,
   });
   const agents = data ?? EMPTY_AGENTS;
   const lookup = registryLookup(agents);

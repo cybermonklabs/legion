@@ -42,7 +42,7 @@ jobs:
 
       # why: .github/ci-notes/cache-sweep.md#what-the-sweep-holds-and-reads
       - name: Build bazel-sweep from main's checkout
-        run: go -C tools build -o "$RUNNER_TEMP/bazel-sweep" ./bazelci/cmd/bazel-sweep
+        run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/bazel-sweep" ./bazelci/cmd/bazel-sweep
 
       # why: .github/ci-notes/cache-sweep.md#what-the-sweep-brings-and-what-it-leaves
       - name: Bring each upload that did not succeed to the bucket

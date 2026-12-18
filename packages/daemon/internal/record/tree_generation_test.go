@@ -73,7 +73,7 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	release := func() store.ReleaseDecision {
 		t.Helper()
 		decision, err := st.IssueRelease(ctx, "acme", store.IssueReleased{Issue: runMember, Tree: runRoot, IssueGeneration: 1, TreeGeneration: 1, Row: 10},
-			OutOfWorkflow)
+			OutOfWorkflowStatuses)
 		if err != nil {
 			t.Fatalf("decide the release of %s: %v", runMember, err)
 		}

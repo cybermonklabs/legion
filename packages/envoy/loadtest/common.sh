@@ -675,15 +675,11 @@ stack_ports() {
   printf '%s' "$out"
 }
 
-# How many times lock_root tries a busy root's lock before it refuses, a tenth of a second apart:
-# 3 s in all, which is the pause a run that starts while another is ending waits out.
-# LOADTEST_LOCK_WAIT_TRIES overrides it, as common.test.sh does, where a case has a holder hold
-# the lock for a window and the caller's whole wait has to fit inside it. lock_root refuses a
-# value that is not a whole number of tries from 1 to 36000 (an hour at a tenth of a second
-# each), because every other value makes the loop run no times at all: 0 and a word are 0 in
-# shell arithmetic, a negative is below the first index, and a number above a signed 64-bit
-# integer wraps negative. A caller that never tried the lock would then refuse a free root,
-# naming a holder that does not exist.
+# How many tenths of a second lock_root waits for a busy root's lock before it refuses:
+# 3 s by default, which is the pause a run that starts while another is ending waits out.
+# LOADTEST_LOCK_WAIT_TRIES overrides it when a caller needs a different wait. lock_root refuses
+# a value that is not a whole number from 1 to 36000 (an hour at a tenth of a second each), so
+# the deadline always has a positive, bounded wait.
 LOCK_WAIT_TRIES=${LOADTEST_LOCK_WAIT_TRIES:-30}
 
 lock_field() { sed -n "s/^$1=//p" <<<"$2"; }
@@ -715,19 +711,98 @@ lock_record_runs() {
   [ "$(lock_record_ns "$1")" = here ] && lock_pid_alive "$(lock_field pid "$1")"
 }
 
-# lock_holders FILE: "pid N (command)" of each process whose descriptor 9 is open on FILE, joined
-# with ", ".
-lock_holders() {
-  local file=$1 dir cmd out=""
-  for dir in /proc/[0-9]*; do
-    [ "$dir/fd/9" -ef "$file" ] 2>/dev/null || continue
-    cmd=$(tr '\0' ' ' <"$dir/cmdline" 2>/dev/null) || continue
-    out+="${out:+, }pid ${dir#/proc/} (${cmd% })"
+# printable TEXT: TEXT with every byte outside printable ASCII written as an escape (\n, \r, \t,
+# and \xNN for any other), and a backslash as \\. A process's command line is whatever its process
+# gave itself, and a refusal prints it to a terminal or a log, so a carriage return, an escape
+# sequence or a newline must not reach either as it is. It reads byte by byte (LC_ALL=C), so a byte
+# that is not UTF-8 is escaped, and so is each byte of a printable character outside ASCII: é is
+# \xc3\xa9.
+printable() { escape_bytes "$1" "\\\\"; }
+
+# printable_field TEXT: TEXT as printable writes it, but each backslash kept as it is. A lock record
+# lock_take wrote holds its command through printable already, only printable ASCII and its escapes,
+# so it prints once, as it is; a record another writer left on a shared LOADTEST_ROOT, such as an
+# older checkout, can hold any byte, and its control characters are escaped too.
+printable_field() { escape_bytes "$1" "\\"; }
+
+# escape_bytes TEXT BACKSLASH: TEXT with each byte outside printable ASCII written as an escape, as
+# printable says, and each backslash written as BACKSLASH.
+escape_bytes() {
+  local LC_ALL=C
+  local text=$1 backslash=$2 out="" char i
+  for ((i = 0; i < ${#text}; i++)); do
+    char=${text:i:1}
+    case $char in
+      $'\n') out+='\n' ;;
+      $'\r') out+='\r' ;;
+      $'\t') out+='\t' ;;
+      \\) out+=$backslash ;;
+      [[:print:]]) out+=$char ;;
+      *)
+        printf -v char '\\x%02x' "'$char"
+        out+=$char
+        ;;
+    esac
   done
-  [ -z "$out" ] || printf '%s\n' "$out"
+  printf '%s' "$out"
 }
 
-# lock_take FILE: this process has just locked FILE on descriptor 9; write its record.
+# now_ms: the wall clock in milliseconds, from bash's own EPOCHREALTIME (its decimal separator is
+# the locale's).
+now_ms() { printf '%s\n' "$((${EPOCHREALTIME/[.,]/} / 1000))"; }
+
+# ms_seconds MS: MS milliseconds as seconds with three decimals, which timeout and sleep take.
+ms_seconds() { printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))"; }
+
+# LOCK_LOOK_SECONDS: the bound on the look for the lock's holders that lock_root's refusal names,
+# after its wait (3 s by default).
+LOCK_LOOK_SECONDS=3
+
+# bounded_list SECONDS FUNCTION ARGS...: FUNCTION ARGS, a function in scope with printable and
+# escape_bytes, run in a shell of its own under `timeout SECONDS`, its output joined with ", ".
+# It fails with 3 when the bound ended FUNCTION first, and with FUNCTION's own status otherwise.
+# timeout signals its whole process group, so a program FUNCTION was waiting on ends with it.
+# The walks it bounds read a file of every process of the machine, and one such file can answer
+# slowly or never: a process's command line is whatever its process gave itself to read.
+# The shell gets this one's proc_root, set or not, as the walks read it.
+bounded_list() {
+  local seconds=$1 found status=0
+  shift
+  # printable calls escape_bytes, and declare -f copies only the functions it is given, so both are named.
+  found=$(proc_root=${proc_root:-} timeout -k 1 "$seconds" bash -c "$(declare -f printable escape_bytes "$1"); \"\$@\"" bounded_list "$@") || status=$?
+  found=${found//$'\n'/, }
+  [ -z "$found" ] || printf '%s\n' "$found"
+  case $status in
+    124 | 137) return 3 ;;
+  esac
+  return "$status"
+}
+
+# lock_holders FILE SECONDS: "pid N (command)" of each process whose descriptor 9 is open on FILE,
+# joined with ", ", each command line through printable. Finding them stats every process's
+# descriptor 9, so the walk is bounded to SECONDS (bounded_list): it prints the holders it found before
+# the bound and fails with 3 when the bound ended it.
+lock_holders() {
+  bounded_list "$2" lock_holders_walk "$1"
+}
+
+# lock_holders_walk FILE: one "pid N (command)" line for each process whose descriptor 9 is open on
+# FILE, printed as it is found. It walks every process of `${proc_root:-/proc}`: the machine's, or
+# a test's proc root of its own processes (links to their /proc/<pid>), so the test's walk is as
+# long as its own processes and not the machine's.
+lock_holders_walk() {
+  local file=$1 dir cmd
+  for dir in "${proc_root:-/proc}"/[0-9]*; do
+    [ "$dir/fd/9" -ef "$file" ] 2>/dev/null || continue
+    cmd=$(tr '\0' ' ' <"$dir/cmdline" 2>/dev/null) || continue
+    printf 'pid %s (%s)\n' "${dir##*/}" "$(printable "${cmd% }")"
+  done
+}
+
+# lock_take FILE: this process has just locked FILE on descriptor 9; write its record. The command
+# line goes through printable, so the record keeps one line per field whatever the command line
+# holds. lock_root prints a record's fields through printable_field, which leaves this one as it is
+# and escapes a record another writer left.
 lock_take() {
   local file=$1 command token
   # Empty the file before anything else, so that a refused caller never reads the previous
@@ -735,9 +810,26 @@ lock_take() {
   : >"$file"
   command=$(tr '\0' ' ' <"/proc/$$/cmdline")
   token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  printf 'pid=%s\npidns=%s\ncommand=%s\nstarted=%s\ntoken=%s\n' "$$" "$(lock_pidns)" "${command% }" \
+  printf 'pid=%s\npidns=%s\ncommand=%s\nstarted=%s\ntoken=%s\n' "$$" "$(lock_pidns)" "$(printable "${command% }")" \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$token" >"$file"
   export LOADTEST_LOCK_TOKEN=$token
+}
+
+# lock_try FILE: try FILE's lock on descriptor 8; keep it on 9 and write its record when taken.
+# Set LOCK_TAKEN to 1 when taken, 0 otherwise. Call as a plain command, never a condition, so
+# set -e still applies to opening the file, keeping its descriptor and writing its record.
+lock_try() {
+  local file=$1
+  exec 8<>"$file"
+  if flock -n 8; then
+    # The duplicate shares the locked open file description, so descriptor 9 keeps the lock.
+    exec 9<&8 8<&-
+    lock_take "$file"
+    LOCK_TAKEN=1
+    return 0
+  fi
+  exec 8<&-
+  LOCK_TAKEN=0
 }
 
 lock_root() {
@@ -759,33 +851,43 @@ lock_root() {
     return 0
   fi
   exec 9>&-
-  # Try the lock LOCK_WAIT_TRIES times, a tenth of a second apart, on descriptor 8: lock_holders
-  # lists the processes with descriptor 9 on the file, and a waiting caller is none of them.
-  # While it fails, read the holder's record, which the holder writes just after it locks, and
-  # stop at a complete record whose pid runs in this PID namespace. A complete record whose pid
-  # does not is a holder whose children still hold the lock (stop when lock_holders names them),
-  # one that has just ended (the next try takes the lock), or one in another PID namespace, which
-  # this one never sees.
-  local record="" holders="" runs=false i
-  for ((i = 0; i < LOCK_WAIT_TRIES; i++)); do
-    ((i == 0)) || sleep 0.1
-    exec 8<>"$file"
-    if flock -n 8; then
-      # The duplicate shares the locked open file description, so descriptor 9 keeps the lock.
-      exec 9<&8 8<&-
-      lock_take "$file"
-      return 0
-    fi
-    exec 8<&-
+  # Try the lock for LOCK_WAIT_TRIES tenths of a second, on descriptor 8: lock_holders lists the
+  # processes with descriptor 9 on the file, and a waiting caller is none of them. While it fails,
+  # read the holder's record, which the holder writes just after it locks, and stop at a complete
+  # record whose pid runs in this PID namespace. A complete record whose pid does not is a holder
+  # whose children still hold the lock (stop when lock_holders names them), one that has just ended
+  # (the next try takes the lock), or one in another PID namespace, which this one never sees.
+  # lock_holders walks every process of the machine (or proc_root's), so a look inside the wait
+  # gets what is left of it, and one that ends there with no holder found only ends the wait sooner.
+  # A refusal that has found no holder looks once more, for at most LOCK_LOOK_SECONDS, and names
+  # that bound when its look ends there; and the lock is tried once more after the looks, which a
+  # holder can end during.
+  local record="" holders="" runs=false cut="" deadline left look
+  deadline=$(($(now_ms) + LOCK_WAIT_TRIES * 100))
+  while :; do
+    lock_try "$file"
+    ((LOCK_TAKEN)) && return 0
     record=$(cat -- "$file" 2>/dev/null || true)
     if [[ $(lock_field token "$record") =~ ^[0-9a-f]{32}$ ]]; then
       if lock_record_runs "$record"; then
         runs=true
         break
       fi
-      holders=$(lock_holders "$file")
+      left=$((deadline - $(now_ms)))
+      ((left > 0)) || break
+      # A look the wait's own bound cut short (3) found only part of the holders, which the
+      # refusal then says; a look that ran to its end clears what an earlier one left.
+      look=0 cut=""
+      holders=$(lock_holders "$file" "$(ms_seconds "$left")") || look=$?
+      case $look in
+        0) ;;
+        3) cut=$(ms_seconds "$left") ;;
+        *) return "$look" ;;
+      esac
       [ -n "$holders" ] && break
     fi
+    (($(now_ms) + 100 < deadline)) || break
+    sleep 0.1
   done
   local pid ns run held
   pid=$(lock_field pid "$record")
@@ -797,7 +899,22 @@ lock_root() {
     run="pid $pid"
   fi
   run+=", started $(lock_field started "$record"): $(lock_field command "$record")"
-  $runs || [ -n "$holders" ] || holders=$(lock_holders "$file")
+  # Every field of the record, which another writer on a shared root can have written with any
+  # byte, prints with its control characters escaped.
+  run=$(printable_field "$run")
+  if ! $runs && [ -z "$holders" ]; then
+    look=0 cut=""
+    holders=$(lock_holders "$file" "$LOCK_LOOK_SECONDS") || look=$?
+    case $look in
+      0) ;;
+      3) cut=$LOCK_LOOK_SECONDS ;;
+      *) return "$look" ;;
+    esac
+  fi
+  # The looks can take what was left of the wait and more, and a holder that ended while one ran
+  # has let the lock go: so it is tried once more before the refusal.
+  lock_try "$file"
+  ((LOCK_TAKEN)) && return 0
   # One message names the holder and the rule, so a step's not-run record (run-step.sh), which
   # keeps the message a refusal dies with, names the holder too.
   if $runs; then
@@ -811,11 +928,15 @@ lock_root() {
         *) taker="($run) wrote no PID namespace in its record, so its pid is not trusted" ;;
       esac
     fi
-    held="LOADTEST_ROOT $root is in use by another run: $holders holds its lock; the run that took it $taker"
+    held="LOADTEST_ROOT $root is in use by another run: $holders holds its lock"
+    [ -z "$cut" ] ||
+      held+=" (the look for the processes with descriptor 9 on it stopped at its $cut s bound, so others may hold it too)"
+    held+="; the run that took it $taker"
   else
     # The lock is held, yet this PID namespace shows no holder: neither the record's pid nor a
-    # process with descriptor 9 on the file.
-    local named="the lock file holds no record of that run"
+    # process with descriptor 9 on the file that the look found. A look its bound cut short says
+    # so, as it may have missed a holder here.
+    local named="the lock file holds no record of that run" missed=""
     if [ -n "$pid" ]; then
       case $ns in
         here) named="the lock file names that run as $run, which has exited" ;;
@@ -823,7 +944,9 @@ lock_root() {
         *) named="the lock file names that run as $run, in a record without its PID namespace" ;;
       esac
     fi
-    held="LOADTEST_ROOT $root is locked by a process that is not visible in this PID namespace, such as a run in another PID namespace (another Legion role in this pod on a shared LOADTEST_ROOT); $named. Do not remove $file: that run still holds it, and a run that locked a new lock file would reset the stack under it"
+    [ -z "$cut" ] ||
+      missed="; the look for the processes with descriptor 9 on it stopped at its $cut s bound before it found one, so one may run here unseen"
+    held="LOADTEST_ROOT $root is locked by a process that is not visible in this PID namespace, such as a run in another PID namespace (another Legion role in this pod on a shared LOADTEST_ROOT); $named$missed. Do not remove $file: that run still holds it, and a run that locked a new lock file would reset the stack under it"
   fi
   die "$held. One run at a time per root ($file): wait for that run to end, or use another LOADTEST_ROOT"
 }

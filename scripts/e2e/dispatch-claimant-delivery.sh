@@ -25,9 +25,9 @@
 # DISPATCH_BIN names a prebuilt envoy-dispatch (the negative control runs one built from the base
 # commit); unset, the script builds ./cmd/dispatch from this checkout. The ports are
 # CLAIMANT_E2E_DISPATCH_PORT (19051) and CLAIMANT_E2E_ENVOY_PORT (19053), each refused when
-# something already answers on it; NATS listens on a port the kernel picks. The work directory, under
-# TMPDIR, holds the binaries and every process's log: removed when the run passes, kept and printed
-# when it fails.
+# something already answers on it; natsd listens on a port the kernel picks, on a loopback address
+# of its own (127.0.0.1 off Linux). The work directory, under TMPDIR, holds the binaries and every
+# process's log: removed when the run passes, kept and printed when it fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -144,12 +144,13 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin nats
-# The port is the kernel's pick (`-p -1`), read back from the line the server logs once it listens.
+# The port is the kernel's pick (`-p -1`) and the address natsd's own, both read back from the line
+# the server logs once it listens.
 start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/nats.log"
-nats_port=$(sed -n 's/.*Listening for client connections on .*:\([0-9][0-9]*\)$/\1/p' "$work/logs/nats.log" | sed -n 1p)
-[ -n "$nats_port" ] || fail "natsd logged no client port; see $work/logs/nats.log"
-nats_url=nats://127.0.0.1:$nats_port
+nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
+  fail "natsd logged no client address; see $work/logs/nats.log"
+nats_url=nats://$nats_address
 note "JetStream on $nats_url"
 pass
 
@@ -167,7 +168,10 @@ begin dispatch
 # caller's is read. Sessions authenticate with a token minted for this run.
 agent_token=$(openssl rand -hex 24)
 dispatch_url=http://127.0.0.1:$dispatch_port
-start_process dispatch env -i \
+# Its settings are this shell's and reach the server through the environment
+# (start_with_settings), so the database password and the agent token are in no process's
+# arguments, which every user of the machine reads while it runs.
+start_with_settings dispatch \
   PATH="$PATH" \
   TMPDIR="$work" \
   HOME=/nonexistent \
@@ -186,7 +190,7 @@ start_process dispatch env -i \
   ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
   NATS_URLS="$nats_url" \
-  "$dispatch_bin"
+  -- "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, outbox publishing to $nats_url"

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -303,8 +304,14 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 		// The mark the shaping writes on every state it serves (stateFor, ContractView). The
 		// source of a state answers none, so it is written here, where the walk reads the two
 		// numbers of the key and every record describes them.
-		Contract:  &ContractView{Daemon: DaemonAPIVersion(), Caller: DaemonAPIVersion()},
-		Admission: Admission{Cap: 1, Active: []string{"SHAPES-1"}, Trees: []string{"SHAPES-1", "SHAPES-2"}, Slots: &slotsReading},
+		Contract: &ContractView{Daemon: DaemonAPIVersion(), Caller: DaemonAPIVersion()},
+		// LegacyP0BoundLive is a stored change of the retired P0 bound, a set by the controller's
+		// session, read by store.LegacyP0BoundLiveTx and mapped by LegacyP0BoundLiveViewOf: a
+		// caller below retiredP0BoundContract is served it as `admission.p0Bound.live` (withRetiredP0Bound), so
+		// the bodies served such a caller carry every key path of the live value.
+		Admission: Admission{Cap: 1, Active: []string{"SHAPES-1"}, Trees: []string{"SHAPES-1", "SHAPES-2"}, Slots: &slotsReading,
+			LegacyP0BoundLive: &P0BoundLiveView{Bound: new(3), SetBy: PauseActorView{Kind: "controller", Session: "ses_controller"},
+				SetAt: time.Date(2026, 9, 22, 7, 15, 0, 0, time.UTC), Reason: "Four P0 issues at once"}},
 		Issues: map[string]Issue{
 			"SHAPES-1": {
 				Key:           "SHAPES-1",
@@ -632,6 +639,16 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	// (carriedShapes), so it adds nothing to them.
 	older, _ := withoutRepositoriesLive(states[0])
 	bodies = append(bodies, older)
+	// A caller below retiredP0BoundContract is served the retired P0-bound stand-ins
+	// (withRetiredP0Bound): `p0Holders` 0, and `p0Bound` with no bound in force or configured and
+	// the newest stored live change, which a state fixture holds as LegacyP0BoundLive. No body at
+	// this daemon's own contract carries those keys, so the censuses read that served body too.
+	// As with the older repositories body, the records take nothing from it (carriedShapes).
+	for _, state := range states {
+		if state.Admission.LegacyP0BoundLive != nil {
+			bodies = append(bodies, withRetiredP0Bound(state))
+		}
+	}
 	released := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	// The controller's pause, standing, and once the controller's resume ended it
 	// (controllerPause).
@@ -1139,12 +1156,13 @@ func (k callerKind) contracts(t *testing.T, contract int, claims []supervise.Cla
 	return at.restore, at.strip
 }
 
-// fixturePodOf places the fixture's pod at statePodAddr, as stateServer's own CallerPod does.
-func fixturePodOf(addr netip.Addr) (string, bool) {
+// fixturePodOf places the fixture's pod at statePodAddr, the issue pod of statePodIssue, as
+// stateServer's own CallerPod does.
+func fixturePodOf(addr netip.Addr) (runtime.CallerPod, bool) {
 	if addr == netip.MustParseAddr(statePodAddr) {
-		return statePodUID, true
+		return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, true
 	}
-	return "", false
+	return runtime.CallerPod{}, false
 }
 
 // askedBody is the body handler answers a GET of target from this caller, which must be a 200
@@ -1303,21 +1321,26 @@ func typedAt(row TypedSetting, contract int) bool {
 	return row.Since <= contract && (row.Until == 0 || contract <= row.Until)
 }
 
-// stateHandlers is one server per state fixture, each serving that state and the claims given.
+// stateHandlers serves each state fixture and its claims. Only completion-bearing shape states
+// gain durable claim, issue and retro inputs (completionShapeRecords) for the claimed record route.
+// Ordinary fixtures retain their unclaimed requests and identities.
 func stateHandlers(t *testing.T, states []State, claims []supervise.Claim) []http.Handler {
 	t.Helper()
 	handlers := make([]http.Handler, len(states))
 	for i, state := range states {
-		handlers[i] = stateServer(t, state, claims)
+		options := stateOptions(state, claims)
+		if records, stored := completionShapeRecords(state, claims); records != nil {
+			options.Project, options.Record = "legion", records
+			options.State = fakeSource{state: state, claims: stored}
+		}
+		handlers[i] = NewServer("127.0.0.1", 8437, options).Handler
 	}
 	return handlers
 }
 
-// servedBodies is every body the answer writes at one contract, as the bytes a caller reads.
-// handlers answer the state bodies of states, one handler each. placed is the pair each other
-// body is shaped at, which contractsFor gives the caller's request with the claims that body's
-// writer hands it: the pod's for a body placedByPod names, none for every other body
-// (servedShapes says why, and why those answers do not go through their routes).
+// servedBodies reads each answer through the caller's own placement. A completion-bearing
+// record names its stored claim. Ordinary records remain unclaimed. Other answers use placed,
+// the same contract pair their writer obtains from contractsFor.
 func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, states []State, id AnswerID,
 	fixture answerFixture, contract int, placed func(AnswerID, any) (int, int),
 ) [][]byte {
@@ -1333,7 +1356,11 @@ func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, stat
 		bodies := [][]byte{}
 		for i, state := range states {
 			for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
-				bodies = append(bodies, caller.askedBody(t, handlers[i], "/legion/v1/issues/"+key+"/record", contract))
+				target := "/legion/v1/issues/" + key + "/record"
+				if state.Issues[key].CompletionPhase != "" || state.Issues[key].CompletionRetroReport != nil {
+					target += "?claim=" + string(completionShapeClaim(key))
+				}
+				bodies = append(bodies, caller.askedBody(t, handlers[i], target, contract))
 			}
 		}
 		return bodies

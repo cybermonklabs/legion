@@ -34,7 +34,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	branches := map[string]string{}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		st := record.NewStore()
-		if err := st.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock); err != nil {
+		if err := st.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true); err != nil {
 			return err
 		}
 		for _, task := range []string{"b", "a"} {
@@ -114,11 +114,11 @@ func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *tes
 	if len(mergers) != 1 || mergers[0].Role != claim.RoleMerger || mergers[0].PlanTask != "b" {
 		t.Fatalf("starts of %s's merge at the release = %+v, want the merger's one, of task b", key, mergers)
 	}
-	if want := pullRequestLabel + ": #45."; !strings.Contains(mergers[0].Task, want) || strings.Contains(mergers[0].Task, "#42") {
+	if want := pullRequestLabel + ": sjawhar/legion#45."; !strings.Contains(mergers[0].Task, want) || strings.Contains(mergers[0].Task, "#42") {
 		t.Fatalf("the merger's task = %q, want it to name b's pull request (%q) and not a's #42", mergers[0].Task, want)
 	}
 	retros := retroStartsOf(supervises)
-	if len(retros) != 1 || !strings.Contains(retros[0].Task, pullRequestLabel+": #45.") || strings.Contains(retros[0].Task, "#42") {
+	if len(retros) != 1 || !strings.Contains(retros[0].Task, pullRequestLabel+": sjawhar/legion#45.") || strings.Contains(retros[0].Task, "#42") {
 		t.Fatalf("starts of %s's retro at the release = %+v, want one naming b's pull request #45 and not a's #42", key, retros)
 	}
 }

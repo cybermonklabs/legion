@@ -51,7 +51,9 @@ func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Log
 	readRates(ctx, client, log, nil, beforeReset)
 }
 
-// readRates is runRateReading on clock, which says what time it is and waits for the next pass.
+// readRates is runRateReading on clk, which says what time it is and waits for the next pass
+// (clock.Real() where it is nil). The reading's own resets and GitHub's answers are compared on
+// it, so a test that moves it runs a pass due at a reset's last minute at once.
 func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration) {
 	process, err := os.Hostname()
 	if err != nil {

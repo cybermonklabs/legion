@@ -10,7 +10,6 @@ import {
   LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
-  LegionP0BoundNumber,
   LegionPlanRegisterRequest,
   type LegionState,
 } from "@legion/contracts/legion-api";
@@ -27,6 +26,7 @@ import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
+  LegionDaemonApiError,
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "@legion/pi-shared/daemon-client";
@@ -133,11 +133,10 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_state",
     "set_status",
     "replace_pod",
+    "confirm_pod_release",
     ...AGENT_ACTIONS,
     "pause",
     "resume",
-    "set_p0_bound",
-    "clear_p0_bound",
     "replay_give_up",
     "discard_give_up",
   ],
@@ -161,11 +160,10 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   read_state: ["issue", "issues", "phase", "settings"],
   set_status: ["issue", "status", "sequence"],
   replace_pod: ["issue"],
+  confirm_pod_release: ["issue", "pod_uid", "reason", "confirmed_by", "source"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
   pause: ["reason"],
   resume: [],
-  set_p0_bound: ["bound", "unbounded", "reason"],
-  clear_p0_bound: ["reason"],
   replay_give_up: ["giveUp", "consumer", "throughSeq"],
   discard_give_up: ["giveUp", "consumer", "throughSeq", "reason"],
 };
@@ -280,26 +278,6 @@ function pauseSummary(state: LegionState): string | undefined {
 }
 
 /**
- * The summary's `p0` line (C3 and C4 of dispatch://INFRA-5636): how many of the issues holding a
- * slot admission treats as P0 (Dispatch's resolved P0, or own P0 with an older Dispatch release),
- * which hold it outside the cap, the P0 bound in force (`none` for no bound), and the live value
- * that stands with who set it, when and why. The daemon writes `p0Holders` and `p0Bound` together,
- * and a body served below the P0 start's contract entry carries neither (`withoutP0Start`), so the
- * summary has the line only for a body that carries both.
- */
-function p0Summary({ admission }: LegionState): string | undefined {
-  if (admission?.p0Holders === undefined || admission.p0Bound === undefined) return undefined;
-  const p0Bound = admission.p0Bound;
-  let line = `p0 holders ${admission.p0Holders} bound ${p0Bound.bound ?? "none"}`;
-  const live = p0Bound.live;
-  if (live !== undefined) {
-    const by = pauseActorWords(live.setBy.kind === "controller" ? live.setBy.session : undefined);
-    line += ` set ${live.bound ?? "none"} by ${by} at ${live.setAt}: ${live.reason}`;
-  }
-  return line;
-}
-
-/**
  * The summary's line on the wakes the daemon's pacing holds until their turn
  * (`wakesWaiting`): how many, and after `next` the earliest moment any of them is due, which is
  * when the pacing lets the next one out. The state lists them in claim order, so the earliest is
@@ -363,10 +341,8 @@ const SUMMARY_LEGEND =
   "admission cap; slots: the daemon's slots line, what each slot in use is spent on (working, " +
   "stopped, person, issue, idle, each with its oldest time), the started work that waits without " +
   "a slot, and how many holders rank below the first issue that waits for one in the line's own " +
-  "order, which puts priority first; " +
-  "p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
-  "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
-  "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
+  "order, Dispatch's delivery rank: one board order across projects; " +
+  "active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
   "live tree and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
   "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
   "wakes the daemon's pacing holds until their turn, 0 outside a wave, or wakes waiting " +
@@ -421,8 +397,6 @@ function stateSummary(state: LegionState): string {
     // contract that added it writes none, and the line is left out.
     const slots = admission.slots;
     if (slots?.line !== undefined) lines.push(slots.line);
-    const p0 = p0Summary(state);
-    if (p0 !== undefined) lines.push(p0);
     lines.push(
       `active ${admission.active?.join(" ") || "(none)"}`,
       `waiting ${admission.waiting?.join(" ") || "(none)"}`
@@ -644,7 +618,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, retry_or_escalate's optional why, withdraw_defect's why, the controller's pause's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
@@ -693,16 +667,24 @@ function toolSchema(pi: PiApi): unknown {
         "With consumer: the highest stream sequence replay_give_up or discard_give_up takes. read_state's summary gives each consumer's newest seq, which takes all of its open give-ups"
       )
       .optional(),
-    bound: z
-      .number()
+    // confirm_pod_release's pod, person and reference, each required and checked before its grant
+    // is minted.
+    pod_uid: z
+      .string()
       .describe(
-        "set_p0_bound's bound: how many P0 issues may hold an admission slot at once outside the cap, a whole number from 1 to 2147483647. Name it or unbounded, never both"
+        "confirm_pod_release's pod: the exact uid of the pod the daemon keeps, as its workspace-no-reader notice and the person's answer name it"
       )
       .optional(),
-    unbounded: z
-      .boolean()
+    confirmed_by: z
+      .string()
       .describe(
-        "set_p0_bound's no bound: true sets no P0 bound, whatever legion.yaml's admission_p0_bound says. Name it or bound, never both"
+        "confirm_pod_release's person: who answered Done in Dispatch on the ask that names the pod's uid"
+      )
+      .optional(),
+    source: z
+      .string()
+      .describe(
+        "confirm_pod_release's reference to the person's answer, such as dispatch://<KEY>/ask/<id>"
       )
       .optional(),
   });
@@ -1073,7 +1055,13 @@ export function createLegionTool(deps: {
         "Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
         "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
         "Before done on a running child, have its worker push the work that the carrier needs. " +
-        "Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
+        "Done stops workers the close does not keep. " +
+        "It keeps the agent and session of a retro it starts or finds open. " +
+        "A merged child's production-check worker is also kept. " +
+        "The pod stays while an agent it keeps still needs it. " +
+        "A move out of the workflow keeps the running turn of any agent it keeps. " +
+        "The daemon tells a kept phase turn that its phase work stops. " +
+        "For a retro's agent, the notice also says the retro follows. " +
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
         "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
         "Do this before done, or at once after a done that you wrote first. " +
@@ -1166,9 +1154,31 @@ export function createLegionTool(deps: {
         "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
         "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
         "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
+        "Where no reader can read the pod, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
         "The end of a later pause can also permit another round. " +
         "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
         "through the same read of it. " +
+        "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
+        "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
+        "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
+        "Give that person as confirmed_by. Give the reference to that answer as source, such as dispatch://<KEY>/ask/<id>. " +
+        "All five arguments are required. The tool refuses a missing or blank argument before it asks the daemon. " +
+        "Each refusal of the daemon's records nothing. " +
+        "The daemon refuses a pod that is not the issue's pod now, or not the pod of the decline on record (POD_UID_MISMATCH). " +
+        "It refuses a pod unless the daemon keeps that pod because no reader can read it (POD_NOT_NO_READER). " +
+        "It also refuses with POD_NOT_NO_READER while the decline keeps work that an earlier read of that pod found. " +
+        "A role must push that work, and a later read must find it gone. " +
+        "It refuses a request while a role of the issue is in a turn (POD_IN_TURN). Confirm once no role of the issue is in a turn. " +
+        "It refuses a request that lacks a field the record needs (MISSING_FIELD). " +
+        "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
+        "It refuses a request while the runtime cannot say which pod the issue has now (POD_UNREAD). Ask again later. " +
+        "The answer is the issue's records: each read that found no reader, with its notices, and each confirmation. " +
+        "The same request again, before a later start or turn of a role of the issue, answers the same record. " +
+        "A later start or turn of a role of the issue ends the confirmation. " +
+        "After that, confirm again only on a person's Done that covers the work written since. " +
+        "The operation stops no role and ends no turn. " +
+        "Its answer does not show that the pod went: read locator.sandbox.podUid on the issue's claims for that. " +
+        "A daemon older than this operation has no route for it, and the tool says so. " +
         "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
@@ -1273,15 +1283,10 @@ export function createLegionTool(deps: {
         "resume brings back a role the pause stopped. stop and suspend still run while the project is paused. An agent a " +
         "suspension holds when the project is resumed stays suspended until a resume_agent that may lift that " +
         "suspension, or the operator's legion claims resume, lifts it. " +
-        "A P0 issue, one Dispatch resolves to P0 (its own priority, else the nearest issue's above it), starts outside the admission cap; set_p0_bound (bound or " +
-        "unbounded, reason) sets how many P0 issues may hold a slot at once, or no bound with unbounded true, whatever " +
-        "legion.yaml's admission_p0_bound says, and clear_p0_bound (reason) returns to legion.yaml's; neither takes an " +
-        "issue. Change the bound only on a person's word, and cite it in reason. " +
-        "Each is in force from the change's own admission pass on, with no restart: a lower bound stops nothing that " +
-        "runs, and at the bound a P0 issue waits first in the line. The answer is the bound in force, legion.yaml's and the " +
-        "value set that stands; read_state's summary gives the same on its p0 holders line. The daemon refuses a set that " +
-        "names neither bound nor unbounded, both, or a bound below 1 or above 2147483647 (INVALID_P0_BOUND), and a change with no reason " +
-        "(P0_BOUND_REASON_REQUIRED). " +
+        "The admission ceiling and signals stop only new runs, in Dispatch's shared delivery order across projects. " +
+        "A started run keeps its permission through waits and takes its slot back as soon as it is runnable, even above the ceiling. " +
+        "It needs neither free capacity nor a current rank decision; new runs need both. " +
+        "No priority level bypasses admission. " +
         "replay_give_up applies again give-ups, the messages the daemon's intake gave up on because their handling kept " +
         "failing or they did not decode, which the daemon keeps whole. The daemon runs each one through the handling a " +
         "live delivery takes and publishes nothing to the stream, so replay once the fix for a record's last error runs in " +
@@ -1368,33 +1373,6 @@ export function createLegionTool(deps: {
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.projectResume({ grantId }));
           }
-          // The P0 bound's set and clear name no issue either, and are validated whole before the
-          // grant is minted; each answer is the daemon's own: the bound in force after the change.
-          if (operation === "set_p0_bound" || operation === "clear_p0_bound") {
-            const reason = requiredString(parameters, operation, "reason");
-            if (operation === "clear_p0_bound") {
-              const { grantId } = await controllerGrant(active.sessionID);
-              return jsonSuccess(await client.p0BoundClear({ grantId, reason }));
-            }
-            const { bound, unbounded } = parameters;
-            if ((bound === undefined) === (unbounded !== true)) {
-              throw new Error(
-                "set_p0_bound requires bound, a whole number from 1 to 2147483647, or unbounded true, not both"
-              );
-            }
-            const checked = bound === undefined ? undefined : LegionP0BoundNumber.safeParse(bound);
-            if (checked !== undefined && !checked.success) {
-              throw new Error("set_p0_bound's bound is a whole number from 1 to 2147483647");
-            }
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(
-              await client.p0Bound(
-                checked === undefined
-                  ? { grantId, unbounded: true, reason }
-                  : { grantId, bound: checked.data, reason }
-              )
-            );
-          }
           // The replay and the discard of the intake's give-ups name no issue either. Each is
           // validated whole, its selection and the discard's reason, before its grant is minted,
           // and each answer is the daemon's own: each record the replay took with how it ended and
@@ -1409,6 +1387,34 @@ export function createLegionTool(deps: {
             const reason = requiredString(parameters, operation, "reason");
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.intakeDiscard({ grantId, ...selection, reason }));
+          }
+          // A person's confirmation that the workspace of an issue pod may go, validated whole
+          // before its grant is minted: the daemon records the person and the reference to their
+          // answer with the exact pod, so each is required. A daemon older than the operation
+          // answers 404 with no code, which the tool names as such.
+          if (operation === "confirm_pod_release") {
+            const request = {
+              issue: requiredString(parameters, operation, "issue"),
+              podUid: requiredString(parameters, operation, "pod_uid"),
+              reason: requiredString(parameters, operation, "reason"),
+              confirmedBy: requiredString(parameters, operation, "confirmed_by"),
+              source: requiredString(parameters, operation, "source"),
+            };
+            const { grantId } = await controllerGrant(active.sessionID);
+            try {
+              return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
+            } catch (error) {
+              if (
+                error instanceof LegionDaemonApiError &&
+                error.status === 404 &&
+                error.code === undefined
+              ) {
+                throw new Error(
+                  "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded."
+                );
+              }
+              throw error;
+            }
           }
           // replace_pod and set_status, each validated whole before its grant is minted. Every
           // other operation of the controller's is answered above, so one that reaches here is

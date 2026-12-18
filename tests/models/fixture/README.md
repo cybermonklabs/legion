@@ -4,7 +4,7 @@
 | --- | --- |
 | Kind | Quint |
 | Protocol | Two clients acquire an empty lock and release a lock they hold. |
-| Owner issue | INFRA-6551 |
+| Owner | Repository maintainers |
 | Code it models | [`packages/envoy/modelreplay/fixturelock/lock.go`](../../../packages/envoy/modelreplay/fixturelock/lock.go) |
 | Model | [`fixture.qnt`](fixture.qnt), module `fixture` |
 | CI job | `model-fixture` of [`ci.yaml`](../../../.github/workflows/ci.yaml), whose steps are the job `model-fixture` of [`ci-job-models.yaml`](../../../.github/workflows/ci-job-models.yaml); its check run is `model-fixture / model-fixture` |

@@ -20,7 +20,8 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
    another role that commits next sets aside whatever the working copy holds.
 
 4. Every role but the reviewer, which has a clone of its own, writes the one workspace, so a file can change under your check.
-   Run checks from a copy of the head (`git archive`, or a clone under `$TMPDIR`) unless the check needs the workspace itself, and run `git diff --quiet <head> -- <files the check reads>` before you record a result.
+   Run checks from a clone for your role at a fixed path under `$TMPDIR`, checked out at each head, unless the check needs the workspace itself.
+   Run `git diff --quiet <head> -- <files the check reads>` before you record a result.
    A script that fails in the workspace is a finding only when it fails again with `sha256sum <script>` unchanged before and after.
    A run whose output you did not capture can be neither confirmed nor cleared.
 
@@ -71,7 +72,8 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 ## Pull request and merge gate
 
-- The implementer opens the pull request with the line `Dispatch: <KEY>` in its body.
+- The implementer opens the pull request with `Dispatch: <KEY>` in its body, except for the no-PR next-change route:
+  `skill://legion-worker/references/next-change-with-no-pull-request.md`.
   Later phases push to that branch and edit that pull request.
 
 - No deferrals.

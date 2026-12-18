@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -335,27 +336,34 @@ func releaseOvertaken(ctx context.Context, tx pgx.Tx, project, issue string, mar
 		project, issue, mark.wake, mark.suspendedTokens()).Scan(&overtaken); err != nil || overtaken {
 		return overtaken, err
 	}
-	err := tx.QueryRow(ctx, overtakenClaimsQuery, project, issue, mark.started, mark.suspendedTokens(), mark.turn).Scan(&overtaken)
+	err := tx.QueryRow(ctx, string(overtakenClaimsQuery), project, issue, mark.started, mark.suspendedTokens(), mark.turn).Scan(&overtaken)
 	return overtaken, err
 }
 
 // overtakenClaimsQuery is releaseOvertaken's read of the issue's claims, built once: $3 is the
 // mark's newest start row, $4 the tokens of the claims it suspended, and $5 its newest turn start,
 // null where no claim had had a turn.
-var overtakenClaimsQuery = `select exists (
+var overtakenClaimsQuery = builtSQL(`select exists (
 	select 1 from claims where project = $1 and issue = $2
 	and (last_start_row > $3 or ` + claimWorkedSince(`coalesce($5::timestamptz, '-infinity')`) + `
-		or (token = any($4) and not (state = 'suspended' and suspended_by = 'released'))))`
+		or (token = any($4) and not (state = 'suspended' and suspended_by = 'released'))))`)
 
 // claimWorkedSince is the one SQL condition, over a claims row, that its claim went on working
 // after the moment the SQL expression since names: it started a turn after that moment
-// (claims.last_turn_start), or it is live in a turn now, starting, or of a launch not yet known —
-// a state the idle rule releases no pod in (workflow's idleStateReleasable). A release's mark is
-// overtaken on it (releaseOvertaken), and a left pod's close records no decline from a read a claim
-// went on working beside (Store.LeftPodTurned).
+// (claims.last_turn_start), or it is in a turn now (claimInTurn). A release's mark is overtaken on
+// it (releaseOvertaken), and a left pod's close records no decline from a read a claim went on
+// working beside (Store.LeftPodTurned).
 func claimWorkedSince(since string) string {
-	return `(last_turn_start > ` + since + ` or state not in ('ready', 'idle', 'suspended', 'failed', 'retired'))`
+	return `(last_turn_start > ` + since + ` or ` + claimInTurn + `)`
 }
+
+// claimInTurn is the one SQL condition, over a claims row, that its claim is live in a turn now,
+// starting, or of a launch not yet known: a state the idle rule releases no pod in (workflow's
+// idleStateReleasable over a live claim, IdleHoldInTurn). It reads the claim's state alone, so a
+// failed, retired or suspended claim whose last turn never recorded its end is in no turn. A
+// person's confirmation of a pod's release is refused while a claim of its issue that records a
+// process is in one (Store.ConfirmPodRelease).
+const claimInTurn = `state not in ('ready', 'idle', 'suspended', 'failed', 'retired')`
 
 // IssueReleaseStop decides what one role stop of a release may do, and is the one place the
 // release's boundary is read. The boundary is the row that stops the first role process of the
@@ -391,7 +399,7 @@ func claimWorkedSince(since string) string {
 // A row no mark holds — a release already cancelled or finished, or a row of an earlier release
 // still on the lane while a newer one runs — is ReleaseOver: it does nothing and cancels
 // nothing, so a stale row can neither suspend a claim of the live release nor undo it.
-func (s *Store) IssueReleaseStop(ctx context.Context, project, issue string, row int64) (ReleaseDecision, error) {
+func (s *Store) IssueReleaseStop(ctx context.Context, project, issue string, row int64, outOfWorkflow []string) (ReleaseDecision, error) {
 	if project == "" || issue == "" || row <= 0 {
 		return ReleaseDecision{}, errors.New("a release's role stop requires its project, its issue and its outbox row")
 	}
@@ -409,8 +417,8 @@ func (s *Store) IssueReleaseStop(ctx context.Context, project, issue string, row
 		}
 		if !overtaken && row == mark.boundary {
 			if err := tx.QueryRow(ctx, `select exists (
-				select 1 from outbox where issue = $1 and `+idleWaitingRow+` and (id < $3 or id > $4))`,
-				issue, idleWaitingKinds, mark.first, mark.last).Scan(&overtaken); err != nil {
+				select 1 from outbox where issue = $1 and `+idleWaitingRow("$5")+` and (id < $3 or id > $4))`,
+				issue, idleWaitingKinds, mark.first, mark.last, outOfWorkflow).Scan(&overtaken); err != nil {
 				return err
 			}
 		}
@@ -523,8 +531,8 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // recorded as `released`, and the start that wake queued, are not such work: the teardown runs to
 // its end, and the start waits for it (releaseOvertaken). It waits while the release's own
 // workspace check or one of its role stops is unfinished, or a stored claim of the issue may still
-// hold a process. outOfWorkflow is the workflow's rule for a status that takes an issue out of it
-// (record.OutOfWorkflow), which the store does not restate; the gate itself is the one every
+// hold a process. outOfWorkflow is the workflow's list of statuses that take an issue out of it
+// (record.OutOfWorkflowStatuses), which the store does not restate; the gate itself is the one every
 // other path that acts on a released pod reads (pods.InWorkflowNotLingering), down to the
 // issue's own linger, which this read missed, and to a pod a retro after a close holds
 // (retroHoldsPod), whose release the gate takes as it takes an issue's in the workflow.
@@ -546,7 +554,7 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // issue has left the workflow or its tree lingers, and a release acts only while the issue is
 // still in the workflow and its tree is live. The two order against each other because each
 // waits on the other's role stops: both read the same `suspend`, `issue_close` and `release` ops.
-func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
+func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow []string) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
 }
 
@@ -561,12 +569,12 @@ func (s *Store) IssueRelease(ctx context.Context, project string, release IssueR
 // IssueRelease answers ReleaseActs (ReleaseDecision.Committed), and CancelIssueRelease refuses
 // the mark. The teardown that runs again asks the runtime again, and then records the release
 // (RecordPodRelease), after which the runtime is not asked again (ReleaseDecision.PodTaken).
-func (s *Store) CommitIssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
+func (s *Store) CommitIssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow []string) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, true)
 }
 
 // issueRelease is IssueRelease, and CommitIssueRelease where commit is true.
-func (s *Store) issueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool, commit bool) (ReleaseDecision, error) {
+func (s *Store) issueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow []string, commit bool) (ReleaseDecision, error) {
 	if release.Issue == "" || release.Tree == "" || release.IssueGeneration == 0 || release.TreeGeneration == 0 || release.Row <= 0 {
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
@@ -594,7 +602,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		var issuePhase, status, rootPhase, rootStatus string
 		var lingering, rootLingering, retroHolds bool
 		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
-			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`
+			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
 			release.Issue, release.Tree).Scan(&issueGeneration, &issuePhase, &status, &lingering,
 			&rootGeneration, &rootPhase, &rootStatus, &rootLingering, &retroHolds)
@@ -607,7 +615,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		live := pods.InWorkflowNotLingering(
 			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds},
 			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
-			outOfWorkflow)
+			func(s string) bool { return slices.Contains(outOfWorkflow, s) })
 		if uint64(issueGeneration) != release.IssueGeneration || uint64(rootGeneration) != release.TreeGeneration || !live {
 			return nil
 		}
@@ -653,12 +661,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		}
 		if !overtaken {
 			if err := tx.QueryRow(ctx, `select exists (
-				select 1 from outbox where issue = $1 and `+idleWaitingRow+` and (id < $4 or id > $3)
+				select 1 from outbox where issue = $1 and `+idleWaitingRow("$8")+` and (id < $4 or id > $3)
 					and kind = 'supervise' and payload->>'op' = 'start'
 					and not (`+wakeStartRow+` and `+startNamesClaimIn("coalesce($5::text[], '{}')")+`
 						and exists (select 1 from pod_resumes woken where woken.project = $6 and woken.issue = $1
 							and woken.id > $7 and `+startNamesClaim("woken.claim")+`)))`,
-				release.Issue, idleWaitingKinds, mark.last, mark.first, mark.suspendedTokens(), project, mark.wake).Scan(&overtaken); err != nil {
+				release.Issue, idleWaitingKinds, mark.last, mark.first, mark.suspendedTokens(), project, mark.wake, outOfWorkflow).Scan(&overtaken); err != nil {
 				return err
 			}
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -94,8 +95,17 @@ type heldSearches struct {
 // holdMeaningSlots starts four meaning searches and answers once each has reached the embedder.
 func holdMeaningSlots(t *testing.T) heldSearches {
 	t.Helper()
+	return holdMeaningSlotsOn(t, nil)
+}
+
+// holdMeaningSlotsOn is holdMeaningSlots on a server over database, which a test seeded through
+// a server of its own whose embedder answers: a write that runs the related-item check asks the
+// held server's embedder for a query embedding and waits on it. A nil database is the server's
+// own.
+func holdMeaningSlotsOn(t *testing.T, database *store.Store) heldSearches {
+	t.Helper()
 	e := newHeldSearchEmbedder()
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, store: database})
 	hold := heldSearches{
 		embedder:   e,
 		handler:    handler,
@@ -103,7 +113,7 @@ func holdMeaningSlots(t *testing.T) heldSearches {
 		held:       make(chan *httptest.ResponseRecorder, 5),
 		releaseAll: sync.OnceFunc(func() { close(e.release) }),
 	}
-	t.Cleanup(hold.releaseAll)
+	testcleanup.Add(t, hold.releaseAll)
 	startHeldSearches(t, hold.handler, e, hold.held)
 	return hold
 }
@@ -184,7 +194,7 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	// Each deadline stands in for the meaning allowance its caller gives it.
 	stageDeadline, endStage := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endStage()
-	local := hold.srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", nil, nil)
+	local := hold.srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", everyProjectViewer, nil, nil)
 	if local.reason != relatedReasonMeaningTimeout {
 		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", local.reason, relatedReasonMeaningTimeout)
 	}
@@ -199,7 +209,7 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	}
 	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endLeg()
-	if _, crossErr := hold.srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", hold.embedder.Identity()); !errors.Is(crossErr, context.DeadlineExceeded) {
+	if _, crossErr := hold.srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", hold.embedder.Identity(), everyProjectViewer); !errors.Is(crossErr, context.DeadlineExceeded) {
 		t.Errorf("cross-project related search returned %v with all four slots held until its deadline, want the deadline's end", crossErr)
 	}
 	if response := searchRequest(t, hold.handler, "q=sextant&keywords_only=true"); response.Code != http.StatusOK {
@@ -269,12 +279,12 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		answered <- srv.relatedMeaningStage(t.Context(), nil, "SLOT", "astrolabe", pick, nil)
+		answered <- srv.relatedMeaningStage(t.Context(), nil, "SLOT", "astrolabe", everyProjectViewer, pick, nil)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	// t.Context() ends before these run, which ends a stage still waiting; releaseAll runs first.
-	t.Cleanup(func() { <-stopped })
-	t.Cleanup(releaseAll)
+	testcleanup.Add(t, func() { <-stopped })
+	testcleanup.Add(t, releaseAll)
 	requireEntered(t, e, "the stage's embedding", "astrolabe")
 
 	// The embedding has answered and stage 1 has picked nothing: all four slots come free only
@@ -353,10 +363,12 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	go func() {
 		defer close(finished)
 		checked <- srv.decisionBlockChecks(context.Background(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
-			model.Actor{Kind: "user", ID: "alice"})
+			model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
+				return srv.viewerOf(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), model.BrowserActor("alice"))
+			})
 	}()
-	t.Cleanup(func() { <-finished })
-	t.Cleanup(releaseAll)
+	testcleanup.Add(t, func() { <-finished })
+	testcleanup.Add(t, releaseAll)
 	for range 3 {
 		select {
 		case text := <-e.entered:
@@ -489,10 +501,10 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
 	// t.Context() ends before this runs, which ends whatever still waits.
-	t.Cleanup(running.Wait)
+	testcleanup.Add(t, running.Wait)
 	answered := make(chan relatedStage, 1)
 	running.Go(func() {
-		answered <- srv.relatedMeaningStage(stageRead, legRead, "QUEUE", relatedLegQuestion, pickedRelatedTerms(), nil)
+		answered <- srv.relatedMeaningStage(stageRead, legRead, "QUEUE", relatedLegQuestion, everyProjectViewer, pickedRelatedTerms(), nil)
 	})
 	requireEntered(t, e, "the question's embedding, in the last internal place", relatedLegQuestion)
 	later := make(chan error, 1)
@@ -546,7 +558,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 
-	stage := srv.relatedMeaningStage(stageRead, legRead, "READ", relatedLegQuestion, pickedRelatedTerms(), nil)
+	stage := srv.relatedMeaningStage(stageRead, legRead, "READ", relatedLegQuestion, everyProjectViewer, pickedRelatedTerms(), nil)
 	if stage.reason != "" || stage.cross == nil {
 		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
 			stage.reason, stage.cross != nil)

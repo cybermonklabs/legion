@@ -1223,3 +1223,13 @@ func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
 		t.Errorf("rawFieldShadowG's n with no row answered (%v, %v, %v), want no row and no error", key, named, err)
 	}
 }
+
+func TestTheAnswersReadKeepsTheFrozenV2SchemaNames(t *testing.T) {
+	t.Parallel()
+	_, document := readOpenAPI(t, apiV2)
+	for _, name := range []string{"MyAnswerRow", "PageOfMyAnswerRow"} {
+		if _, declared := document.Components.Schemas[name]; !declared {
+			t.Errorf("the frozen v2 schema %s is absent: existing TypeScript consumers must still import it", name)
+		}
+	}
+}

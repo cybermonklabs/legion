@@ -7,8 +7,10 @@ import {
   newestMessage,
   ownMessages,
   type RelayFrame,
+  type RelaySettlementFrame,
   STANDIN_STREAM_ID,
   sendRelayFrame,
+  sendRelayFrameSettled,
   transcriptRecordsIn,
 } from "./omp-harness";
 
@@ -215,4 +217,185 @@ test("a request that ended at its own timeout is not sent again", async () => {
   rig.end(ended);
   await expect(sending).rejects.toBe(ended);
   expect(rig.sent).toHaveLength(1);
+});
+
+/**
+ * A stand-in NATS connection for `sendRelayFrameSettled`: records flushes, publishes and
+ * unsubscribe, and lets each case push reply words onto the published inbox.
+ */
+function settlementRig(
+  onPublish: (
+    attempt: number,
+    reply: string,
+    push: (inbox: string, word: string) => void
+  ) => void = () => {}
+) {
+  const encoder = new TextEncoder();
+  const sent: { readonly subject: string; readonly reply: string | undefined }[] = [];
+  const headerSets: Map<string, string>[] = [];
+  let flushed = 0;
+  let unsubscribed = 0;
+  let ended: unknown;
+  let asks = 0;
+  let closed = false;
+  const queue: { readonly subject: string; readonly data: Uint8Array }[] = [];
+  let wake: (() => void) | undefined;
+  const push = (inbox: string, word: string) => {
+    if (closed) return;
+    queue.push({ subject: inbox, data: encoder.encode(word) });
+    wake?.();
+    wake = undefined;
+  };
+  const frame: RelaySettlementFrame = {
+    connection: {
+      subscribe: () => ({
+        unsubscribe: () => {
+          unsubscribed += 1;
+          closed = true;
+          wake?.();
+          wake = undefined;
+        },
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            while (queue.length === 0 && !closed) {
+              const waiting = Promise.withResolvers<void>();
+              wake = waiting.resolve;
+              await waiting.promise;
+            }
+            const item = queue.shift();
+            if (item === undefined) return { value: undefined, done: true as const };
+            return { value: item, done: false as const };
+          },
+        }),
+      }),
+      flush: async () => {
+        flushed += 1;
+      },
+      publish: (subject, _payload, options) => {
+        sent.push({ subject, reply: options?.reply });
+        if (options?.reply !== undefined) onPublish(sent.length, options.reply, push);
+      },
+    },
+    newHeaders: () => {
+      const headers = new Map<string, string>();
+      headerSets.push(headers);
+      return headers;
+    },
+    sessionID: "ses_settled",
+    subject:
+      "notifications.github.acme.widgets.default_branch.workflow.nightly_yaml.completed.schedule",
+    payload: encoder.encode("{}"),
+    seq: 9,
+    storedAt: "2026-11-28T10:00:00.000000000Z",
+    stopped: {
+      get error() {
+        asks += 1;
+        return ended;
+      },
+    },
+  };
+  return {
+    frame,
+    sent,
+    headerSets,
+    flushed: () => flushed,
+    unsubscribed: () => unsubscribed,
+    asks: () => asks,
+    push,
+    end: (error: unknown) => {
+      ended = error;
+    },
+  };
+}
+
+test("sendRelayFrameSettled observes received, progress, and final done, and unsubscribes", async () => {
+  const rig = settlementRig((_attempt, reply, push) => {
+    push(reply, "received");
+    push(reply, "progress");
+    push(reply, "done");
+  });
+  const settlement = await sendRelayFrameSettled(rig.frame);
+
+  expect(settlement).toEqual({
+    first: "received",
+    final: "done",
+    answers: ["received", "progress", "done"],
+  });
+  expect(rig.flushed()).toBe(1);
+  expect(rig.unsubscribed()).toBe(1);
+  expect(rig.sent).toHaveLength(1);
+  expect(rig.sent[0]?.subject).toBe(deliverSubject("ses_settled"));
+  expect(rig.headerSets.map((headers) => Object.fromEntries(headers))).toEqual([
+    {
+      [RelayHeader.subject]: rig.frame.subject,
+      [RelayHeader.streamSeq]: "9",
+      [RelayHeader.streamID]: STANDIN_STREAM_ID,
+      [RelayHeader.delivered]: "1",
+      [RelayHeader.storedAt]: "2026-11-28T10:00:00.000000000Z",
+    },
+  ]);
+});
+
+test("sendRelayFrameSettled observes final nak after received", async () => {
+  const rig = settlementRig((_attempt, reply, push) => {
+    push(reply, "received");
+    push(reply, "nak");
+  });
+
+  expect(await sendRelayFrameSettled(rig.frame)).toEqual({
+    first: "received",
+    final: "nak",
+    answers: ["received", "nak"],
+  });
+  expect(rig.unsubscribed()).toBe(1);
+});
+
+test("sendRelayFrameSettled refuses a non-take first word and unsubscribes", async () => {
+  const rig = settlementRig((_attempt, reply, push) => {
+    push(reply, "done");
+  });
+
+  await expect(sendRelayFrameSettled(rig.frame)).rejects.toThrow(
+    'answered "done" on notifications.github.acme.widgets.default_branch.workflow.nightly_yaml.completed.schedule'
+  );
+  expect(rig.unsubscribed()).toBe(1);
+});
+
+test("sendRelayFrameSettled waits past received and progress for final done without resending", async () => {
+  const rig = settlementRig((_attempt, reply, push) => {
+    push(reply, "received");
+    push(reply, "progress");
+  });
+  let completed = false;
+  const settling = sendRelayFrameSettled(rig.frame).then((answer) => {
+    completed = true;
+    return answer;
+  });
+  await until("the observer to wait for the terminal answer", () => rig.asks() >= 3);
+  expect(completed).toBe(false);
+  expect(rig.sent).toHaveLength(1);
+  const inbox = rig.sent[0]?.reply;
+  if (inbox === undefined) throw new Error("the frame has no reply inbox");
+  rig.push(inbox, "done");
+
+  expect(await settling).toEqual({
+    first: "received",
+    final: "done",
+    answers: ["received", "progress", "done"],
+  });
+  expect(rig.sent).toHaveLength(1);
+  expect(rig.unsubscribed()).toBe(1);
+});
+
+test("sendRelayFrameSettled fails at once when the run ends while waiting to settle", async () => {
+  const rig = settlementRig((_attempt, reply, push) => {
+    push(reply, "received");
+  });
+  const settling = sendRelayFrameSettled(rig.frame);
+  await until("the frame to be published once", () => rig.sent.length === 1);
+
+  const ended = new Error("omp exited");
+  rig.end(ended);
+  await expect(settling).rejects.toBe(ended);
+  expect(rig.unsubscribed()).toBe(1);
 });

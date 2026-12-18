@@ -1,0 +1,110 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_GO_LIST_TESTS = [
+    "TestSSATypesAreEachAnItemOfThePackageDoc",
+]
+
+go_library(
+    name = "claimwalk",
+    srcs = [
+        "collections.go",
+        "driver.go",
+        "engine.go",
+        "execute.go",
+        "functions.go",
+        "maps.go",
+        "memory.go",
+        "order.go",
+        "outside.go",
+        "provenance.go",
+        "relation.go",
+        "relation_cgo.go",
+        "relation_nocgo.go",
+        "ssa.go",
+        "targets.go",
+        "values.go",
+        "walk.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_pganalyze_pg_query_go_v6//parser",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_x_tools//go/ast/astutil",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/ssa",
+        "@org_golang_x_tools//go/ssa/ssautil",
+        "@org_golang_x_tools//go/types/typeutil",
+    ],
+)
+
+go_test(
+    name = "claimwalk_test",
+    # The tests load and type-check planted programs: about two minutes alone, past the default
+    # 300 s on 2 busy CPUs.
+    timeout = "long",  # keep
+    srcs = [
+        "atomic_cell_test.go",
+        "callback_callers_test.go",
+        "collections_test.go",
+        "driver_writes_test.go",
+        "fields_test.go",
+        "formatter_test.go",
+        "generic_servers_test.go",
+        "interface_container_test.go",
+        "numeric_semantics_test.go",
+        "outside_test.go",
+        "proof_test.go",
+        "relation_braces_test.go",
+        "relation_marks_test.go",
+        "relation_refused_escape_test.go",
+        "relation_test.go",
+        "ssa_test.go",
+        "ssa_types_doc_test.go",
+        "superset_test.go",
+        "values_test.go",
+    ],
+    # The test that runs the host's go (packages.Load of go/ssa) is claimwalk_go_list_test's (below).
+    args = [
+        "-test.skip",
+        anchored(_GO_LIST_TESTS),
+    ],  # keep
+    data = [
+        "//packages/daemon/internal/store:testdata/claims-statements-at-main.txt",  # keep
+    ],
+    embed = [":claimwalk"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/ssa",
+    ],
+)
+
+# The test of this package that runs the host's go, outside the sandbox: go needs its module cache,
+# its build cache and the network for a module the cache lacks, which .bazelrc's ci config passes
+# through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles entry
+# is, so the test runs go in the checkout the runfiles link to (testcheckout). Its data is what
+# that go reads: the daemon and envoy trees and the workspace's go.work, go.work.sum and tools
+# module files, since go.work names every module.
+# keep
+go_test_part(
+    name = "claimwalk_go_list_test",
+    of = "claimwalk_test",
+    args = [
+        "-test.run",
+        anchored(_GO_LIST_TESTS),
+    ],
+    data = [
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)

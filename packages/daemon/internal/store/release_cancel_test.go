@@ -40,7 +40,7 @@ func TestACancelKeepsTheMarkUntilItsResumesAreQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+	decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 	if err != nil || decision.Act != ReleaseCancel {
 		t.Fatalf("the boundary = %s, %v; want it cancelled", decision.Act, err)
 	}
@@ -48,7 +48,7 @@ func TestACancelKeepsTheMarkUntilItsResumesAreQueued(t *testing.T) {
 		t.Fatal("the decision deleted the mark; the cancel it decided had not been carried out")
 	}
 	// The row is retried — its resume failed, or the daemon stopped — and reads the same cancel.
-	retried, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+	retried, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 	if err != nil || retried.Act != ReleaseCancel {
 		t.Fatalf("the retried stop = %s, %v; want the cancel read again", retried.Act, err)
 	}
@@ -143,7 +143,7 @@ func TestACancelOfAnIssueOutOfTheWorkflowQueuesNoResumeSoItsCloseActs(t *testing
 	}
 
 	release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
-	teardown, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+	teardown, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflowStatuses)
 	if err != nil || teardown.Act != ReleaseCancel || teardown.Cause != ReleaseCauseUnauthorized {
 		t.Fatalf("the teardown = %s for %s, %v; want %s for %s", teardown.Act, teardown.Cause, err,
 			ReleaseCancel, ReleaseCauseUnauthorized)
@@ -287,7 +287,7 @@ func TestATurnAfterTheMarkCancelsTheReleaseAndStartsTheWokenRoleOnce(t *testing.
 				}
 			}
 
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, stop)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, stop, record.OutOfWorkflowStatuses)
 			if err != nil {
 				t.Fatalf("the architect's stop: %v", err)
 			}

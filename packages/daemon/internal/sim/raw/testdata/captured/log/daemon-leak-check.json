@@ -1,0 +1,12 @@
+[
+  {
+    "timestamp": "2026-12-01T19:45:08.204731770Z",
+    "jsonPayload": {
+      "level": "INFO",
+      "manifest_sha256": "15a07d05851d726888615a25b35b94bc1908457b688c79e9b678c5de935fde43",
+      "msg": "daemon: the deployment leak check is configured: role pods install it from the repository at the worker image's pin, and every role is held to its manifest digest",
+      "repository": "acme/repo-1",
+      "time": "2026-12-01T19:45:08.20456391Z"
+    }
+  }
+]

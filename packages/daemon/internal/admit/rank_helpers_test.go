@@ -14,6 +14,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
+// firstAdmissionProject takes the project's cutover before any fixture run exists. Work seeded
+// afterwards has to earn its first permit; a working phase or an owed start is not an old run.
+func firstAdmissionProject(t testing.TB, pool store.TxPool, project string) {
+	t.Helper()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		granted, _, err := record.NewStore().CutOverRunPermits(ctx, tx, project, fixedNow)
+		if err != nil {
+			return err
+		}
+		if len(granted) != 0 {
+			return fmt.Errorf("first-admission fixture cut over after runs existed: %v", granted)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // applyRankedFact gives a committed fact the same separate reads as the daemon's reader.
 func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
 	t.Helper()

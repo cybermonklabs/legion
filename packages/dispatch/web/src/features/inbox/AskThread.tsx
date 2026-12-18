@@ -3,16 +3,9 @@ import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useRef, useState } from "react";
 
-import { type ArtifactOwner, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
-import type {
-  Ask,
-  AskRead,
-  Comment,
-  CommentWithTrees,
-  CreateCommentInput,
-  OpenAskOwner,
-} from "../../api/types";
+import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -50,9 +43,10 @@ import {
 } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
-import { postAskComment } from "./ask-comment";
+import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
@@ -72,15 +66,6 @@ import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
-
-export type CreateReply = (
-  issueKey: string,
-  input: CreateCommentInput,
-  bounds: WriteBounds
-) => Promise<Comment>;
-
-const createReply: CreateReply = (issueKey, input, bounds) =>
-  api.createComment(issueKey, input, bounds);
 
 function AskReply({
   comment,
@@ -208,6 +193,20 @@ export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
 const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
+/** What the reply composer says of its write: Dispatch's refusal, and what a reply that ended
+ *  without Dispatch's verdict is and what it does once it lands (`stoppedWriteNote`). */
+const REPLY_WORDS = {
+  failed: "Could not post your reply.",
+  made: "posted",
+  what: "your reply",
+} as const;
+
+/** The subject a reply to the ask `askId` is of (`WriteSpec.subject`), which the composer drawn
+ *  for that ask takes a kept one up by. */
+function replySubject(askId: string): string {
+  return `reply:${askId}`;
+}
+
 /**
  * Each colour the unsent box draws inside `NoTooltips`, the new issue page's: its rule the
  * page's, what happened to the reader's text in the quiet grey, and that text in the ink. They
@@ -258,10 +257,14 @@ export function UnsentBox({
   );
 }
 
-/** `useUnsentReply`'s text, read-only and copyable, in the reply composer's place. */
+/** `useUnsentReply`'s text, read-only and copyable, in the reply composer's place. Its words are
+ *  the reader's, not the ask's, so Define is not offered over them (`data-ask-unsent-reply`,
+ *  `useAskCardMenu`'s `NOT_THE_ASKS`). */
 export function UnsentReply({ className, text }: { className?: string; text: string }): ReactNode {
   return (
-    <UnsentBox className={className} testId="ask-unsent-reply" text={text} why={UNSENT_REPLY_WHY} />
+    <div className={className} data-ask-unsent-reply="">
+      <UnsentBox testId="ask-unsent-reply" text={text} why={UNSENT_REPLY_WHY} />
+    </div>
   );
 }
 
@@ -272,7 +275,7 @@ export function replyRefusal(reply: {
   readonly error: unknown;
   readonly method: WriteMethod | undefined;
 }): string {
-  return stoppedNote(reply, "your reply", "posted") ?? "Could not post your reply.";
+  return stoppedNote(reply, REPLY_WORDS.what, REPLY_WORDS.made) ?? REPLY_WORDS.failed;
 }
 
 /**
@@ -296,6 +299,12 @@ export function replyRefusal(reply: {
  * (`ThreadShortRow`). Outside an Inbox the form makes its own send, named by its ask, which every
  * composer for the ask on the page reads (`useSending`).
  *
+ * A reply a reload ended without Dispatch's verdict is the ask's as well (`reply:<ask id>`): the
+ * composer drawn for that ask shows it while it is drawn, says that it was not sent or that
+ * Dispatch has not confirmed it, and offers Retry under its own key and Discard
+ * (`useKeyedWrite`'s `kept`, `useInboxAnswerWrite`). Pending changes shows the same write too,
+ * with no alert of its own, and both act on it.
+ *
  * Reply and the box are held while the send is out and through the commit after its answer
  * (`useHeldThroughAnswer`): by `aria-disabled`, never `disabled`, so the one the reader pressed or
  * typed Ctrl+Enter in keeps their focus through the hold. The box is read-only then: Ctrl+Enter in
@@ -311,16 +320,17 @@ export function replyRefusal(reply: {
  */
 export function AskReplyComposer({
   ask,
-  createReply: reply = createReply,
   quoteKey,
+  takeQuoteFocus,
   uploadOwner,
 }: {
   ask: Ask;
-  createReply?: CreateReply;
   /** The name a Quote reply on the ask's record or its replies hands this box its words under
    *  (`quoteInto` in `threads/quote-reply.ts`): the card's own, so the box beside the words takes
    *  them where the page draws the ask twice. */
   quoteKey?: MutationKey;
+  /** The collapsed disclosure's live quote landing, separate from the words it always takes. */
+  takeQuoteFocus?: () => boolean;
   /** Where a file pasted or dropped into the reply goes: the ask's issue, or its document's
    *  project. Without one the field takes a paste as text. */
   uploadOwner?: ArtifactOwner;
@@ -354,7 +364,12 @@ export function AskReplyComposer({
   // is mounted wakes it, and one that opened the box (`AskThreadDisclosure`) is taken as it
   // mounts.
   const fieldHandle = useRef<MentionFieldHandle | null>(null);
-  const placeQuote = useQuotePlacement(useFieldTextarea(fieldHandle), draft.text);
+  const placeQuote = useQuotePlacement(
+    useFieldTextarea(fieldHandle),
+    draft.text,
+    undefined,
+    takeQuoteFocus
+  );
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
   useQuoteIntake(quoteName, (blocks) => {
     setDraft((current) => {
@@ -377,15 +392,25 @@ export function AskReplyComposer({
   // Inbox Send's landing reads the Inbox again (`readInboxAfterSend`), and the Inbox keeps the
   // ask's rows until that read (`useInboxOwnSend`).
   const options: OutstandingAnswerWriteOptions<Comment, ReplyPress> = {
+    drawnFor: replySubject(ask.id),
     // The question goes in as its plain-text projection, the words the card draws: the reading
     // list's `write-label` (`DISPATCH_READING_SURFACES`) says why. Each press carries the line as
     // it reads at the press, while the composer is drawn for that ask, so a Retry made once a host
     // has drawn the composer for the next one names the question it answers.
     label: (press) => `Reply on “${press.questionWords}”`,
-    method: "POST",
+    made: REPLY_WORDS.made,
+    // A reply a reload kept lands from its Retry here: the draft it was sent from goes, as a
+    // press's own landing lets it go, and the thread shows the reply.
+    onKeptSuccess: (comment) => {
+      if (comment !== null) clearReplyDraft(ask.id, comment.body);
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+    },
     refreshesUnanswered: (press) => press.inboxSend,
     removesRow: () => false,
-    write: (press, bounds) => postAskComment(press.ask, press.text, bounds, reply),
+    // Made from its request alone, so the store keeps it from the press and a reload before it
+    // went out still holds it, to say it was not sent.
+    request: (press) => askCommentRequest(press.ask, press.text),
+    subject: (press) => replySubject(press.ask.id),
     onPress: (press) => {
       if (!press.inboxSend) return;
       inboxHost?.onAskSendStart(press);
@@ -406,22 +431,30 @@ export function AskReplyComposer({
       return readBack;
     },
   };
+  const inboxWrites = useContext(AskReplyWritesContext);
   const own = useKeyedWrite({
+    // Inside an Inbox the form's own send makes no press, so it reads nothing of the ask's
+    // replies either: the Inbox's send is the one the form reads them beside.
+    drawnFor: inboxWrites === undefined ? options.drawnFor : undefined,
     inline: true,
     label: options.label,
-    method: options.method,
+    made: options.made,
     mutationKey,
-    write: options.write,
+    onKeptSuccess: options.onKeptSuccess,
     onSuccess: (_comment, press) => landReply(press),
+    request: options.request,
+    subject: options.subject,
+    target: () => undefined,
   });
-  const inbox = useInboxAnswerWrite(useContext(AskReplyWritesContext), ask.id, options);
+  const inbox = useInboxAnswerWrite(inboxWrites, ask.id, options);
   const submit: OutstandingAnswerWrite<ReplyPress> = inbox ?? own;
   // A reply to the ask that a composer outside an Inbox is sending (`ownSending`) holds Reply,
   // inside an Inbox too; there the Inbox's own send holds it as the Inbox holds that send
-  // (`useInboxSendHold`).
+  // (`useInboxSendHold`). A kept reply to this ask that is out holds it as well, with
+  // "Replying…" (`keptPending`).
   const inboxHold = useInboxSendHold(AskReplyWritesContext, "reply", ask.id);
-  const sending = ownSending || inboxHold?.pending === true;
-  const writing = ownSending || inboxHold?.writing === true;
+  const sending = ownSending || inboxHold?.pending === true || submit.keptPending;
+  const writing = ownSending || inboxHold?.writing === true || submit.keptPending;
   const held = useHeldThroughAnswer(sending);
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
@@ -493,12 +526,17 @@ export function AskReplyComposer({
       {unsettled !== undefined ? (
         <QueryError message={`${INBOX_NOT_REFRESHED} ${unsettled}.`} />
       ) : null}
-      {submit.error === null ? null : (
-        <QueryError
-          message={replyRefusal(submit)}
-          onRetry={submit.retry}
-          retrying={submit.isPending}
-        />
+      {submit.error === null ? (
+        submit.kept === undefined ? null : (
+          <KeptWriteNotice
+            alert={submit.kept.alert}
+            message={keptNote(submit.kept, REPLY_WORDS.what, REPLY_WORDS.made)}
+            onDiscard={submit.kept.discard}
+            onRetry={submit.kept.retry}
+          />
+        )
+      ) : (
+        <QueryError message={replyRefusal(submit)} onRetry={submit.retry} retrying={sending} />
       )}
     </form>
   );
@@ -509,7 +547,6 @@ export interface AskThreadProps {
   /** The read of the ask's thread its host holds (`useAskThreadRead`); this component never
    *  requests thread data itself. */
   thread: AskThreadQuery;
-  createReply?: CreateReply;
   /** False where the caller renders the reply composer itself: a collapsed thread
    *  (Conversation, decision blocks) puts it after its own Write a reply control. */
   showComposer?: boolean;
@@ -562,7 +599,6 @@ export interface AskThreadProps {
 export function AskThread({
   ask,
   thread,
-  createReply: reply = createReply,
   showComposer = true,
   embedded = false,
   uploadOwner,
@@ -628,12 +664,7 @@ export function AskThread({
   );
   const unsentReply = useUnsentReply(ask);
   const composer = !showComposer ? null : repliesWhileOpen || takesReply(ask) ? (
-    <AskReplyComposer
-      ask={ask}
-      createReply={reply}
-      quoteKey={quote?.key}
-      uploadOwner={uploadOwner}
-    />
+    <AskReplyComposer ask={ask} quoteKey={quote?.key} uploadOwner={uploadOwner} />
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
   );
@@ -642,8 +673,7 @@ export function AskThread({
     <section
       aria-label="Replies"
       className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
-      // The handle the card holding this thread tells its replies' words from the question's by:
-      // Define is offered over the question and the options alone (`AskBody`).
+      // The handle the browser rows find the ask's thread by (`e2e/ask-card-quote.e2e.ts`).
       data-ask-thread=""
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}

@@ -1,0 +1,15 @@
+[
+  {
+    "timestamp": "2026-12-01T18:58:51.571575517Z",
+    "jsonPayload": {
+      "held": "planning",
+      "issue": "ACME-334",
+      "level": "INFO",
+      "merged": false,
+      "msg": "workflow: a parent's open children are finished, so it goes back to the step its return takes",
+      "time": "2026-12-01T18:58:51.571328977Z",
+      "to": "planning",
+      "tree": "ACME-127"
+    }
+  }
+]

@@ -22,7 +22,10 @@ go_library(
 
 go_test(
     name = "plant_test",
-    srcs = ["plant_test.go"],
+    srcs = [
+        "plant_test.go",
+        "testmain_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":plant"],
     deps = ["//tools/quality/internal/testgit"],

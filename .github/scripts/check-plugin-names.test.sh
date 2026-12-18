@@ -139,7 +139,7 @@ representatives=(
   packages/envoy/CHANGELOG.md
   packages/envoy/.changes/unreleased/INFRA-1-note.yaml
   packages/contracts/src/dispatch-api-search.ts
-  packages/envoy/internal/dispatch/model/model.go
+  packages/envoy/internal/dispatch/displaymodel/search.go
   packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
   packages/daemon/internal/daemon/bootgate.go
   packages/daemon/internal/daemon/probe.mjs

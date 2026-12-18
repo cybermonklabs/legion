@@ -29,8 +29,8 @@ type RefsFormsTick struct {
 	// many owed documents it indexed itself, each row settled in the transaction that indexed it.
 	Texts     int
 	Documents int
-	// Gone is how many rows it settled for a document that is gone or holds no markdown version,
-	// which owes no text.
+	// Gone is how many rows it settled for a document that is gone, holds no markdown version or
+	// is retired, which owes no text.
 	Gone int
 	// LiveAhead is how many owed documents it left owed because their live text is ahead of
 	// their latest version and differs from it (indexOwedDocument), those an earlier pass found
@@ -202,7 +202,10 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 // not, and goes back to the start once a listing is not full, so the next walk of the queue
 // reads each such row again, once. liveAhead is the documents the calling loop's earlier passes
 // over this queue found live ahead, which this pass counts again without reading or owing them
-// an index while their version and their settlement's mark stand as found, and keeps up to date.
+// an index while their version and their settlement's mark stand as found and they are not
+// retired, and keeps up to date. The pass reads the retirement before the memo, so a retired
+// document an earlier pass remembered live ahead goes to drainFormsDocument, which settles its row
+// as gone and forgets it.
 func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
 	// A caller outside the loop can pass a zero memo, as the block index's can pass none: a
 	// throwaway one costs no more than reading again the documents this one pass finds live ahead.
@@ -227,19 +230,19 @@ rows:
 				return tick, ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: refs forms index skipped text it could not index",
-					"queue", queue.Table(), "kind", source.Kind, "id", source.ID, "error", err)
+					"queue", queue.Table(), "kind", source.Kind, "id", source.ID, "error", LoggedError(err))
 			case indexed:
 				tick.Texts++
 			}
 		case "artifact":
-			document, err := s.latestDocumentVersion(ctx, source.ID)
+			document, retired, err := s.latestDocumentVersion(ctx, source.ID)
 			switch {
 			case ctx.Err() != nil:
 				return tick, ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: refs forms index skipped a document it could not index",
-					"queue", queue.Table(), "artifact", source.ID, "error", err)
-			case s.stillLiveAhead(liveAhead.documents, document):
+					"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
+			case !retired && s.stillLiveAhead(liveAhead.documents, document):
 				tick.LiveAhead++
 				liveAhead.rows[document.id] = source
 			case documents == blockIndexDocumentBatch:
@@ -248,7 +251,7 @@ rows:
 				break rows
 			default:
 				documents++
-				drained, err := s.drainFormsDocument(ctx, source, document, liveAhead)
+				drained, err := s.drainFormsDocument(ctx, source, document, retired, liveAhead)
 				switch {
 				case ctx.Err() != nil:
 					return tick, ctx.Err()
@@ -256,10 +259,10 @@ rows:
 					// Another build wrote an element this build does not know, during a release;
 					// a build that reads it indexes the document, which stays owed until then.
 					s.log().Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
-						"queue", queue.Table(), "artifact", source.ID, "error", err)
+						"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
 				case err != nil:
 					s.log().Error("dispatch: refs forms index skipped a document it could not index",
-						"queue", queue.Table(), "artifact", source.ID, "error", err)
+						"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
 				default:
 					drained.count(&tick)
 				}
@@ -333,8 +336,8 @@ type formsDocumentDrain int
 
 const (
 	formsDocumentIndexed formsDocumentDrain = iota
-	// formsDocumentGone: the document is gone or holds no markdown version, and its row was
-	// settled.
+	// formsDocumentGone: the document is gone, holds no markdown version or is retired, and its
+	// row was settled.
 	formsDocumentGone
 	// formsDocumentLiveAhead: the document's live text is ahead of its latest version, and its
 	// row is left owed.
@@ -387,9 +390,26 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // 20261117025906), and its settle of that queue relays the row into the live Decisions queue and
 // the store forms queue only while the document's own row stands (migrations 20261126040100 and
 // 20261206140100), so a removal leaves at worst a row this settles as gone.
-func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
+//
+// So is a retired document (retired, artifact_retirements, read by latestDocumentVersion), counted
+// as gone, whatever its read would be, in whichever of the four queues its row stands, and
+// whatever liveAhead remembers of it (ReconcileRefsForms reads the retirement before the memo): the
+// block index's owed-document pass leaves a retired document out and writes nothing for it
+// (owedDocuments, indexOwedDocument), so it is neither owed a block index here (oweDocumentIndex)
+// nor indexed, and its row is settled with no index (refs.SettleOwed). The window pass windows a
+// retired document that holds block rows or an indexed version, from its latest version, and
+// settles the window marker of one with neither, writing nothing else for it (windowDocument).
+// The settle of a refs_forms_owed row relays it into refs_decisions_forms_owed and
+// refs_store_forms_owed (migrations 20261126040100 and 20261206140100), and the passes over those
+// queues, which the duty runs after this one in the same tick (refsFormsTick), settle the relayed
+// rows here again, and relay nothing. A retirement that commits after latestDocumentVersion's read
+// goes on to indexOwedDocument, whose check under the owner's lock writes nothing, so the row stays
+// owed for a later pass, which reads the retirement and settles it here; the debt
+// oweDocumentIndex marked on the document's row then stays, and no reader of the block index's
+// backlog counts it.
+func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, retired bool, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
 	liveAhead.forget(document.id)
-	if document.version == 0 {
+	if document.version == 0 || retired {
 		settled, err := refs.SettleOwed(ctx, s.store.Pool, source)
 		if err != nil || !settled {
 			return formsDocumentUnindexed, err
@@ -418,20 +438,23 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 // latestDocumentVersion is document artifactID as indexOwedDocument takes it and the block index
 // lists it (owedDocuments): its latest markdown version, 0 for a document that holds none or is
 // gone, which has no text to index, and its pending settlement's marked_at, zero when it owes
-// none. indexOwedDocument reads that version again under the document's owner row, so a version
-// written after this read leaves the document unindexed and its row owed.
-func (s *Service) latestDocumentVersion(ctx context.Context, artifactID string) (owedDocument, error) {
-	document := owedDocument{id: artifactID}
+// none; and whether it is retired (artifact_retirements, one probe of its primary key), which
+// drainFormsDocument settles with no index. indexOwedDocument reads that version again under the
+// document's owner row, so a version written after this read leaves the document unindexed and
+// its row owed, and reads the retirement there too (artifactOwner.Retired).
+func (s *Service) latestDocumentVersion(ctx context.Context, artifactID string) (document owedDocument, retired bool, err error) {
+	document = owedDocument{id: artifactID}
 	var markedAt *time.Time
 	if err := s.store.Pool.QueryRow(ctx, `
 		select coalesce((select max(v.number) from artifact_versions v
 		                 where v.artifact_id = $1::uuid and v.markdown is not null), 0),
-		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = $1::uuid)
-	`, artifactID).Scan(&document.version, &markedAt); err != nil {
-		return owedDocument{}, fmt.Errorf("read the latest version of %s: %w", artifactID, err)
+		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = $1::uuid),
+		       exists (select 1 from artifact_retirements r where r.artifact_id = $1::uuid)
+	`, artifactID).Scan(&document.version, &markedAt, &retired); err != nil {
+		return owedDocument{}, false, fmt.Errorf("read the latest version of %s: %w", artifactID, err)
 	}
 	if markedAt != nil {
 		document.markedAt = *markedAt
 	}
-	return document, nil
+	return document, retired, nil
 }

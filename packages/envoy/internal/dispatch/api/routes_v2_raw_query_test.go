@@ -48,7 +48,7 @@ var rawQueryReaders = map[string]string{
 var v1OnlyWriters = map[string]struct{ builtBy, reason string }{
 	"successorWriter": {
 		builtBy: "api.linkSuccessor",
-		reason: "routeHandler wraps only a /api/v1 route's chain in linkSuccessor, and no /api/v2 answer carries its Link " +
+		reason: "routeHandler wraps only a /api/v1 route's chain in linkSuccessor, and no /api/v2 answer carries a successor-version Link " +
 			"(TestAV1AnswerLinksTheV2RouteThatAnswersForIt)",
 	},
 }

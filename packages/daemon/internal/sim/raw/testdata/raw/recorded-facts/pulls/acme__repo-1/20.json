@@ -1,0 +1,1 @@
+{"number":20,"state":"open","draft":false,"user":{"login":"carol"},"head":{"ref":"legion/OTHERA-1","sha":"cccccccccccccccccccccccccccccccccccccccc"},"base":{"ref":"main","sha":"0000000000000000000000000000000000000001","repo":{"full_name":"acme/repo-1","default_branch":"main"}},"created_at":"2001-03-05T10:02:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}

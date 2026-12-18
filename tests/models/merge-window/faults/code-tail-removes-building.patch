@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/tail.go
++++ b/packages/envoy/internal/dispatch/mergewindow/tail.go
+@@ -51,7 +51,7 @@
+ 			return TailPlan{Refused: fmt.Sprintf("the state of the merge queue entry at place %d was not recorded", k+1)}
+ 		case entry.State != QueuedState:
+ 			plan.Building = append(plan.Building, QueuePlace{Place: k + 1, QueueEntry: entry})
+-			hindmost = k
++			hindmost = k - 1
+ 		}
+ 	}
+ 	for k := len(s.Queue) - 1; k > hindmost; k-- {

@@ -43,9 +43,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -636,11 +637,14 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The binaries the stand-in go copies: cmdtest's builds of this tree's spec-check and ci-report,
+	// from packages/envoy, each linked into bin under its command's name.
 	bin := t.TempDir()
-	build := exec.Command("go", "build", "-o", bin+string(filepath.Separator), "./cmd/spec-check", "./cmd/ci-report")
-	build.Dir = testcheckout.In(t, filepath.Join("..", "..", ".."))
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build spec-check and ci-report: %v\n%s", err, out)
+	for _, name := range []string{"spec-check", "ci-report"} {
+		built := cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Dir: filepath.Join("..", "..", ".."), Target: "./cmd/" + name})
+		if err := os.Symlink(built, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	fakes := t.TempDir()
 	for name, content := range map[string]string{"go": resultsActionFakeGo, "bun": resultsActionFakeBun} {
@@ -881,6 +885,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		"merge_group":         {"oauth-client-id": "merge-group-client", "audience": "tailnet.example.test/dispatch-results-queue"},
 		"schedule":            {"oauth-client-id": "schedule-client", "audience": "tailnet.example.test/dispatch-results-schedule"},
 		"pull_request_review": {"oauth-client-id": "review-client", "audience": "tailnet.example.test/dispatch-results-review"},
+		"workflow_dispatch":   {"oauth-client-id": "deep-dispatch-client", "audience": "tailnet.example.test/dispatch-results-deep-dispatch"},
 	}
 	// configOf is the config a job passes from its DISPATCH_RESULTS secret, for project at the
 	// Dispatch served, and configInput its text.
@@ -928,7 +933,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		rig.github.parents[repo.merged] = []string{repo.base, repo.head}
 		rig.github.compares[resultsActionDefaultBranch+"..."+repo.base] = "behind"
 		served := httptest.NewServer(rig.handler)
-		t.Cleanup(served.Close)
+		testcleanup.Add(t, served.Close)
 		return rig, served.URL
 	}
 	// storedAt is each result stored at commit, by its check: its verdict, its job and its leg.
@@ -995,6 +1000,125 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 			legFailCheck:  "fail " + legsJob + " " + leg,
 			legNoEndCheck: "could_not_run " + legsJob + " " + leg,
 		}
+	}
+
+	for _, row := range []struct {
+		name, event, compare string
+		ordinary, wrongHead  bool
+	}{
+		{name: "a scheduled deep Job reports its checked ancestor", event: "schedule", compare: "behind"},
+		{name: "a manually dispatched deep Job reports its checked ancestor", event: "workflow_dispatch", compare: "behind"},
+		{name: "a deep Job cannot report a non-ancestor", event: "schedule", compare: "diverged"},
+		{name: "ordinary CI cannot use Job records to override its commit", event: "merge_group", compare: "behind", ordinary: true},
+		{name: "an outcome cannot override the Job record's checked commit", event: "schedule", compare: "behind", wrongHead: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			proofRepo := newResultsActionRepo(t)
+			resultsActionGit(t, proofRepo.origin, "checkout", "-q", "-b", "deep", "queue")
+			proofSpec := resultsActionSpec + resultsActionCheck(deepResultsTestCheck, "reconcile", claimStaysTest)
+			for path, content := range map[string]string{
+				deepResultsTestWorkflow:      deepResultsTestWorkflowFile,
+				".dispatch/spec/probes.yaml": proofSpec,
+			} {
+				full := filepath.Join(proofRepo.origin, path)
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resultsActionGit(t, proofRepo.origin, "add", "-A")
+			resultsActionGit(t, proofRepo.origin, "commit", "-q", "-m", "the native proof's checked tree")
+			checked := resultsActionGit(t, proofRepo.origin, "rev-parse", "HEAD")
+			// The newer reporting head deliberately lacks this proof's declaration.
+			if err := os.WriteFile(filepath.Join(proofRepo.origin, ".dispatch/spec/probes.yaml"), []byte(resultsActionSpec), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			resultsActionGit(t, proofRepo.origin, "add", "-A")
+			resultsActionGit(t, proofRepo.origin, "commit", "-q", "-m", "main advances before the proof finishes")
+			reporting := resultsActionGit(t, proofRepo.origin, "rev-parse", "HEAD")
+			rig, served := newRig(t)
+			rig.github.mu.Lock()
+			rig.github.files[checked] = map[string]string{"probes.yaml": proofSpec}
+			rig.github.files[reporting] = map[string]string{"probes.yaml": resultsActionSpec}
+			rig.github.workflows[reporting] = map[string]string{deepResultsTestWorkflow: deepResultsTestWorkflowFile, resultsActionCalledPath: resultsActionWorkflow}
+			rig.github.checkRuns[actionsScheduleCheckRun] = specCheckRunAnswer{name: "reconcile", headSHA: reporting}
+			rig.github.compares[reporting+"..."+checked] = row.compare
+			rig.github.mu.Unlock()
+			claims := []func(map[string]any){eventRun(row.event, "refs/heads/main", reporting, actionsScheduleCheckRun), func(c map[string]any) {
+				ref := actionsRepository + "/" + deepResultsTestWorkflow + "@refs/heads/main"
+				c["workflow_ref"], c["job_workflow_ref"] = ref, ref
+			}}
+			if row.ordinary {
+				claims = []func(map[string]any){eventRun(row.event, "refs/heads/main", reporting, actionsScheduleCheckRun), workflowRefs(resultsActionCalledPath)}
+			}
+			head := checked
+			if row.wrongHead {
+				head = reporting
+			}
+			records := []map[string]any{{
+				"Job": map[string]any{
+					"apiVersion": "batch/v1", "kind": "Job",
+					"metadata": map[string]any{
+						"name": "model-merge-window-proof", "uid": "8d51920b-85ed-48ad-b97f-237eb92d1038",
+						"annotations": map[string]string{"formal-model/commit": checked, "formal-model/row": "proof-row"},
+						"labels":      map[string]string{"formal-model/model": "merge-window"},
+					},
+				},
+				"Outcome": map[string]any{
+					"Model": "merge-window", "Depth": "deep", "Row": "proof-row", "Commit": checked, "CheckedHead": head,
+					"Rows": []map[string]string{{"Check": deepResultsTestCheck, "Status": "PASS"}},
+				},
+			}}
+			encoded, err := json.Marshal(records)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordFile := filepath.Join(t.TempDir(), "job-results.json")
+			if err := os.WriteFile(recordFile, encoded, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			run := runAction(t, rig, proofRepo.checkout(t, "deep"), row.event, claims,
+				inputsOf(served, actionsProject, map[string]string{"job-results": recordFile}), true)
+			if row.ordinary || row.wrongHead {
+				if run.codes["plan"] == 0 {
+					t.Fatalf("invalid provenance passed planning: %s%s", run.stdout["plan"], run.stderr["plan"])
+				}
+				want := "Job records are accepted only from the standalone deep workflow on the default branch"
+				if row.wrongHead {
+					want = "a Job result record does not bind its Job identity to the checked row and HEAD"
+				}
+				if said := run.stdout["plan"] + run.stderr["plan"]; !strings.Contains(said, want) {
+					t.Fatalf("planning stopped without the refusal %q: %s", want, said)
+				}
+				rig.holds(t, 0)
+				return
+			}
+			if row.compare == "diverged" {
+				if run.codes["report"] == 0 {
+					t.Fatalf("non-ancestor report succeeded: %s%s", run.stdout["report"], run.stderr["report"])
+				}
+				said := run.stdout["report"] + run.stderr["report"]
+				if !strings.Contains(said, "COMMIT_NOT_THE_CHECK_RUNS") || !strings.Contains(said, "is not an ancestor of reporting run commit") {
+					t.Fatalf("the report failed without Dispatch's ancestry refusal: %s", said)
+				}
+				rig.holds(t, 0)
+				return
+			}
+			wrote(t, rig, run, row.event, checked, map[string]string{deepResultsTestCheck: "pass reconcile "})
+			if !strings.Contains(run.stdout["report"], `"commit":"`+checked+`"`) {
+				t.Errorf("the deep result lines do not name their checked commit: %s", run.stdout["report"])
+			}
+			if got := rig.readAt(t, reporting); len(got) != 0 {
+				t.Fatalf("reporting head has proof results %+v, want none", got)
+			}
+			stored := rig.readAt(t, checked)
+			if len(stored) != 1 || stored[0].Attestation.Predicate.Run.CheckRunID != strconv.Itoa(actionsScheduleCheckRun) ||
+				stored[0].Attestation.Predicate.Run.WorkflowRef != actionsRepository+"/"+deepResultsTestWorkflow+"@refs/heads/main" {
+				t.Fatalf("stored results do not retain the reporting run: %+v", stored)
+			}
+		})
 	}
 
 	t.Run("a report from the leg envoy-go / envoy-go (leg 3) writes each check of envoy-go / envoy-go with its test's verdict", func(t *testing.T) {

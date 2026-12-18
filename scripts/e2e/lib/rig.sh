@@ -140,6 +140,59 @@ until_true() {
 # shellcheck source-path=SCRIPTDIR source=port-file.sh
 . "$root/scripts/e2e/lib/port-file.sh"
 
+# A setting a start gives a service through that start's own arguments (`env -i NAME=value`,
+# `python3 held-port.py … -- env NAME=value`) is in /proc/<pid>/cmdline, which every user of the
+# machine reads for as long as the process runs, and in the helper's too until it execs. A
+# password, a token or a key goes through the environment instead: start_with_settings below
+# starts a service with exactly the settings it names and nothing else of this shell's, and
+# held-port.py's --pass names the ones it hands on. packages/envoy/scripts/lib/exec-env.sh holds
+# the exec, which the brokers of packages/envoy/scripts use too.
+#
+# It is read at the first start that needs it, not here: a caller that sources this file from a
+# tree holding only scripts/e2e (the skill-scenarios rig's own copies) still gets every other
+# helper, and a root that is no checkout is still named by the caller's own check rather than by
+# a sourcing failure. A start that needs it and cannot read it fails naming the file.
+exec_env_read=
+# read_exec_env sources exec-env.sh once, for a start that gives a program its settings through
+# exec_with_env. A script that starts one of its own, outside the rig's starts, calls it first.
+read_exec_env() {
+  [ -z "$exec_env_read" ] || return 0
+  [ -r "$root/packages/envoy/scripts/lib/exec-env.sh" ] ||
+    fail "a start with settings needs $root/packages/envoy/scripts/lib/exec-env.sh, which this tree does not hold"
+  # shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/exec-env.sh
+  . "$root/packages/envoy/scripts/lib/exec-env.sh"
+  exec_env_read=yes
+}
+
+# start_with_settings NAME NAME=value... -- COMMAND... starts COMMAND as the service NAME
+# (start_process: its log, <NAME>_pid, its own process group) with exactly the settings given as
+# its environment, exported rather than written on any command line, so no value of theirs is in
+# /proc/<pid>/cmdline of COMMAND or of anything that execs it. PATH is not given for free: name it
+# where COMMAND needs one.
+#
+# start_held and start_kept start a service on a held socket through the same exec_with_env, from a
+# --setting list (see each).
+start_with_settings() {
+  local _name=$1
+  shift
+  read_exec_env
+  # start_process runs exec_with_env, a shell function, in the background subshell it forks, so
+  # the settings are that function's arguments, which are in no process's argv; it exports them
+  # and execs COMMAND in place, so <NAME>_pid is COMMAND's own pid.
+  start_process "$_name" exec_with_env "$@"
+}
+
+# setting_flags NAME=value... sets the array `setting_flags` to `--setting NAME=value` for each,
+# for a caller that keeps its settings in an array of its own:
+#   setting_flags "${dispatch_settings[@]}"
+#   start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$work/dispatch"
+# A value is never a word of its own here either: the array lives in this shell.
+setting_flags() {
+  local _setting
+  setting_flags=()
+  for _setting in "$@"; do setting_flags+=(--setting "$_setting"); done
+}
+
 # await_port_file NAME FILE VAR waits, bounded (read_port_file, lib/port-file.sh), for FILE, the
 # port file held-port.py writes before it runs the service NAME, while NAME's process (<NAME>_pid)
 # lives, and assigns VAR its port. The locals' names are ones no caller passes.
@@ -154,33 +207,67 @@ await_port_file() {
   esac
 }
 
-# start_held NAME PORT_VAR FD_ENV [--env K=V]... -- COMMAND... starts COMMAND as the service NAME on
-# a listening socket held-port.py opens on 127.0.0.1:0 and hands over as the descriptor FD_ENV
-# names (DISPATCH_LISTEN_FD, ENVOY_LISTEN_FD, LEGION_LISTEN_FD), and assigns PORT_VAR its port, read
-# back before COMMAND runs. {port} in an --env value or in COMMAND is that port. The helper executes
-# COMMAND in place, so <NAME>_pid is the service's own pid. A COMMAND that clears its environment
-# (`env -i`) names FD_ENV=3 itself: held-port.py always hands the socket over as descriptor 3.
+# start_held NAME PORT_VAR FD_ENV [--setting K=V]... [--env K=V]... -- COMMAND... starts COMMAND as
+# the service NAME on a listening socket held-port.py opens on 127.0.0.1:0 and hands over as the
+# descriptor FD_ENV names (DISPATCH_LISTEN_FD, ENVOY_LISTEN_FD, LEGION_LISTEN_FD), and assigns
+# PORT_VAR its port, read back before COMMAND runs. {port} in an --env value or in COMMAND is that
+# port. The helper executes COMMAND in place, so <NAME>_pid is the service's own pid.
+#
+# Each --setting K=V is COMMAND's environment and nothing else's (start_with_settings), and
+# held-port.py hands K on by name (--pass), so no value is in any process's arguments and the
+# names alone are. A start that names one gives COMMAND exactly those settings, each --env pair
+# and FD_ENV=3, so it needs no `env -i` of its own, and a COMMAND that keeps one must name PATH
+# among them. Each --env K=V is held-port.py's own argument, for a value that holds the port, and
+# so is on a command line: name no secret there.
 start_held() {
   _held_exec start_held "$1" "$3" --port-file "$work/$1.port" "${@:4}"
   await_port_file "$1" "$work/$1.port" "$2"
 }
 
-# _held_exec CALLER NAME FD_ENV SOURCE_FLAG SOURCE_VALUE [--env K=V]... -- COMMAND... starts
-# held-port.py exec as the service NAME, its socket from SOURCE_FLAG SOURCE_VALUE (--port-file, a
-# fresh one whose port it writes there, removed first; --from, a keeper's), handed over as FD_ENV.
-# A missing COMMAND is refused naming CALLER.
+# _held_exec CALLER NAME FD_ENV SOURCE_FLAG SOURCE_VALUE [--setting K=V]... [--env K=V]... --
+# COMMAND... starts held-port.py exec as the service NAME, its socket from SOURCE_FLAG
+# SOURCE_VALUE (--port-file, a fresh one whose port it writes there, removed first; --from, a
+# keeper's), handed over as FD_ENV. A missing COMMAND is refused naming CALLER. A --setting word
+# that is no K=V with K a variable's name (exec_env_entry) is refused naming CALLER, NAME and its
+# place among the settings, as exec_with_env numbers one, and never the word or any part of it,
+# which may hold a secret.
 _held_exec() {
-  local _caller=$1 _name=$2 _fd_env=$3 _flag=$4 _value=$5 _options=()
+  local _caller=$1 _name=$2 _fd_env=$3 _flag=$4 _value=$5 _options=() _settings=() passed=()
+  local _run=(python3) _python
   shift 5
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    if [ "$1" = --setting ]; then
+      [ $# -gt 1 ] || fail "$_caller $_name: --setting takes K=V"
+      read_exec_env
+      exec_env_entry "$2" ||
+        fail "$_caller $_name: setting $((${#_settings[@]} + 1)) is no K=V whose K is a variable's name (not shown: a setting may hold a secret)"
+      _settings+=("$2")
+      passed+=(--pass "${2%%=*}")
+      shift 2
+      continue
+    fi
     _options+=("$1")
     shift
   done
   [ $# -gt 1 ] || fail "$_caller $_name: no command after --"
   shift
   [ "$_flag" != --port-file ] || rm -f "$_value"
-  start_process "$_name" python3 "$root/scripts/e2e/lib/held-port.py" exec "$_flag" "$_value" \
-    --fd-env "$_fd_env" "${_options[@]}" -- "$@"
+  # _run is what runs the helper: python3 from PATH, or with settings exec_with_env and the
+  # interpreter, so held-port.py runs with exactly them and hands COMMAND the ones --pass names, and
+  # nothing Python added to its own environment. That interpreter is found here, in this shell's
+  # environment, before exec_with_env clears it, and run by the absolute path it reports
+  # (sys.executable): the first python3 on PATH can be a version manager's shim that reads HOME,
+  # and HOME among the settings is the service's (HOME=/nonexistent). first_native
+  # (lib/process-tree.sh) passes such a shim over for the next python3 on PATH that is the program
+  # itself, which need not be the one the shim runs.
+  if [ "${#_settings[@]}" -gt 0 ]; then
+    if ! _python=$(python3 -I -c 'import sys; print(sys.executable)') || [[ $_python != /* ]]; then
+      fail "$_caller $_name: held-port.py runs under python3, and python3 on this shell's PATH named no interpreter by its absolute path (sys.executable): ${_python:-it printed nothing}"
+    fi
+    _run=(exec_with_env "${_settings[@]}" -- "$_python")
+  fi
+  start_process "$_name" "${_run[@]}" "$root/scripts/e2e/lib/held-port.py" exec "$_flag" "$_value" \
+    --fd-env "$_fd_env" "${_options[@]}" "${passed[@]}" -- "$@"
 }
 
 # keep_port NAME PORT_VAR starts the keeper NAME, a held-port.py keep that holds one listening
@@ -198,21 +285,28 @@ keep_port() {
   await_port_file "$_name" "$work/$_name.port" "$_port_var"
 }
 
-# start_kept NAME KEEPER FD_ENV [--env K=V]... -- COMMAND... starts COMMAND as the service NAME, as
-# start_held does, on a copy of the socket the keeper KEEPER (keep_port) holds.
+# start_kept NAME KEEPER FD_ENV [--setting K=V]... [--env K=V]... -- COMMAND... starts COMMAND as
+# the service NAME, as start_held does and with the same settings, on a copy of the socket the
+# keeper KEEPER (keep_port) holds.
 start_kept() {
   _held_exec start_kept "$1" "$3" --from "$work/$2.sock" "${@:4}"
 }
 
-# report_port LOG PATTERN prints the port a process that bound port 0 itself reported: the digits
-# right after the first match of the extended regular expression PATTERN in LOG (nats-server -p -1:
-# 'Listening for client connections on [^ ]*:'). It fails while LOG holds no such line, so it is
-# also the poll that waits for one.
-report_port() {
+# lib/report-port.sh holds report_port, which reads the port a process that bound port 0 itself
+# reported from its log. envoy-session-delivery.sh sources it without this file.
+# shellcheck source-path=SCRIPTDIR source=report-port.sh
+. "$root/scripts/e2e/lib/report-port.sh"
+
+# report_address LOG PATTERN prints the address a process that bound port 0 itself reported, as
+# HOST:PORT: the word right after the first match of the extended regular expression PATTERN in
+# LOG, which ends at the space before it (natsd: 'Listening for client connections on ', on a
+# loopback address natsd claimed for itself, so never 127.0.0.1 on Linux). It fails while LOG
+# holds no such line, so it is also the poll that waits for one.
+report_address() {
   local _match
-  _match=$(grep -m1 -oE -- "$2[0-9]+" "$1" 2>/dev/null) || return 1
+  _match=$(grep -m1 -oE -- "$2[^ ]+:[0-9]+" "$1" 2>/dev/null) || return 1
   _match=${_match%%$'\n'*}
-  printf '%s\n' "${_match##*[!0-9]}"
+  printf '%s\n' "${_match##* }"
 }
 
 # port_answers PORT succeeds when something accepts a connection on 127.0.0.1:PORT.

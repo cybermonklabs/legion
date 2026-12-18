@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -409,35 +408,15 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, true); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	historyReview := windowReview{
-		DatabaseID: int64(number), State: "APPROVED", SubmittedAt: at, CanPush: new(true),
-		Author: &struct {
-			Login string `json:"login"`
-		}{Login: windowReviewer(reviewer)},
-		Commit: &struct {
-			OID string `json:"oid"`
-		}{OID: commit},
-	}
-	encoded, err := json.Marshal(windowApprovalHistory{First: &historyReview, Reviews: []windowReview{historyReview}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `
-		update pull_request_window_facts
-		set approval_history = $3::jsonb, approval_history_at = updated_at
-		where repo = $1 and number = $2`, "acme/widgets", number, encoded); err != nil {
-		t.Fatal(err)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// readWindowQueryer is a refs.Queryer over another that calls between before its second Query:
-// ReadWindow's read of the reviews, after its read of the head rows (readWindowPullRequests).
+// readWindowQueryer calls between before its second Query, which reads reviews after the head
+// rows (readWindowPullRequests).
 type readWindowQueryer struct {
-	refs.Queryer
+	store.Queryer
 	queries int
 	between func()
 }

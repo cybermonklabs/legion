@@ -1217,13 +1217,13 @@ ci_tools__fetch_url() {
   ci_tools__fetch_address "$1" "$2" "$3" "$4" ci_tools__seamed_url
 }
 
-# ci_tools__source_fetch <row> <primary|second> <source word> <variable>: the function that
-# reads that word on that side, into <variable>, and a refusal naming the row, the field it was
-# written in and the words that side is written in where this file reads none.
+# ci_tools__source_fetch <row> <primary|second> <source word> <variable>: the fetch function's
+# suffix (release, url, ghcr or npm), into <variable>. Callers prepend ci_tools__fetch_.
+# An unsupported word is refused, naming the row, the field and the words that side accepts.
 # It is the one list of the words a source is written in, and it is read for both sides:
-# ci_tools_fetch and ci_tools__second_source fetch a row's bytes with the function it answers,
-# and ci_tools_source_name above prints a row's word only where it answers one, so a word the
-# manifest carries and no source of this file reads is refused by both, in one sentence.
+# ci_tools_fetch, ci_tools_fetch_primary and ci_tools__second_source fetch a row's bytes with
+# that function, and ci_tools_source_name above prints a row's word only where it selects one,
+# so validation and fetching refuse an unsupported word in the same sentence.
 # `ghcr-mirror` and `npm` answer on the second side alone, which is what makes a row whose
 # `primary_source` is one of them a refusal that names the side it was written on.
 #
@@ -1245,10 +1245,10 @@ ci_tools__fetch_url() {
 ci_tools__source_fetch() {
   local row=$1 side=$2 word=$3 __variable=$4
   case "$side/$word" in
-    */github-release) printf -v "$__variable" '%s' ci_tools__fetch_release ;;
-    */pypi | */pulumi-releases | */helm-releases) printf -v "$__variable" '%s' ci_tools__fetch_url ;;
-    second/ghcr-mirror) printf -v "$__variable" '%s' ci_tools__fetch_ghcr ;;
-    second/npm) printf -v "$__variable" '%s' ci_tools__fetch_npm ;;
+    */github-release) printf -v "$__variable" '%s' release ;;
+    */pypi | */pulumi-releases | */helm-releases) printf -v "$__variable" '%s' url ;;
+    second/ghcr-mirror) printf -v "$__variable" '%s' ghcr ;;
+    second/npm) printf -v "$__variable" '%s' npm ;;
     primary/*)
       ci_tools__error "$row: the manifest's primary_source is '$word', and this file reads github-release, pypi, pulumi-releases and helm-releases as a primary"
       return 1
@@ -1281,7 +1281,7 @@ ci_tools__second_source() {
     ci_tools__error "$row: this run could not make a temporary file to fetch into"
     return 1
   }
-  report=$("$fetch" "$row" second "$max_time" "$file") || status=$?
+  report=$(ci_tools__fetch_"$fetch" "$row" second "$max_time" "$file") || status=$?
   if [ "$status" -ne 0 ]; then
     rm -f -- "$file"
     [ -n "$report" ] || report="the fetch failed (exit $status)"
@@ -1398,7 +1398,7 @@ ci_tools_fetch() {
     ci_tools__error "$row: this run could not make a temporary file to fetch into"
     return 1
   }
-  report=$("$fetch" "$row" primary "$max_time" "$file") || status=$?
+  report=$(ci_tools__fetch_"$fetch" "$row" primary "$max_time" "$file") || status=$?
   if [ "$status" -eq 0 ]; then
     # The bytes arrived. Whatever they are, this call answers for them: a mismatch here is a
     # supply-chain signal, and the second source is never read after one, which holds for the
@@ -1449,7 +1449,7 @@ ci_tools_fetch_primary() {
     ci_tools__error "$row: this run could not make a temporary file to fetch into"
     return 1
   }
-  report=$("$fetch" "$row" primary "$max_time" "$file") || status=$?
+  report=$(ci_tools__fetch_"$fetch" "$row" primary "$max_time" "$file") || status=$?
   if [ "$status" -ne 0 ]; then
     rm -f -- "$file"
     [ -n "$report" ] || report="the fetch failed (exit $status)"

@@ -112,18 +112,24 @@ function DrawerHostedInbox(): ReactNode {
  *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
  *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
  *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. `main` draws the Inbox inside the app's own
- *  `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a pointer press on a spot of
- *  the page that takes no focus focuses, for a test whose press lands where it lands in the page;
- *  every other test draws no `main`. */
+ *  rows that drive a card in its row drive that list. `client` is the client the page draws
+ *  over, for a row whose store already holds a write (`reloadWith`), and `beside` what the shell
+ *  draws beside the Inbox, such as Pending changes (`PendingWritesIndicator`). `main` draws the
+ *  Inbox inside the app's own `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a
+ *  pointer press on a spot of the page that takes no focus focuses, for a test whose press lands
+ *  where it lands in the page; every other test draws no `main`. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
+    beside,
+    client,
     commits,
     main = false,
     pane = true,
     runtime,
   }: {
+    beside?: ReactNode;
+    client?: QueryClient;
     commits?: Commits<null>;
     main?: boolean;
     pane?: boolean;
@@ -131,9 +137,11 @@ export function renderInbox(
   } = {}
 ) {
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
+  const queryClient =
+    client ??
+    new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
   const page = pane ? <Inbox /> : <DrawerHostedInbox />;
   const list = main ? (
     <main id="main-content" tabIndex={-1}>
@@ -145,6 +153,7 @@ export function renderInbox(
   const inbox = (
     <KeymapProvider>
       <RouteProbe />
+      {beside}
       {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
     </KeymapProvider>
   );
@@ -178,6 +187,22 @@ export function rowIds(): string[] {
 /** An hour from now, as the server stores it: inside any snooze window the reader can pick. */
 export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+}
+
+/** happy-dom answers `matchMedia` from the dimensions of its window. */
+export function setInboxViewport(size: { width: number; height?: number }): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number; height?: number }): void };
+    innerWidth: number;
+  };
+  const was = { height: window.innerHeight, width: window_.innerWidth };
+  window_.happyDOM.setViewport(size);
+  return () => window_.happyDOM.setViewport(was);
+}
+
+/** The reading column is drawn from 1280 px. */
+export function widenToReadingPane(): () => void {
+  return setInboxViewport({ width: 1440 });
 }
 
 /** A width the test can move while the Inbox is mounted, which `widenToReadingPane` cannot:
@@ -222,6 +247,12 @@ export function movableReadingPaneWidth(width: number): {
   };
 }
 
+/** Every element of the render with role alert that says `words`. */
+export function alertsSaying(words: string): HTMLElement[] {
+  const alerts = screen.queryAllByRole("alert");
+  return alerts.filter((alert) => alert.textContent?.includes(words) === true);
+}
+
 /** One row by its ask id: a short row holds no card, so there is no `ask-<id>` to find it by. */
 export function shortRow(askId: string): HTMLElement {
   const row = document.querySelector<HTMLElement>(`[data-inbox-row="${askId}"]`);
@@ -261,12 +292,21 @@ function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
  *  the asks'. Every other replies read - an owner's unread set - answers at once with nothing. */
 export function holdThreadsRead(): {
   land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  refuse: (error: Error) => Promise<void>;
+  nextRead: () => {
+    requested: Promise<void>;
+    land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  };
   restore: () => void;
 } {
-  const held = Promise.withResolvers<MyRepliesResponse>();
-  const read = spyOn(api, "listMyReplies").mockImplementation((page) =>
-    page.state === "inbox" ? held.promise : Promise.resolve(threadsReadOf([]))
-  );
+  let held = Promise.withResolvers<MyRepliesResponse>();
+  let handled = held.promise.catch(() => undefined);
+  let requested = Promise.withResolvers<void>();
+  const read = spyOn(api, "listMyReplies").mockImplementation((page) => {
+    if (page.state !== "inbox") return Promise.resolve(threadsReadOf([]));
+    requested.resolve();
+    return held.promise;
+  });
   return {
     land: async (rows) => {
       await act(async () => {
@@ -275,5 +315,27 @@ export function holdThreadsRead(): {
       });
     },
     restore: () => read.mockRestore(),
+    refuse: async (error) => {
+      await act(async () => {
+        held.reject(error);
+        await handled;
+      });
+    },
+    nextRead: () => {
+      held = Promise.withResolvers<MyRepliesResponse>();
+      handled = held.promise.catch(() => undefined);
+      requested = Promise.withResolvers<void>();
+      const response = held;
+      return {
+        requested: requested.promise,
+        // Keep this response addressable after another read is armed, including after a cancel.
+        land: async (rows) => {
+          await act(async () => {
+            response.resolve(threadsReadOf(rows));
+            await response.promise;
+          });
+        },
+      };
+    },
   };
 }

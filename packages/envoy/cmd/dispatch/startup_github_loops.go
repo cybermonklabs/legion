@@ -80,22 +80,30 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// requests, so a run missed whole on a head other webhooks recorded, and a head whose
 	// pull_request event was lost, are not repaired. It is a timer over rows the `pull_request`
 	// events write, so beside a listener that marks records a pass with no unread head reads
-	// nothing of GitHub for heads. After the heads it lists the runs of the two CI-results
-	// workflows of each project's default repository
-	// created since its last listing of them, never before 7 days ago, and in a process's first
-	// pass and once a day after those of the last 72 days, the longest a run can hold a fresh
-	// report after a re-run (cireconcile.CIResultsSweepReach), and reads each completed run whose
-	// latest attempt no read is recorded of, at most 100 a pass (cireconcile's readCIResultsRuns),
-	// with the reader ciReconciler builds on the pass's own client and the rename pairs openDatabase
-	// read.
+	// nothing of GitHub for heads. A process's first pass takes up first the heads whose record
+	// its start read found missing, newest first, then the rest, newest first. After the heads, or
+	// once only a fifth of the pass's bound is left (cireconcile.CIResultsShare), when it takes up
+	// the heads it left after them, it lists the runs of the two CI-results workflows of each
+	// project's default repository created since its last listing of them, never before 7 days
+	// ago, and in a process's first pass and once a day after those of the last 72 days, the
+	// longest a run can hold a fresh report after a re-run (cireconcile.CIResultsSweepReach), and
+	// reads each completed run whose latest attempt no read is recorded of, at most 100 a pass
+	// (cireconcile's readCIResultsRuns), with the reader ciReconciler builds on the pass's own
+	// client and the rename pairs openDatabase read. A process's first listing of each workflow
+	// lists the runs of its recent window (cireconcile's Reconciler.recentSince and recentUntil)
+	// ahead of any sweep's older windows; it moves neither the watermark nor the sweep's position,
+	// so the watermark misses no run, the sweep still lists every run of the 72 days in later
+	// passes, and its reads count among the 100.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
 	}
 	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
 	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due. ciInstance is filled in once serve registers this process,
-	// and each pass records its counts in ci_reconcile_passes under the id it then holds.
+	// free when the next pass is due. A test process can end its passes at its own give-up instead
+	// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, below). ciInstance is filled in once serve
+	// registers this process, and each pass records its counts in ci_reconcile_passes under the id
+	// it then holds.
 	ciInstance := &registeredInstance{}
 	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()
@@ -119,6 +127,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and leaves out no verdict App's check suites: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID. It still records only the suites of GitHub Actions or of no App")
 		}
 		reconciler.GitHubReads = recordGitHubRead
+		reconciler.PassDeadline = boot.CIReconcilePassDeadline
 		// ciReconcileFirstTick selects when the loop first tries to run a leased pass.
 		ciReconcileFirstTick := duty.TickAfterInterval
 		if boot.CIReconcileAtStart {

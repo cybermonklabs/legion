@@ -6,7 +6,7 @@ Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-f
 
 The implementer merges the base into the issue branch only when GitHub reports it `CONFLICTING`, the daemon's merge-forward message asks it (*The daemon's ask*, below), its own architect asks because of a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
 Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base"), so the implementer merges then only when the daemon's merge-forward message or the merger asks it.
-Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
+Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI.
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
 1. Merge the bookmark, never `@`, with the base in one new commit.

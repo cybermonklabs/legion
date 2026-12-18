@@ -132,6 +132,19 @@
       "jj": false
     },
     {
+      "script": "dispatch-openapi-document.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "needs": "Go, git, tar, curl, jq, python3, libpq and a loopback PostgreSQL server with pgvector (LEGION_TEST_PG_DSN)",
+      "apt": ["libpq5", "jq"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 30,
+      "why_hosted": "The hosted pgvector service supplies a database server; the proof builds both Dispatch binaries and its sign-in issuer and reaches GitHub only for the anonymous compare and the base commit. It runs only by dispatch because main's nightly has no distinct merge base.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "handoff-records.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -206,6 +219,17 @@
       "evidence_variable": "PARENT_WAITS_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "Run it from a checkout on a Linux host with go, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/parent-waits.sh; CI's service is the PostgreSQL it needs, the lib installs the nats-server it needs with go install, and it starts no container and reaches no outside service; a measured run in a pod took 64 seconds, most of it building the driver",
+      "jj": true
+    },
+    {
+      "script": "admission-continuation.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["tmux"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "ADMISSION_CONTINUATION_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Retains the three actual-daemon live scenarios and runs all five complete independent reference entries before five production-only compiled faults, with separate SQL-read and rank-propagation controls and both continuation comparisons. The SQL-read control requires its inherited rank mismatch plus the distinct older-request freshness refusal; propagation requires the same mismatch with both removal variants passing. It uses isolated loopback PostgreSQL databases, scratch Dispatch and private JetStream client/monitor endpoints from the existing ci-tools NATS pin. The current-process restart needs tmux and this checkout's legion and RPC stand-in, not a historical executable. The Sandbox case uses a local Kubernetes API/controller stand-in, not a cluster. The script prebuilds or reuses all current inputs before testing; baseline and mutant Dispatch builds use one owned source copy, and each fault rebuilds only its actual producer. No live model service, Docker or deployed service is used.",
       "jj": true
     },
     {
@@ -355,11 +379,22 @@
       "script": "delivery-rank.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["tmux"],
-      "bun": false,
+      "bun": true,
       "omp": false,
       "evidence_variable": "DELIVERY_RANK_EVIDENCE_DIR",
-      "timeout_minutes": 30,
-      "why_hosted": "Runs with CI's loopback pgvector service and a local nats-server. It fetches main for the base in a shallow checkout and builds both releases locally. No agents or deployed services.",
+      "timeout_minutes": 60,
+      "why_hosted": "Runs with CI's loopback pgvector service and a local nats-server. It fetches main, its history and the oldest release tag build-dispatch-build.sh builds from in a shallow checkout, and builds every release it runs locally: the pre-reader base, the reader release's daemon and the earlier Dispatch (build-dispatch-build.sh, which runs bun install in its archive). No agents or deployed services.",
+      "jj": true
+    },
+    {
+      "script": "forward-count-control.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "FORWARD_COUNT_CONTROL_EVIDENCE_DIR",
+      "timeout_minutes": 55,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/forward-count-control.sh; the CI pgvector service is the server it needs, its role creates Dispatch and each daemon database there, it builds and starts Dispatch, three daemons and its own GitHub stand-in, it runs the count program under bun, and it reaches no outside service; a run takes ten to twenty-five minutes",
       "jj": true
     },
     {
@@ -566,6 +601,10 @@
     {
       "script": "repository-cache-burst-probe.sh",
       "needs": "the worker image and the Job repository-cache-burst-job.sh creates: it is that measurement's probe, not a proof of its own, and the harness writes it and the double's sources into the Job's command because a Job holds no checkout to read them from; it runs the image's own cache and provision against that double in three containers of one pod and judges nothing a runner could give it, bar its self-test, which runs on any Linux host with bash 4 or later, GNU coreutils, jq and awk"
+    },
+    {
+      "script": "review-clone-refs-job.sh",
+      "needs": "a pod whose Kubernetes credential may create a Job on the cluster that takes it (kubectl -n <namespace> auth can-i create jobs answers yes, with --kubeconfig where that cluster is not the pod's own), kubectl, curl and jq, a Cloud Storage prefix that pod and the Job's pod may both write and read with their own credentials (--out), the worker image digest (--image, from the Worker Image run's Record digest step), the commit the harness is built at (--harness) and the binaries under test (--build commits or --from-image digests), and the deployment's namespace, compute class, labels and annotations (--namespace, --node-selector, --label, --annotation); it starts one gVisor Job of that image, half an hour or more with two builds, which fetches the commits from GitHub, and nothing of its own"
     },
     {
       "script": "role-holders-real-sessions.sh",

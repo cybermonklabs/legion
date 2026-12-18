@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,6 +25,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestWholeDurationUnits(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		duration  time.Duration
+		want      int
+		wantPanic bool
+	}{
+		{name: "whole minutes", duration: 2 * time.Minute, want: 2},
+		{name: "fractional minutes", duration: 90 * time.Second, wantPanic: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.wantPanic {
+				defer func() {
+					if recover() == nil {
+						t.Error("wholeDurationUnits did not panic for a fractional unit")
+					}
+				}()
+			}
+			if got := wholeDurationUnits(tt.duration, time.Minute); !tt.wantPanic && got != tt.want {
+				t.Errorf("wholeDurationUnits(%s, %s) = %d, want %d", tt.duration, time.Minute, got, tt.want)
+			}
+		})
+	}
+}
 
 func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 	t.Parallel()
@@ -484,7 +512,7 @@ func TestTheProjectCreateRouteNamesItsDefaultAssigneeFieldAndRefusal(t *testing.
 }
 
 // The Inbox route's description states the rule the person a question reaches is resolved by —
-// the person it was handed to, then the issue's assignee, then the project's default assignee —
+// the explicit recipient, then the issue's assignee, then the project's default assignee —
 // and that the read filters by no caller unless it asks for the caller's own (R10.1 of
 // dispatch://INFRA-2946/spec), at GET /api/v1/inbox and at GET /api/v2/asks alike; the /api/v1
 // descriptions of the default assignee's create, list and write state their side of the rule; and
@@ -499,9 +527,11 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 	}
 	for _, want := range []struct{ route, says string }{
 		// The steps, in the order the read resolves them.
+		{"GET /api/v1/inbox", "named at creation"},
 		{"GET /api/v1/inbox", "handed to"},
 		{"GET /api/v1/inbox", "the issue's assignee"},
 		{"GET /api/v1/inbox", "the project's default assignee"},
+		{"GET /api/v2/asks", "named at creation"},
 		{"GET /api/v2/asks", "handed to"},
 		{"GET /api/v2/asks", "the issue's assignee"},
 		{"GET /api/v2/asks", "the project's default assignee"},
@@ -529,10 +559,12 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 		{"PUT /api/v1/projects/{key}/default-assignee", "null to clear"},
 		// Every project names a default, so the list leaves none out.
 		{"GET /api/v1/settings/project-default-assignees", "that names a default assignee"},
-		// The create chain's last step always lands, so it carries no qualification.
+		// The default create chain's last step lands unless unassigned was requested.
 		{"POST /api/v1/issues", "still names a person who has signed in"},
 		// The inbox resolves steps and stops at none of them.
 		{"GET /api/v1/inbox", "until somebody hands it on"},
+		{"GET /api/v1/inbox", "the person it was handed to"},
+		{"GET /api/v2/asks", "the person it was handed to"},
 		// Neither read lists only the asks waiting on the caller unless it is asked to.
 		{"GET /api/v1/inbox", "waiting on the caller"},
 		{"GET /api/v2/asks", "waiting on the caller"},
@@ -873,6 +905,7 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
 		"GET /api/v1/me/replies",
+		"GET /api/v1/me/reviews",
 		"PUT /api/v1/me/threads/{id}/read",
 		// The Inbox's Mark all read is no older row either: it writes the person's own read
 		// marks, so it is theirs as the two rows above it are.

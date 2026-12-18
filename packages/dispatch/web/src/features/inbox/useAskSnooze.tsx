@@ -1,15 +1,21 @@
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useMemo, useState } from "react";
 
-import { api, askSnoozeRequest, type WriteMethod } from "../../api/client";
+import {
+  askSnoozeRequest,
+  askUnsnoozeRequest,
+  type WriteMethod,
+  type WriteRequest,
+} from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
+import type { KeptNote } from "../writes/KeptWriteNotice";
 import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
-import { useAskWrites, useInboxWrites } from "./ask-writes";
+import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
 
 export interface AskSnoozeWrite {
   /** The server's reason after a refused save, or what one the reader stopped may have done and
@@ -17,9 +23,17 @@ export interface AskSnoozeWrite {
   error: string | undefined;
   /** True after a save failed until the next attempt starts. */
   failed: boolean;
+  /** A snooze of this ask a reload ended without Dispatch's verdict, which the control drawn for
+   *  the ask shows while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`): what
+   *  it says - not sent, not confirmed, or Dispatch's refusal of the control's own Retry of it -
+   *  and its Retry and Discard; `undefined` while none is kept. */
+  kept: KeptNote | undefined;
+  /** True while a save of this ask is out: the Inbox's own, or one no control of it pressed
+   *  (`KeyedWriteResult.keptPending`). */
   pending: boolean;
   /** What the in-flight write is doing, and `undefined` when none is: the moment a snooze is
-   *  saving, or `null` for an un-snooze. The optimistic update has already moved the row by
+   *  saving, or `null` for an un-snooze - for a kept one, as its request says
+   *  (`KeyedWriteResult.keptPendingRequest`). The optimistic update has already moved the row by
    *  the time it renders, so this - not the row's own `snoozed_until` - is what the reader
    *  just asked for. */
   pendingUntil: string | null | undefined;
@@ -27,6 +41,30 @@ export interface AskSnoozeWrite {
   retry: () => void;
   /** Snoozes the row until `until` (RFC3339), or brings it back with null. */
   submit: (until: string | null) => void;
+}
+
+/** What a snooze that ended without Dispatch's verdict says of itself (`stoppedWriteNote`):
+ *  which way it went - a snooze, or bringing the row back - and what it does once it lands. Said
+ *  of the snooze, not in a composer's words of a message. */
+const SNOOZE_STOPPED_WORDS = {
+  made: "saved",
+  snooze: "the snooze",
+  unsnooze: "the un-snooze",
+} as const;
+
+/** The subject a snooze of the ask `askId` is of (`WriteSpec.subject`), which the control drawn
+ *  for that ask takes a kept one up by. */
+function snoozeSubject(askId: string): string {
+  return `snooze:${askId}`;
+}
+
+/** Which way a kept save goes, read from the request the store holds of it: `null` for one that
+ *  brings the row back (a `DELETE`), the moment it saves for a snooze (`askSnoozeRequest`'s
+ *  `snoozed_until`), and `undefined` for a request that says neither. */
+function keptSnoozeUntil(request: WriteRequest): string | null | undefined {
+  if (request.method === "DELETE") return null;
+  const until = (request.body as { readonly snoozed_until?: unknown } | undefined)?.snoozed_until;
+  return typeof until === "string" ? until : undefined;
 }
 
 /** One press of a row's snooze: the ask it is of, and the moment, or `null` to bring it back. */
@@ -63,6 +101,11 @@ function putSnoozesBack(
   }
 }
 
+/** What every control drawn for one ask in an Inbox shows of the Inbox's snooze write of it
+ *  (`AskSnoozeWrites.of`): what a control reads of the ask's snooze subject beside it is the
+ *  control's (`useAskSnooze`). */
+export type AskSnoozeShown = Omit<AskSnoozeWrite, "kept">;
+
 /** Every row's snooze write in one Inbox (`useAskSnoozeWrites`). */
 export interface AskSnoozeWrites {
   /** The asks whose snooze write is out or failed, which the Inbox marks as the reader's own
@@ -73,7 +116,12 @@ export interface AskSnoozeWrites {
    *  next read of the Inbox places its row. */
   readonly out: ReadonlySet<string>;
   /** The snooze write of `askId`. Every control drawn for that ask shows this one write. */
-  readonly of: (askId: string) => AskSnoozeWrite;
+  readonly of: (askId: string) => AskSnoozeShown;
+  /** Whether the write pressed under `key` is a snooze of this Inbox's (`AskWrites.owns`). */
+  readonly owns: (key: string) => boolean;
+  /** Dispatch's refusals of a control's own Retry of a kept snooze, held by ask
+   *  (`AskWrites.retries`). */
+  readonly retries: AskRetryRefusals;
 }
 
 /**
@@ -91,9 +139,53 @@ export function AskSnoozeWritesProvider({ children }: { children: ReactNode }): 
   return <AskSnoozeContext value={useAskSnoozeWrites()}>{children}</AskSnoozeContext>;
 }
 
-/** The snooze write of `askId` in the Inbox around the control (`AskSnoozeContext`). */
+/**
+ * The snooze write of `askId` in the Inbox around the control (`AskSnoozeContext`), with what the
+ * control reads of the ask's snoozes beside it (`snooze:<ask id>`, `useInboxSubject`): a save a
+ * reload ended without Dispatch's verdict, which it says - not sent, not confirmed, or Dispatch's
+ * refusal of a control's own Retry of it, which the Inbox holds with the ask, so a control drawn
+ * after the one that pressed says it too - with Retry and Discard (`kept`), beside its row in
+ * Pending changes; and one no control of the Inbox pressed that is out - a reload's resume,
+ * Pending changes' Retry, the control's own Retry of a kept one - which holds the control as its
+ * own does, with its direction read from its request.
+ * No snooze control draws a late state (the shell's Pending changes says a late save), so no
+ * control takes the Inbox's save as its own live one.
+ */
 export function useAskSnooze(askId: string): AskSnoozeWrite {
-  return useInboxWrites(AskSnoozeContext).of(askId);
+  const writes = useInboxWrites(AskSnoozeContext);
+  const { kept, keptPending, keptPendingRequest } = useInboxSubject(
+    writes,
+    askId,
+    { drawnFor: snoozeSubject(askId) },
+    false
+  );
+  const write = writes.of(askId);
+  return {
+    ...write,
+    kept:
+      kept === undefined
+        ? undefined
+        : {
+            alert: kept.alert,
+            discard: kept.discard,
+            // A kept write is read back as its request, whose method says which way it went.
+            note: keptNote(
+              kept,
+              kept.method === "DELETE"
+                ? SNOOZE_STOPPED_WORDS.unsnooze
+                : SNOOZE_STOPPED_WORDS.snooze,
+              SNOOZE_STOPPED_WORDS.made
+            ),
+            retry: kept.retry,
+          },
+    pending: write.pending || keptPending,
+    // Busy label for a kept write reads which way it goes from `keptPendingRequest`.
+    pendingUntil: write.pending
+      ? write.pendingUntil
+      : keptPendingRequest === undefined
+        ? undefined
+        : keptSnoozeUntil(keptPendingRequest),
+  };
 }
 
 /**
@@ -115,10 +207,16 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
  * would draw that ask again in the band it left, with nothing naming it, until the next read
  * takes it out again.
  *
- * Each press carries the ask it is of: a Retry runs the newest render's `write` with the press's
- * own values (`useKeyedWrite`), so every byte a Retry sends rides in the press. The Retry of a
- * press the reader stopped makes that press again under its key; the Retry of a press Dispatch
- * refused is a new press of the same values (`useAskWrites`).
+ * Each press carries the ask it is of: a Retry runs the newest render's `request` with the
+ * press's own values (`useKeyedWrite`), so every byte a Retry sends rides in the press. The Retry
+ * of a press the reader stopped makes that press again under its key; the Retry of a press
+ * Dispatch refused is a new press of the same values (`useAskWrites`).
+ *
+ * The save is made from its request alone, so the store keeps it from the press, and the ask's
+ * (`snooze:<ask id>`): after a reload that ended it without Dispatch's verdict, the control drawn
+ * for the ask says it was not sent, or that Dispatch has not confirmed it, with Retry and Discard
+ * (`useAskSnooze`'s `kept`), and Pending changes names the same write too, with no alert of its
+ * own.
  */
 export function useAskSnoozeWrites(): AskSnoozeWrites {
   const queryClient = useQueryClient();
@@ -128,14 +226,10 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
   // before the press.
   const writes = useAskWrites(snoozeAsk, {
     holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
-    method: snoozeMethod,
-    write: (press: AskSnoozePress, bounds) =>
-      press.until === null
-        ? api.unsnoozeAsk(press.askId, bounds)
-        : api.snoozeAsk(press.askId, press.until, bounds).then(() => undefined),
     // The row says why its snooze was refused, not the shell's pending-writes notice.
     inline: true,
-    label: ({ until }) => (until === null ? "Ask brought back now" : "Ask snoozed"),
+    label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
+    made: SNOOZE_STOPPED_WORDS.made,
     onMutate: async (press) => {
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
@@ -152,11 +246,18 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: inboxKey });
     },
+    // A snooze is a `PUT`, and bringing the row back a `DELETE` (`snoozeMethod`).
+    request: (press): WriteRequest =>
+      press.until === null
+        ? askUnsnoozeRequest(press.askId)
+        : askSnoozeRequest(press.askId, press.until),
+    subject: (press) => snoozeSubject(press.askId),
+    target: () => undefined,
   });
   return useMemo(
     () => ({
       live: writes.live,
-      of: (askId: string): AskSnoozeWrite => {
+      of: (askId: string): AskSnoozeShown => {
         const entry = writes.newest.get(askId);
         return {
           // A save the reader stopped may have been made, and Retry makes it again: the stop is
@@ -166,8 +267,10 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
               ? undefined
               : (stoppedNote(
                   { error: entry.failure, method: snoozeMethod(entry.press) },
-                  entry.press.until === null ? "the un-snooze" : "the snooze",
-                  "saved"
+                  entry.press.until === null
+                    ? SNOOZE_STOPPED_WORDS.unsnooze
+                    : SNOOZE_STOPPED_WORDS.snooze,
+                  SNOOZE_STOPPED_WORDS.made
                 ) ?? entry.failure.message),
           failed: entry?.state === "failed",
           pending: entry?.state === "out",
@@ -177,6 +280,8 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
         };
       },
       out: writes.out,
+      owns: writes.owns,
+      retries: writes.retries,
     }),
     [writes]
   );
@@ -253,6 +358,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
               inline: true,
               kind: plainWrite,
               label: "Ask snoozed",
+              made: SNOOZE_STOPPED_WORDS.made,
               presentation: "indicator",
               request,
               target: `ask-snooze:${id}`,

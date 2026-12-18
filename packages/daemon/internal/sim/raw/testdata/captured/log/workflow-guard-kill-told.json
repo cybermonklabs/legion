@@ -1,0 +1,21 @@
+[
+  {
+    "timestamp": "2026-12-01T20:36:09.416483625Z",
+    "jsonPayload": {
+      "cause": "",
+      "counterBytes": 5431758848,
+      "guard": "313b026145707d46",
+      "issue": "ACME-189",
+      "level": "INFO",
+      "limitBytes": 8589934592,
+      "msg": "workflow: the role whose process the memory guard ended is told why",
+      "pid": 7648,
+      "pod": "00000000-0000-4000-8000-000000000002",
+      "readingBytes": 7314227200,
+      "role": "legion-acme-acme-189-implementer",
+      "sequence": 10,
+      "sizeBytes": 3641065472,
+      "time": "2026-12-01T20:36:09.416298696Z"
+    }
+  }
+]

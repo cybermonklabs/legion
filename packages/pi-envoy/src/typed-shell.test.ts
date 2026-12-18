@@ -19,11 +19,12 @@ import {
   SHELL_OUTPUT_MAX,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
+import { moduleScratch, shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { processEnded } from "@legion/test-fixtures/process-end";
-import { settled, timeLeft } from "@legion/test-fixtures/wait";
+import { settled } from "@legion/test-fixtures/wait";
 import { procmgr } from "@oh-my-pi/pi-utils";
 import {
   runShellCommand,
@@ -66,9 +67,9 @@ interface HeldStep {
  * is in: the command, its streams and its kill still run for real
  * (`@legion/test-fixtures/fake-clock`), and no clock moves unless the row moves it. Each of `steps`
  * is taken in order, once, before the next turn after its `holds` does: the row's own moves, made
- * while the module has not answered yet. The wait's one bound is the row's deadline, read before
- * the clock is held. A command answered before every step was taken fails here, naming the first
- * step not taken, with its answer; a wait that fails stops the command and fails at once.
+ * while the module has not answered yet. The wait's one bound is the row's deadline, read in real
+ * time. A command answered before every step was taken fails here, naming the first step not taken,
+ * with its answer; a wait that fails stops the command and fails at once.
  */
 async function answerOnHeldClock(options: {
   readonly command: string;
@@ -76,7 +77,6 @@ async function answerOnHeldClock(options: {
   readonly limitMs: number;
   readonly steps: readonly HeldStep[];
 }): Promise<ShellCommandResult> {
-  const boundMs = Math.floor(timeLeft());
   const seen: { answer?: ShellCommandResult; taken: number } = { taken: 0 };
   let stop = (): void => {};
   jest.useFakeTimers();
@@ -92,8 +92,7 @@ async function answerOnHeldClock(options: {
   });
   const next = (): HeldStep | undefined => options.steps[seen.taken];
   try {
-    await turnsUntil(() => seen.answer !== undefined, "the command's answer", {
-      boundMs,
+    await turnsUntil("the command's answer", () => seen.answer !== undefined, {
       state: () => `waiting for ${next()?.what ?? "the answer after every step"}`,
       each: () => {
         const step = next();
@@ -215,7 +214,7 @@ describe("running a person's command", () => {
   test("starts no login shell, so a profile answers nothing in the command's place", async () => {
     const directory = scratch();
     const home = scratch();
-    const profile = `printf 'banner\\n'\ncd ${home}\nTYPED_SHELL_TEST_PROFILE=read\n`;
+    const profile = `printf 'banner\\n'\ncd ${shellQuote(home)}\nTYPED_SHELL_TEST_PROFILE=read\n`;
     await Bun.write(join(home, ".profile"), profile);
     await Bun.write(join(home, ".zprofile"), profile);
     const before = process.env.HOME;
@@ -251,7 +250,7 @@ describe("running a person's command", () => {
     const directory = scratch();
     const home = scratch();
     const startup = join(home, "startup.sh");
-    await Bun.write(startup, `printf 'banner\\n'\ncd ${home}\n`);
+    await Bun.write(startup, `printf 'banner\\n'\ncd ${shellQuote(home)}\n`);
     const beforeBashEnv = process.env.BASH_ENV;
     const beforeEnv = process.env.ENV;
     process.env.BASH_ENV = startup;
@@ -286,7 +285,8 @@ describe("running a person's command", () => {
   // the command with the host's shell prefix before it, so the row reads the first two
   // arguments rather than the whole list.
   test("passes `-f` to a zsh, whose `.zshenv` no environment closes", async () => {
-    const directory = scratch();
+    // The runner below is a module Bun loads, so its directory's path holds no '?' (test-paths.ts).
+    const directory = moduleScratch(import.meta.dir, "typed-shell-test-");
     const shell = join(directory, "zsh");
     await Bun.write(
       shell,
@@ -662,7 +662,8 @@ describe("running a person's command", () => {
     { how: "is killed by SIGKILL", end: 'process.kill(process.pid, "SIGKILL");', code: null },
   ]) {
     test(`leaves nothing running when the process that started the command ${how} first`, async () => {
-      const directory = scratch();
+      // The runner below is a module Bun loads, so its directory's path holds no '?' (test-paths.ts).
+      const directory = moduleScratch(import.meta.dir, "typed-shell-test-");
       const pidFile = join(directory, "pid");
       const runner = join(directory, "runner.ts");
       await Bun.write(

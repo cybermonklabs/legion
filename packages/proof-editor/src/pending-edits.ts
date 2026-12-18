@@ -43,6 +43,9 @@ export interface PendingEdits {
   drop(keys: readonly PendingKey[]): Promise<void>;
   /** How many rows this document holds, from every client. */
   count(): Promise<number>;
+  /** When the oldest row this document holds, from any client, was recorded, in milliseconds
+   * since the epoch; `undefined` when it holds none. */
+  oldestAt(): Promise<number | undefined>;
   close(): void;
 }
 
@@ -157,6 +160,29 @@ export async function openPendingEdits(
       return settled(
         database.transaction(STORE, "readonly").objectStore(STORE).count(documentRange(artifactId))
       );
+    },
+    oldestAt() {
+      // A client's rows are recorded in the order of their sequence numbers, so its first row in
+      // key order is its oldest: the cursor reads that one row of each client and skips the rest,
+      // `[artifactId, clientId, []]` following every `[artifactId, clientId, seq]`.
+      const { promise, resolve, reject } = Promise.withResolvers<number | undefined>();
+      const request = database
+        .transaction(STORE, "readonly")
+        .objectStore(STORE)
+        .openCursor(documentRange(artifactId));
+      let oldest: number | undefined;
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (cursor === null) {
+          resolve(oldest);
+          return;
+        }
+        const row = cursor.value as PendingRow;
+        oldest = oldest === undefined ? row.at : Math.min(oldest, row.at);
+        cursor.continue([artifactId, row.clientId, []]);
+      };
+      request.onerror = () => reject(request.error);
+      return promise;
     },
     close() {
       database.close();

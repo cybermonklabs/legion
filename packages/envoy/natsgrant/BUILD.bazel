@@ -10,10 +10,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/natsgrant",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/legiontasks",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -21,6 +23,7 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "lanes_test.go",
@@ -42,10 +45,12 @@ go_test(
     ],  # keep
     deps = [
         ":natsgrant",
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",

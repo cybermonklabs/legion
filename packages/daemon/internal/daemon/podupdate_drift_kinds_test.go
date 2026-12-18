@@ -303,7 +303,7 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	rig.driftsBy(driftOf(runtime.DriftImage))
 	rig.sweepsSettled(2)
 	rig.wantNoRound("the sweeps before the lane")
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}
@@ -339,7 +339,7 @@ func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendClaude}
 	rig.driftsBy(driftOf(runtime.DriftImage))
 	rig.sweepsSettled(3)
-	claims, err := rig.sup.Claims(rig.ctx)
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}

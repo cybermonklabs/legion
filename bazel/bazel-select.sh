@@ -305,7 +305,7 @@ def caller_inputs(path, owner):
     Runtime inputs are absent from the static context, not expression strings masquerading as
     values. Reading one refuses evaluation; only runner/cache/configuration reads must resolve.
     """
-    from ci_router_outputs import Evaluator, Refused, interpolate
+    from ci_router_outputs import workflow_inputs
 
     if str(path) == str(CI):
         return [{}]
@@ -317,15 +317,7 @@ def caller_inputs(path, owner):
             return
         destination = uses[2:]
         document = load(destination)
-        triggers = document.get("on", document.get(True)) or {}
-        specs = ((triggers.get("workflow_call") if isinstance(triggers, dict) else None) or {}).get("inputs") or {}
-        passed = {name: (spec or {}).get("default", False if (spec or {}).get("type") == "boolean" else "")
-                  for name, spec in specs.items()}
-        for name, value in (caller.get("with") or {}).items():
-            try:
-                passed[name] = interpolate(value, Evaluator({"inputs": inputs}))
-            except Refused:
-                passed.pop(name, None)
+        passed = workflow_inputs(document, caller.get("with") or {}, {"inputs": inputs})
         if destination == str(path):
             found.append(passed)
         else:
@@ -340,7 +332,7 @@ def caller_inputs(path, owner):
 
 def run_contexts(path, sub, owner):
     """Finite matrix shapes, keeping irrelevant runtime-selected leg axes symbolic."""
-    from ci_router_outputs import Evaluator, Refused, interpolate, matrix_rows
+    from ci_router_outputs import Evaluator, Refused, Unknown, resolved_matrix
 
     # Track only the inputs run_of reads. In particular, bazel-test's changes and leg choose
     # work on this run; they cannot change its runner, cache ownership or build configuration.
@@ -356,35 +348,21 @@ def run_contexts(path, sub, owner):
     needed = set(re.findall(r"\bmatrix\.([A-Za-z0-9_-]+)", json.dumps(shape), re.I))
     for inputs in caller_inputs(path, owner):
         context = {"inputs": inputs}
-        matrix = (sub.get("strategy") or {}).get("matrix") or {}
-        unresolved = {}
         try:
-            matrix = interpolate(matrix, Evaluator(context)) if isinstance(matrix, str) else matrix
+            variants, unresolved = resolved_matrix((sub.get("strategy") or {}).get("matrix", {}), Evaluator(context))
         except Refused as error:
-            if needed:
-                raise Failed(f"{path}: cannot resolve a run-shape matrix: {error}") from error
-            unresolved["matrix"] = matrix
-            matrix = {}
-        if not isinstance(matrix, dict):
-            raise Failed(f"{path}: a run-shape matrix is not an object")
-        axes = {}
-        for key, value in matrix.items():
-            try:
-                value = interpolate(value, Evaluator(context)) if isinstance(value, str) else value
-            except Refused as error:
-                if key in needed or (key in ("include", "exclude") and needed):
-                    raise Failed(f"{path}: matrix.{key} affects the run shape but cannot be resolved: {error}") from error
-                unresolved[key] = value
-                continue
-            if not isinstance(value, list):
-                raise Failed(f"{path}: matrix.{key} is not an array")
-            axes[key] = value
-        includes, excludes = axes.pop("include", None), axes.pop("exclude", None)
-        if any(not isinstance(row, dict) for row in (includes or []) + (excludes or [])):
-            raise Failed(f"{path}: matrix include/exclude entries must be objects")
-        variants = matrix_rows(axes, includes, excludes)
+            raise Failed(f"{path}: cannot resolve a run-shape matrix: {error}") from error
+        for key in needed:
+            if key in unresolved:
+                raise Failed(f"{path}: matrix.{key} affects the run shape but cannot be resolved: {unresolved[key]!r}")
         for row in variants:
-            yield {**context, "matrix": row}, unresolved
+            runtime = dict(unresolved)
+            if isinstance(row, Unknown):
+                runtime["matrix"] = row.description
+            else:
+                runtime.update({key: value.description for key, value in row.items()
+                                if isinstance(value, Unknown) and key not in runtime})
+            yield {**context, "matrix": row}, runtime
 
 
 def read_units(runs=None):
@@ -446,7 +424,7 @@ def read_units(runs=None):
 
 def run_of(path, sub_id, sub, unit, owner, context, unresolved):
     """One concrete runner/cache/configuration shape of a sub-job's unit."""
-    from ci_router_outputs import Evaluator, Refused, input_enabled, interpolate
+    from ci_router_outputs import Evaluator, Refused, Unknown, input_enabled, interpolate
 
     def value(text, strict=True):
         try:
@@ -487,8 +465,10 @@ def run_of(path, sub_id, sub, unit, owner, context, unresolved):
                 raise Failed(f"{path} job {sub_id}: flags still contain an unresolved expression: {flags!r}")
             runs_unit.append({"command": value(given["command"] or RUN_SHAPE_FIELDS["bazel-test"]["command"]),
                               "flags": flags.split()})
+    matrix = context["matrix"]
+    concrete = {key: value for key, value in matrix.items() if not isinstance(value, Unknown)} if isinstance(matrix, dict) else {}
     return {"workflow": str(path), "job": sub_id, "runs_on": value(sub.get("runs-on", "")),
-            "matrix": context["matrix"], "unresolved_matrix": unresolved,
+            "matrix": concrete, "unresolved_matrix": unresolved,
             "setup_bazel": bool(setup_steps), "restore_cache": any(call["restore_cache"] for call in setup_calls),
             "setup_bazel_calls": setup_calls, "steps": runs_unit}
 
@@ -520,6 +500,7 @@ def selections(answered):
         raise Failed(f"ci-ok's classes cannot be read off {CI}: {error}") from error
     selects = {}
     for job_id, output in selected_by.items():
+        output = output.lower()
         if output in answered:
             selects.setdefault(output, []).append(job_id)
     return selects

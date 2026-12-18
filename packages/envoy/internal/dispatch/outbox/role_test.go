@@ -2739,9 +2739,9 @@ func heldPendingCopy(t *testing.T, rig *roleRig, registry *metrics.Registry, log
 // counted under its holder rather than as a publish failure, the bus having neither refused nor
 // dropped anything (fallbackSend.send, Deps.countPublishFailure). These are the pass's two
 // pending ends of a role destination - a resolution that could not be read, and a holder still
-// registered that has not heartbeated within session.ClaimStaleAfter - which a batch's own role
-// route reaches in TestARoleRouteToAStaleHolderStaysPending and
-// TestAForwardHeldByItsHoldersResolutionIsCountedUnderTheHolder. Neither may send anything: no
+// registered that has not heartbeated within session.LiveWindow - which a batch's own role route
+// reaches in TestARoleRouteToAnUnresponsiveHolderStaysPending and
+// TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure. Neither may send anything: no
 // resolution vouched for the holder a forward would reach, and the copy's own role topic is one
 // the stream does not capture, which would refuse it and back the row off for ever.
 func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *testing.T) {

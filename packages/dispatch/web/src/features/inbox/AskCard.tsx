@@ -1,16 +1,16 @@
 import type { MutationKey } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useContext, useId, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskRead,
-  AskUrgency,
-  Comment,
-  CreateCommentInput,
-  OpenAskOwner,
-} from "../../api/types";
+import { askThreadQuery } from "../../api/queries";
+import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
@@ -21,17 +21,11 @@ import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
-import {
-  type AskAnswered,
-  answerAsk,
-  createReply,
-  declineAsk,
-  getAskThread,
-  rewriteAsk,
-} from "../ask-body/ask-writes";
+import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
+import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
+import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -61,19 +55,12 @@ export interface AskCardProps {
    *  so the card renders only what the block lacks — who asked and when, the exchange, and the
    *  composer or the record. */
   frame?: AskFrame;
-  answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
-  declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
-  /** Reply-thread fetch/write seams for tests; default to the real API. */
+  /** The thread read's seam for tests; defaults to the real API. */
   getAskThread?: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
-  createReply?: (
-    issueKey: string,
-    input: CreateCommentInput,
-    bounds: WriteBounds
-  ) => Promise<Comment>;
   /** Whether an approval ask's label also links its document and version. Default `true`: the
    *  Inbox, the drawer and the Conversation name it. The margin passes `false` — the reader is
    *  already on that document, so the link would point at the page under it. */
@@ -116,11 +103,15 @@ const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
  * question, options and answer parts, its split button and its settled record, and the ask's one
  * header on their first line (`ask-body/AskHeader.tsx`), inside the card's own frame. The card
  * holds what its surfaces alone draw - the urgency accent, the edit history, the references and
- * the ask's thread - and draws each above the body or below it, never between its parts: the
- * thread above it where the reader's thread order puts the answer box at the foot (Oldest first),
- * else below it. The urgency is the card's coloured edge alone, and its name for a screen reader:
- * no label on the card repeats it, in a phone's reading view either. It also holds the form that
- * holds the ask's state (`useAskAnswerForm`), which reads the ask's thread.
+ * the ask's thread - and draws the edit history and the references below the body. The thread
+ * goes under a settled ask's record; an ask that takes an answer, open or with its answer being
+ * changed, hands its thread to the body (`AskBodyProps.thread`), which draws it under the
+ * question, as every thread draws its root first, on the side of the options and the answer box
+ * the reader's thread order puts a reply box (`AskBodyProps.answerFirst`): above them in Oldest
+ * first, below them in Newest first. The urgency is the card's coloured edge alone, and its name
+ * for a screen reader: no label on the card repeats it, in a phone's reading view either. It also
+ * holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's thread
+ * while the card stands on screen or near it (`useQueriesOnScreen`).
  */
 export function AskCard({
   artifactSlug,
@@ -129,9 +120,6 @@ export function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
-  answerAsk: answer = answerAsk,
-  createReply: reply = createReply,
-  declineAsk: decline = declineAsk,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -144,15 +132,20 @@ export function AskCard({
   currentReplyId,
   threadOn,
 }: AskCardProps): ReactNode {
+  // Only a card on screen or near it reads its thread, so a refresh of every query (an
+  // incomplete replay's) asks nothing for the cards a long page holds out of sight. Such a card
+  // keeps the thread it holds, which the refresh marks stale, and reads it once it comes near.
+  // The card reports its thread where it stands, so that refresh reads the threads of the cards
+  // the reader sees before every other read it owes.
+  const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
-    answer,
     ask,
-    createReply: reply,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
     onAnswered,
+    readThread: nearScreen,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -176,6 +169,10 @@ export function AskCard({
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The card's element, which says whether an Inbox row stands around it (`tabIndex` below).
   const [article, setArticle] = useState<HTMLElement | null>(null);
+  // The elements whose places say whether the card is near the screen: an open card's own, and a
+  // settled card's record and thread (`settledRef` below), since a settled card draws no element of
+  // its own.
+  useEffect(() => nearRef(article), [article, nearRef]);
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
   // round-trips down from the parent.
@@ -249,9 +246,23 @@ export function AskCard({
       ? { quote: (blocks) => quoteInto(replyQuoteKey, blocks) }
       : null
   );
+  // The Quote reply ref of a settled card's record and of its thread, which the body and the
+  // thread put on their elements, and with it the card's watch of where each stands: a long
+  // thread can stand on screen while its record stands far above it.
+  const settledRef = useCallback<QuoteRef>(
+    (element) => {
+      const unwatch = nearRef(element);
+      const unquote = answeredQuoteRef(element);
+      return () => {
+        unwatch?.();
+        unquote();
+      };
+    },
+    [answeredQuoteRef, nearRef]
+  );
   const threadQuote = {
     key: replyQuoteKey,
-    ref: completed === null ? openThreadQuoteRef : answeredQuoteRef,
+    ref: completed === null ? openThreadQuoteRef : settledRef,
   };
   // The two mounts share no spread, because the composer census reads each mount's address
   // props as they are written here (`__tests__/composer-census`).
@@ -260,7 +271,6 @@ export function AskCard({
     thread === "collapsed" ? (
       <AskThreadDisclosure
         ask={currentAsk}
-        createReply={reply}
         currentReplyId={currentReplyId}
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
@@ -274,7 +284,6 @@ export function AskCard({
     ) : (
       <AskThread
         ask={currentAsk}
-        createReply={reply}
         currentReplyId={currentReplyId}
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
@@ -291,9 +300,9 @@ export function AskCard({
   const body = (
     <AskBody
       agentNames="live"
+      answerFirst={answerFirst}
       artifactSlug={artifactSlug}
       ask={ask}
-      decline={decline}
       documentLink={documentLink}
       form={form}
       frame={frame}
@@ -301,9 +310,10 @@ export function AskCard({
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={askOwner}
-      quote={{ answer: answerQuoteKey, record: answeredQuoteRef }}
+      quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
+      thread={completed === null ? threadNode : undefined}
     />
   );
   const readNotice =
@@ -323,21 +333,6 @@ export function AskCard({
       </>
     );
   }
-
-  // The thread, and the body that holds the form that answers the ask with the way out of it,
-  // each as one keyed block, so the card moves them past each other when the order changes (below).
-  const threadBlock = <Fragment key="thread">{threadNode}</Fragment>;
-  const answerBlock = (
-    <Fragment key="answer">
-      {body}
-      {readNotice}
-      {/* A rewrite is an edit of the ask, which its badge already marks. */}
-      {displayedAsk.rewrite?.state === "rewritten" ? null : (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      )}
-      {referencedByNode}
-    </Fragment>
-  );
 
   return (
     <article
@@ -362,11 +357,13 @@ export function AskCard({
       tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
     >
       {questionReads}
-      {/* The options and the answer box sit on the side of the thread the order puts its reply
-          box: before the thread in Newest first, after it in Oldest first. The two blocks
-          are one keyed list, so a change of order moves the thread to the other side of the
-          answer block rather than drawing it again: its fold stays as the reader left it. */}
-      {answerFirst ? [answerBlock, threadBlock] : [threadBlock, answerBlock]}
+      {body}
+      {readNotice}
+      {/* A rewrite is an edit of the ask, which its badge already marks. */}
+      {displayedAsk.rewrite?.state === "rewritten" ? null : (
+        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+      )}
+      {referencedByNode}
     </article>
   );
 }

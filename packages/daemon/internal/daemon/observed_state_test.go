@@ -225,15 +225,15 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			}
 		}
 		for _, slot := range []record.Slot{
-			{Issue: "LEGION-150", Index: 0, AdmittedAt: observedAt},
 			{Issue: "LEGION-160", Index: 1, AdmittedAt: observedAt},
 			{Issue: "LEGION-170", Index: 2, AdmittedAt: observedAt},
 			{Issue: "LEGION-175", Index: 3, AdmittedAt: observedAt},
 			{Issue: "LEGION-180", Index: 4, AdmittedAt: observedAt},
-			{Issue: "LEGION-190", Index: 5, AdmittedAt: observedAt},
 			{Issue: "LEGION-300", Index: 6, AdmittedAt: observedAt},
 			{Issue: "LEGION-302", Index: 7, AdmittedAt: observedAt},
 			{Issue: "LEGION-196", Index: 8, AdmittedAt: observedAt},
+			{Issue: "LEGION-172", Index: 9, AdmittedAt: observedAt},
+			{Issue: "LEGION-197", Index: 10, AdmittedAt: observedAt},
 		} {
 			if err := records.PutSlot(ctx, tx, slot); err != nil {
 				return err
@@ -366,8 +366,22 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("judge the admission: %v", err)
 		}
+		// MainRule keeps post-review rows. Also read the same records under an explicit
+		// slotless rule so task_stopped and at_work still exercise the bulk-read fixture.
+		rule := record.MainRule
+		rule.Name = "main with no slot past the review"
+		rule.KeepsSlotIn = slices.DeleteFunc(slices.Clone(rule.KeepsSlotIn), record.PastReviewSlotPhase)
+		slotless := slices.DeleteFunc(slices.Clone(slots), func(slot record.Slot) bool {
+			return slot.Issue == "LEGION-172" || slot.Issue == "LEGION-197"
+		})
+		alternate, err := blockers.JudgeAdmissionUnder(ctx, tx, r.scoped, "LEGION", r.src.gatedSteps,
+			rule, slotless, r.src.admissionCap, observedAt)
+		if err != nil {
+			t.Fatalf("judge the slotless rule: %v", err)
+		}
 		for _, word := range record.HeldReasons {
-			if !slices.ContainsFunc(judged.Block.Held, func(row record.HeldIssue) bool { return row.Reason == word }) {
+			if !slices.ContainsFunc(judged.Block.Held, func(row record.HeldIssue) bool { return row.Reason == word }) &&
+				!slices.ContainsFunc(alternate.Block.Held, func(row record.HeldIssue) bool { return row.Reason == word }) {
 				t.Fatalf("the seed holds no issue under %s; admission.held is %#v", word, judged.Block.Held)
 			}
 		}

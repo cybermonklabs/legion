@@ -3,15 +3,16 @@
 // every model role is that stand-in, one `omp --mode rpc` child with only the caller's extensions
 // loaded, one interactive `omp` under a pseudo-terminal whose screen a test reads as an operator
 // sees it (`spawnInteractive`), and the Legion pane runner (`runLegionPane`) that puts those
-// together as one Legion pane against a stand-in daemon and listener. The profile format, the
-// flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin bump that
-// changes one is fixed here once.
-import { createHash } from "node:crypto";
+// together as one Legion pane against a stand-in daemon and listener. The jj and git binaries a
+// test links into a pane's `bin` are `@legion/test-fixtures/version-control-tools`'s. The profile
+// format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
+// bump that changes one is fixed here once.
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import * as os from "node:os";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
+import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
@@ -24,6 +25,7 @@ import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
+import { ompScratch } from "./test-paths";
 
 export interface Request {
   readonly path: string;
@@ -47,6 +49,15 @@ export type Cleanup = (() => Promise<void>)[];
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
  * The home's Oh My Pi natives are hardlinks to `binary`'s one cached copy (omp-natives.ts), so
  * a case writes none of them.
+ *
+ * The root's path holds no '?' or '\': Bun, which Oh My Pi runs on, loads no module from a path
+ * that holds a '?', in any form, and reads a '\' as a separator, so under such a root Oh My Pi loads
+ * neither its natives nor an extension a case writes there. It is under os.tmpdir() when that
+ * holds no '?' or '\', else under its closest ancestor that holds neither, else under this
+ * package's .cache/test-omp, else /tmp; the case fails naming what each base answered when none
+ * takes one (`ompScratch`, test-paths.ts). A base on
+ * another filesystem than the natives cache takes symlinks to it in place of hardlinks
+ * (omp-natives.ts's `linkTree`).
  */
 export async function ompRoot(
   binary: string,
@@ -58,7 +69,7 @@ export async function ompRoot(
   readonly sessions: string;
   readonly root: string;
 }> {
-  const root = await mkdtemp(path.join(os.tmpdir(), prefix));
+  const root = ompScratch(prefix);
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, "home");
   const workspace = path.join(root, "workspace");
@@ -85,7 +96,8 @@ export function serveStandin(
     url: URL,
     body: Record<string, unknown>,
     request: globalThis.Request
-  ) => Response | Promise<Response>
+  ) => Response | Promise<Response>,
+  options?: { idleTimeout?: number }
 ): { readonly requests: Request[]; readonly base: string } {
   const requests: Request[] = [];
   const server = Bun.serve({
@@ -93,6 +105,7 @@ export function serveStandin(
     // An address of its own, out of reach of a client of another test that still dials this port
     // at 127.0.0.1 (`loopbackHost`); the clients' URLs are built from `base` below.
     hostname: loopbackHost(),
+    ...options,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
       // A body that is no JSON object is refused by name, and is neither recorded nor handed to
@@ -241,7 +254,7 @@ function isRequestTimeout(error: unknown): boolean {
 
 /** The header set one send of `frame` carries: the stored subject, sequence, stream, delivery and
  *  time (`decodeRelayFrame`). */
-function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
+function relayFrameHeaders(frame: Omit<RelayFrame, "connection">): RelayFrameHeaders {
   const headers = frame.newHeaders();
   headers.set(RelayHeader.subject, frame.subject);
   headers.set(RelayHeader.streamSeq, String(frame.seq));
@@ -253,7 +266,7 @@ function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
 
 /** `answered`, the session's first word to `frame`, as the take it is; a word that takes no frame
  *  throws, naming what it means (`relayFirstAnswers`). */
-function relayTake(frame: RelayFrame, answered: string): RelayTake {
+function relayTake(frame: Pick<RelayFrame, "sessionID" | "subject">, answered: string): RelayTake {
   if (relayTakes(answered)) return answered;
   const means = relayAnswerMeaning(answered)?.means ?? "a word the relay protocol does not hold";
   throw new Error(
@@ -381,6 +394,87 @@ async function sendRelayFrameWithin(frame: RelayFrame, within: number): Promise<
       continue;
     }
     return relayTake(frame, answered);
+  }
+}
+
+/** Terminal relay words that end a held frame's life on the session consumer. */
+export type RelayTerminalAnswer = "done" | "nak";
+
+/**
+ * The full answer sequence a session sent for one relayed frame: its first take word (`received`),
+ * its terminal settlement word (`done` or `nak`), and every word received on the frame's reply
+ * subject in order (including any intermediate `progress`).
+ */
+export interface RelaySettlement {
+  readonly first: RelayTake;
+  readonly final: RelayTerminalAnswer;
+  readonly answers: readonly string[];
+}
+
+/** What observing a relay frame's full reply stream needs of a NATS connection; `nats`'s
+ *  `NatsConnection` is one. */
+export interface RelaySettlementConnection {
+  subscribe(subject: string): InboundSubscription;
+  publish(
+    subject: string,
+    payload: Uint8Array,
+    options?: { readonly reply?: string; readonly headers?: RelayFrameHeaders }
+  ): void;
+  flush(): Promise<void>;
+}
+
+/** One frame of the stand-in stream whose terminal settlement `sendRelayFrameSettled` observes. */
+export interface RelaySettlementFrame extends Omit<RelayFrame, "connection" | "withinMs"> {
+  readonly connection: RelaySettlementConnection;
+}
+
+/**
+ * Relays one frame to an already-subscribed session, observing both its initial `received` and its
+ * final `done` or `nak`. Unlike `sendRelayFrame`'s single-reply request, this keeps the reply inbox
+ * open through intermediate `progress` replies. The caller waits for the session's registration
+ * before sending; this observer never resends a frame.
+ */
+export async function sendRelayFrameSettled(frame: RelaySettlementFrame): Promise<RelaySettlement> {
+  const inbox = `_INBOX.relay-settled.${randomUUID()}`;
+  const sub = frame.connection.subscribe(inbox);
+  const answers: string[] = [];
+  let subError: unknown;
+  const decoder = new TextDecoder();
+  const reading = (async () => {
+    try {
+      for await (const message of sub) answers.push(decoder.decode(message.data));
+    } catch (error: unknown) {
+      subError = error;
+    }
+  })();
+  try {
+    await frame.connection.flush();
+    frame.connection.publish(deliverSubject(frame.sessionID), frame.payload, {
+      reply: inbox,
+      headers: relayFrameHeaders(frame),
+    });
+    const first = relayTake(
+      frame,
+      await until(`${frame.sessionID} to answer a relay frame on ${frame.subject}`, () => {
+        if (frame.stopped?.error !== undefined) throw frame.stopped.error;
+        if (subError !== undefined) throw subError;
+        return answers[0];
+      })
+    );
+    const final = await until(
+      `${frame.sessionID} to settle a relay frame on ${frame.subject}`,
+      () => {
+        if (frame.stopped?.error !== undefined) throw frame.stopped.error;
+        if (subError !== undefined) throw subError;
+        return answers.find(
+          (word): word is RelayTerminalAnswer => word === "done" || word === "nak"
+        );
+      }
+    );
+    return { first, final, answers: [...answers] };
+  } finally {
+    sub.unsubscribe();
+    await reading;
   }
 }
 
@@ -637,8 +731,11 @@ export interface Rpc {
  * Starts `omp --mode rpc` in `workspace` with only `extensions` loaded — absolute paths, since this
  * module lives in another package than its callers (pass `path.join(import.meta.dir, …)`) — no
  * skills, rules, LSP or title call, its transcripts under `sessions`, `home` as HOME and `bin`, when
- * given, first on PATH. `args` go on the command line after those flags, which is where a second
- * life of one pane names `--resume <session>`. `onFrame` gets each RPC frame omp prints, in order.
+ * given, first on PATH. With `skills` omp discovers skills as a session does, from `home`,
+ * `workspace` and the loaded extensions: `--no-skills` leaves the session no skill at all, so a
+ * `skill://` URL names no file for any tool. `args` go on the command line after those flags,
+ * which is where a second life of one pane names `--resume <session>`. `onFrame` gets each RPC
+ * frame omp prints, in order.
  * Both of omp's streams are read to the end, so a full pipe never blocks it, and the child is
  * killed at cleanup.
  */
@@ -650,6 +747,7 @@ export function spawnRpc(
     readonly workspace: string;
     readonly sessions: string;
     readonly bin?: string;
+    readonly skills?: boolean;
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
     readonly onFrame: (frame: object) => void;
@@ -703,16 +801,18 @@ export function spawnRpc(
   };
 }
 
-/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded. */
+/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded, and no
+ *  skills unless `skills` is set. */
 function ompFlags(options: {
   readonly extensions: readonly string[];
   readonly workspace: string;
   readonly sessions: string;
+  readonly skills?: boolean;
 }): string[] {
   return [
     "--no-extensions",
     ...options.extensions.flatMap((file) => ["-e", file]),
-    "--no-skills",
+    ...(options.skills === true ? [] : ["--no-skills"]),
     "--no-rules",
     "--no-lsp",
     "--no-title",
@@ -935,7 +1035,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2354-2388` and `:3747-3757` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2390-2424` and `:3783-3793` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -1037,8 +1137,7 @@ function withoutDateCwdReminder(message: unknown): unknown {
  * (`pi-legion/extensions/legion-stall-watchdog-omp.test.ts`): with the pane's local date moved on
  * between two requests, the second ended with the reminder as a message of its own, so a case that
  * took its last message for the one that started the turn waited for a turn that had already run,
- * as CI's did on a case that ran across midnight UTC (merge-group run 44963211024, 00:00:14Z on
- * 2026-11-22).
+ * as a case that runs across midnight UTC does.
  */
 export function ownMessages(body: Record<string, unknown>): unknown[] {
   const messages: unknown[] = Array.isArray(body.messages) ? body.messages : [];
@@ -1185,7 +1284,7 @@ export interface OmpNatsGuard {
  * The guard every real-Oh-My-Pi pane test opens with: `LEGION_TEST_OMP` names the binary and
  * `LEGION_TEST_NATS_URL` the NATS server each pane runs against, which `LegionPaneOptions.nats`
  * requires — a session whose `ENVOY_NATS_URL` reaches no server is given no consumer, and its
- * claim boot then ends the session (INFRA-771), so a pane without a real server proves nothing.
+ * claim boot then ends the session, so a pane without a real server proves nothing.
  *
  * A run without either variable skips, since neither a binary nor a server is on every host.
  * On GitHub Actions it throws naming the variable instead: Actions is the host that ships the
@@ -1268,7 +1367,7 @@ export interface LegionPaneOptions {
    * aggregator's `@upstream` pin. A configured role resolves within `enabledModels`, is held to
    * that scope by its provider and id, and starts the session on the role's own model, its
    * `@upstream` pin included (`main.ts:1830-1851` of Oh My Pi at the pinned tag); the build
-   * `18.18.6-sami.20261204-164134` started such a role on the scoped model, without the pin. */
+   * `18.18.6-sami.20261204-164134` starts such a role on the scoped model, without the pin. */
   readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer
@@ -1392,8 +1491,8 @@ export interface LegionPane {
  * gateway that answers the pane's turns from `replies`. The server is real: a session's only
  * inbound is the consumer the listener builds for it, which it is relayed on its own relay
  * subject, so a pane with no NATS server holds no relay subject, every registration of its fails
- * saying so, and its Legion claim fails with it (INFRA-771). The daemon's assignment arrives as
- * the RPC `prompt`. Nothing in a pane runs `legion` from bash (LEGION-631), so no stand-in
+ * saying so, and its Legion claim fails with it. The daemon's assignment arrives as
+ * the RPC `prompt`. Nothing in a pane runs `legion` from bash, so no stand-in
  * `legion` is on its PATH: `bin` holds what `prepare` put there.
  */
 export async function runLegionPane(
@@ -1487,7 +1586,7 @@ export async function runLegionPane(
     // does not serve, and it is refused. A case that needs another route, Dispatch's among them,
     // serves it from `answer`. A session takes its messages from its own consumer, relayed on its
     // own deliver subject: a registration answered without one leaves the session deaf, which the
-    // plugin refuses rather than accept, and with it every claim the pane makes (INFRA-771).
+    // plugin refuses rather than accept, and with it every claim the pane makes.
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
@@ -1612,7 +1711,7 @@ export async function runLegionPane(
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather
-  // than be withheld (dispatch://INFRA-2188).
+  // than be withheld.
   const transcript = async (): Promise<unknown[]> => {
     const entries: unknown[] = [];
     for (const file of await transcripts(sessions)) {

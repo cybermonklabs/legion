@@ -74,18 +74,18 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload re
 }
 
 // completeSnapshotFromGitHub reads from GitHub the pull request that issue's incomplete merge
-// snapshot names (record.Merge.Complete), as the implement App on the repository GitHub holds the
-// issue's under now (pullRequestOnGitHub), and applies the answer as one intake.MergeSnapshotRead
-// fact of the issue at the generation it was read at, with the head branch GitHub answers it from,
-// which fills the fields the snapshot lacks where GitHub answers that pull request merged, from a
-// branch of the issue, into no other issue's branch (workflow's mergeSnapshotRead). It answers
-// whether the fact applied, so the caller reads the issue again.
+// snapshot names (record.Merge.Complete), in the repository the snapshot names
+// (snapshotPullRequestOnGitHub), and applies the answer as one intake.MergeSnapshotRead fact of the
+// issue at the generation it was read at, with the head branch GitHub answers it from, which fills
+// the fields the snapshot lacks where GitHub answers that pull request merged, as one of the
+// issue's set, into no other issue's branch (workflow's mergeSnapshotRead). It answers whether the
+// fact applied, so the caller reads the issue again.
 // A read or an apply that fails is logged and answers false: the read of the checks goes on, with
 // the reads of the merge the incomplete snapshot leaves unread, and the close's own backoff reads
 // again (workflow's closeReadAgain), which makes this read again too.
 func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.OutboxRow, issue record.Issue) bool {
 	number := issue.Merge.Number
-	pull, repo, err := r.pullRequestOnGitHub(ctx, issue, number)
+	pull, repo, err := r.snapshotPullRequestOnGitHub(ctx, issue)
 	if err != nil {
 		r.log.Warn("outbox close read could not read the pull request of an incomplete merge snapshot from GitHub; the checks are read without it",
 			"row", row.ID, "issue", row.Issue, "pullRequest", number, "error", err)
@@ -100,6 +100,22 @@ func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.Outb
 		return false
 	}
 	return true
+}
+
+// snapshotPullRequestOnGitHub reads from GitHub the pull request issue's merge snapshot names: in
+// the repository the snapshot names, a linked pull request's of another repository among them, as
+// the implement App GitHub holds that repository under now, as the read of a link reads one
+// (pullRequestOnGitHubIn), and in the issue's own repository where the snapshot names none, a
+// snapshot a release before wrote of the issue's own pull request (pullRequestOnGitHub).
+func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.Issue) (githubPullRequest, ghrepo.Repository, error) {
+	if issue.Merge.Repo == "" {
+		return r.pullRequestOnGitHub(ctx, issue, issue.Merge.Number)
+	}
+	recorded, err := ghrepo.Parse("the repository of "+issue.Key+"'s merge snapshot", issue.Merge.Repo)
+	if err != nil {
+		return githubPullRequest{}, ghrepo.Repository{}, err
+	}
+	return r.pullRequestOnGitHubIn(ctx, recorded, issue.Merge.Number)
 }
 
 // readCloseChecks reads Dispatch and directed ancestry for the captured issue snapshot.
@@ -123,7 +139,7 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	}
 	answer.Children = children
 	if results.VerificationArtifactID != "" {
-		approval, err := r.readCheckApproval(ctx, results.VerificationArtifactID)
+		approval, err := r.readCheckApproval(ctx, issue.Key, results.VerificationArtifactID)
 		if err != nil {
 			return record.CheckReadAnswer{}, fmt.Errorf("read the approval of %s's Verification document: %w", issue.Key, err)
 		}
@@ -211,10 +227,12 @@ func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
 	return false
 }
 
-// readCheckApproval reads the Verification document artifactID's newest approved version and its
-// latest version, with the blocks of each: Version 0 and no approved blocks where no version is
-// approved.
-func (r *outbox) readCheckApproval(ctx context.Context, artifactID string) (record.CheckApproval, error) {
+// readCheckApproval reads the Verification document artifactID of issue: its newest version a
+// person approved and its latest version, with the blocks of each: Version 0 and no approved blocks
+// where no person approved a version. Each approval Dispatch does not record as a person's, which
+// the read passed over, is logged right after the read (intake.NotAPersonsApprovalLine), with read
+// `close_checks`.
+func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string) (record.CheckApproval, error) {
 	approval, err := r.dispatch.Approval(ctx, artifactID)
 	if err != nil {
 		return record.CheckApproval{}, err
@@ -222,7 +240,10 @@ func (r *outbox) readCheckApproval(ctx context.Context, artifactID string) (reco
 	if approval.LatestVersion < 1 {
 		return record.CheckApproval{}, fmt.Errorf("Dispatch names no latest version of %s", artifactID)
 	}
-	approved, err := r.dispatch.ApprovedVersionBefore(ctx, artifactID, approval.LatestVersion+1)
+	approved, passed, err := r.dispatch.ApprovedVersionBefore(ctx, artifactID, approval.LatestVersion+1)
+	for _, review := range passed {
+		intake.LogRefusedReview(r.log, issue, artifactID, review, "read", "close_checks")
+	}
 	if err != nil {
 		return record.CheckApproval{}, err
 	}

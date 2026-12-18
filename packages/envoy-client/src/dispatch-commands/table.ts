@@ -24,6 +24,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import {
   artifactCommand,
@@ -40,10 +41,9 @@ import {
   issuesCommand,
   issueUpdateCommand,
   relatedCommand,
-  resultCommand,
-  resultsCommand,
   searchCommand,
 } from "./issues";
+import { nextIssueCommand } from "./next-issue";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
 import {
@@ -66,6 +66,7 @@ import {
   settleCommand,
   stateCommand,
 } from "./reasoning";
+import { resultCommand, resultsCommand } from "./result-commands";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
 import { specFormCommand } from "./spec-form";
@@ -172,6 +173,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
+  dispatch_next_issue: acting(nextIssueCommand),
+  dispatch_delivery_rank: onSession(deliveryRankCommand),
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),

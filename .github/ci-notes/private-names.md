@@ -7,7 +7,7 @@ refer to that file.
 
 ## What this workflow checks, and why only it holds the list
 
-A pull request's head and its text (title, body, branch name, commits, issue comments, reviews
+A pull request's head and its text (title, body, branch name, commit messages, issue comments, reviews
 and review comments) name no private deployment repository, company, internal host, tailnet
 host, term of the deployment's own list or issue key of its projects
 (.github/scripts/check-private-names.sh's six rules, and check-pr-text.sh over the text).
@@ -111,7 +111,7 @@ list is checked against it.
 
 ## What is checked when
 
-The head's files and the pull request's title, body, branch name, commits, issue comments,
+The head's files and the pull request's title, body, branch name, commit messages, issue comments,
 reviews and review comments are checked at each of the types above. An issue comment, review or
 review comment posted after the last of those events is not checked against the list before the
 merge: `pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group

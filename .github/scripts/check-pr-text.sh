@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Runs check-private-names.sh over a pull request's title, body, branch name and commits (each
-# commit's message, author name and email, and committer name and email), and over every issue
-# comment, review and review comment on it that a trusted author posted (see "Who counts" below).
+# commit's message), and over every issue comment, review and review comment on it that a trusted
+# author posted (see "Who counts" below).
+# A commit's author and committer identify who made it (an account or an App), not text the change
+# adds, so their names and emails are not read.
 # The first four are as public as the tree: with this
 # repository's squash settings (the pull request title, then a blank message), the title becomes
 # main's commit subject; the release workflows' generated notes list merged titles; the branch
 # name keeps showing on the pull request's page after the branch is deleted; and each commit's
-# message, author and committer stay public on the pull request's page. A comment, review or review
-# comment is public on the pull request's page from the moment it is posted. A hit is reported as
+# message stays public on the pull request's page. A comment, review or review comment is public
+# on the pull request's page from the moment it is posted. A hit is reported as
 # `title:<line>`, `body:<line>`, `branch:<line>`, `commits:<line>`, `comment:<id>:<line>`,
 # `review:<id>:<line>` or `review-comment:<id>:<line>` (the id GitHub gives that issue comment,
 # review or review comment), never its text. That run reads the third rule's form for a pull
@@ -139,9 +141,7 @@ query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $ma
             nodes {
               oid
               message
-              author { name email }
               committedDate
-              committer { name email }
               parents { totalCount }
             }
           }
@@ -318,8 +318,8 @@ if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   title_status=1
 fi
 
-# The commits, as one list of {sha, message, author, committer (with the date in UTC), parents
-# (their count)}: THE READ's comparison, or the compare route's when that comparison is short.
+# The commits, as one list of {sha, message, committer: {date (in UTC)}, parents (their count)}:
+# THE READ's comparison, or the compare route's when that comparison is short.
 commits_json="$work/commits.json"
 broken=$(jq -r '.commits.broken // empty' "$reads")
 if [ -n "$broken" ]; then
@@ -330,8 +330,7 @@ fi
 compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
   else "\(.commits.nodes | length) of its \(.commits.total)" end' "$reads")
 if [ "$compare_read" = whole ]; then
-  jq '[.commits.nodes[] | {sha: .oid, message, author: (.author // {} | {name, email}),
-      committer: ((.committer // {} | {name, email}) + {date: .committedDate}),
+  jq '[.commits.nodes[] | {sha: .oid, message, committer: {date: .committedDate},
       parents: (.parents.totalCount // 0)}]' \
     "$reads" > "$commits_json"
 else
@@ -355,11 +354,11 @@ else
       "$head but listed $listed_commits, so not every commit can be checked" >&2
     exit 1
   fi
-  jq -s '[.[].commits[] | {sha, message: .commit.message, author: (.commit.author | {name, email}),
-      committer: (.commit.committer | {name, email, date}), parents: (.parents // [] | length)}]' \
+  jq -s '[.[].commits[] | {sha, message: .commit.message,
+      committer: (.commit.committer | {date}), parents: (.parents // [] | length)}]' \
     "$compare_json" > "$commits_json"
 fi
-jq -r '.[] | .message, .author.name, .author.email, .committer.name, .committer.email' "$commits_json" |
+jq -r '.[].message' "$commits_json" |
   tr -d '\000' > "$text/commits"
 
 # Who counts: an issue comment, review or review comment is scanned only when an App installed on

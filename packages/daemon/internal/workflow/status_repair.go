@@ -49,19 +49,36 @@ import (
 //     its close, or the root is itself still waiting in the line for the tree to be opened. Its
 //     key goes in the run line's passed-over list;
 //  7. it already has an unfinished dispatch_status row of any kind (PendingStatusWrites), so a
-//     write is on its way. Its key goes in the run line's pending list.
+//     write is on its way. Its key goes in the run line's pending list;
+//  8. its recorded Dispatch status is an accepted one (record.AcceptedStatus), a step of another
+//     root still waits on its request (PendingOn, a step the deployment gates, as
+//     eachWaitingRoot asks), and that step's pending-basis seed is queued in this project's outbox
+//     (record.Store.QueuedSeedSteps): the seed judges the acceptance Dispatch shows before any
+//     repair writes over it (waitingSeedQueued). Its key goes in the run line's seeding list.
 //
-// Rules 5, 6 and 7 come last, and in that order, because the run line names them as the issues
-// the run would otherwise have repaired, which holds only once every other rule has been applied.
+// Rules 5 to 8 come last, and in that order, because the run line names them as the issues the
+// run would otherwise have repaired, which holds only once every other rule has been applied.
+//
+// Rule 8's read of the queued seeds comes right after rule 7's read of the pending status writes,
+// in that order. A fact's transaction reads at read committed, and the outbox finishes a set-back
+// that writes nothing and queues the seeds it owes in one commit (the daemon's finishUnwritten): a
+// commit before both reads is caught by the seed read, and one between them by rule 7, whose read
+// still holds the set-back. Read the other way round, a commit between them would leave neither
+// read holding either row. Rule 8 skips one issue at a time, so no other issue's repair waits on
+// it, and a root of another project never matches this project's own seeds, so the repair waits
+// on no other daemon's lanes. A seed whose read keeps failing keeps the repair off that one
+// ancestor while its step waits, as rule 7 does for a status row that keeps retrying, and the run
+// line's seeding list names the issue each run. The rule holds on every attempt of the seed, not
+// only its first, so a Dispatch that fails once cannot let the repair write first.
 //
 // Each repair writes its own log line, and every run writes one run line, including a run that
 // queued nothing. Those two lines are all a reader has: the daemon's state carries
 // record.Issue.Status, not record.Issue.DispatchStatus, and this repair adds no field to it. So an
-// issue whose board status still differs after a run is one of five things, and the log says which:
-// it is in the run line's accepting list, its passed-over list or its pending list, it has a
-// repair line of its own, or it has none of the four — which by the rules above means its record
-// holds a Dispatch status equal to its phase's, so what Dispatch shows and what the record says
-// have come apart and the record is what to look at.
+// issue whose board status still differs after a run is one of six things, and the log says which:
+// it is in the run line's accepting list, its passed-over list, its pending list or its seeding
+// list, it has a repair line of its own, or it has none of the five — which by the rules above
+// means its record holds a Dispatch status equal to its phase's, so what Dispatch shows and what
+// the record says have come apart and the record is what to look at.
 //
 // The run first retires the identities of next changes' todo writes (record.StatusWriteID) whose
 // outbox row is gone and whose write the issue's record has passed (record.Store.SweepStatusWrites):
@@ -89,7 +106,12 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 	for _, row := range pendingWrites {
 		hasPendingWrite[row.Issue] = true
 	}
-	passedOver, pending, accepting := []string{}, []string{}, []string{}
+	// After the read of the pending status writes, never before it (rule 8 above).
+	queuedSeeds, err := e.store.QueuedSeedSteps(ctx, tx, e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	passedOver, pending, accepting, seeding := []string{}, []string{}, []string{}, []string{}
 	queued := 0
 	for _, issue := range issues {
 		if !record.InWorkflow(issue) {
@@ -109,6 +131,14 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 		}
 		if hasPendingWrite[issue.Key] {
 			pending = append(pending, issue.Key)
+			continue
+		}
+		seeded, err := e.waitingSeedQueued(ctx, tx, issue, queuedSeeds)
+		if err != nil {
+			return err
+		}
+		if seeded {
+			seeding = append(seeding, issue.Key)
 			continue
 		}
 		// The row is enqueued here rather than through Engine.status, which returns without
@@ -135,14 +165,39 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 		e.logOnCommit(ctx, "workflow: the status repair queues the status of the issue's phase", "issue", issue.Key,
 			"phase", issue.Phase, "recorded", recorded, "wrote", want)
 	}
-	// Both lists are sorted so that the same state writes the same line, whatever order the store
+	// The lists are sorted so that the same state writes the same line, whatever order the store
 	// returned the issues in.
 	slices.Sort(passedOver)
 	slices.Sort(pending)
 	slices.Sort(accepting)
+	slices.Sort(seeding)
 	e.logOnCommit(ctx, "workflow: the status repair ran", "trigger", trigger, "queued", queued,
-		"passedOver", passedOver, "pending", pending, "accepting", accepting)
+		"passedOver", passedOver, "pending", pending, "accepting", accepting, "seeding", seeding)
 	return nil
+}
+
+// waitingSeedQueued is rule 8 of correctStatuses for issue: its recorded Dispatch status is an
+// accepted one (record.AcceptedStatus), and a step of another root that waits, closed, on its
+// request (PendingOn), a step the deployment gates (gatesStep), has its pending-basis seed among
+// queued, the seeds this project's outbox holds (record.Store.QueuedSeedSteps). The steps are read
+// only for an issue whose recorded status passes the first test.
+func (e *Engine) waitingSeedQueued(ctx context.Context, tx pgx.Tx, issue record.Issue, queued map[record.SeedStep]struct{}) (bool, error) {
+	if !record.AcceptedStatus(issue.DispatchStatus) {
+		return false, nil
+	}
+	waiting, err := PendingOn(ctx, e.store, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	for _, gate := range waiting {
+		if !e.gatesStep(gate.Step) {
+			continue
+		}
+		if _, seeded := queued[record.SeedStep{Issue: gate.Issue, Kind: record.OutboxKindPendingBasisSeed, Step: gate.Step.OrSpec()}]; seeded {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // statusRepairTick runs the status repair on the controller's periodic tick, which is what puts a

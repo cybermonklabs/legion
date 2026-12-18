@@ -1,0 +1,28 @@
+{"time":"2001-03-05T09:00:00Z","level":"INFO","msg":"daemon: opening the store; a connection error that the next attempt can clear is tried again"}
+{"time":"2001-03-05T09:00:05Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}
+{"time":"2001-03-05T10:00:05Z","level":"INFO","msg":"admission: a pass moved slots","slots":1,"cap":4,"given":[{"issue":"ACME-1","kind":"queued_root"}],"taken":null,"passed":null}
+{"time":"2001-03-05T10:00:06Z","level":"INFO","msg":"supervise: started a role's process in its issue pod","claim":"legion-acme-acme-1-planner","generation":1,"pod":"legion-acme-acme-1"}
+{"time":"2001-03-05T10:00:07Z","level":"INFO","msg":"workflow: design gate registered","issue":"ACME-1","artifact":"art-1","step":"spec","version":1,"open":true,"changes_requested":false,"gated_steps":["spec"]}
+{"time":"2001-03-05T10:00:10Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}
+{"time":"2001-03-05T10:01:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-planner","generation":1,"delivery":"outbox:1"}
+{"time":"2001-03-05T10:10:00Z","level":"INFO","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-planner","generation":1}
+{"time":"2001-03-05T10:15:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}
+{"time":"2001-03-05T10:16:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}
+{"time":"2001-03-05T10:25:00Z","level":"INFO","msg":"workflow: the role whose process the memory guard ended is told why","issue":"ACME-1","role":"legion-acme-acme-1-implementer","pid":4242,"cause":""}
+{"time":"2001-03-05T10:26:00Z","level":"INFO","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-implementer","generation":1}
+{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}
+{"time":"2001-03-05T10:31:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-tester","generation":1}
+{"time":"2001-03-05T10:38:00Z","level":"INFO","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-tester","generation":1}
+{"time":"2001-03-05T10:40:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"implementing","trigger":"tester_failed","status":"in_progress"}
+{"time":"2001-03-05T10:45:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}
+{"time":"2001-03-05T10:50:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}
+{"time":"2001-03-05T10:55:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"implementing","trigger":"review_rejected","status":"in_progress"}
+{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}
+{"time":"2001-03-05T11:05:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}
+{"time":"2001-03-05T11:10:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}
+{"time":"2001-03-05T11:10:05Z","level":"INFO","msg":"admission: a pass moved slots","slots":0,"cap":4,"given":null,"taken":[{"issue":"ACME-1","reason":"past_review"}],"passed":null}
+{"time":"2001-03-05T11:15:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"accepting","to":"retro","trigger":"sign_off","status":"in_progress"}
+{"time":"2001-03-05T11:20:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"retro","to":"merging","trigger":"retro_completed","status":"in_progress"}
+{"time":"2001-03-05T11:25:00Z","level":"INFO","msg":"outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake","issue":"ACME-1","tree":"ACME-1","generation":1}
+{"time":"2001-03-05T12:00:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"merging","to":"done","trigger":"pull_request_merged","status":"done"}
+{"time":"2001-03-05T12:00:01Z","level":"INFO","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"done"}

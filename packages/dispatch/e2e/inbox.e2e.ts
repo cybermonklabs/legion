@@ -2,7 +2,8 @@
  *  live room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { agentRow, setInterests, setLiveSessions } from "./agents";
+import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { agentRow, listedSession, setInterests, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
   createAsk,
@@ -19,12 +20,15 @@ import {
   putIssueState,
   putProjectDefaultAssignee,
   replyToCommentDelivery,
+  snoozeAsk,
+  unsnoozeAsk,
 } from "./api";
 import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { listTrigger, pickFromList } from "./filters";
+import { controlRow, listTrigger, pickFromList } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -43,11 +47,14 @@ import {
   inboxPane,
   inboxRow,
   readingView,
+  selectRow,
 } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
+import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
+import { sessionIds } from "./session-ids";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -1304,7 +1311,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
   browser,
 }, testInfo) => {
   // CORE names carol, a third person: creating it as her is how the server takes a default, and
-  // it keeps every question nobody was handed out of the two lists this row reads.
+  // it keeps every question without an explicit recipient out of the two lists this row reads.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   // Nothing here is Alice's: Bob's own issue (a human's issue is assigned to its creator), an
   // issue the shared token created (which falls to CORE's default), and a project-document ask
@@ -1420,7 +1427,7 @@ test("an agent's issue reaches the Inbox of the person its own project names, an
 test("the assignee filter takes several people and Unassigned, narrows its rows, and lives in the address", async ({
   browser,
 }) => {
-  // CORE names carol: the question on an issue nobody holds and the document's both reach her,
+  // CORE names carol: the questions without explicit recipients on an unassigned issue and the document both reach her,
   // as the server's last step resolves them, so each of the three people here holds one row.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   const hers = await createIssue({ project: "CORE", title: "Alice's issue" });
@@ -2002,6 +2009,99 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect(inboxRow(page, snoozed.id)).toHaveCount(0);
     await expect(inboxList(page).getByRole("button", { name: "Later (1)" })).toBeVisible();
     await assertPageFits(page);
+  } finally {
+    await alice.close();
+  }
+});
+
+// @webkit: The Playwright configuration's focused-control-removal clause covers Un-snooze going
+// below; the doc of `components/focus-place.ts` states the hand-off rule.
+// SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
+test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
+  browser,
+}) => {
+  const planner = listedSession(sessionIds.planner, `Planner ${"W".repeat(90)}`);
+  await setLiveSessions([planner]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Keep the chip's click in its place" });
+  const asker = {
+    actor: {
+      id: planner.session_id,
+      kind: "session" as const,
+      origin: { session_title: planner.title },
+    },
+    as: "agent" as const,
+  };
+  const first = await createAsk(issue.key, { question: "Which rollout should go first?" }, asker);
+  await snoozeAsk(first.id, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
+  const alice = await asUser(browser, "alice");
+  try {
+    const other = await alice.newPage();
+    await other.goto("/agents");
+    const preference = userPreferenceStorageKey("alice", "shell.sidebar");
+    await other.evaluate((key) => localStorage.setItem(key, "hidden"), preference);
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 2400 });
+    await page.goto(`/?agent=${planner.session_id}`);
+    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await selectRow(page, first.id);
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    const bar = controlRow(page.getByTestId("main-content"));
+    const chip = bar.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
+    const live = bar.getByRole("link", {
+      exact: true,
+      name: `Open live conversation with ${planner.title}`,
+    });
+    await expect(chip).toBeVisible();
+    await expect(live).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const geometry = await live.evaluate((link) => {
+      const box = link.parentElement;
+      const room = box?.parentElement?.parentElement;
+      if (box === null || room === undefined || room === null) {
+        throw new Error("The live link has no chip box or strip room");
+      }
+      return {
+        chip: box.getBoundingClientRect().width,
+        room: room.getBoundingClientRect().width,
+      };
+    });
+    const width = Math.ceil(2400 - geometry.room + geometry.chip + 40);
+    expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
+      1280
+    );
+    await page.setViewportSize({ height: 900, width });
+    await expect(chip).toBeVisible();
+    await expect(live).toBeVisible();
+    const viewport = page.viewportSize();
+    const barWidth = await bar.evaluate((node) => node.getBoundingClientRect().width);
+    const opened = alice.waitForEvent("page");
+    await live.click({ modifiers: ["ControlOrMeta"] });
+    await (await opened).close();
+    await expect(chip).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`agent=${planner.session_id}`));
+
+    const unsnooze = inboxPane(page).getByRole("button", { name: /^Un-snooze / });
+    await unsnooze.focus();
+    await expect(unsnooze).toBeFocused();
+    await page.mouse.move(0, 0);
+    await unsnoozeAsk(first.id);
+    await expect(unsnooze).toHaveCount(0);
+    await expect.poll(() => onBody(page)).toBe(true);
+    await expect(chip).toBeVisible();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await other.evaluate((key) => localStorage.setItem(key, "shown"), preference);
+    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await expect
+      .poll(() => bar.evaluate((node) => node.getBoundingClientRect().width))
+      .toBeLessThan(barWidth);
+    await expect(chip).toHaveCount(0);
+    await expect(live).toHaveCount(0);
+    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
+    expect(page.viewportSize()).toEqual(viewport);
+    await expectStillOnBody(page, offsets, before, "another tab's sidebar took the chip away");
   } finally {
     await alice.close();
   }

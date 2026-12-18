@@ -173,7 +173,7 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 	for _, key := range got.Admission.Waiting {
 		view := got.Issues[key].WaitingLine
 		if view == nil || view.PartPlace != 0 || view.PartLength != 0 || view.Priority != nil ||
-			view.Reason != "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision." {
+			view.Reason != "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision." {
 			t.Errorf("%s: view = %+v, want the unread reason and no ranked place", key, view)
 		}
 	}

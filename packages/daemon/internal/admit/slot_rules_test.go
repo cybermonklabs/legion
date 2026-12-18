@@ -183,26 +183,11 @@ func assertRowHolders(t *testing.T, pool *pgxpool.Pool, want ...string) {
 
 // A1. One row rule per phase, read by admission passes over trees that run.
 //
-// The daemon creates a slots row for an issue when it starts it, and the phase rule deletes that
-// row in four cases only: the issue's own phase is done; Dispatch shows it in backlog, icebox,
-// triage or done; it belongs to a tree whose root closed or a tree the daemon no longer runs; or
-// it stands in accepting, retro or merging, which keep none (in the default steps, the phases
-// after the review). No other phase deletes a row, so an issue keeps its place against the cap
-// while it waits — in awaiting_person, in held, and as a root standing at admitted whose design
-// gate has opened, when it waits on no other issue. What the phase rule does not decide is a wait
-// on another issue: an issue the daemon started that waits on one in a phase that keeps a row
-// gives its row back (INFRA-3036, releaseSlotsForWaits), which is the root of the first tree
-// here.
-//
-// The first reading gives one started issue each phase and reads the rows one admission pass
-// leaves. The root gives up its row for an open child, and the unbound members in accepting,
-// retro and merging lose theirs. The other members keep their rows. The second reading
-// makes the three deletions that are left:
-// a phase of done while Dispatch still shows the issue at a running status, a Dispatch status
-// of backlog while the phase is still in the workflow, and a tree whose root closed. It reads
-// that those three rows go and no others. A child the daemon has not started holds no row
-// in either reading. A child it has started, which a person's todo re-entered at admitted,
-// keeps its row through both. The last reading checks the two together.
+// Working phases retain one row per runnable issue, accepting, retro and merging included,
+// regardless of review bindings. A person wait and an open-child wait reserve no row.
+// The first pass releases those waits and keeps every other working member's row.
+// The second pass separately checks a done phase, an out-of-workflow status and a closed tree.
+// A started child re-entered at admitted retains its row; an unstarted child has none.
 //
 // A row is accounting and nothing else: the pass suspends no claim, moves no phase and writes
 // no Dispatch status, which the three unchanged reads around each pass pin.
@@ -239,11 +224,10 @@ func TestSlotPerPhase(t *testing.T) {
 		{key: "LEGION-3", stands: phase.Implementing, status: "in_progress"},
 		{key: "LEGION-4", stands: phase.Testing, status: "testing"},
 		{key: "LEGION-5", stands: phase.Reviewing, status: "needs_review"},
-		// These unbound members lose their rows on the pass that keeps every row above them.
+		// These post-review members keep their rows without an approval binding.
 		{key: "LEGION-6", stands: phase.Accepting, status: "needs_review"},
 		{key: "LEGION-7", stands: phase.Retro, status: "retro"},
-		// A merger at work: its own merge ends the phase, and it works without a slot because
-		// the issue has no live binding.
+		// A merger at work is runnable and counts once.
 		{key: "LEGION-8", stands: phase.Merging, status: "retro"},
 		{key: "LEGION-9", stands: phase.Held, status: "in_progress"},
 	} {
@@ -258,9 +242,7 @@ func TestSlotPerPhase(t *testing.T) {
 	seedLifecycle(t, pool, "LEGION-20")
 	takeSlot(t, pool, "LEGION-20")
 
-	// Tree 3: a root waiting on a person, which keeps its row, and a child of it the daemon has
-	// never started. The root's wait is what holds that child where it stands, so its first
-	// phase does not start and it takes no row.
+	// Tree 3: a person wait releases its row and holds an unstarted child before its first phase.
 	putIssue(t, pool, record.Issue{Key: "LEGION-30", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: "LEGION-30", Tree: "LEGION-30", Phase: phase.AwaitingPerson, Generation: 1,
 		Status: "in_progress", DispatchStatus: "in_progress", Rank: "D", HandedOver: true,
@@ -312,16 +294,15 @@ func TestSlotPerPhase(t *testing.T) {
 
 	pass("the first reading", "rows-per-phase")
 
-	assertRowHolders(t, pool, "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-9", "LEGION-20",
-		"LEGION-30", "LEGION-32")
+	assertRowHolders(t, pool, "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-6", "LEGION-7",
+		"LEGION-8", "LEGION-9", "LEGION-20", "LEGION-32")
 	if want := []record.BlockedIssue{{Issue: "LEGION-1", BlockedBy: []string{"LEGION-99"}}}; !reflect.DeepEqual(blockedNow(t, pool, admission), want) {
 		t.Fatalf("blocked = %#v, want %#v: the root waits at admitted for an open Dispatch child, which is why it holds no row",
 			blockedNow(t, pool, admission), want)
 	}
 
-	// The three deletions that are left, made together and read by one pass. The phase of done
-	// is written on the reviewing member, which still holds a row: the three in accepting, retro
-	// and merging gave theirs up on the reading above.
+	// End the reviewing member, park the testing member and close the second tree. The three
+	// post-review members remain runnable and retain their rows.
 	finished := issue(t, pool, "LEGION-5")
 	finished.Phase = phase.Done
 	putIssue(t, pool, finished)
@@ -335,7 +316,7 @@ func TestSlotPerPhase(t *testing.T) {
 
 	pass("the second reading", "rows-after-the-three-deletions")
 
-	assertRowHolders(t, pool, "LEGION-2", "LEGION-3", "LEGION-9", "LEGION-30", "LEGION-32")
+	assertRowHolders(t, pool, "LEGION-2", "LEGION-3", "LEGION-6", "LEGION-7", "LEGION-8", "LEGION-9", "LEGION-32")
 
 	t.Run("a re-entered child keeps its row and an unstarted child at admitted holds none", func(t *testing.T) {
 		reentered, never := holdsSlot(t, pool, "LEGION-32"), holdsSlot(t, pool, "LEGION-31")
@@ -346,13 +327,9 @@ func TestSlotPerPhase(t *testing.T) {
 	})
 }
 
-// A2. A tree holds one row for each started issue that keeps a slot. The fixture puts the
-// root in accepting with its admission row but no live binding, so the root gives up its row.
-// Each child takes one as its first phase starts.
-//
-// The root's own work comes back when the architect sends it to a phase of its own. It holds no
-// row then, so it waits in the line among the issues whose work came back, and the row its own
-// release left free is the one it takes.
+// A tree holds one row per runnable issue, not one per tree. The accepting root keeps its row
+// while each child's first admission takes another. Sending the root's work back to implementing
+// uses its existing row without rejoining the line or waiting for free capacity.
 func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -377,15 +354,14 @@ func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
 			t.Fatalf("%s = %#v, want it planning on a row of its own", child, got)
 		}
 	}
-	assertRowHolders(t, pool, "LEGION-2", "LEGION-3", "LEGION-4")
-	// The root's own first phase begins. It gave its row up in accepting, so it waits in the
-	// line for one, and the cap has the one its own release left free.
+	assertRowHolders(t, pool, "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4")
+	// The root's own next worker uses the row that remained its own through accepting.
 	root = issue(t, pool, "LEGION-1")
 	root.Phase, root.Status = phase.Implementing, "in_progress"
 	putIssue(t, pool, root)
 	oweStart(t, pool, "LEGION-1", "LEGION-1", phase.Implementing)
 
-	assertWaiting(t, pool, []string{"LEGION-1"})
+	assertWaiting(t, pool, nil)
 
 	applyFact(t, pool, admission, "root-implementing", intake.ControllerTick{})
 
@@ -397,7 +373,7 @@ func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
 		}
 	}
 	if !delivered {
-		t.Fatalf("the root's starts = %#v, want its implementer's task claimable on the row the line gave it back",
+		t.Fatalf("the root's starts = %#v, want its implementer's task claimable on the row it retained",
 			startsOf(t, pool, "LEGION-1"))
 	}
 }

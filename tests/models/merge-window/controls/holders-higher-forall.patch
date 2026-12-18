@@ -1,0 +1,9 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -1289,5 +1289,5 @@
+   pure def holderHigherIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool = or {
+     inQueue(f, q),
+-    judgedFor(f, cx, h, n).exists(m => judgedRankSets(f, cx, m).exists(rs => rankedAboveAll(cx, q, rs))),
++    judgedFor(f, cx, h, n).forall(m => judgedRankSets(f, cx, m).exists(rs => rankedAboveAll(cx, q, rs))),
+   }
+   pure def holderHigher(f: Facts, h: int, n: int, q: int): bool = { val cx = ctxOf(f) holderHigherIn(f, cx, h, n, q) }

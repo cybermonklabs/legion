@@ -302,14 +302,29 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 		slices.SortStableFunc(waiting, func(a, b owed) int {
 			return cmp.Or(compareOwed(a.since, b.since), cmp.Compare(a.launch.token, b.launch.token))
 		})
-		for i, w := range waiting {
-			if i < len(pool) {
-				w.launch.place = pool[i]
-				continue
+		next := 0
+		for _, w := range waiting {
+			var place *wakepace.Place
+			if place, next = handPlace(pool, next); place == nil {
+				place = deps.WakePace.Pacer.Join(queue)
 			}
-			w.launch.place = deps.WakePace.Pacer.Join(queue)
+			w.launch.place = place
 		}
 	}
+}
+
+// handPlace is the first place of pool from next on that still waits, and the index after it.
+// A place the pacer let out after the pool was sorted is a spent turn, skipped so the claim owed
+// longest takes the next waiting place. Once the pool is exhausted it answers nil and len(pool),
+// and only then does the claim join afresh.
+func handPlace(pool []*wakepace.Place, next int) (*wakepace.Place, int) {
+	for ; next < len(pool); next++ {
+		place := pool[next]
+		if _, out := place.Let(); !out {
+			return place, next + 1
+		}
+	}
+	return nil, next
 }
 
 // owedSince is when the work an unfinished launch is for was first owed: the moment the task that

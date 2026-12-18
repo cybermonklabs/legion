@@ -8,7 +8,8 @@ import { CLAIM_RUN_VARIABLE, RESERVE_VARIABLE } from "./reserve";
 /**
  * The reserve's decision the claim's S10 inputs stage (`s10-inputs.ts`) takes on every ask among
  * its search hits, point 4 (d): `reserve-ask.ts` as commit 651db8d5 decides it, run outside the
- * claim's read. This module is the decision's pin, so moving the pin edits this file alone.
+ * claim's read. This module is the decision's pin, so moving the pin edits this file and the digest
+ * its test holds of it (`PINNED_DIGEST`, `__tests__/s10-decision.test.ts`) alone.
  *
  * The pin. Before anything is read, the import closure of `reserve-ask.ts` in this checkout and
  * of the preload its children run with (`decision-preload.ts`), every file Bun loads to run them
@@ -34,14 +35,26 @@ import { CLAIM_RUN_VARIABLE, RESERVE_VARIABLE } from "./reserve";
  * Against 651db8d5, `reserve-ask.ts` and `stats.ts` are byte for byte the same, and the pinned
  * `reserve.ts`, `corpus-io.ts` and `dispatch-read.ts` differ only in what the decision never
  * calls: the `--draw`, `--inputs` and `--claim-s10` path options of `runDigestOf` and the file
- * options of `s10_judge.py`, the two sha256s `readCorpus` records and the four field readers the
- * claim's stage readers share (`parsed`, `countAt`, `textAt`, `sha256At`), and `pageEventLog`'s
- * `after` and the new `readBytes`, and `claimRunOf`'s rule for a start reply its author deleted
- * with the optional `CommentReply.deleted_at` it reads (dispatch://INFRA-1523); and
- * `dispatch-read.ts` differs in one path the decision does call, its retry ladder, only in form:
- * the waits are held as 1, 2, 4 and 8 units of a second, beside two functions only a test calls
- * to shorten that unit (`setRetryWaitUnitForTests`, `resetRetryWaitUnitForTests`), so the
- * decision still waits 1, 2, 4 and 8 seconds. So the pinned closure is the 651db8d5 decision, and
+ * options of `s10_judge.py`, and the comment on `runDigestOf` that names the files outside
+ * `BUNDLE_DIRECTORIES` its digest leaves out, the two sha256s `readCorpus` records and the four
+ * field readers the claim's stage readers share (`parsed`, `countAt`, `textAt`, `sha256At`), and
+ * `pageEventLog`'s `after` and the new `readBytes`, and `claimRunOf`'s rule for a start reply its
+ * author deleted with the optional `CommentReply.deleted_at` it reads (dispatch://INFRA-1523); and
+ * `dispatch-read.ts` differs in two paths the decision does call. Its retry ladder differs only in
+ * form: the waits are held as 1, 2, 4 and 8 units of a second, beside two functions only a test
+ * calls to shorten that unit (`setRetryWaitUnitForTests`, `resetRetryWaitUnitForTests`), so the
+ * decision still waits 1, 2, 4 and 8 seconds. And `readJson` now refuses an answer that names
+ * `Content-Disposition: attachment` (`DispatchStoredFileError`, by `isAttachment` of
+ * `packages/contracts/src/http-status.ts`, the one file of the closure outside this directory,
+ * which imports nothing), and reads every other answer as it did. The decision reads four routes
+ * with it (`reserve-ask.ts`): the issue, `/api/v1/issues/{key}`; its log,
+ * `/api/v1/issues/{key}/events?after=&limit=`; the registration document's text,
+ * `/api/v1/projects/{project}/artifacts/{slug}/text`; and the ask, `/api/v1/asks/{id}`. None of
+ * them answers an attachment: their handlers (`getIssue`, `listIssueEvents`, `getArtifactText` and
+ * `getAsk`, packages/envoy/internal/dispatch/api) answer JSON, the document text route a file with
+ * `NOT_DOCUMENT`, and Dispatch sets `Content-Disposition` only on a version read
+ * (`serveArtifactVersion` and the `serveFileVersion` it calls), which none of them reaches. The
+ * list file's read (`readText`) is unchanged. So the pinned closure is the 651db8d5 decision, and
  * any later change to a pinned file fails this check until a reviewed pull request moves the pin.
  * The pinned files are checked again once, right before the first child is spawned
  * (`Decision.confirm`).
@@ -61,11 +74,13 @@ import { CLAIM_RUN_VARIABLE, RESERVE_VARIABLE } from "./reserve";
  * whose closure differs in any of these files, or loads a file more or less, is refused.
  */
 export const RESERVE_ASK_CLOSURE: Readonly<Record<string, string>> = {
+  "../../packages/contracts/src/http-status.ts":
+    "06975607647bc472ff2dc1bbd40a2b566bedbd1741e331283a7879071e907cd5",
   "corpus-io.ts": "fa89727871dcf12c849756f84a888e52c6141c81467a353277fbaf98aba03198",
   "decision-preload.ts": "50ff3dd835d4345aac95c64df7a3e820a30c625b1e1e63e1c0277ea278dccad3",
-  "dispatch-read.ts": "ba50fc251d372017d565a24b9f45690aa0b4370cb8d33d8ef757f608a85e05c3",
+  "dispatch-read.ts": "f587a0c1fae5ff645eaf8f47ca29b49f19ea0593531f9d1f6c620a0801946c41",
   "reserve-ask.ts": "604e2f943ed71f6d43761f594d333e083d9d2811f28df779673b32a2fefdde42",
-  "reserve.ts": "f79418badd319caedd37c0ecd725af86c54c76521e10786e66ce8e0153d0df5c",
+  "reserve.ts": "a36811182748c58b9a811edb8917305d352755bd487e4f2b4fa91adc571cf871",
   "stats.ts": "aaf9b5a598436d3ae5be4173b659f5889a24dd4d8b8afef0be9b5852eec6ffe9",
 };
 

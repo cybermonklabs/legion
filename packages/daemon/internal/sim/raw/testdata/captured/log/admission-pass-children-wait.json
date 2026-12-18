@@ -1,0 +1,19 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2026-12-02T05:12:26.468226667Z",
+      "level": "INFO",
+      "msg": "admission: a pass moved slots",
+      "slots": 0,
+      "cap": 1,
+      "given": null,
+      "taken": [
+        {
+          "issue": "ACME-13",
+          "reason": "children_wait"
+        }
+      ],
+      "passed": null
+    }
+  }
+]

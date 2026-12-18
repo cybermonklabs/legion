@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/deliveryrank/resolve.go b/packages/envoy/internal/dispatch/deliveryrank/resolve.go
+--- a/packages/envoy/internal/dispatch/deliveryrank/resolve.go
++++ b/packages/envoy/internal/dispatch/deliveryrank/resolve.go
+@@ -185,9 +185,9 @@ func (input *rankInput) resolve() bool {
+ 	for _, lender := range input.lenders {
+ 		if !lender.resolve() {
+ 			input.unread = lender.unread
+ 			return false
+ 		}
+-		effective = Highest(effective, lender.effective)
++		effective = Highest(effective, lender.base)
+ 	}
+ 	input.effective, input.resolved, input.visiting = effective, true, false
+ 	return true

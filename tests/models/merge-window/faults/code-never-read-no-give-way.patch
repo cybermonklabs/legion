@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/evaluator.go
++++ b/packages/envoy/internal/dispatch/mergewindow/evaluator.go
+@@ -575,7 +575,6 @@
+ 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
+ 		return
+ 	}
+-	s = GiveWayUnreadSince(s, state.watched, m.now)
+ 	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
+ 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
+ 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)

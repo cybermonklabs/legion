@@ -566,6 +566,11 @@ test("a person sets and changes a project's default assignee, and no write clear
     await expect(
       page.getByText("Every project names a default assignee, and it cannot be cleared")
     ).toBeVisible();
+    await expect(
+      page.getByText("Every project names a default assignee, and it cannot be cleared")
+    ).toContainText(
+      "A question without an explicit recipient also reaches that person when its issue is unassigned or it is on a project document."
+    );
     // Each project names the person who created it until somebody moves it.
     await expect(core).toHaveText("alice");
     await expect(ops).toBeEnabled();

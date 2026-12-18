@@ -1,0 +1,1 @@
+[{"jsonPayload":{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"supervise: the pod of this update round is replaced and the round is over","issue":"ACME-1","round":"pod:00000000-0000-4000-8000-000000000011","pod":"00000000-0000-4000-8000-000000000011","atTheBound":false,"failedNotWaitedFor":[]}}]

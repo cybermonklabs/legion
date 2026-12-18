@@ -406,20 +406,14 @@ func watchController(ctx context.Context, st *store.Store, cfg config.Config, p 
 // the controller, which the sweep's reader waits for.
 const launchedControllerLine = controllerNotRegistered + " only under controller: operator; this daemon launches its own controller and relaunches it"
 
-// launchedController is the daemon's own controller's claim as the store holds it, the zero claim
-// before the daemon has created one.
+// launchedController is the daemon's own controller's claim as the store holds it, read by its
+// token alone (store.ReadClaim), the zero claim before the daemon has created one.
 func launchedController(ctx context.Context, st *store.Store, project string) (supervise.Claim, error) {
-	claims, err := st.Claims(ctx)
+	c, _, err := st.ReadClaim(ctx, claim.ControllerToken(project))
 	if err != nil {
 		return supervise.Claim{}, err
 	}
-	token := claim.ControllerToken(project)
-	for _, c := range claims {
-		if c.Token == token {
-			return c, nil
-		}
-	}
-	return supervise.Claim{}, nil
+	return c, nil
 }
 
 // claimReadyHook is the ready route's hook: the daemon's controller's ready goes to its keeper, and

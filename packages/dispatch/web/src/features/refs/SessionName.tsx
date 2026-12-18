@@ -304,7 +304,14 @@ export function SessionAgentName({
     >
       <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
       {named}
-      {fallbackMark === undefined || attribution === "" ? (
+      {variant.kind === "control" && attribution !== "" ? (
+        <span
+          data-agent-attribution=""
+          {...(fallbackMark === undefined ? undefined : page?.authorText)}
+        >
+          {attribution}
+        </span>
+      ) : fallbackMark === undefined || attribution === "" ? (
         attribution
       ) : (
         <span {...page?.authorText}>{attribution}</span>

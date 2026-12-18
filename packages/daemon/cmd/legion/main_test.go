@@ -80,6 +80,21 @@ const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 // run reaches the pod's real /var/run/legion/state (TestMain, legionBuild).
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
+// noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
+// script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
+// (TestMain), and of every `legion` these tests build (legionLinkFlags): paths with no directory,
+// so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or execs the
+// image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
+const (
+	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
+	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
+)
+
+// builtPrepushRepositoriesFile and builtPrepushCheckPath are prepushRepositoriesFile and
+// prepushCheckPath as this binary was built, read before TestMain moves them, so a test can hold
+// the paths the `legion` binary reads.
+var builtPrepushRepositoriesFile, builtPrepushCheckPath = prepushRepositoriesFile, prepushCheckPath
+
 // testRoleStateEnv names, to this package's test binary run as `legion` (TestMain), the role
 // state volume base directory (ghRoleStateBase) the leak guard keeps private and internal
 // visibility answers under and `legion gh` its copies of gh's help. Only this test binary reads
@@ -166,6 +181,9 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
+		// No run as `legion` reads the pod's trusted list or execs the image's push step
+		// (noPrepushList, noPrepushCheck). The legion binary moves neither but at link time.
+		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
 		// enough that a push of a few commits reaches them. Only this test binary reads the
 		// variables; the legion binary has no such hook, and its bounds stay 100,000 and
@@ -351,8 +369,9 @@ func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.
 type sharedTransport struct{ http.RoundTripper }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
-// their own, and a directory for the one `legion` the command-line tests build (legionBuild), and
-// removes both afterwards. The removal is deferred, so it also runs when the setup below panics.
+// their own, a directory for the one `legion` the command-line tests build (legionBuild) and a role
+// state directory, and removes each afterwards. The removal is deferred, so it also runs when the
+// setup below panics.
 // A run killed by a signal still keeps the directories, which nothing here can help.
 func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	// Every test below starts isolated from the operator's own jj configuration — in particular
@@ -387,6 +406,13 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(roleStateDir)
 	ghRoleStateBase = roleStateDir
+	// The push step's trusted list and script of every in-process test are the paths of no
+	// directory a run as `legion` takes (noPrepushList, noPrepushCheck), so no test reads the pod's
+	// real /var/run/legion/gh/prepush-repositories.txt or execs the image's
+	// /opt/legion/githooks/prepush-check, whose exec would replace this process. A test that needs
+	// either sets it itself (TestTheListReaderReadsOnlyTheFixedPath), or builds a `legion` that
+	// links its own (prepushLegion).
+	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return m.Run()
 }
 
@@ -2689,6 +2715,10 @@ func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
 //   - a merge state and no read time -> `GitHub said <state>, read time not recorded`
 //   - a read time and no merge state -> `read <time> with no merge state`
 //   - no merge state and no read time -> `no read recorded for this head`
+//
+// and names the pull request of the issue's set whose head the wait is on, with its repository
+// when that is not the repository of the issue's `pullRequest`, so the line never names one pull
+// request's number beside another's head.
 func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the issues alone, and an issue at reviewing or
@@ -2734,6 +2764,19 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"headUpdatedAt":"2026-10-18T12:00:00Z","checkRuns":1}}`
 	// An issue whose record holds no `mergeWait`.
 	working := `"LEGION-207":{"key":"LEGION-207","generation":1,"phase":"implementing","status":"in_progress"}`
+	// LEGION-215's `pullRequest` is its own acme/widgets#1310 and its set holds that one and
+	// acme/deploy#77, which it links in Dispatch. `pullRequest` stays the own pull request
+	// whichever of the two the round waits on (projection's Project), while `mergeWait` is the
+	// round of the newest open pull request of the set (mergeWaitView), so its head may be either.
+	ownHead, linkedHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	linkedSet := `"LEGION-215":{"key":"LEGION-215","generation":1,"phase":"reviewing","status":"needs_review",` +
+		`"pullRequest":{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
+		`"pullRequests":[{"repo":"acme/deploy","number":77,"head":"` + linkedHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","linked":true},` +
+		`{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false}],`
+	waitsOnLinked := linkedSet + `"mergeWait":{"waitsOn":"` + linkedHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
+		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
+	waitsOnOwn := linkedSet + `"mergeWait":{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
+		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -2772,6 +2815,16 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			issues: `{` + oldest + `,` + stampNoState + `}`,
 			want:   "merge waits: 2; the oldest head, LEGION-214 #646, head a7b8c9d, read 2026-10-19T09:30:00Z with no merge state\n",
 		},
+		{
+			name:   "a wait on a linked pull request of another repository names that pull request with its repository",
+			issues: `{` + waitsOnLinked + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-215 acme/deploy#77, head bbbbbbb, GitHub said behind, read 2026-10-19T09:15:00Z\n",
+		},
+		{
+			name:   "a wait on the issue's own pull request names its number alone",
+			issues: `{` + waitsOnOwn + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-215 #1310, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
+		},
 		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
 		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},
 	} {
@@ -2797,11 +2850,8 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told which roots wait on a person, how many of them
-// a person answered and the daemon's own published waiting line still names, and each by key with
-// what it waits on: such a root keeps its slot while it waits (record.PhaseKeepsSlot), so `active`
-// alone does not say what it waits for. The state carries no admission block, since the line
-// reads the issues alone and each root here would stand in `active`.
+// Plain state reports person waits independently of the active-slot census. These fixtures omit
+// admission entirely, so a mixed-build caller can still read the issue-level waiting details.
 func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -2855,15 +2905,7 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // it, so what the count leaves out is a root of another Dispatch project, whose line this
 // daemon does not build, and every root at all against a daemon below contract 58, which
 // serves no place. 0 is the true answer for a caller that cannot see the line.
-//
-// The operator's guide prints this line as its sample, with the `P0:` line under `admission:`, and
-// says what the count is, so the sample is built here from the state the guide describes and read
-// back out of awaiting_summary_extract.txt, the copy of those lines committed beside this package.
-// What holds the copy to the guide is internal/textcheck's
-// TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample. That the guide also names the words of the wait
-// itself is one rule held in one place, workflow's TestTheShippedWordsNameTheWaitingLineBand,
-// which reads each out of the source that declares it. (INFRA-1100.)
-func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
+func TestAwaitingSummaryCountsOnlyAnsweredRootsInThePublishedLine(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	const (
@@ -2897,14 +2939,48 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 			}
 		})
 	}
+}
 
+// The CLI preserves the daemon's reason text and prints each entry's key, place and part.
+func TestWaitingLineBlockPrintsEntriesAndMissingReasonStates(t *testing.T) {
+	t.Parallel()
+	waiting := []string{"WIDGETS-14", "WIDGETS-15"}
+	issues := map[string]api.Issue{
+		"WIDGETS-14": waitingMember("WIDGETS-14", 1, 2, "returned", "returned reason"),
+		"WIDGETS-15": waitingMember("WIDGETS-15", 2, 2, "starting", "starting reason"),
+	}
+	for _, tc := range []struct {
+		name    string
+		waiting []string
+		issues  map[string]api.Issue
+		want    []string
+	}{
+		{"entries", waiting, issues, []string{"waiting line: 2",
+			"  WIDGETS-14 1 of 2, returned: returned reason",
+			"  WIDGETS-15 2 of 2, starting: starting reason"}},
+		{"none", nil, nil, []string{"waiting line: none"}},
+		{"old caller", waiting[:1], nil, []string{"waiting line: the daemon sent no reasons at this caller's contract"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := waitingLineLines(tc.waiting, tc.issues); !slices.Equal(got, tc.want) {
+				t.Fatalf("waitingLineLines = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The guide's `legion state` sample prints `awaitingSummary` for one unanswered root, so this
+// test builds that line and checks it against `awaiting_summary_extract.txt`.
+// internal/textcheck's TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample holds the
+// extract to the visible guide.
+func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
+	t.Parallel()
 	const extract = "awaiting_summary_extract.txt"
 	body, err := os.ReadFile(extract)
 	if err != nil {
 		t.Fatalf("read %s: %v", extract, err)
 	}
-	// The header is the run of `#` lines the copy opens with; what stands under it is the guide's
-	// own bytes, indentation included.
+	// Everything under the leading `#` header lines is the guide's own bytes, indentation included.
 	quoted := string(body)
 	for strings.HasPrefix(quoted, "#") {
 		_, quoted, _ = strings.Cut(quoted, "\n")
@@ -2915,62 +2991,30 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 		t.Errorf("%s does not carry %q, the line the guide's `legion state` sample prints for a "+
 			"state with one unanswered root", extract, sample)
 	}
-	// The `P0:` line the sample prints under `admission:` for the same state: three issues hold a
-	// slot under a cap of 4, none of them P0, and no P0 bound stands in legion.yaml or was set
-	// while the daemon runs.
-	p0Line := p0AdmissionLine(api.Admission{Cap: 4, Active: []string{"WIDGETS-11", "WIDGETS-12", "WIDGETS-13"},
-		P0Holders: new(0), P0Bound: &api.P0BoundView{}})
-	if !strings.Contains(quoted, p0Line) {
-		t.Errorf("%s does not carry %q, the line the guide's `legion state` sample prints for three "+
-			"holders of a slot, none of them P0, and no P0 bound", extract, p0Line)
-	}
 }
 
-// The operator's guide prints the waiting-line block as its sample, so the block is built here
-// from the state the guide describes and read back out of waiting_line_block_extract.txt, the
-// copy of the guide's two passages committed beside this package: the header with the count,
-// one member of each part with its key, its place, its part and the daemon's sentence, and the
-// two lines the block takes instead — nothing waiting, and a daemon that served this caller no
-// sentence at all. A reader of the guide meets all four.
-//
-// What holds the copy to the guide is internal/textcheck's
-// TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock. That copy is its own file rather than
-// more lines of awaiting_summary_extract.txt, which quotes the same sample, because the guide
-// keeps these two passages thirty lines apart and one quotation of one contiguous passage
-// cannot hold both; its header says the rest.
-//
-// The sentences are written here rather than read from the render, which is another package's
-// and unexported (projection's waitingLineReason, held to R5's words by that package's own
-// WaitingLineReason test), so a change to either side is read here as the change it is. What
-// this test holds is the shape the command prints around them: a guide that says the block
-// names the key, the place and the part, while the command prints something else, is the defect
-// it exists to catch. (INFRA-2554.)
+// The guide's `legion state` sample prints the waiting-line header and one starting member, and
+// a later passage gives the empty and old-caller alternatives. This test renders all four lines
+// and finds them in `waiting_line_block_extract.txt`, which internal/textcheck's
+// TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock holds to the guide.
 func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
 	t.Parallel()
-	const (
-		returned = "Its work came back at 2026-10-03T09:58:11Z. It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back," +
-			" and it takes the free slots before the issues at P1 that have not started."
-		starting = "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank," +
-			" and 1 issue at P1 whose work came back stands ahead of all of them."
-	)
-	waiting := []string{"WIDGETS-14", "WIDGETS-15"}
+	const starting = "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank."
+	waiting := []string{"WIDGETS-15"}
 	issues := map[string]api.Issue{
-		"WIDGETS-14": waitingMember("WIDGETS-14", 1, len(waiting), "returned", returned),
-		"WIDGETS-15": waitingMember("WIDGETS-15", 2, len(waiting), "starting", starting),
+		"WIDGETS-15": waitingMember("WIDGETS-15", 1, len(waiting), "starting", starting),
 	}
 	const extract = "waiting_line_block_extract.txt"
 	body, err := os.ReadFile(extract)
 	if err != nil {
 		t.Fatalf("read %s: %v", extract, err)
 	}
-	// The header is the run of `#` lines the copy opens with; what stands under it is the
-	// guide's own bytes, each passage under the `# <path>` line that names it.
+	// Everything under the leading `#` header lines is the guide's own bytes, under `# <path>`.
 	quoted := string(body)
 	for strings.HasPrefix(quoted, "#") {
 		_, quoted, _ = strings.Cut(quoted, "\n")
 	}
-	// A member of `waiting` whose issue carries no view at all, which is the body a daemon below
-	// the contract that added the sentence serves: the block says so on one line.
+	// A waiting list whose issues carry no view represents a daemon below the reason contract.
 	noReasons := waitingLineLines(waiting[:1], map[string]api.Issue{})
 	printed := append(waitingLineLines(waiting, issues), append(waitingLineLines(nil, nil), noReasons...)...)
 	for _, line := range printed {

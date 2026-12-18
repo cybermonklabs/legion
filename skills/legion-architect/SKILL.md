@@ -104,8 +104,8 @@ Finding asks, refusals and what follows: `skill://legion-architect/references/ac
 
 ## 7. Close
 
-The merge puts the issue in `verifying`, and its checks close it;
-nothing after it is yours (`skill://legion-architect/references/acceptance.md`, "The close").
+The merge puts the issue in `verifying`, and its checks close it.
+For close duties, read `skill://legion-architect/references/acceptance.md#the-close`.
 
 ## Escalation judgment
 

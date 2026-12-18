@@ -563,7 +563,8 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			delete(want, "contract")
 			// A pod below p0BoundContract is served the admission without `p0Holders` and
 			// `p0Bound`, and every issue without `resolvedPriority` and `priorityFrom`, the keys
-			// that entry added (api's withoutP0Start and withoutResolvedPriority).
+			// that entry added (api's withoutP0Start and withoutResolvedPriority); a pod at or above
+			// it and below retiredP0BoundContract is served the two admission keys as stand-ins.
 			if tc.contract < entryNumber(p0BoundContract) {
 				admission := want["admission"].(map[string]any)
 				delete(admission, "p0Holders")
@@ -574,6 +575,8 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 						delete(issue.(map[string]any), "priorityFrom")
 					}
 				}
+			} else if tc.contract < entryNumber(retiredP0BoundContract) {
+				withRetiredP0BoundStandIns(want["admission"].(map[string]any))
 			}
 			// A pod below cachesSourceContract is served the repository caches' capability row
 			// without its `source` (api's withoutUnadmittedCapabilitySources), which is every pod

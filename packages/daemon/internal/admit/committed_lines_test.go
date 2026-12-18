@@ -65,7 +65,7 @@ func committedLines() []committedLine {
 				got := issue(t, pool, "LEGION-209")
 				return got.Tree == "LEGION-209" && got.Generation == 2
 			}},
-		{name: "a slot given back to an issue whose work came back", line: `msg="admission gives a slot back to an issue whose work came back"`,
+		{name: "a slot given back to an issue whose work came back", line: `msg="admission: slot taken" issue=LEGION-32`,
 			seed: func(t *testing.T, pool *pgxpool.Pool, log *slog.Logger) (string, intake.Fact, []intake.Handler) {
 				admission := newAdmission(t, 1, log)
 				const returning = "LEGION-32"
@@ -78,7 +78,7 @@ func committedLines() []committedLine {
 				return "controller", intake.ControllerTick{}, []intake.Handler{engineStub{}, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool { return holdsSlot(t, pool, "LEGION-32") }},
-		{name: "a slot given back to an issue whose wait ended", line: `msg="admission gives a slot back to an issue whose wait ended"`,
+		{name: "a slot given back to an issue whose wait ended", line: `msg="admission: slot taken" issue=LEGION-40`,
 			seed: func(t *testing.T, pool *pgxpool.Pool, log *slog.Logger) (string, intake.Fact, []intake.Handler) {
 				admission := newAdmission(t, 4, log)
 				const key, blocker = "LEGION-40", "LEGION-49"
@@ -104,7 +104,7 @@ func committedLines() []committedLine {
 				admission := newAdmission(t, 3, log)
 				seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 				return "dispatch", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1", Kind: intake.DispatchArtifactApproved,
-					Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}}, []intake.Handler{admission.engine, admission}
+					Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice}, []intake.Handler{admission.engine, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool { return len(childrenFirstNotices(t, pool, cfRoot)) == 1 }},
 		// The orphan's key has Dispatch's shape, as every key the daemon records has (intake's

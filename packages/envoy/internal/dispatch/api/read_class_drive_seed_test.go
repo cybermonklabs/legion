@@ -27,10 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -139,7 +141,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		mergeWindowQueueCaps: mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
 		dashboardAssets:      holdingSourceMap(driveSourceMap),
 	})
-	world.rig.served.readWorkers = &backgroundWork{}
+	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork
 	world.caller = newBrokerCaller(t)
 	seedPeople(t, raw, drivePerson)
@@ -165,7 +167,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	if err := driveWaitForWork(ctx, s.readWorkers); err != nil {
+	if err := s.readWorkers.WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)
 	}
 	rows, err := w.raw.Pool.Query(ctx, `select key from projects`)
@@ -193,26 +195,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return driveWaitForWork(ctx, &s.detached)
-}
-
-func driveWaitForWork(ctx context.Context, work *backgroundWork) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		work.mu.Lock()
-		running, idle := work.running, work.idle
-		work.mu.Unlock()
-		if running == 0 {
-			return nil
-		}
-		select {
-		case <-idle:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	return s.detached.WaitContext(ctx)
 }
 
 // mintTokens says the two broker tokens to the stub broker, for the caller's key, and mints P's
@@ -344,7 +327,7 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// The Legion daemon setting, naming a daemon nothing samples here.
 	daemon := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(daemon.Close)
+	testcleanup.Add(t, daemon.Close)
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
 
 	// The drive issue, routed to S, with a child, and a finished issue with its plan and steps.
@@ -553,13 +536,14 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// The merge window's facts of the repository it serves, as its reconcile records them, which
 	// the tail row plans from: a complete read of the repository and a read of its queue, one entry
-	// being built and two behind it, which the plan removes. Both reads are stamped at the end of
-	// the run (runLeft), since the window holds a read older than 15 minutes as not read, and the
-	// plan then lists however late in the run the drive reads it.
+	// being built and two behind it, which the plan removes. The recorded base-branch required checks
+	// include the exact name merge-window, so the configured cap applies. Both reads are stamped at
+	// the end of the run (runLeft), since the window holds a read older than 15 minutes as not read,
+	// and the plan then lists however late in the run the drive reads it.
 	if _, err := w.raw.Pool.Exec(context.Background(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now() + make_interval(secs => $2));
-		`, driveWindowRepo, runLeft(t).Seconds()); err != nil {
+		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
+		`, driveWindowRepo, runLeft(t).Seconds(), []string{mergewindow.CheckRunName}); err != nil {
 		t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
 	}
 	if _, err := w.raw.Pool.Exec(context.Background(), `

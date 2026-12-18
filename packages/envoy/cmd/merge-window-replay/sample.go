@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	sampleBatchSize   = 64
+	sampleBatchSize   = conflicts.MaxBatchSize
 	sampleWaveBatches = 4
 	sampleHTTPTimeout = 60 * time.Minute
 )
@@ -45,6 +45,9 @@ type sampleOutput struct {
 	ElapsedSeconds      float64 `json:"elapsed_seconds"`
 }
 
+// runSample compares the changed and unchanged conflict workers on a seeded sample of the
+// questions of the last of a questions file's Bases. It keeps its meaning for the entry-base
+// family: it reads Bases alone, ignores Listing, and refuses a file that holds no Bases.
 func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.Writer) error {
 	fs := flag.NewFlagSet("sample", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -96,16 +99,19 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 		return fmt.Errorf("sample: %w", err)
 	}
 
+	if len(needed.Bases) == 0 {
+		return errors.New("sample: the questions file holds no Bases, and sample reads the last of them and ignores Listing")
+	}
 	baseEntry := needed.Bases[len(needed.Bases)-1]
 	if len(baseEntry.Questions) == 0 {
 		return errors.New("sample: the target base (the questions file's last base) holds no question")
 	}
 
-	origin, err := setupReadOnlyOrigin(ctx, *gitPath, needed.Repo)
+	origin, err := conflicts.OpenReadOnlyOrigin(ctx, *gitPath, needed.Repo, "")
 	if err != nil {
 		return fmt.Errorf("sample: %w", err)
 	}
-	defer origin.close()
+	defer origin.Close()
 
 	workRoot, err := os.MkdirTemp("", "mwr-sample-*")
 	if err != nil {
@@ -116,10 +122,18 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 	changedDir := filepath.Join(workRoot, "changed")
 	unchangedDir := filepath.Join(workRoot, "unchanged")
 
-	changedSrv := httptest.NewServer(conflicts.NewHandler(changedDir, origin.url, effectiveParallel))
-	defer changedSrv.Close()
-	unchangedSrv := httptest.NewServer(conflicts.NewUnchangedHandler(unchangedDir, origin.url, effectiveParallel))
-	defer unchangedSrv.Close()
+	changed := conflicts.NewHandler(changedDir, origin.URL(), effectiveParallel)
+	changedSrv := httptest.NewServer(changed)
+	defer func() {
+		changedSrv.Close()
+		conflicts.WaitMaintenance(changed)
+	}()
+	unchanged := conflicts.NewUnchangedHandler(unchangedDir, origin.URL(), effectiveParallel)
+	unchangedSrv := httptest.NewServer(unchanged)
+	defer func() {
+		unchangedSrv.Close()
+		conflicts.WaitMaintenance(unchanged)
+	}()
 
 	transport := &http.Transport{
 		MaxIdleConns:        64,

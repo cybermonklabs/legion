@@ -121,12 +121,12 @@ func TestOrderLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
 	if got := keysOf(WaitingIssues(line)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ordered line = %v, want Dispatch's order %v", got, want)
 	}
-	// The band's priority does not modify the issue's own or grant the P0 exception.
+	// The band's priority does not modify the issue's own or the priority admission reads.
 	for _, entry := range line {
 		switch entry.Issue.Key {
 		case "LEGION-41":
-			if entry.Band != "P0" || entry.Priority != P0 || entry.Issue.Priority != NoPriority || entry.Issue.StartsNow() {
-				t.Errorf("LEGION-41: got %+v, want placed in P0 without granting the P0 exception", entry)
+			if entry.Band != "P0" || entry.Priority != P0 || entry.Issue.Priority != NoPriority || entry.Issue.AdmissionPriority() == P0 {
+				t.Errorf("LEGION-41: got %+v, want placed in P0 without reading the issue as P0", entry)
 			}
 		case "LEGION-80", "LEGION-50":
 			if wantPlace := map[string]int{"LEGION-50": 1, "LEGION-80": 2}[entry.Issue.Key]; entry.PartPlace != wantPlace {

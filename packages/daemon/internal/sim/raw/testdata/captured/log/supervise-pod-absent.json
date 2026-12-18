@@ -1,0 +1,1 @@
+[{"jsonPayload":{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue","issue":"ACME-1","pod":"00000000-0000-4000-8000-000000000011"}}]

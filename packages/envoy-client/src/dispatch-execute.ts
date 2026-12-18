@@ -8,7 +8,7 @@ import {
   type ExecuteDispatchToolInput,
   sessionContext,
 } from "./dispatch-commands/context";
-import { dryRunAsksDispatch } from "./dispatch-commands/issues";
+import { dryRunAsksDispatch } from "./dispatch-commands/result-commands";
 import {
   type DispatchCommand,
   type DispatchToolName,
@@ -96,12 +96,13 @@ export async function executeDispatchTool(
       : command.run(await commandContext(session));
   }
   // A read command reads whoami before any other request: a token's cut replaces `--as-of`
-  // (dispatch://INFRA-4620). The owner a call names resolves at the cut too.
+  // (dispatch://INFRA-4620). The owner a call names resolves at the cut too, and a document it
+  // names resolves among the retired ones too (`commandContext`).
   const reading = await readAtCut(session, whoami);
   const result =
     command.origin === "none"
       ? await command.run({ ...session, reading })
-      : await command.run({ ...(await commandContext(session, reading.cut)), reading });
+      : await command.run({ ...(await commandContext(session, reading)), reading });
   // A call whose whole output is one JSON object (`printsJson`) carries the cut's line as a
   // warning, so a program parses its text whole at a cut too.
   return withLeftOut(result, reading.cut, printsJson(checked.args));

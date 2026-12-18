@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 
-import { api } from "../../api/client";
+import { api, type WriteMethod } from "../../api/client";
 import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
 import type {
   Agent,
@@ -71,6 +71,8 @@ import {
   sameAddress,
   sameAddressSendNote,
   sendAttempt,
+  sendKind,
+  sendMethod,
 } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
@@ -78,10 +80,15 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites } from "../writes/write-store";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import {
+  KEYED_SEND_LATE_TEXT,
+  SAME_ADDRESS_SEND_WORDS,
+  SEND_KIND_WORDS,
+} from "../writes/write-words";
 
 /** A broadcast the dialog sends, as the write store keeps it across a reload. */
 interface ComposedSend {
@@ -147,6 +154,23 @@ function issueCommentDraft(
         ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${count}.`
         : null,
   };
+}
+
+/** What the dialog says of `refusal`, which ended its broadcast or its comment on the issue picked,
+ *  a send of `kind` made with `method`. One that ended without Dispatch's verdict may have landed:
+ *  it says so in the words of what it is (`SEND_KIND_WORDS`), and what sending it again unchanged
+ *  does under its key, as the one-recipient composer says a stopped send (`stoppedWriteNote`).
+ *  Any other refusal is said in the composer's words around what went wrong. */
+function refusalWords(
+  refusal: Error,
+  kind: keyof typeof SEND_KIND_WORDS,
+  method: WriteMethod
+): string {
+  if (!(refusal instanceof SendStoppedError)) {
+    return `${COMPOSER_WORDS.refused.before}${refusal.message}`;
+  }
+  const { made, what } = SEND_KIND_WORDS[kind];
+  return stoppedWriteNote(what, made, { method, stopped: refusal });
 }
 
 /** What became of the message to one recipient, as the dialog says it. */
@@ -360,13 +384,14 @@ const STATE_WORDS: Record<RecipientState, string> = {
  * While any send is out, Cancel, Escape and the backdrop do not close the dialog.
  *
  * Send is held by `aria-disabled` until the server answers; on an error it comes back with the
- * error. The answer draws each recipient's outcome in the place of the form, with Done first, and
- * the dialog hands the focus the form held to Done: the reader's Send is armed at the dialog's
- * root (`armOnPress`) and its hold keeps it live through the answer (`useHeldThroughAnswer`), so
- * the form's going is their press's doing (`causedByReader`). Done closes the dialog, and
- * `useDialog` gives the focus back to what opened it: the New message control, the row that held
- * the focus, or the page's body where nothing had it. Mounted only while open, so it starts fresh
- * each time.
+ * error, and after a send that ended without Dispatch's verdict with what that send may have done
+ * (`refusalWords`). The answer draws each recipient's outcome in the place of the form, with Done
+ * first, and the dialog hands the focus the form held to Done: the reader's Send is armed at the
+ * dialog's root (`armOnPress`) and its hold keeps it live through the answer
+ * (`useHeldThroughAnswer`), so the form's going is their press's doing (`causedByReader`). Done
+ * closes the dialog, and `useDialog` gives the focus back to what opened it: the New message
+ * control, the row that held the focus, or the page's body where nothing had it. Mounted only
+ * while open, so it starts fresh each time.
  */
 export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
@@ -389,10 +414,11 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const [dialogId] = useState(newSendKey);
   const broadcastBox = useRef<HTMLDivElement>(null);
   const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
-  // The key of the multi-recipient write out, and what refused the last one.
+  // The key of the multi-recipient write out, and what the refusal of the last one says
+  // (`refusalWords`).
   const [out, setOut] = useState<string | null>(null);
   const outNow = useRef(false);
-  const [refusal, setRefusal] = useState<Error | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
   // Whether Escape, Cancel or the backdrop asked to discard the message, and the control in the
   // dialog that held the focus then, which Keep gives it back to.
@@ -499,9 +525,10 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     beginSend(send.key);
     composition.pressed();
     const planned = new Map(plan.excluded.map((item) => [item.sessionID, item.reason]));
+    const write = broadcastWrite(send);
     writes
       .run({
-        ...broadcastWrite(send),
+        ...write,
         detail: { input: send.input },
         inline: true,
         kind: composeBroadcast,
@@ -516,7 +543,8 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           const refused = error instanceof Error ? error : new Error(String(error));
           outNow.current = false;
           setOut(null);
-          setRefusal(refused);
+          // A broadcast is a message (`STOPPED_SEND_WORDS`).
+          setRefusal(refusalWords(refused, "message", write.method));
           // The request comes back as it went. Sent again unchanged, it goes under its own key
           // where it ended without Dispatch's verdict, and under a new one where Dispatch refused
           // it; any edit sends a new request under the key the press made.
@@ -561,8 +589,11 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         issue: issueKey,
         key: request.sendKey,
         kind: composerSend,
-        label: "Message",
-        method: "POST",
+        // What a row names the send, and what it says the send may have been once it ends
+        // without Dispatch's verdict: a comment posted (`sendKind`).
+        label: SEND_KIND_WORDS[sendKind(request)].label,
+        made: SEND_KIND_WORDS[sendKind(request)].made,
+        method: sendMethod(request),
         presentation: "composer",
         write: sendAttempt(request),
       })
@@ -577,7 +608,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           outNow.current = false;
           refusedComment.current = { error: refused, request };
           setOut(null);
-          setRefusal(refused);
+          setRefusal(refusalWords(refused, sendKind(request), sendMethod(request)));
         }
       );
   };
@@ -595,6 +626,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       : {
           anchor: undefined,
           edit: undefined,
+          kind: "comment",
           owner: commentOwner ?? { kind: "session", sessionId: one },
           replyTo: null,
           statement: undefined,
@@ -691,8 +723,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         ) : null}
         {refusal === null ? null : (
           <p className={`text-sm ${dangerText}`} role="alert">
-            {COMPOSER_WORDS.refused.before}
-            {refusal.message}
+            {refusal}
           </p>
         )}
       </div>
@@ -778,7 +809,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                       key={id}
                       role="status"
                     >
-                      <p>Dispatch has not confirmed this earlier send:</p>
+                      <p>{SAME_ADDRESS_SEND_WORDS.lead}</p>
                       <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
                         {/* The reading list's `compose-earlier-send` preserves the editor text. */}
                         {draft.draft.body}

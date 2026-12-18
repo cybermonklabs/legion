@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fit",
+    srcs = [
+        "document.go",
+        "fit.go",
+        "forecast.go",
+        "io.go",
+        "lengths.go",
+        "models.go",
+        "parameters.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/sim/fit",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/signals",
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/queue",
+        "//packages/daemon/internal/sim/raw",
+        "//packages/daemon/internal/sim/window",
+    ],
+)
+
+go_test(
+    name = "fit_test",
+    srcs = [
+        "fit_test.go",
+        "forecast_loops_test.go",
+        "forecast_sendback_test.go",
+        "forecast_terminal_test.go",
+        "forecast_test.go",
+        "io_test.go",
+        "load_test.go",
+        "personclock_test.go",
+        "redchecks_test.go",
+    ],
+    embed = [":fit"],
+    deps = [
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/signals",
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/raw",
+        "//packages/daemon/internal/sim/window",
+    ],
+)

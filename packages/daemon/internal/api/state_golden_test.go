@@ -59,7 +59,6 @@ advertise_host: legion-daemon.internal.example
 postgres_dsn: postgres://legion:fixture-dsn-password@postgres.internal.example:5432/legion
 state_dir: /var/lib/legion
 admission_cap: 7
-admission_p0_bound: 4
 daemon_url: http://legion-daemon.internal.example:13370
 worker_stream_port: 13371
 provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_FIXTURE, GEMINI_API_KEY: GEMINI_API_KEY_FIXTURE}
@@ -846,6 +845,24 @@ func TestOperatorClaimsGolden(t *testing.T) {
 			LeakCheckCause: "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s",
 		},
 	}})
+}
+
+// One page of the operator's list (contract entry 20261205113131 operator-claims-page): the
+// claims of the page in token order, the sweep's record, and `next`, the token of the page's last
+// claim, after which more claims follow. packages/contracts/src/legion-api.test.ts parses it and
+// holds its reader to `next`.
+func TestOperatorClaimsPageGolden(t *testing.T) {
+	golden(t, "operator-claims-page.json", OperatorClaims{Claims: []OperatorClaim{
+		{
+			Token:      "legion-legion-legion-208-architect",
+			Tree:       "LEGION-208",
+			Issue:      "LEGION-208",
+			Role:       claim.RoleArchitect,
+			Generation: 0,
+			State:      "queued",
+		},
+		operatorClaim(),
+	}, Next: string(operatorClaim().Token)})
 }
 
 // An issue the daemon has admitted but not yet given a worker still has to answer the plugin's

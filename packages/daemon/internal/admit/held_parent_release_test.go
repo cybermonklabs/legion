@@ -71,6 +71,9 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 			t.Fatalf("%s after the re-parent = %#v, want it in the workflow under %s: the fixture must move it, not end it", heldBeneath, got, finishedRoot)
 		}
 		assertRetroStarted(t, pool, inRetro, "after "+heldBeneath+" moved under "+finishedRoot)
+		if !holdsSlot(t, pool, inRetro) || !claimableStart(t, pool, inRetro) {
+			t.Fatal("the released retro's start committed before its permit restored its row")
+		}
 	})
 
 	t.Run("the last issue beneath it leaves while the tree lingers, and the root is reopened", func(t *testing.T) {
@@ -88,6 +91,33 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
 		}
 		assertRetroStarted(t, pool, inRetro, "once its tree runs again")
+		// The reopen is the tree's re-admission, which ends every member's permit of the run before
+		// it (record.Store.ClearTreeGeneration), so the released retro is a new run of the reopened
+		// tree: no permit carries it past the ceiling, and its marked start is not due without the
+		// row of a first admission, even once the branch row the re-admission queued has run.
+		if got := issue(t, pool, inRetro); record.Continues(got) || holdsSlot(t, pool, inRetro) {
+			t.Fatalf("%s after the reopen = permit %+v on slots %#v, want a new run with neither: the re-admission ended its earlier run",
+				inRetro, got.RunPermit, slots(t, pool))
+		}
+		retro, marked := keptWorkerStart(t, pool, inRetro, claim.RoleImplementer)
+		runBranchRows(t, pool, inRetro)
+		if !marked || keptDue(t, pool, inRetro, retro) {
+			t.Fatalf("the retro start %d of %s is marked for a slot %t and due %t, want it marked and not due before its first admission",
+				retro, inRetro, marked, keptDue(t, pool, inRetro, retro))
+		}
+		// A restart under a ceiling the reopened root's row fills holds that first admission.
+		tick(t, pool, quiet(t, 1), "the-ceiling-is-full")
+		if holdsSlot(t, pool, inRetro) || keptDue(t, pool, inRetro, retro) {
+			t.Fatalf("%s at a full ceiling holds a row %t and its retro start is due %t, want the new run held", inRetro,
+				holdsSlot(t, pool, inRetro), keptDue(t, pool, inRetro, retro))
+		}
+		// With room below a raised ceiling, the next pass admits it: the grant gives it a row and the
+		// permit of its run, and its retro start is due on that row.
+		tick(t, pool, quiet(t, 8), "room-below-the-ceiling")
+		if got := issue(t, pool, inRetro); !record.Continues(got) || !holdsSlot(t, pool, inRetro) || !keptDue(t, pool, inRetro, retro) {
+			t.Fatalf("%s below the ceiling = permit %+v, holding a row %t, retro start due %t; want its first admission",
+				inRetro, got.RunPermit, holdsSlot(t, pool, inRetro), keptDue(t, pool, inRetro, retro))
+		}
 	})
 
 	t.Run("the parent is handed over as a root of its own with its hold, and its tree opens", func(t *testing.T) {
@@ -139,6 +169,24 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 			t.Fatalf("%s after the hand-over stands in the tree of %s, want %s: it is no issue beneath the handed-over parent", beneath, got.Tree, root)
 		}
 		assertRetroStarted(t, pool, parent, "handed over as a root of its own with nothing beneath it")
+		// The hand-over is a new generation, so no earlier permit carries the parent. The promotion
+		// that opened its tree was its first admission, below the ceiling, and granted the permit of
+		// that generation although its held phase took no row then. The settle's release of the
+		// retro makes that permitted run runnable, and the same commit restores its row.
+		got := issue(t, pool, parent)
+		if !record.Continues(got) || got.RunPermit.Generation != got.Generation || got.RunPermit.Source != record.RunPermitAdmission ||
+			!holdsSlot(t, pool, parent) {
+			t.Fatalf("the carried parent = permit %+v at generation %d on slots %#v, want the admission's permit of its generation and its row",
+				got.RunPermit, got.Generation, slots(t, pool))
+		}
+		// Its retro start is due on that row once the branch row the promotion queued ahead of it
+		// has run.
+		retro, marked := keptWorkerStart(t, pool, parent, claim.RoleImplementer)
+		runBranchRows(t, pool, parent)
+		if !marked || !keptDue(t, pool, parent, retro) {
+			t.Fatalf("the retro start %d of %s is marked for a slot %t and due %t, want it due on the row its permit restored",
+				retro, parent, marked, keptDue(t, pool, parent, retro))
+		}
 	})
 }
 

@@ -96,7 +96,7 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
 		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
 	// Uncorrelated, so the statement runs it once for the page and its count, not once a row.
-	everyProject := `not exists (select from projects every_project where not ` + access.ProjectClause("every_project.key", viewerParam) + `)`
+	everyProject := access.EveryProjectClause(viewerParam)
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	person := access.PersonClause(caller, viewerParam)
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'

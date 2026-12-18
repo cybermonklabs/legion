@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { api, type WriteBounds } from "../../api/client";
+import { api } from "../../api/client";
 import { inboxQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
@@ -19,7 +19,7 @@ import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
-import type { CarriedBlockIds } from "../conversation/send-request";
+import type { SaveCommentEdit } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
@@ -658,19 +658,13 @@ export function useMarginItems(
     commentRecords: comments.data ?? [],
     /** The decisions beside the spec's blocks, in the spec's order. */
     decisions,
-    /** One attempt of an edit's save, under the composer's key (`sendRequest`), carrying the
-     *  block ids the editor followed through the edit: what it saved is read again once it
-     *  lands. */
-    editComment: async (
-      id: string,
-      body: string,
-      carried: CarriedBlockIds | undefined,
-      bounds: WriteBounds
-    ) => {
-      const saved = await api.editComment(id, { body, ...carried }, bounds);
+    /** One attempt of an edit's save, as the composer's press made it (`SaveCommentEdit`): what
+     *  it saved is read again once it lands. */
+    editComment: (async (_id, save) => {
+      const saved = await save();
       void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
       return saved;
-    },
+    }) satisfies SaveCommentEdit,
     items,
     marginItems,
     needsYou,

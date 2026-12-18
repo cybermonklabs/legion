@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The contract check runs here with its base, DAEMON_API_CONTRACT_BASE, which it refuses beside the
+# no-base fact (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+unset CI_COMPARISON_KIND
 
 root=$(git rev-parse --show-toplevel)
 scratch=$(mktemp -d)

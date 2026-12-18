@@ -173,7 +173,9 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 			ended, issue, bound, retry)}
 	}
 	defer func() { <-turn }()
-	claims, err := s.supervisor.Claims(ctx)
+	// The request's limit counts open rounds across the project, so it reads the project's live
+	// claims (store.LiveClaims): the walk's groups drop every retired claim (podUpdateGroups).
+	claims, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
@@ -197,7 +199,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
 		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
-	holds, err := s.podPauseHolds(ctx, group, now)
+	holds, err := s.podPauseHolds(ctx, group, now, issue)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
 	}
@@ -335,7 +337,7 @@ func (s *supervision) podRoundUnrecorded(ctx context.Context, issue, round strin
 
 // podRoundRecorded is whether a claim of issue that has not retired records round in the store.
 func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string) (bool, error) {
-	claims, err := s.supervisor.Claims(ctx)
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of %s for the record of round %s: %w", issue, round, err)
 	}

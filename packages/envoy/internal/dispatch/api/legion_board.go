@@ -92,7 +92,8 @@ func legionNotConfigured(version apiVersion) string {
 // /api/v2/projects/{key}/legion/board, one row served in both versions (OfINFRA979): the
 // project the board shows, its header, its columns, the stored facts of its issues, the settings
 // its daemon reports, and when it was computed.
-// Mirrors packages/contracts/src/dispatch-api.ts's LegionBoardResponse exactly.
+// The contracts package generates LegionBoardResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type legionBoardResponse struct {
 	Project string              `json:"project"`
 	Header  legionBoardHeader   `json:"header"`
@@ -337,12 +338,10 @@ func appendKeptMoment(form []byte, at *time.Time) []byte {
 // daemon that reports its live trees does (dispatch://INFRA-980), and ReadAt is null for a project
 // whose daemon has never answered at all, which shows the board with empty columns.
 //
-// P0Holders is the daemon's own number of P0 holders, copied from the newest admission block
-// Dispatch recorded, from a whole read of the daemon's state or from its state events
-// (dispatch://INFRA-5636): a P0 issue holds its slot outside the cap, so this is what tells a
-// reader why SlotsInUse can be more than SlotCap. The board counts none itself. It is null, never
-// 0, where that block gives no number (a daemon before that change sends none) and where nothing
-// has recorded a block: 0 would say no P0 issue holds a slot, which nothing recorded says.
+// P0Holders is the legacy number copied from the newest admission block Dispatch recorded,
+// from a whole read or a state event. The board never computes it or subtracts it from SlotsInUse.
+// A daemon that has retired the P0 capacity split sends no number, so this is null rather than a
+// fabricated zero; older daemon bodies retain their recorded value.
 //
 // The two facts fields are read apart, the first of this project's own rows and the second of the
 // deployment's one consumer, so a reader can tell a project with no Legion work (rows: none,

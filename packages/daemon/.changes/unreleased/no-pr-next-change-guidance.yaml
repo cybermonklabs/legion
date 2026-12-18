@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Direct an external-record-only next change after a retained merge to independent recorded
+  checks, not an empty pull request or completion claim. Agent and operator instructions
+  explain checker independence, authorized result retractions and the unchanged close conditions.

@@ -150,10 +150,9 @@ const (
 	RankReasonWaitingChanged = "The issues that wait for a slot changed since Dispatch read its delivery rank decision."
 	// RankReasonNoDecision is a line judged with neither a decision nor an unread state stored.
 	RankReasonNoDecision = "No delivery rank decision has been read since the daemon started."
-	// RankReasonNoRoute is the unread state of a read Dispatch answered with no delivery-rank route
-	// (dispatch.ErrNoDeliveryRankRoute): it runs a release before the reader release. It is the one
-	// unread state whose line still moves, in the order before that release (LineBeforeRank,
-	// blockers.JudgeLine).
+	// RankReasonNoRoute records a Dispatch build without the delivery-rank route. The legacy
+	// ordering remains available for display (LineBeforeRank); no new run starts from it.
+	// Permitted continuations do not depend on any delivery decision.
 	RankReasonNoRoute = "Dispatch has no delivery-rank route: it runs a release before the reader release"
 )
 

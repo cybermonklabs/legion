@@ -395,13 +395,9 @@ func TestAStateFromTodaysDaemonParses(t *testing.T) {
 	}
 }
 
-// TestTheStateReadStatesNoContractAndKeepsP0Holders: a whole read of the daemon's state states no
-// plugin contract, so a daemon places it in no pod and serves it the body of the daemon's own
-// contract, which carries `admission.p0Holders` (the daemon's api.contractsFor; the daemon's own
-// row, TestACallerInNoPodStatingNoContractIsServedTheP0Holders, pins that side). The decode keeps
-// the number and the read's admission observation records it, which is what the board's header
-// copies (dispatch://INFRA-5636). A read that stated a contract below the P0 start's entry would
-// be served no number, and every board would give null.
+// A whole read states no plugin contract and keeps a legacy daemon body's P0 count unchanged,
+// including in its admission observation. Current daemon bodies omit the count, as the current
+// golden test proves; supporting those bodies must not discard values an older daemon served.
 func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 	t.Parallel()
 	const body = `{"admission":{"cap":2,"p0Holders":3,"active":["ACME-1","ACME-2","ACME-3","ACME-4","ACME-5"]},
@@ -429,7 +425,7 @@ func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 	}
 	// The daemon's pluginContractHeader (packages/daemon/internal/api/shaping.go).
 	if stated := header.Values("Legion-Plugin-Contract"); len(stated) != 0 {
-		t.Errorf("the read states Legion-Plugin-Contract %v, want none: the daemon serves its own body, P0 holders included, to a caller in no pod that states none", stated)
+		t.Errorf("the read states Legion-Plugin-Contract %v, want none: an older daemon serves its own legacy body", stated)
 	}
 	if state.Admission == nil || state.Admission.P0Holders == nil || *state.Admission.P0Holders != 3 {
 		t.Fatalf("the decoded admission = %+v, want the daemon's 3 P0 holders", state.Admission)

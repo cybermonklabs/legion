@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -172,7 +173,7 @@ func resolvedPrefix(t *testing.T, tx pgx.Tx, kind string, scope Scope, prefix st
 // no-match signal. Where ResolvePrefixes is the same function (bothResolve), it fails the test
 // unless ResolvePrefixes, asked the same id alone as the same reader, answers no entry for it in
 // either of its answers.
-func requireNoPrefixMatch(t *testing.T, q Queryer, kind string, scope Scope, prefix string, viewer Viewer) {
+func requireNoPrefixMatch(t *testing.T, q store.Queryer, kind string, scope Scope, prefix string, viewer Viewer) {
 	t.Helper()
 	candidate, err := ResolvePrefix(context.Background(), q, prefixReader, kind, scope, prefix, viewer)
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -190,7 +191,7 @@ func requireNoPrefixMatch(t *testing.T, q Queryer, kind string, scope Scope, pre
 // requireShortIDAmbiguous fails the test unless ResolvePrefixes, asked the id alone, marks it
 // ambiguous and names no item for it. Each test that asks ResolvePrefix for ErrPrefixAmbiguous
 // asks this of the same id, since both functions answer by one rule (choosePrefixCandidate).
-func requireShortIDAmbiguous(t *testing.T, q Queryer, kind string, scope Scope, prefix string) {
+func requireShortIDAmbiguous(t *testing.T, q store.Queryer, kind string, scope Scope, prefix string) {
 	t.Helper()
 	id := ShortID{Kind: kind, Scope: scope, Prefix: prefix}
 	if whole, ambiguous := shortIDAnswers(t, q, id, text.Origins{}); len(whole) != 0 || len(ambiguous) != 1 || !ambiguous[id] {
@@ -201,7 +202,7 @@ func requireShortIDAmbiguous(t *testing.T, q Queryer, kind string, scope Scope, 
 // shortIDAnswers is the two answers of ResolvePrefixes asked id alone as prefixReader, with
 // origins the server's, whose dashboard URLs its first lines cut around, failing the test on an
 // error.
-func shortIDAnswers(t *testing.T, q Queryer, id ShortID, origins text.Origins) (map[ShortID]Candidate, map[ShortID]bool) {
+func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, origins text.Origins) (map[ShortID]Candidate, map[ShortID]bool) {
 	t.Helper()
 	reader := prefixReader
 	whole, ambiguous, err := ResolvePrefixes(context.Background(), q, &reader, []ShortID{id}, origins)

@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  `loadgen replay-fetch`, and `scripts/lib/dispatch-export.sh`, which `near-copy-replay.sh` and
+  `related-recall.sh` read every spec version through, no longer read a document version that
+  Dispatch serves as a stored file's bytes as that version's Markdown. A document keeps the versions
+  of the file it was before a Markdown upload under its role's name made it one, and Dispatch
+  answers each of them with `Content-Disposition: attachment`: a JSON file there could spell a
+  version holding `""` or any other text, and bytes that are no JSON stopped the fetch. Each reader
+  now refuses such an answer before it decodes the body, and asks for it no more than once.
+  `replay-fetch` caches the refusal as `<n>.unreadable`, so the document reads as its nearest lower
+  version or counts as unreadable, and caches a version's JSON as `<n>.document.json`. It never
+  reads a `<n>.json` that an earlier build cached, because nothing in that body tells a document
+  version from a stored JSON file, so it reads that version again once. The export stops and names
+  the read; an answer with no `markdown` string stops it too, where it wrote the text `null`. A
+  version whose Markdown is `""` still reads as `""`.
+  A native `basebuild` Go test runs all five real readers against this checkout's Dispatch and
+  a database of its own: 29 named cases and five independent attachment-check removal controls.
+time: 2026-12-07T13:58:21Z
+custom:
+  Issue: pr7760

@@ -1,29 +1,28 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { waitFor, within } from "@testing-library/react";
+import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
+import { answerAskHandOns } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
-import type { AgentNames } from "../conversation/CachedAuthor";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
-import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { AskBody } from "./AskBody";
 import { AskHandOn } from "./AskHandOn";
-import { type AskTextRenderer, markdownText } from "./ask-text";
+import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
+import type { AskTextRenderer } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
 // caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
-// thread here (`readThread: false`), and every write of the form refused, so a case that sends one
-// fails by it.
+// thread here (`readThread: false`). A write of the form goes out through the client, so a case
+// that sends one it does not answer itself fails by the network report (`__tests__/network.ts`).
 
 // Every row mounts the form's label of the question (`useQuestionLabel`), which reads the question
 // through the Markdown engine, a module loaded on first use (`markdown-engine.ts`), and the rows
@@ -32,17 +31,6 @@ import { type AskTextRenderer, markdownText } from "./ask-text";
 // "the ask body sends no request" did in its last tick. So the engine is loaded before the rows
 // begin, and each row draws the label in the commit that mounts it.
 beforeAll(warmMarkdownRenderer);
-
-/** A write or a read the body has no business making: it fails, so a case that makes one fails. */
-const refuse = (): Promise<never> => Promise.reject(new Error("the ask body sent a request"));
-
-/** The asker: a person, whose name every surface draws as it is, from no read. */
-const ASKER = { id: "carol", kind: "user" } as const;
-
-/** An open question asked by `ASKER`, which waits on the reader. */
-function openAsk(overrides: Partial<Ask> = {}): Ask {
-  return answeredAsk({ answer: null, author: ASKER, state: "open", ...overrides });
-}
 
 /** An open approval request for version 12 of `spec.md`, after an approval of version 11. */
 function approvalAsk(): Ask {
@@ -65,43 +53,6 @@ function approvalAsk(): Ask {
 /** A renderer that draws each text as it is, as a caller that hands its own renderer does. */
 const plainText: AskTextRenderer = (text) => <p>{text.markdown}</p>;
 
-function Body({
-  agentNames = "live",
-  ask,
-  frame = "card",
-  kindWords = false,
-  renderText = markdownText,
-  rewrite = refuse,
-}: {
-  agentNames?: AgentNames;
-  ask: Ask;
-  frame?: "block" | "card";
-  kindWords?: boolean;
-  renderText?: AskTextRenderer;
-  rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
-}): ReactNode {
-  const form = useAskAnswerForm({
-    answer: refuse,
-    ask,
-    createReply: refuse,
-    getAskThread: refuse,
-    readThread: false,
-  });
-  return (
-    <AskBody
-      agentNames={agentNames}
-      ask={ask}
-      decline={refuse}
-      documentLink
-      form={form}
-      frame={frame}
-      kindWords={kindWords}
-      renderText={renderText}
-      rewrite={rewrite}
-    />
-  );
-}
-
 /** Draws `node` with the reader signed in as `alice`, a fact the shell's cache already holds, so
  *  nothing is read for it. */
 function draw(node: ReactNode) {
@@ -118,15 +69,6 @@ function draw(node: ReactNode) {
   });
   const { view } = renderCard(node, queryClient);
   return view;
-}
-
-/** The ask body's root, the one element its mark names. */
-function bodyOf(container: HTMLElement): HTMLElement {
-  const bodies = container.querySelectorAll<HTMLElement>("[data-ask-body]");
-  expect(bodies).toHaveLength(1);
-  const body = bodies[0];
-  if (body === undefined) throw new Error("no ask body was drawn");
-  return body;
 }
 
 /** Each table of the issue page's list, its words being their keys: a surface with no tooltips,
@@ -278,6 +220,70 @@ test("Ask back is the split button's menu item, and a question-shaped answer off
   }
 });
 
+// The choice a question-shaped answer offers is the form's, which outlives the body that drew it:
+// an ask closed and reopened elsewhere draws it again. Ask back instead takes the focus for the
+// reader's own submit, once: drawn again after the close took away the reader's control or Ask
+// back instead itself, the focus on the body, it takes none, whether or not the reader acted
+// meanwhile. The module doc of `components/focus-place.ts` states the rule.
+test.each(["after the reader acted elsewhere", "with no act of the reader's since"] as const)(
+  "Ask back instead drawn again for the kept choice, %s, takes no focus",
+  async (since) => {
+    const user = userEvent.setup();
+    const draft = "Can we try the smaller batch first?";
+    const open = openAsk();
+    const withdrawn = openAsk({
+      resolution: {
+        actor: { id: "bob", kind: "user" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "withdrawn",
+        reason: "Withdrawn by the close of CORE-1.",
+      },
+      state: "resolved",
+    });
+    const held: { reopen?: (isOpen: boolean) => void } = {};
+    function Reopened(): ReactNode {
+      const [isOpen, setOpen] = useState(true);
+      held.reopen = setOpen;
+      return (
+        <>
+          {/* The page's own control, which the close takes away, as it takes Edit title. */}
+          {isOpen ? <button type="button">Edit title</button> : null}
+          <Body ask={isOpen ? open : withdrawn} />
+        </>
+      );
+    }
+    const view = draw(<Reopened />);
+    try {
+      const page = within(view.container);
+      await user.click(await page.findByRole("textbox", { name: "Your answer" }));
+      await user.paste(draft);
+      await user.click(page.getByRole("button", { name: "Answer" }));
+      const offered = await page.findByRole("button", { name: "Ask back instead" });
+      expect(offered, "the reader's own submit gave Ask back instead no focus").toHaveFocus();
+
+      if (since === "after the reader acted elsewhere") {
+        await user.click(page.getByRole("button", { name: "Edit title" }));
+      }
+      act(() => held.reopen?.(false));
+      expect(page.queryByRole("button", { name: "Ask back instead" })).toBe(null);
+      expect(document.activeElement, "the close did not leave the focus on the body").toBe(
+        document.body
+      );
+
+      act(() => held.reopen?.(true));
+      await page.findByRole("button", { name: "Ask back instead" });
+      expect(page.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" }).value).toBe(
+        draft
+      );
+      expect(document.activeElement, "Ask back instead drawn again took the focus").toBe(
+        document.body
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("an approval request draws its mark, its document, Approve and Request changes, and the approval it follows with Show diff", async () => {
   const view = draw(<Body ask={approvalAsk()} kindWords />);
   try {
@@ -413,7 +419,7 @@ test("the hand-on list heads its people with Nobody, picked where the ask names 
     { login: "alice" },
     { login: "bob" },
   ]);
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(refuse);
+  const handAskTo = answerAskHandOns().mockImplementation(refuse);
   const view = draw(<AskHandOn ask={openAsk()} assignee={null} />);
   // The list is portalled to the body, outside the card's own container.
   const page = within(document.body);
@@ -516,7 +522,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
-test("a rewrite's badge stands under the first line's end, outside it, so it takes no width from the words", async () => {
+test("a rewrite's badge stands in the first line's end, in who asked and when, after the time", async () => {
   const rewritten = openAsk({
     rewrite: {
       at: "2026-10-08T00:05:00Z",
@@ -533,10 +539,15 @@ test("a rewrite's badge stands under the first line's end, outside it, so it tak
       .getByText("question", { exact: true })
       .closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
-    // Not inside the header line, whose width it would take, but on its own row under it.
-    expect(end.contains(badge)).toBe(false);
-    expect(end.parentElement?.contains(badge)).toBe(true);
-    expect(precedes(end, badge)).toBe(true);
+    const asked = end.querySelector("[data-ask-card-asked]");
+    if (asked === null) throw new Error("the line draws no who asked and when");
+    const time = asked.querySelector("time");
+    if (time === null) throw new Error("who asked and when draw no time");
+    // On the line itself, in the part that holds who asked and when, after the time: not on a
+    // row of its own under the line, which would move the question's words down.
+    expect(end.contains(badge)).toBe(true);
+    expect(asked.contains(badge)).toBe(true);
+    expect(precedes(time, badge)).toBe(true);
   } finally {
     card.unmount();
   }

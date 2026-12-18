@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T12:00:00Z",
+  "before": "1h0m0s",
+  "parts": [
+    {
+      "start": "2001-03-05T09:00:00Z",
+      "release": "legion-v20.42.5",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rule": "legion-v20.42.5"
+    }
+  ],
+  "tickInterval": "5m0s",
+  "files": {
+    "git/acme__repo-1.jsonl": "1a8e3574bedded06f734fc2a3e4e9a177b6b99eb8feb72e177dac41edb7f977f",
+    "log.jsonl": "269245815499dcd55cf5d85440fe079a50115e15297b60c8b2ffa170955f4eb3",
+    "merges/acme__repo-1.jsonl": "b198d9a23f16e93ef18648c8291008deee244d4d61c855dd20575eb88ba600d5",
+    "pulls/acme__repo-1/30.json": "639bfb7b0f99b8fad91d2d672ed85c4f13cb150402b338226f5468ed051e0509",
+    "pulls/acme__repo-1/31.json": "7918451caf2be53eab3509912b9f7026fcf040b0ac2ffd5ccec2463459ac9e9d",
+    "rulesets/acme__repo-1/main.json": "b50f441f04983c029f52c79a5d241a7c14bfe82a34d50dea7f2932fe6e2f1f3a",
+    "rulesets/acme__repo-1/stack-ACME-7.json": "f11a108156c363f9c07f2d20987e3949e2aa24d3dd67de2b299fc5b73d558e64"
+  }
+}

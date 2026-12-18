@@ -28,17 +28,9 @@ func seedRuleSuspendedOwner(t *testing.T, pool *pgxpool.Pool, project string, is
 	}
 }
 
-// The boot's resume by rule marks its one start row for a slot when StartOrOwe finds the issue
-// needs a slot in the phase it resumes (record.SlotRule.KeepsSlotAt). In accepting, retro and
-// merging, that requires a live binding. The merger in this fixture has no live binding, so
-// its start is unmarked and runnable as soon as the boot writes it. The other issue needs a
-// slot but holds none. Its start waits for the slot rather than putting a worker to work on
-// an issue admission has not admitted.
-//
-// The unbound merger can work without a slot. Its own merge ends the phase.
-//
-// The two issues differ in their phase and in the mark their resume carries: each is a root of
-// its own running tree whose phase owner the daemon's rule suspended.
+// The boot's resume marks the row for the phase it resumes under MainRule, including merging.
+// The admitted merger already holds its row and can run immediately. The implementer's start
+// waits until its own issue receives a row; another issue's row covers none of its work.
 func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -58,8 +50,8 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 	seedRuleSuspendedOwner(t, pool, project, merging, claim.RoleMerger)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	now := engine.now()
-	// The merging issue has no live binding. Open its tree's lifecycle without seeding a slot.
 	seedTreeLifecycle(t, pool, merging)
+	seedSlot(t, pool, record.Slot{Issue: merging, Index: 0, AdmittedAt: now})
 
 	if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
@@ -69,8 +61,8 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 	if len(slotted) != 1 || slotted[0].role != claim.RoleMerger || slotted[0].task == "" {
 		t.Fatalf("the start rows of %s = %+v, want one row for its merger carrying its resume task", merging, slotted)
 	}
-	if slotted[0].needsSlot || !slotted[0].claimable {
-		t.Fatalf("the boot's resume of %s = %+v, want it marked for no admission slot and runnable at once: the merging issue has no live binding",
+	if !slotted[0].needsSlot || !slotted[0].claimable {
+		t.Fatalf("the boot's resume of %s = %+v, want it marked for its existing admission row and runnable at once",
 			merging, slotted[0])
 	}
 

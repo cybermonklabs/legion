@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -98,14 +100,14 @@ const (
 )
 
 type recordedResult struct {
-	Result model.CheckResult `json:"result"`
-	Line   string            `json:"line"`
+	Result displaymodel.CheckResult `json:"result"`
+	Line   string                   `json:"line"`
 }
 
 type issueResults struct {
-	Issue                  string             `json:"issue"`
-	VerificationArtifactID string             `json:"verification_artifact_id"`
-	Checks                 []model.CheckBlock `json:"checks"`
+	Issue                  string                    `json:"issue"`
+	VerificationArtifactID string                    `json:"verification_artifact_id"`
+	Checks                 []displaymodel.CheckBlock `json:"checks"`
 }
 
 // resultBody is a well-formed record body with the given check and verdict. It states a negative
@@ -200,7 +202,7 @@ func readResults(t *testing.T, handler http.Handler, issue string) issueResults 
 }
 
 // checkOf is the check of the read with that block id.
-func checkOf(t *testing.T, read issueResults, blockID string) model.CheckBlock {
+func checkOf(t *testing.T, read issueResults, blockID string) displaymodel.CheckBlock {
 	t.Helper()
 	for _, check := range read.Checks {
 		if check.BlockID == blockID {
@@ -208,7 +210,7 @@ func checkOf(t *testing.T, read issueResults, blockID string) model.CheckBlock {
 		}
 	}
 	t.Fatalf("the read holds no check %s: %+v", blockID, read.Checks)
-	return model.CheckBlock{}
+	return displaymodel.CheckBlock{}
 }
 
 // writeHead stores one pull request head row directly, as the intake's write of a
@@ -369,6 +371,37 @@ func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 	}
 }
 
+func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
+	t.Parallel()
+	handler, db, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "RESROLE", "Result role", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", twoChecks)
+	const role, session = "qa2", "ses-qa2"
+	holdRole(t, handler, issue.Key, role, session)
+	body := resultBody("k1", "pass", headCommit, map[string]any{
+		"role": role, "actor": map[string]any{"kind": "session", "id": session},
+	})
+	recorded := bearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("record a result naming %s: status=%d body=%s", role, recorded.Code, recorded.Body.String())
+	}
+	id := decodeBody[recordedResult](t, recorded).Result.ID
+	var storedRole string
+	if err := db.Pool.QueryRow(t.Context(), `select role from check_results where id = $1`, id).Scan(&storedRole); err != nil {
+		t.Fatalf("read the stored result role: %v", err)
+	}
+	if storedRole != role {
+		t.Fatalf("stored role = %q, want %q", storedRole, role)
+	}
+
+	body["role"] = "Qa"
+	refused := bearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "RESULT_INPUT" {
+		t.Fatalf("record a result naming Qa: status=%d body=%s, want 400 RESULT_INPUT", refused.Code, refused.Body.String())
+	}
+}
+
 // A result is recorded against a check of the issue's own Verification document and against a
 // check of an ancestor's; the event goes on the check's issue either way, and the answer carries
 // the pull-request body line. An id neither holds is refused, and one two of them share is
@@ -469,7 +502,7 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	if len(results) != 3 {
 		t.Fatalf("k1's results = %+v, want the three recorded", results)
 	}
-	for position, want := range []model.CheckResult{last.Result, earlier.Result, near.Result} {
+	for position, want := range []displaymodel.CheckResult{last.Result, earlier.Result, near.Result} {
 		if results[position].ID != want.ID {
 			t.Fatalf("results[%d] = %s recorded at %s, want %s recorded at %s: the read answers newest first",
 				position, results[position].ID, results[position].CreatedAt, want.ID, want.CreatedAt)
@@ -596,7 +629,7 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 }
 
 // resultRead is one result of one check as the read answered it.
-func resultRead(t *testing.T, read issueResults, blockID, resultID string) model.CheckResult {
+func resultRead(t *testing.T, read issueResults, blockID, resultID string) displaymodel.CheckResult {
 	t.Helper()
 	for _, result := range checkOf(t, read, blockID).Results {
 		if result.ID == resultID {
@@ -604,7 +637,7 @@ func resultRead(t *testing.T, read issueResults, blockID, resultID string) model
 		}
 	}
 	t.Fatalf("check %s holds no result %s", blockID, resultID)
-	return model.CheckResult{}
+	return displaymodel.CheckResult{}
 }
 
 // standsAt asserts the two facts the surface states apart for one result, and answers where
@@ -2411,7 +2444,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -2476,7 +2509,7 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -2534,7 +2567,7 @@ func TestAResultOfAnIssueRecordedUnderARepositorysOldNameStandsAtItsHead(t *test
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	database, renames := renamedRepositoryStore(t, "RENM", "oldco/gadgets", "acme/gadgets")
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -2647,7 +2680,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main"}}]`, childKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -3840,7 +3873,7 @@ func ciUnconcludedLineOf(blockID, run, ciCase string) string {
 }
 
 // assertCI asserts what the read says of a check CI proves: its run, state, case and line.
-func assertCI(t *testing.T, check model.CheckBlock, run, state, ciCase, line string) {
+func assertCI(t *testing.T, check displaymodel.CheckBlock, run, state, ciCase, line string) {
 	t.Helper()
 	if check.CI == nil {
 		t.Fatalf("check %s carries no ci, want state %s (%s)", check.BlockID, state, ciCase)
@@ -3853,7 +3886,7 @@ func assertCI(t *testing.T, check model.CheckBlock, run, state, ciCase, line str
 
 // assertDerived asserts that the check's one result is the one derived from run id, which
 // concluded conclusion at sha, and that it stands at the head it was read at.
-func assertDerived(t *testing.T, check model.CheckBlock, id int64, run, conclusion, verdict, sha string) model.CheckResult {
+func assertDerived(t *testing.T, check displaymodel.CheckBlock, id int64, run, conclusion, verdict, sha string) displaymodel.CheckResult {
 	t.Helper()
 	if len(check.Results) != 1 {
 		t.Fatalf("check %s holds %+v, want the one result derived from run %d", check.BlockID, check.Results, id)
@@ -3930,9 +3963,9 @@ func TestCIResultReadsEachOutcomeOfTheNamedRun(t *testing.T) {
 			} else {
 				assertCI(t, check, ciCheckRun, test.state, test.ciCase, ciVerdictLineOf("c1", ciCheckRun, test.state, head))
 				assertDerived(t, check, test.run, ciCheckRun, test.ciCase, test.state, head)
-				wantStands := model.CheckPassStands{Answer: model.PassStandsNo}
+				wantStands := displaymodel.CheckPassStands{Answer: model.PassStandsNo}
 				if test.state == model.CIStatePass {
-					wantStands = model.CheckPassStands{Answer: model.PassStandsYes, Roles: []string{"ci"}}
+					wantStands = displaymodel.CheckPassStands{Answer: model.PassStandsYes, Roles: []string{"ci"}}
 				}
 				if check.PassStands.Answer != wantStands.Answer || !slices.Equal(check.PassStands.Roles, wantStands.Roles) {
 					t.Fatalf("c1 pass_stands = %+v, want %+v", check.PassStands, wantStands)
@@ -3948,7 +3981,7 @@ func TestCIResultReadsEachOutcomeOfTheNamedRun(t *testing.T) {
 // assertUnread asserts that a check CI proves reads as GitHub unread, with each of words in its
 // detail and no token, and holds no result and a pass standing that is not known: a failed read
 // is neither a pass nor a fail.
-func assertUnread(t *testing.T, check model.CheckBlock, words ...string) {
+func assertUnread(t *testing.T, check displaymodel.CheckBlock, words ...string) {
 	t.Helper()
 	assertCI(t, check, ciCheckRun, model.CIStateUnread, "github_unreadable",
 		ciUnconcludedLineOf(check.BlockID, ciCheckRun, "github_unreadable"))

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,7 +25,7 @@ func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/issues/%s/checks: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	return issueResults{Issue: issue, Checks: decodeBody[page[model.CheckBlock]](t, response).Items}
+	return issueResults{Issue: issue, Checks: decodeBody[page[displaymodel.CheckBlock]](t, response).Items}
 }
 
 // A result at the head of a pull request the issue links in another repository is taken by POST
