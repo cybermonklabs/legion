@@ -636,9 +636,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
 		},
 	},
-	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
-	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
+	"handoffs.phase":          {meets: "handoffs_phase_check", literal: "'implement'"},
+	"head_approvals.head_sha": {meets: "head_approvals_head_sha_check", literal: seedCommitSHA},
+	"issue_components.mode":   {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
+	"issue_filings.class":     {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{
