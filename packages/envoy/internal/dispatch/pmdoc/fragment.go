@@ -1119,11 +1119,12 @@ func classifyFragmentCharacter(char rune) fragmentGroup {
 // CodeSpans is the code spans of text as CommonMark pairs backtick runs into them: a run opens a
 // span that the next run of the same length closes, and a run that no such run follows is text.
 // Each span is the offset of its opening run and the offset past its closing run, in text order. A
-// backslash before a run is read as text, not as an escape of the run's first backtick.
+// backtick a backslash escapes (EscapedBacktick) opens no span, and the rest of its run is a run
+// of its own; inside a span a backslash escapes nothing, so a closing run is never escaped.
 func CodeSpans(text string) [][2]int {
 	var spans [][2]int
 	for index := 0; index < len(text); {
-		if text[index] != '`' {
+		if text[index] != '`' || EscapedBacktick(text, index) {
 			index++
 			continue
 		}
@@ -1149,4 +1150,15 @@ func CodeSpans(text string) [][2]int {
 		index = closer + len(fence)
 	}
 	return spans
+}
+
+// EscapedBacktick reports whether a backslash escapes the backtick at index of text, as CommonMark
+// reads a backslash escape: an odd number of backslashes stands right before it, so the last of
+// them is not itself escaped.
+func EscapedBacktick(text string, index int) bool {
+	backslashes := 0
+	for at := index - 1; at >= 0 && text[at] == '\\'; at-- {
+		backslashes++
+	}
+	return backslashes%2 == 1
 }

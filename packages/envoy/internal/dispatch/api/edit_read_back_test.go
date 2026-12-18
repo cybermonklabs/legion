@@ -158,6 +158,34 @@ func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T
 	if !strings.Contains(intoTask.Written, holding) {
 		t.Fatalf("move into the plan task: written = %q, want the task holding the moved paragraph: %q", intoTask.Written, holding)
 	}
+
+	// A block a batch moves out of a typed block and also changes reads back as its new text, as a
+	// block of the document's own that moved and changed does; only one that is what it was is
+	// named as moved.
+	changedOut := createIssueDocument(t, handler, issue.Key, "changed-out.md",
+		"Outside paragraph O.\n\n:::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n")
+	movedOut := paragraphIDOf(t, handler, changedOut.ID, "Inner paragraph B.")
+	outChanged := applyEdit(t, handler, changedOut.ID, map[string]any{
+		"ops": []map[string]any{
+			{"op": "move", "block": movedOut, "before": "block:r-a"},
+			{"op": "replace", "find": "Inner paragraph B.", "with": "Changed paragraph B."},
+		},
+	})
+	if !strings.Contains(outChanged.Written, "Changed paragraph B.") || strings.Contains(outChanged.Written, movedOut+" paragraph: moved") {
+		t.Fatalf("move out of the requirement and change: written = %q, want the new text and no line naming %s moved", outChanged.Written, movedOut)
+	}
+
+	// A move from one typed block into another names the block it moved, beside the two blocks it
+	// left and joined.
+	between := createIssueDocument(t, handler, issue.Key, "between.md",
+		":::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n\n:::requirement{#r-b}\nInner paragraph C.\n:::\n")
+	crossing := paragraphIDOf(t, handler, between.ID, "Inner paragraph B.")
+	across := applyEdit(t, handler, between.ID, map[string]any{
+		"ops": []map[string]any{{"op": "move", "block": crossing, "before": "block:" + paragraphIDOf(t, handler, between.ID, "Inner paragraph C.")}},
+	})
+	if want := crossing + " paragraph: moved into requirement r-b"; !slices.Contains(strings.Split(across.Written, "\n\n"), want) {
+		t.Fatalf("move from one requirement into another: written = %q, want the line %q", across.Written, want)
+	}
 }
 
 // A batch that leaves the document exactly as it found it wrote no markdown, and says so by

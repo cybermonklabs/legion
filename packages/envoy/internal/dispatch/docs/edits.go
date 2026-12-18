@@ -1606,15 +1606,22 @@ func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdo
 	wasNested := nestedBlockParents(b.beforeTree, arrived)
 	first, gone := goneDocumentBlocks(before, standing, written)
 	moved := movedDocumentBlocks(before, after, b.moveBlocks)
+	within := movesBelowTheRoot(b.beforeTree, written, b.moveBlocks)
 	entries := make([]readBackEntry, 0, len(after)+len(first))
 	entries = append(entries, first...)
 	previous := ""
 	for _, block := range after {
 		prior, kept := held[block.id]
-		_, nested := wasNested[block.id]
+		parent, nested := wasNested[block.id]
 		changed := !kept || !block.node.Equal(prior)
+		if !kept && nested {
+			// A block a move took out of another one is named as moved where it is what it
+			// was there, and printed where the batch changed it too.
+			earlier := lastChildWithID(parent, block.id)
+			changed = earlier == nil || !block.node.Equal(earlier)
+		}
 		switch {
-		case !kept && nested || !changed && moved[block.id]:
+		case !changed && (nested || moved[block.id]):
 			if previous == "" {
 				entries = append(entries, block.named("moved to the start of the document"))
 				break
@@ -1629,13 +1636,14 @@ func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdo
 			// A block with nothing left in it renders as nothing, so it is named rather than
 			// printed: emptied where the document held it before, and empty where the batch
 			// wrote it with no content of its own.
-			if kept {
+			if kept || nested {
 				entries = append(entries, block.named("emptied"))
 				break
 			}
 			entries = append(entries, block.named("empty"))
 		}
 		entries = append(entries, gone[block.id]...)
+		entries = append(entries, within[block.id]...)
 		previous = block.id
 	}
 	return boundedReadBack(entries)
@@ -1666,6 +1674,54 @@ func nestedBlockParents(tree *pmdoc.Node, wanted map[string]struct{}) map[string
 		}
 	}
 	return parents
+}
+
+// lastChildWithID is the last child of parent carrying id, the block nestedBlockParents records
+// parent for, or nil where parent holds none.
+func lastChildWithID(parent *pmdoc.Node, id string) *pmdoc.Node {
+	var found *pmdoc.Node
+	for _, child := range parent.Children {
+		if child.ID() == id {
+			found = child
+		}
+	}
+	return found
+}
+
+// movesBelowTheRoot are the lines naming each block a move operation of the batch names
+// (moveBlocks) that stands below the root both in before, the tree before the batch, and in
+// written, under another block than before: moved into the block now holding it, by the id of the
+// written tree's own block it stands in, after which a read-back names it. A listing of the
+// document's own blocks shows only the two blocks such a move left and joined (INFRA-4345 R13: a
+// move's result line names the block the operation moved). A block whose old and new holders
+// carry no id is named by neither.
+func movesBelowTheRoot(before, written *pmdoc.Node, moveBlocks map[string]bool) map[string][]readBackEntry {
+	if len(moveBlocks) == 0 || written == nil {
+		return nil
+	}
+	wanted := make(map[string]struct{}, len(moveBlocks))
+	for id := range moveBlocks {
+		wanted[id] = struct{}{}
+	}
+	was := nestedBlockParents(before, wanted)
+	if len(was) == 0 {
+		return nil
+	}
+	lines := map[string][]readBackEntry{}
+	var walk func(top, holder *pmdoc.Node)
+	walk = func(top, holder *pmdoc.Node) {
+		for _, child := range holder.Children {
+			id := child.ID()
+			if earlier, nested := was[id]; nested && moveBlocks[id] && holder.ID() != "" && earlier.ID() != holder.ID() {
+				lines[top.ID()] = append(lines[top.ID()], documentBlock{id: id, node: child}.named("moved into "+holder.Type+" "+holder.ID()))
+			}
+			walk(top, child)
+		}
+	}
+	for _, top := range written.Children {
+		walk(top, top)
+	}
+	return lines
 }
 
 // documentBlock is one of a document's own blocks: the node and the id it carries.
@@ -1743,18 +1799,6 @@ func goneDocumentBlocks(before []documentBlock, standing map[string]struct{}, wr
 		after[anchor] = append(after[anchor], entry)
 	}
 	return first, after
-}
-
-// heldBlockIDs is the id of every block tree holds, at any depth.
-func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
-	ids := map[string]struct{}{}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id := node.ID(); id != "" {
-			ids[id] = struct{}{}
-		}
-		return true
-	})
-	return ids
 }
 
 // movedDocumentBlocks are the blocks of after, the written tree's own, that stand in another

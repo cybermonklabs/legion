@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // An option sent back as its stored line, inline code included, is that option unchanged, so the
@@ -122,4 +123,125 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 			t.Fatalf("the move answered %v, want a refusal naming the ask", err)
 		}
 	})
+}
+
+// An ask edit takes every part it keeps as the block holds it. An ask block an older edit wrote,
+// whose question and first option hold backticks stored as text (main's edit-ask before INFRA-4345
+// R4, dispatch://INFRA-2374), takes an edit that sends those parts back as the row reads them or as
+// their stored line; a stored line holding bold, an escape or a link, sent back as stored, is that
+// option unchanged. Each edit keeps the line the document held, and an option it adds is added.
+func TestAnAskEditKeepsWhatItsBlockAlreadyHolds(t *testing.T) {
+	t.Parallel()
+	const legacy = ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
+		"Which build runs \\`coqc\\` first?\n\n- Switch only: \\`coqc\\` takes a switch\n- Hold: Wait\n:::\n"
+	withLine := func(line string) string {
+		return ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich build?\n\n- " + line + "\n- Hold: Wait\n:::\n"
+	}
+	hold := model.AskOption{Label: "Hold", Description: "Wait"}
+	both := model.AskOption{Label: "Both", Description: "Do both"}
+	sendOptions := func(options ...model.AskOption) AskBlockEdit {
+		return AskBlockEdit{Options: &options}
+	}
+	question := "Which build runs `coqc` first?"
+	for _, test := range []struct {
+		name, seed, kept string // kept opens the document's line the edit leaves as it was
+		edit             AskBlockEdit
+		added            bool
+	}{
+		{"an option added beside one sent as the row reads it", legacy, "- Switch only:",
+			sendOptions(model.AskOption{Label: "Switch only", Description: "`coqc` takes a switch"}, hold, both), true},
+		{"an option added beside one sent as its stored line", legacy, "- Switch only:",
+			sendOptions(model.AskOption{Label: "Switch only", Description: "\\`coqc\\` takes a switch"}, hold, both), true},
+		{"the question sent back as the row reads it", legacy, "Which build runs", AskBlockEdit{Question: &question}, false},
+		{"the options sent back as the row reads them", legacy, "- Switch only:",
+			sendOptions(model.AskOption{Label: "Switch only", Description: "`coqc` takes a switch"}, hold), false},
+		{"a line holding bold and code, sent as stored", withLine("Switch only: **fast** `coqc` takes a switch"), "- Switch only:",
+			sendOptions(model.AskOption{Label: "Switch only", Description: "**fast** `coqc` takes a switch"}, hold, both), true},
+		{"a line holding an escape, sent as stored", withLine("Price: 5\\*3 each"), "- Price:",
+			sendOptions(model.AskOption{Label: "Price", Description: "5\\*3 each"}, hold, both), true},
+		{"a line holding a link, sent as stored", withLine("Docs: see [the guide](https://e.test/g)"), "- Docs:",
+			sendOptions(model.AskOption{Label: "Docs", Description: "see [the guide](https://e.test/g)"}, hold, both), true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, test.seed)
+			settleCurrentGeneration(t, service, artifactID)
+			before := liveMarkdownOf(t, service, artifactID)
+			kept := ""
+			for _, line := range strings.SplitAfter(before, "\n") {
+				if strings.HasPrefix(line, test.kept) {
+					kept = line
+				}
+			}
+			if kept == "" {
+				t.Fatalf("the seeded ask reads\n%s\nwith no line opening %q", before, test.kept)
+			}
+			if err := sendAskOptions(service, artifactID, test.edit); err != nil {
+				t.Fatalf("the edit = %v, want it applied", err)
+			}
+			after := liveMarkdownOf(t, service, artifactID)
+			if !strings.Contains(after, kept) || test.added != strings.Contains(after, "- Both: Do both\n") {
+				t.Fatalf("the ask reads\n%s\nwant it to keep %q, and to hold the added option: %t", after, kept, test.added)
+			}
+		})
+	}
+
+	t.Run("a backtick its backslash escapes", func(t *testing.T) {
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		seedServiceText(t, service, artifactID, withLine("Switch only: a switch"))
+		settleCurrentGeneration(t, service, artifactID)
+		literal := model.AskOption{Label: "Literal", Description: "type \\`coqc\\` as is"}
+		if err := sendAskOptions(service, artifactID, sendOptions(model.AskOption{Label: "Switch only", Description: "a switch"}, hold, literal)); err != nil {
+			t.Fatalf("the edit = %v, want it applied", err)
+		}
+		settleCurrentGeneration(t, service, artifactID)
+		if _, _, held := blockAskRow(t, service, artifactID, "ask-lists"); len(held) != 3 || held[2] != (model.AskOption{Label: "Literal", Description: "type `coqc` as is"}) {
+			t.Fatalf("the ask row lists %#v, want the third option to read the backticks as text, without their backslashes", held)
+		}
+	})
+}
+
+// Settlement's restore of a decided wording writes the decided row's text as text: the row reads a
+// code span as its code alone, so a backtick in it was text in the block, and is written so. A
+// block whose decided option holds such a backtick, and whose line a person changed, gets its
+// decided wording back.
+func TestADecidedWordingHoldingABacktickIsWrittenBackAsText(t *testing.T) {
+	t.Parallel()
+	tree, err := parseInput(":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
+		"Which build runs \\`coqc\\` first?\n\n- Switch only: \\`coqc\\` takes a switch\n- Hold: Wait\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := firstAsk(tree)
+	current, err := parseAskBlock(ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decided := model.Ask{Question: current.question, Options: current.options, Multiple: current.multiple, Urgency: current.urgency}
+	if decided.Options[0].Description != "`coqc` takes a switch" {
+		t.Fatalf("the decided first option reads %q, want its backticks as text", decided.Options[0].Description)
+	}
+	changed := 0
+	var change func(node *pmdoc.Node)
+	change = func(node *pmdoc.Node) {
+		if node.Type == "text" && strings.Contains(node.Text, "takes a switch") {
+			node.Text = "Switch only: a person changed this"
+			changed++
+		}
+		for _, child := range node.Children {
+			change(child)
+		}
+	}
+	change(ask)
+	if changed != 1 {
+		t.Fatalf("changed %d text nodes, want the one of the first option", changed)
+	}
+	if wrote, err := writeDecidedWording(ask, decided); err != nil || !wrote {
+		t.Fatalf("writeDecidedWording = %t, %v, want the decided wording written back", wrote, err)
+	}
+	if restored, err := parseAskBlock(ask); err != nil || !restored.asks(model.NewAskEditPrevious(decided)) {
+		t.Fatalf("the block reads %#v (%v), want the decided wording", restored.options, err)
+	}
 }

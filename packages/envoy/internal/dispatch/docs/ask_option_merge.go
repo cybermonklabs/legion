@@ -25,9 +25,10 @@ import (
 // it sends beside them (askBlockChildren). The merged list carries what the document already
 // holds under an option as well, which is not the caller's text: charging the write's budget for
 // it would refuse an edit of one option's line for the weight of another option's sub-list, which
-// the caller never sent and cannot make smaller.
-func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	merged := mergeAskOptions(list, options)
+// the caller never sent and cannot make smaller. lines writes each line the merge writes
+// (lineWriter).
+func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget, lines lineWriter) (*pmdoc.Node, error) {
+	merged := mergeAskOptions(list, options, lines)
 	if len(merged) == 0 {
 		return nil, nil
 	}
@@ -110,26 +111,27 @@ type mergedOption struct {
 // option is paired with is dropped, which is what a removal, a rename and an edit sending no
 // option at all come to. What that drop and that rewrite would delete is refused before the
 // write (refuseLostOptionWords), except for settlement's restore of a decided ask's recorded
-// wording, which writeDecidedWording says why no refusal reaches.
-func mergeAskOptions(list *pmdoc.Node, options []model.AskOption) []mergedOption {
+// wording, which writeDecidedWording says why no refusal reaches. lines writes each line the
+// merge writes (lineWriter).
+func mergeAskOptions(list *pmdoc.Node, options []model.AskOption, lines lineWriter) []mergedOption {
 	var items []*pmdoc.Node
 	if list != nil {
 		items = list.Children
 	}
-	held, lines := heldAskOptions(items), heldOptionLines(items)
+	held, stored := heldAskOptions(items), heldOptionLines(items)
 	merged := make([]mergedOption, 0, len(options))
-	for sent, match := range pairedAskOptions(held, lines, options) {
+	for sent, match := range pairedAskOptions(held, stored, options) {
 		option := options[sent]
 		if match < 0 {
-			merged = append(merged, mergedOption{written: optionItem(option)})
+			merged = append(merged, mergedOption{written: optionItem(option, lines)})
 			continue
 		}
 		item := items[match]
-		if held[match].Description == option.Description || lines[match] == optionLine(option) {
+		if held[match].Description == option.Description || stored[match] == optionLine(option) {
 			merged = append(merged, mergedOption{written: item, held: item, whole: true})
 			continue
 		}
-		line := optionParagraph(option)
+		line := optionParagraph(option, lines)
 		merged = append(merged, mergedOption{
 			written: withChildren(item, append([]*pmdoc.Node{line}, itemContent(item)...)),
 			held:    item,
@@ -226,7 +228,7 @@ func refuseLostOptionWords(current askBlock, edit AskBlockEdit) error {
 	if list == nil {
 		return nil
 	}
-	merged := mergeAskOptions(list, normalizeAskOptions(*edit.Options))
+	merged := mergeAskOptions(list, normalizeAskOptions(*edit.Options), edit.lines())
 	paired := make(map[*pmdoc.Node]struct{}, len(merged))
 	for _, option := range merged {
 		if option.held == nil {
@@ -404,13 +406,13 @@ func optionLine(option model.AskOption) string {
 	return option.Label + ": " + option.Description
 }
 
-// optionParagraph is the paragraph an option's list item opens with, holding its line alone, a
-// code span in it as inline code (inlineWithCode).
-func optionParagraph(option model.AskOption) *pmdoc.Node {
-	return &pmdoc.Node{Type: "paragraph", Children: inlineWithCode(optionLine(option))}
+// optionParagraph is the paragraph an option's list item opens with, holding its line alone,
+// written by lines (lineWriter).
+func optionParagraph(option model.AskOption, lines lineWriter) *pmdoc.Node {
+	return &pmdoc.Node{Type: "paragraph", Children: lines(optionLine(option))}
 }
 
 // optionItem is the list item an option no list item holds is written as.
-func optionItem(option model.AskOption) *pmdoc.Node {
-	return &pmdoc.Node{Type: "list_item", Children: []*pmdoc.Node{optionParagraph(option)}}
+func optionItem(option model.AskOption, lines lineWriter) *pmdoc.Node {
+	return &pmdoc.Node{Type: "list_item", Children: []*pmdoc.Node{optionParagraph(option, lines)}}
 }

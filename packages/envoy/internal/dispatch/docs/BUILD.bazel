@@ -29,6 +29,7 @@ go_library(
         "ask_authors.go",
         "ask_block_text.go",
         "ask_blocks.go",
+        "ask_inline_code.go",
         "ask_lifecycle.go",
         "ask_option_keep.go",
         "ask_option_merge.go",
@@ -542,6 +543,9 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # edits_test.go's R19 rows read these blocks of two stored documents.
+        "testdata/trailing-space/version-103.md",  # keep
+        "testdata/trailing-space/version-372.md",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":docs"],
