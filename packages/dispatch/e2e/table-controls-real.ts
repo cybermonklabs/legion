@@ -2,6 +2,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { seedAgents } from "./agents";
 import { seedDeliveryFixture } from "./delivery-seed";
+import { functionInPage } from "./function-in-page";
 import { sql } from "./psql";
 import { MORE_CHIPS } from "./table-controls";
 
@@ -84,9 +85,9 @@ export function chipNames(within: Locator): Promise<string[]> {
 }
 
 /** The controls of the chips line of the control row `row` that the reader does not see whole
- *  (`shownOf`, handed in as `measure`): each chip, `+N more` and Clear filters, by its name. */
-export function cutInChipsLine(row: Element, measure: string): string[] {
-  const shown = new Function(`return (${measure})`)() as typeof shownOf;
+ *  (`shown`, `shownOf` as a handle in the page, `functionInPage`): each chip, `+N more` and Clear
+ *  filters, by its name. */
+export function cutInChipsLine(row: Element, shown: typeof shownOf): string[] {
   const line = row.lastElementChild;
   return [...(line?.querySelectorAll("a[href], button") ?? [])].flatMap((control) => {
     const reading = shown(control);
@@ -125,7 +126,8 @@ export async function settledChipsLine(
     .toBe(count);
   // Every chip was drawn when the poll above passed, and the line is laid out again only when its
   // room or a chip changes size, so what it cuts is read from a settled line.
-  const cut = await row.evaluate(cutInChipsLine, shownOf.toString());
+  const shown = await functionInPage(row.page(), shownOf);
+  const cut = await row.evaluate(cutInChipsLine, shown);
   expect(cut, `${where}: the chips line cuts ${cut.join(", ")}`).toEqual([]);
   return { left, line: await chipNames(row) };
 }

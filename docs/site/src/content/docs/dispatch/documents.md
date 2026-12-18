@@ -1,6 +1,6 @@
 ---
 title: Documents
-description: Specs and other documents, versions, margin comments, suggestions, ask blocks, approvals, block links, and search.
+description: Specs and other documents, versions, deleting, edits that could not be sent, margin comments, suggestions, ask blocks, approvals, block links, and search.
 sidebar:
   order: 3
 ---
@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+A list item in a priority description can start with a heading, also a heading that holds a line
+break. When Dispatch saves the description, the heading stays in its item.
+
 ## Tab and Shift+Tab
 
 If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
@@ -39,18 +42,36 @@ Other blocks that follow the nested list keep their indent and follow the moved 
 
 Bullet and numbered items keep their text and formatting.
 Numbered lists count on without gaps.
-A numbered sublist created by `Tab` starts at 1.
+A numbered sublist created by `Tab` or `Shift+Tab` starts at 1.
 If the item above ends in a sublist of the same kind, `Tab` adds the moved items to that sublist.
 
 `Tab` leaves the first item of a list in place but can indent the items selected after it.
 `Shift+Tab` leaves top-level items in place but can outdent selected nested items.
-If no item moves, the key moves focus instead.
+If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
 
-The same list keys work in a priority description and in a list you edit in an issue's Conversation row.
-In a comment draft, an answer to an ask, or the live composer, both keys move focus without changing the draft when the reference picker is closed.
+In the document editor, Redo of a list key restores the caret to where the key left it.
+This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
+An Undo after that Redo puts the caret where the first Undo put it.
+
+The same list keys work in a priority description, an issue's Conversation row, and every writing box.
+In a textarea, put the caret on a bullet, numbered or task item's marker line.
+The item and its descendants move together.
+`Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
+Other lines stay unchanged.
+Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
+A standard `- ` marker adds two spaces.
+Tab stops are four columns apart.
+One undo restores the text before one indent or outdent.
+
+To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
+Use the Control key on a Mac too, not Command.
+Another key or leaving the box cancels that exit.
+The keyboard shortcuts list (`?`) names these list keys under **Writing**.
+Outside a list, both keys move focus as before.
+The existing send and close keys do not change.
 
 ## Versions
 
@@ -70,6 +91,55 @@ issue's Artifacts tab and the project's Documents tab show each document's lates
 kind, and a document's version list shows every version's, so you can find a document close to
 the 1 MiB limit without opening it.
 
+## Deleting a document
+
+**Delete** is in the header of each document of an issue, and on the document's row in the
+issue's Artifacts tab. The issue's spec, a document that plays a role, such as `plan.md`, and a
+project's document cannot be deleted, so they show no **Delete**. On a closed issue, **Delete**
+says that the issue must be reopened first.
+
+**Delete** asks `Delete <name>?` with the document's name, and says that the removal is permanent:
+Dispatch keeps no copy of the document, and nothing brings it back. **Cancel** keeps the document.
+
+Dispatch removes only a document of an open issue that is still untouched: made by typing a title,
+never written in, and with nothing pointing at it or linking to it. A removed document leaves the
+Artifacts tab and search, the issue's history records that it was removed, and its name is free
+for a new upload. Every other delete is refused with a sentence that says why, shown in the
+dialog: `409 ARTIFACT_NOT_UNTOUCHED` for a document that holds writing or a later version, an edit
+not yet saved, or a comment, ask, review, approval request, check result, read mark or link, and
+for the issue's spec, a document that plays a role and a file or an image; `400
+ARTIFACT_PROJECT_DOCUMENT` for a project's document; `409 ISSUE_CLOSED` for a closed issue's
+document. This Dispatch does not restore documents: a restore is refused with
+`409 RESTORE_NOT_AVAILABLE`.
+
+A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
+deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch
+refuses a read or a write of such a document, and an upload under its name, with
+`410 ARTIFACT_DELETED`; a delete of it answers `204` and changes nothing. Its comments, asks,
+reviews, check results and references still read.
+
+Only a person removes a document: an agent's `dispatch artifact-delete` is refused
+`403 OAUTH_SCOPE_REQUIRED`.
+
+## Edits that could not be sent
+
+Your browser keeps each edit you type in a document until Dispatch has stored it, so a reload or
+a lost connection loses nothing. Some kept edits can no longer be sent: the document was removed
+or deleted, or the edit was typed against a version of the document that was rebuilt since. Your
+browser keeps those too, until you discard them.
+
+While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
+lists each document they belong to; a document that was removed reads **A removed document** when
+the edits do not name it. Each entry shows when the edits were saved and **Discard**. An entry
+whose edits typed text shows that text as **Position unknown**, with **Copy text**; an entry that
+holds only deletions or formatting changes says so, and has no text to copy. **Discard** removes
+that entry alone, and is the only way an entry goes. Signing in or out removes none. A document
+whose page you have open shows the same line beside its connection.
+
+Edits saved while you were signed in show only to you, also when Dispatch does not let you read
+their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
+signs in on that browser, once that person can read the document, or the document is gone.
+
 ## Comments in the margin
 
 Comments on a document sit in the margin beside the text they are about. On a wide screen the
@@ -78,15 +148,26 @@ sheet from the bottom.
 
 ![A comment thread in the margin, next to its highlighted text](/legion/media/dispatch/margin-thread.png)
 
-To comment, select some text. A bar appears with three actions:
+To comment, select some text.
+A bar appears with these actions:
 
 - **Comment** opens a comment on the selection. `Ctrl+Alt+M` (`⌘+⌥+M` on a Mac) does the same
   from the keyboard.
 - **Suggest** proposes replacement text for the selection.
 - **Ask** opens a question on the selection, with an urgency, options, and **Allow multiple**.
+- **Define** shows what the selected words mean in this document, beside them.
+  Dispatch reads the meaning from what it holds on the document's issue or project, and links to where it read it.
+  It changes nothing in the document, and nobody else sees it.
+  `Ctrl+Alt+Y` (`⌘+⌥+Y`) does the same while you edit, and `d` while you read.
 
-You can switch between the three in the composer before you send. The selection is highlighted in
-the document, and choosing a highlight opens its thread in the margin.
+You can switch between the first three in the composer before you send.
+The selection is highlighted in the document, and choosing a highlight opens its thread in the margin.
+
+Define is on every document of an issue or a project: in the editor, in a view you cannot edit, and in a past version.
+It answers only where the deployment gives it a model.
+Words in an ask block get the question's definition, with the asking agent's answer beside it when that answer comes within a minute ([Define](/legion/dispatch/inbox-and-asks/#define)).
+A view you cannot edit offers no Suggest and no Ask.
+A file, an image and an agent conversation's upload offer no Define.
 
 A thread is a card with its replies in order. In a thread you can:
 
@@ -119,6 +200,8 @@ declining the ask, or closing or reopening its issue, writes one version of the 
 answer, resolve, decline, close or reopen is that version's whole change, the version changes only
 the ask block's `state` and, where the ask is answered, `answered_by` and `answered_at`. The block
 of an open ask holds no `state`.
+
+A person's **Rewrite** of an ask block ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite)) is a new version of the document.
 
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.
@@ -167,20 +250,20 @@ since that version is one of these, none of which changes a decision:
 - An attribute of an ask block that the server owns, which holds no answer.
 - What Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
   `## Decisions` part.
-- A check block that gains the mark `subject`, the mark `program`, or both, where its block at that
-  version held neither.
+- A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
+  that version lacked each mark gained, while keeping every mark that block held.
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
 and the review history shows it carried, so nobody asks anyone to approve again what was only
 decided or marked. An answer carries an approval that already stands; it never approves a document
 nobody approved. After a carry, the approval stands at the version it was carried to, and the next
-version is compared with that one: add both marks of a check in one edit, since a check that holds
-one mark there and gains the other leaves the document `changed since`. So does any other change,
-and the next request shows you the diff: other text, a change of a mark a block already held, a
-check's words or other attributes changed beside its marks, an ask block added or removed, a
-decided ask block whose question or options were changed, or a request for changes newer than the
-approval.
+version is compared with that one: a check can gain one mark in an edit and the other in a later
+edit, carrying the approval each time.
+Any other change leaves the document `changed since`, and the next request shows you the diff:
+other text, a mark a block already held changed or removed, a check's words or other attributes
+changed beside its marks, an ask block added or removed, a decided ask block whose question or
+options were changed, or a request for changes newer than the approval.
 
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the

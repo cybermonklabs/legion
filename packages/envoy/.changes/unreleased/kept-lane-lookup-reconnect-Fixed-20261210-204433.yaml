@@ -1,0 +1,5 @@
+kind: Fixed
+body: Rediscover a role's kept-message lanes when a reconnect loses the lookup, so handover can find messages on those lanes.
+time: 2026-12-10T20:44:33Z
+custom:
+    Issue: kept-lane-lookup-reconnect

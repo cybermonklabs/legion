@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -130,20 +131,21 @@ func (h *heldOnce) window() (from, until time.Time) {
 
 // publishHeldBacklog publishes the rows' backlog on the Dispatch durable's subject: heldBacklog
 // issue events, each naming an issue of its own, so a second preparation of any of them shows as
-// that issue's own second preparation.
-func publishHeldBacklog(t *testing.T, js jetstream.JetStream) {
+// that issue's own second preparation. feed stores each event before it is published.
+func publishHeldBacklog(t *testing.T, js jetstream.JetStream, feed *dispatchFeed) {
 	t.Helper()
 	for i := range heldBacklog {
-		publishIssueEvent(t, js, fmt.Sprintf("CAPTURE-%d", 300+i), i+1)
+		publishIssueEvent(t, js, feed, fmt.Sprintf("CAPTURE-%d", 300+i), i+1)
 	}
 }
 
-// publishIssueEvent publishes one Dispatch issue event on the Dispatch durable's subject, naming
-// issue key under the event id `held-<id>`: the backlog's events one at a time, and the one event
-// a row that drives a single message through the daemon needs.
-func publishIssueEvent(t *testing.T, js jetstream.JetStream, key string, id int) {
+// publishIssueEvent publishes Dispatch's issue event id of issue key on the Dispatch durable's
+// subject, under the event id `dispatch-<id>`, once feed stores it: the backlog's events one at a
+// time, and the one event a row that drives a single message through the daemon needs. A row whose
+// consumer is the daemon's reads the event back from feed (dispatchFeed.read).
+func publishIssueEvent(t *testing.T, js jetstream.JetStream, feed *dispatchFeed, key string, id int) {
 	t.Helper()
-	publish(t, js, "notifications.dispatch.issue."+key+".issue.updated", envelopeJSON(t, fmt.Sprintf("held-%d", id), "dispatch",
+	publish(t, js, "notifications.dispatch.issue."+key+".issue.updated", feed.published(t,
 		fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":1,"notify":true,"type":"issue.updated","actor":{"kind":"user","id":"someone"},`+
 			`"payload":{"key":%q,"status":"backlog","title":"a held event","parent":null,"rank":"A","labels":[],"resolved_repo":"sjawhar/legion"}}`, id, key, key)))
 }
@@ -176,6 +178,9 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	// subscription that counts it exists.
 	progress := watchProgressSignals(t, js)
 	spec := consumerSpec(&lockedBuffer{})
+	// The fake Dispatch the backlog's events are read back from.
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 	// The window is this row's own, in place of consumerSpec's 200 ms, and it is what makes the
 	// delivered count below sound: a row whose subject is the broker's own delivery behaviour
 	// must count deliveries, and such a count needs a window above the measured distribution of
@@ -241,11 +246,11 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 		prepared[issue.Key]++
 		return issue, nil
 	}
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	publishHeldBacklog(t, js)
+	publishHeldBacklog(t, js, feed)
 
 	held := newHeldOnce()
 	defer runConsumers(t, consumers, handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
@@ -318,7 +323,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSign
 	t.Parallel()
 	js, stream := testJetStream(t)
 	const ackWait = 2 * time.Second
-	publishHeldBacklog(t, js)
+	publishHeldBacklog(t, js, newDispatchFeed())
 
 	consumer := issueConsumer(t, stream, "held-control", ackWait)
 
@@ -422,11 +427,14 @@ func (c *countedProgress) reported() int {
 // ended, so once it has returned no tick is in flight. The row drives the keeper directly rather
 // than through a consumer loop, since that is all the function needs — a delivery, an interval
 // and the stop it hands back. The delivery is real, and fetched rather than consumed, so each
-// signal countedProgress passes on has a reply subject to go to.
+// signal countedProgress passes on has a reply subject to go to. The keeper runs in a bubble of
+// fake time (testing/synctest): its ticker and the row's waits of three intervals take no real
+// time, and synctest.Wait is the fact each of those waits stands on, that every goroutine of the
+// bubble is blocked.
 func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
-	publishIssueEvent(t, js, "CAPTURE-310", 1)
+	publishIssueEvent(t, js, newDispatchFeed(), "CAPTURE-310", 1)
 	// A window far longer than the row runs: a redelivery would hand the row a second message and
 	// say nothing about the keeper.
 	consumer := issueConsumer(t, stream, "progress-stop", time.Minute)
@@ -435,51 +443,57 @@ func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 		t.Fatalf("fetch the row's message: %v", err)
 	}
 
-	// The keeper's first tick is held inside InProgress until the row frees it, so the row asks
-	// its question of a stop() that has a tick in flight for certain rather than of one that
-	// happens to have caught a tick.
-	counted := &countedProgress{Msg: message, blocks: make(chan struct{})}
-	stop := keepInProgress(context.Background(), counted, progressEvery, slog.New(slog.NewTextHandler(&lockedBuffer{}, nil)))
-	free := sync.OnceFunc(func() { close(counted.blocks) })
-	// A wait that fails leaves the keeper running on a tick nothing freed, so the row frees the
-	// tick first and ends the keeper after it: stop() waits for the goroutine that tick holds, and
-	// the defers run in that order.
-	defer stop()
-	defer free()
-	testwait.Eventually(t, "the keeper has reported the message in progress", func() bool { return counted.reported() > 0 })
+	synctest.Test(t, func(t *testing.T) {
+		// The keeper's first tick is held inside InProgress until the row frees it, so the row asks
+		// its question of a stop() that has a tick in flight for certain rather than of one that
+		// happens to have caught a tick.
+		counted := &countedProgress{Msg: message, blocks: make(chan struct{})}
+		stop := keepInProgress(context.Background(), counted, progressEvery, slog.New(slog.NewTextHandler(&lockedBuffer{}, nil)))
+		free := sync.OnceFunc(func() { close(counted.blocks) })
+		// A wait that fails leaves the keeper running on a tick nothing freed, so the row frees the
+		// tick first and ends the keeper after it: stop() waits for the goroutine that tick holds,
+		// and the defers run in that order.
+		defer stop()
+		defer free()
+		time.Sleep(progressEvery)
+		synctest.Wait()
+		if counted.reported() == 0 {
+			t.Fatalf("the keeper has not reported the message in progress one interval after it started")
+		}
 
-	// stop() runs in a goroutine because what the row asks of it first is that it does not return.
-	returned := make(chan struct{})
-	go func() {
-		stop()
-		close(returned)
-	}()
-	// Three intervals: a stop() that waited for nothing would have returned many times over by
-	// now, and the tick it would be leaving behind is still inside InProgress.
-	select {
-	case <-returned:
-		t.Fatalf("stop() returned while a progress signal was still in flight, want it to wait for it: it returns only once the keeper's goroutine has ended, which is what lets its caller nak the message after it")
-	case <-time.After(3 * progressEvery):
-	}
-
-	free()
-	testwait.Eventually(t, "stop() returned once the signal it was waiting on was freed", func() bool {
+		// stop() runs in a goroutine because what the row asks of it first is that it does not
+		// return.
+		returned := make(chan struct{})
+		go func() {
+			stop()
+			close(returned)
+		}()
+		// Three intervals: a stop() that waited for nothing would have returned many times over
+		// by now, and the tick it would be leaving behind is still inside InProgress.
 		select {
 		case <-returned:
-			return true
+			t.Fatalf("stop() returned while a progress signal was still in flight, want it to wait for it: it returns only once the keeper's goroutine has ended, which is what lets its caller nak the message after it")
+		case <-time.After(3 * progressEvery):
+		}
+
+		free()
+		synctest.Wait()
+		select {
+		case <-returned:
 		default:
-			return false
+			t.Fatalf("stop() did not return once the signal it was waiting on was freed")
+		}
+
+		stopped := counted.reported()
+		// Three intervals again: a keeper still running would have ticked three times over by
+		// now, and one tick is enough to fail the row.
+		time.Sleep(3 * progressEvery)
+		synctest.Wait()
+		if after := counted.reported(); after != stopped {
+			t.Errorf("the keeper reported the message in progress %d more times after stop() returned, want none: stop returns only once its goroutine has ended, so no tick can still be in flight",
+				after-stopped)
 		}
 	})
-
-	stopped := counted.reported()
-	// Three intervals again: a keeper still running would have ticked three times over by now, and
-	// one tick is enough to fail the row.
-	time.Sleep(3 * progressEvery)
-	if after := counted.reported(); after != stopped {
-		t.Errorf("the keeper reported the message in progress %d more times after stop() returned, want none: stop returns only once its goroutine has ended, so no tick can still be in flight",
-			after-stopped)
-	}
 }
 
 // progressSignal is the acknowledgement-protocol payload a progress signal carries, the
@@ -600,16 +614,18 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	// The keeper ticks every third of AckWait, so a hold of a third and a bit covers a whole
 	// interval whenever it starts.
 	spec := consumerSpec(&lockedBuffer{})
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 	spec.AckWait, spec.NakDelay = 2*time.Second, 50*time.Millisecond
 	// The row is the nak's, not the limit's: no handler here runs long enough to be cut.
 	spec.HandlerLimit = time.Minute
 	held := &heldNak{hold: spec.AckWait/3 + 100*time.Millisecond}
 	spec.Logger = slog.New(slog.NewTextHandler(held, nil))
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	publishIssueEvent(t, js, "CAPTURE-320", 1)
+	publishIssueEvent(t, js, feed, "CAPTURE-320", 1)
 
 	var mu sync.Mutex
 	var entered []time.Time
@@ -667,16 +683,18 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	js, _ := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 	// Three times the acknowledgement window, so the redelivery this row measures cannot be read
 	// as the window's own, and a small fraction of the row's patience (testwait.Eventually waits
 	// until 30 s before the test binary's deadline), so a limit that never cuts fails the row
 	// instead of holding it.
 	spec.HandlerLimit = 600 * time.Millisecond
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	publishIssueEvent(t, js, "CAPTURE-330", 1)
+	publishIssueEvent(t, js, feed, "CAPTURE-330", 1)
 
 	held := newHeldOnce()
 	var mu sync.Mutex
@@ -758,15 +776,17 @@ func TestAFactHeldPastItsAcknowledgementWindowSaysSoOnceWithHowLongItTook(t *tes
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 	// Far above the hold below, so the limit cuts nothing: a cut handler is the warn line beside
 	// this one, and that is the row above's claim.
 	spec.HandlerLimit = time.Minute
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	// One fact, so the one line the row counts is the one fact's.
-	publishIssueEvent(t, js, "CAPTURE-340", 1)
+	publishIssueEvent(t, js, feed, "CAPTURE-340", 1)
 
 	held := newHeldOnce()
 	defer runConsumers(t, consumers, handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {

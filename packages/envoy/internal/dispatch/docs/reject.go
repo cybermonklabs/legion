@@ -17,9 +17,11 @@ var errJoinsTwoTables = errors.New("the insert runs from one table into the next
 // spliced over it. Runs that meet across a block boundary are one span, as the browser editor's
 // reject deletes them, so the blocks join: that undoes the split an insert made, and a table the
 // span cuts is padded to its width afterwards (pmdoc.PadTables), as the browser's table plugin pads
-// it. Text without the mark between two runs ends a span, so it is kept, where the browser's reject
-// deletes it with them. A removal the document cannot hold, one the schema refuses or the renderer
-// cannot write, is refused (rejectSpliceRefusal).
+// it: a row the span took cells from as the plugin places a row it cut, and any other short row,
+// such as one a live document already held, at its end. Text without the mark between two runs
+// ends a span, so it is kept, where the browser's reject deletes it with them. A removal the
+// document cannot hold, one the schema refuses or the renderer cannot write, is refused
+// (rejectSpliceRefusal).
 func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 	budget := pmdoc.NewWriteBudget()
 	spans := pmdoc.MarkSpans(tree, string(MarkSuggestion), id)
@@ -27,14 +29,16 @@ func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 	next := tree
 	for index := len(spans) - 1; index >= 0; index-- {
 		span := spans[index]
-		if joinsTwo(next, span, "table") {
+		first, _ := pmdoc.ContainingTextblock(next, span.From)
+		last, _ := pmdoc.ContainingTextblock(next, span.To)
+		if joinsTwo(first, last, "table") {
 			return nil, rejectSpliceRefusal(errJoinsTwoTables)
 		}
 		valid, err := pmdoc.ValidateDocument(next, "Splice")
 		if err != nil {
 			return nil, rejectSpliceRefusal(err)
 		}
-		spliced, err := valid.Splice(span, nothing)
+		spliced, cut, err := valid.SpliceCut(span, nothing)
 		if err != nil {
 			return nil, rejectSpliceRefusal(err)
 		}
@@ -42,7 +46,7 @@ func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 		if err != nil {
 			return nil, rejectSpliceRefusal(err)
 		}
-		if next, err = padCutTables(spliced, found, budget); err != nil {
+		if next, err = padCutTables(spliced, found, cut, budget); err != nil {
 			return nil, rejectSpliceRefusal(err)
 		}
 		if err := next.Validate(); err != nil {
@@ -55,12 +59,12 @@ func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 	return next, nil
 }
 
-// joinsTwo reports whether span runs from inside one node of nodeType into another: from one
-// table into the next, or, for "table_row", from one body row into another (a header row is a
-// table_header_row, so a range from it into the first body row is not one).
-func joinsTwo(tree *pmdoc.Node, span pmdoc.Range, nodeType string) bool {
-	holder := func(position int) *pmdoc.Node {
-		at, _ := pmdoc.ContainingTextblock(tree, position)
+// joinsTwo reports whether a range from the textblock from into the textblock to runs from inside
+// one node of nodeType into another: from one table into the next, or, for "table_row", from one
+// body row into another (a header row is a table_header_row, so a range from it into the first
+// body row is not one).
+func joinsTwo(from, to pmdoc.TextblockAt, nodeType string) bool {
+	holder := func(at pmdoc.TextblockAt) *pmdoc.Node {
 		for _, ancestor := range at.Ancestors {
 			if ancestor.Type == nodeType {
 				return ancestor
@@ -68,8 +72,8 @@ func joinsTwo(tree *pmdoc.Node, span pmdoc.Range, nodeType string) bool {
 		}
 		return nil
 	}
-	from, to := holder(span.From), holder(span.To)
-	return from != nil && to != nil && from != to
+	first, last := holder(from), holder(to)
+	return first != nil && last != nil && first != last
 }
 
 // rejectSpliceRefusal words every refusal of a reject's removal, which leaves the document as it

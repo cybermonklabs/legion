@@ -17,8 +17,8 @@ import (
 // reads api/priority_speed_test.go, and a reader asking what was in the database when it was
 // taken reads this one.
 //
-// The whole corpus is five COPY statements into the database storetest.Open cloned from this
-// package's migrated template (priority_fixture_test.go): 2,500 open issues over 18 projects,
+// The whole corpus is five COPY statements into the database storetest.Open cloned from the
+// server's migrated template (priority_fixture_test.go): 2,500 open issues over 18 projects,
 // two events on every one of them, 20 priorities and 400 `advances` relations, one chain as deep
 // as the parent-depth cap, and the cap of 20 relations on one issue. Written through the routes
 // it would be some 8,000 requests and the minutes they cost. The fill of priority_members runs
@@ -253,14 +253,15 @@ func bootFill(passes ...*store.CursorFill) func(testing.TB, *store.Store) {
 	}
 }
 
-// fillPriorityMembers runs the two fills of priority_members, the membership's
-// (store.FillPriorityMembers) and then its fields' (store.FillPriorityMembersFields), after which a
-// server reads the stored membership and its fields (priorityMembersFilled,
-// priorityMembersFieldsFilled); fillIssueResolved runs the fill of issue_resolved
-// (store.FillIssueResolved), after which a listing that names an `advances` key reads each row's
-// resolved values from the table (issueResolvedFilled).
+// fillPriorityMembers runs the three fills of priority_members, the membership's
+// (store.FillPriorityMembers), then its fields' (store.FillPriorityMembersFields) and then its
+// order's (store.FillPriorityMembersOrder), after which a server reads the stored membership and its
+// fields (priorityMembersFilled, priorityMembersFieldsFilled) and sends a page of one priority's
+// issues its own statement (priorityMembersOrderFilled, priorityPageSource); fillIssueResolved runs
+// the fill of issue_resolved (store.FillIssueResolved), after which a listing that names an
+// `advances` key reads each row's resolved values from the table (issueResolvedFilled).
 var (
-	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill)
+	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill)
 	fillIssueResolved   = bootFill(&store.IssueResolvedFill)
 )
 

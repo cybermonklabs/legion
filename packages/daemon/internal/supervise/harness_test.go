@@ -87,6 +87,16 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
+// setNow moves the clock forward to at without firing unrelated machine timers. Hand-fired
+// registration timers use this so the client's limiter sees the timer's elapsed wait.
+func (c *fakeClock) setNow(at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if at.After(c.now) {
+		c.now = at
+	}
+}
+
 func (c *fakeClock) AfterFunc(d time.Duration, f func()) Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -284,8 +294,11 @@ type memStore struct {
 	mu         sync.Mutex
 	claims     map[claim.Token]Claim
 	deliveries map[claim.Token]Delivery
-	puts       []Claim
-	// writes is each write and retirement of a pending delivery, in order (deliveryLog).
+	// confirmed is the last write of each claim's delivery that held a confirmation, kept after the
+	// delivery's retirement so a test can read what that confirmation credited (lastConfirmed).
+	confirmed map[claim.Token]Delivery
+	puts      []Claim
+	// writes is each write, mark and retirement of a pending delivery, in order (deliveryLog).
 	writes   []string
 	failures map[string]error
 	// onPut, when set, runs on every PutClaim before it is recorded.
@@ -299,6 +312,7 @@ func newMemStore() *memStore {
 	return &memStore{
 		claims:     map[claim.Token]Claim{},
 		deliveries: map[claim.Token]Delivery{},
+		confirmed:  map[claim.Token]Delivery{},
 		failures:   map[string]error{},
 		holds:      map[Hold]claim.Token{},
 	}
@@ -438,7 +452,33 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	// The step columns are PutClaimStep's alone, as they are in the store (store's putClaim): a
 	// machine's write carries whatever its in-memory claim last read, and a step recorded since
 	// that read must survive it.
+	proposedRevision := c.WorkRevision
 	held, stored := s.claims[c.Token]
+	if stored {
+		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = held.CompletedPhase, held.WorkRevision, held.WorkRevisionOp
+	} else {
+		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = PhaseCompletion{}, 0, ""
+	}
+	c.PodReplacement = PodReplacementHold{}
+	if stored && held.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = held.PodReplacement
+	}
+	if len(c.WorkAdvance.IDs) > 0 {
+		next, operation, changed, err := c.WorkAdvance.Apply(c.WorkRevision, c.WorkRevisionOp, proposedRevision)
+		if err != nil {
+			rule := RuleWorkRevision
+			if err == ErrWorkAdvanceTooLarge {
+				rule = RuleBigintFit
+			}
+			return &RowRefusedError{Rule: rule, Err: err}
+		}
+		if changed {
+			c.WorkRevision, c.WorkRevisionOp = next, operation
+			c.CompletedPhase = PhaseCompletion{}
+		}
+	}
+	c.WorkAdvance = WorkAdvance{}
+	c.CompletionWrite = PhaseCompletion{}
 	c.Step = held.Step
 	// So are the four activity columns PutClaimActivity's (reportActivity), with the store's one
 	// exception: a write that moves the generation is a launch, and it clears them, as an insert
@@ -459,6 +499,37 @@ func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 
 func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
 
+func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["HoldPodReplacement"]; err != nil {
+		return false, err
+	}
+	c, found := s.claims[token]
+	if !found || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	s.claims[token] = c
+	return true, nil
+}
+
+func (s *memStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold PodReplacementHold) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["ReleasePodReplacement"]; err != nil {
+		return err
+	}
+	c := s.claims[token]
+	if c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = PodReplacementHold{}
+		s.claims[token] = c
+	}
+	return nil
+}
+
 func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -469,6 +540,9 @@ func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery)
 		return fmt.Errorf("put delivery %s: no claim %s", d.ID, token)
 	}
 	s.deliveries[token] = d
+	if !d.ConfirmedAt.IsZero() {
+		s.confirmed[token] = d
+	}
 	s.writes = append(s.writes, "put "+d.ID)
 	return nil
 }
@@ -500,7 +574,7 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	switch {
 	// The real store tells the two refusals of a delete that removed no row apart, because its
 	// table is keyed on the claim: nothing stored under the claim is the retirement it has
-	// already made, and a delivery stored under another id is a write that rotated the id and
+	// already made, and a delivery stored under another id is a write of another delivery that
 	// committed after its answer was lost.
 	case !ok:
 		s.mu.Unlock()
@@ -510,6 +584,20 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 		return fmt.Errorf("retire delivery %s on %s: the row holds delivery %s: %w",
 			deliveryID, c.Token, held.ID, ErrOtherDelivery)
 	}
+	storedClaim := s.claims[c.Token]
+	revision := storedClaim.WorkRevision
+	if len(c.WorkAdvance.IDs) > 0 {
+		revision = c.WorkAdvance.Base + WorkRevision(len(c.WorkAdvance.IDs))
+	}
+	if c.CompletionWrite.Revision != 0 &&
+		(c.CompletionWrite.Session == "" || c.CompletionWrite.Session != c.Session ||
+			c.CompletionWrite.Session != storedClaim.Session ||
+			c.CompletionWrite.Revision != storedClaim.WorkRevision || c.CompletionWrite.Revision != revision ||
+			!held.PhaseAssignment || held.PhaseAssignmentRevision != c.CompletionWrite.Revision ||
+			held.Generation != c.CompletionWrite.Generation || held.Phase != c.CompletionWrite.Phase ||
+			held.PlanTask != c.CompletionWrite.PlanTask || held.PhaseAssignmentEntry != c.CompletionWrite.Entry) {
+		c.CompletionWrite = PhaseCompletion{}
+	}
 	s.mu.Unlock()
 	// The store writes the claim and the delete together; a failure injected on either leaves
 	// both unwritten, as one transaction does.
@@ -518,8 +606,39 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c.CompletionWrite.Revision != 0 {
+		stored := s.claims[c.Token]
+		stored.CompletedPhase = c.CompletionWrite
+		s.claims[c.Token] = stored
+	}
 	delete(s.deliveries, c.Token)
 	s.writes = append(s.writes, "retire "+deliveryID)
+	return nil
+}
+
+// MarkDeliveryRan is the store's fenced mark of a prompt's clean result (Store.MarkDeliveryRan):
+// it sets Ran on the delivery the claim's row holds under deliveryID and writes nothing else,
+// refused ErrNoSuchDelivery where the row holds no delivery and ErrOtherDelivery where it holds one
+// under another id, as the retirement is. A failure injected on the delivery's own write
+// (fail("PutDelivery")) fails it too, as the one table both write.
+func (s *memStore) MarkDeliveryRan(_ context.Context, token claim.Token, deliveryID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, method := range []string{"MarkDeliveryRan", "PutDelivery"} {
+		if err := s.failures[method]; err != nil {
+			return err
+		}
+	}
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, ErrNoSuchDelivery)
+	case held.ID != deliveryID:
+		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", deliveryID, token, held.ID, ErrOtherDelivery)
+	}
+	held.Ran = true
+	s.deliveries[token] = held
+	s.writes = append(s.writes, "ran "+deliveryID)
 	return nil
 }
 
@@ -607,7 +726,7 @@ func (s *memStore) fail(method string, err error) {
 	s.failures[method] = err
 }
 
-// load is the claim as Claims would read it back after a restart: the row and its delivery.
+// load is the claim as a daemon start would read it back after a restart: the row and its delivery.
 func (s *memStore) load(token claim.Token) Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -644,11 +763,20 @@ func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
 	return d, ok
 }
 
-// deliveryLog is every write and retirement of a pending delivery, in order, as "put <id>" and
-// "retire <id>". A case reads it to see how a delivery ended: the real store releases what a
-// delivery holds of a person's decisions in the delete alone (its releaseKeptDecisions), so a
-// row overwritten in place by the next delivery leaves those rows held by an id that is gone,
-// and a write under an id after its retirement is that fault.
+// lastConfirmed is the last write of token's delivery that held a confirmation, kept after the
+// delivery's retirement, and false where no such write was made.
+func (s *memStore) lastConfirmed(token claim.Token) (Delivery, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.confirmed[token]
+	return d, ok
+}
+
+// deliveryLog is every write, mark and retirement of a pending delivery, in order, as "put <id>",
+// "ran <id>" and "retire <id>". A case reads it to see how a delivery ended: the real store
+// releases what a delivery holds of a person's decisions in the delete alone (its
+// releaseKeptDecisions), so a row overwritten in place by the next delivery leaves those rows held
+// by an id that is gone, and a write under an id after its retirement is that fault.
 func (s *memStore) deliveryLog() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1085,13 +1213,16 @@ func (h *harness) promptInTurn() string {
 	return delivery
 }
 
-// outstanding is every prompt of the pending task the machine waits on a result for
-// (Machine.outstanding), read under the machine's lock, since a send's goroutine may be handling
-// its acknowledgement.
+// outstanding is the prompt of the pending task the machine waits on a result for
+// (Machine.outstanding), as its one id or none, read under the machine's lock, since a send's
+// goroutine may be handling its acknowledgement.
 func (h *harness) outstanding() []string {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
-	return h.m.outstanding.ids()
+	if o := h.m.outstanding; o != nil {
+		return []string{o.id}
+	}
+	return nil
 }
 
 func (h *harness) must(ev Event) {
@@ -1318,12 +1449,12 @@ func newGatedConn() *gatedConn {
 	return &gatedConn{Conn: fake.NewConn(), entered: make(chan string, 8), release: make(chan struct{}, 8)}
 }
 
-func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	g.entered <- deliveryID
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	return g.Conn.Prompt(ctx, deliveryID, message)
 }

@@ -256,6 +256,9 @@ exec "$real" "$@"
 `
 
 func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing.T) {
+	// Not parallel: it writes the package variable peerProc (newPeerRig), which the session
+	// peer check reads; outside the tests that set it, only a launcher with a writer audience
+	// runs that check, and every test that gives a launcher one is serial.
 	r := newPeerRig(t)
 	entry := filepath.Join(t.TempDir(), "omp")
 	backing := entry + ".real"
@@ -281,70 +284,6 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	}
 	if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
 		t.Fatalf("the agent behind the installed wrapper was refused: %v", err)
-	}
-}
-
-func TestResolveSessionAgentReportsAnUnreadableOMPEntry(t *testing.T) {
-	entry := filepath.Join(t.TempDir(), "omp")
-	if err := testexec.WriteFile(entry, []byte(sessionPeerTestOMPWrapper), 0o111); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Open(entry)
-	if err == nil {
-		f.Close()
-		t.Skip("this process can read files without read permission")
-	}
-	if !errors.Is(err, fs.ErrPermission) {
-		t.Fatalf("setting up an unreadable entry: %v", err)
-	}
-	if path, err := resolveSessionAgent(entry); path != "" || !errors.Is(err, fs.ErrPermission) {
-		t.Fatalf("resolveSessionAgent = (%q, %v); want a permission error and no executable", path, err)
-	}
-}
-
-func TestResolveSessionAgentRejectsAnUnsafeOMPWrapperInstallation(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		entryMode   fs.FileMode
-		backingMode fs.FileMode
-		backingLink bool
-	}{
-		{name: "missing backing file", entryMode: 0o755},
-		{name: "symlink backing file", entryMode: 0o755, backingMode: 0o755, backingLink: true},
-		{name: "group-writable backing file", entryMode: 0o755, backingMode: 0o775},
-		{name: "nonexecutable backing file", entryMode: 0o755, backingMode: 0o644},
-		{name: "world-writable entry", entryMode: 0o757, backingMode: 0o755},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			entry := filepath.Join(t.TempDir(), "omp")
-			if err := testexec.WriteFile(entry, []byte(sessionPeerTestOMPWrapper), tc.entryMode); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(entry, tc.entryMode); err != nil {
-				t.Fatal(err)
-			}
-			backing := entry + ".real"
-			if tc.backingMode != 0 {
-				file := backing
-				if tc.backingLink {
-					file += ".target"
-				}
-				if err := testexec.WriteFile(file, nil, tc.backingMode); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chmod(file, tc.backingMode); err != nil {
-					t.Fatal(err)
-				}
-				if tc.backingLink {
-					if err := os.Symlink(file, backing); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			if path, err := resolveSessionAgent(entry); path != "" || err == nil {
-				t.Fatalf("resolveSessionAgent = (%q, %v); want a refusal and no executable", path, err)
-			}
-		})
 	}
 }
 

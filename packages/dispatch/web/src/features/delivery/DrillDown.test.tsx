@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { seedChunk } from "../../__tests__/registry-states";
 import type { Agent, DeliveryPR } from "../../api/types";
+import { namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DrillDown } from "./DrillDown";
 
@@ -50,8 +52,7 @@ const helper: Agent = {
 
 function renderDrillDown(sessions: readonly string[], row = pr) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agent registry, as the shell's poller last read it: only the helper is running.
-  queryClient.setQueryData(["agents"], [helper]);
+  if (sessions.length > 0) seedChunk(queryClient, namesValues({ sessions }), [helper]);
   render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -139,5 +140,29 @@ test("the drill-down writes the lead time as the PR list does", () => {
     expect(detail("Lead time (merge→prod)").textContent).toBe("2.0h");
   } finally {
     cleanup();
+  }
+});
+
+// A pull request merged before its repository's first recorded deploy reads deployed, but the
+// server sends `lead_timed: false`, so its drill-down shows no minutes. One not yet deployed
+// still says so, and a deployed one the server sends no `lead_timed` for shows its duration.
+test("the PR drill-down says a lead time is not measured for a pull request merged before the first recorded deploy", () => {
+  const deployed: DeliveryPR = {
+    ...pr,
+    deploy_run: 7,
+    deployed_at: "2024-06-01T03:00:00Z",
+    deployed_status: "deployed",
+  };
+  for (const [row, want] of [
+    [{ ...deployed, lead_timed: false }, "not measured: merged before the first recorded deploy"],
+    [{ ...pr, lead_timed: false }, "not yet deployed"],
+    [deployed, "2.0h"],
+  ] as const) {
+    renderDrillDown([], row);
+    try {
+      expect(detail("Lead time (merge→prod)").textContent, "PR drill-down lead time").toBe(want);
+    } finally {
+      cleanup();
+    }
   }
 });

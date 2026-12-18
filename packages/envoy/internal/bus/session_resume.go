@@ -20,6 +20,8 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/id"
 )
 
 // SessionResumeSubjectPrefix begins the listener's resume lane (SessionResumeSubject).
@@ -67,6 +69,12 @@ type SessionResumeRecord struct {
 // recorded. The newest record stands, so the write takes no precondition
 // (Client.publishStoredRaw).
 //
+// Each write draws its own Nats-Msg-Id once (id.New), shared by its resend after a closed
+// connection (Client.sendStored), so no second copy is stored. A later write draws a fresh id
+// of its own even when its body is equal. A lost reply, or a replacement that is down, answers
+// the loss at once on the session consumers' client (withLossAtOnce): the delete deletes nothing,
+// and its caller retries once the connection is back with no lock held (Reconnected).
+//
 // The floor recorded is floor itself unless floor is past the stream's end: above the stream's last
 // sequence, as the stream read this call makes reads it (streamState, whose read begins after this
 // call, and so after the read of the consumer the caller took floor from). A floor past the end is
@@ -111,7 +119,16 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, nil); err != nil {
+	s.pendingMu.Lock()
+	fault := s.recordFault
+	s.pendingMu.Unlock()
+	if fault != nil {
+		err = fault(sessionID)
+	}
+	if err == nil {
+		_, err = s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, id.New(), nil)
+	}
+	if err != nil {
 		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)
 	}
 	if pastTheEnd {
@@ -134,8 +151,8 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 // both creates that read the record, one at start 0 and one at a caller's start (a pending start
 // reads none), fail when the read fails (SessionConsumers.create). A registration is then refused
 // 503 (cmd/listener sessionDelivery.refused): consumer_error, no_grant where the server refused
-// the read for want of a grant, or the bus-unavailable 503 naming the reconnect where the read
-// failed as ErrReconnecting. Its next heartbeat tries again; a repair logs the failure
+// the read for want of a grant, or the bus-unavailable 503 where the read failed as
+// ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
 // (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
 	stored, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // keptAdmittedAt is when every slot the fixtures below seed was granted: an hour before the clock
@@ -48,9 +49,10 @@ func slottedRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phas
 
 // accepted applies fact through handlers and fails unless the daemon accepted it: an error and a
 // refusal both fail it, so a reading after it is a reading of what the fact did.
+// If the handlers include admission, its committed rank reads finish before the fixture reads it.
 func accepted(t *testing.T, pool *pgxpool.Pool, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "dispatch", id, fact, handlers...)
+	result, err := applyRankedFact(t, context.Background(), pool, "dispatch", id, fact, handlers...)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -120,6 +122,7 @@ func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
 // claimability are the outbox's own (record.Store.DueRows, through startsOf); nothing here launches
 // an agent.
 func TestSlotKeptFromApprovalToMerge(t *testing.T) {
+	t.Parallel()
 	const competitor = "LEGION-300"
 
 	t.Run("the approved issue keeps its slot through its acceptance, retro and merge", func(t *testing.T) {
@@ -144,7 +147,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 		runStart(t, pool, approved)
 		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
-			Generation: 1, Claim: "claim-" + approved, Commit: "retro-head"}, admission.engine, admission)
+			Generation: 1, Claim: roleToken(t, approved, claim.RoleImplementer), Commit: "retro-head"}, admission.engine, admission)
 		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
 		assertSlots(t, pool, kept)
 		onItsSlot(t, pool, approved, claim.RoleMerger, "the merger runs on the slot the issue kept")
@@ -232,7 +235,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 		runStart(t, pool, approved)
 		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
-			Generation: 1, Claim: "claim-" + approved, Commit: "retro-head"}, admission.engine, admission)
+			Generation: 1, Claim: roleToken(t, approved, claim.RoleImplementer), Commit: "retro-head"}, admission.engine, admission)
 		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
 		claimableFor(t, pool, approved, claim.RoleMerger, "the merge of work accepted before it held a slot is not stopped")
 		heldWithNoSlot(t, pool, competitor)
@@ -318,6 +321,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 // role, and both moves are allowed while the pull request remains open. The engine handles the
 // move alone so the start must be claimable before any pass can grant another slot.
 func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
+	t.Parallel()
 	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
 		t.Run(string(from), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -335,7 +339,7 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 			standsIn(t, pool, approved, from, "the approved task reached the phase it will be sent back from")
 			tick(t, pool, admission, "pass-before-send-back")
 			assertSlots(t, pool, kept)
-			onItsSlot(t, pool, approved, phase.RoleFor(from), "the start before the send-back uses the kept slot")
+			onItsSlot(t, pool, approved, recordtest.LineRole(from), "the start before the send-back uses the kept slot")
 			heldWithNoSlot(t, pool, competitor)
 			runStart(t, pool, approved)
 
@@ -358,14 +362,14 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	accepted(t, pool, "retro-complete-"+key, intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer,
-		Generation: 1, Claim: claim.Token("claim-" + key), Commit: "head-42"}, admission.engine, admission)
+		Generation: 1, Claim: roleToken(t, key, claim.RoleImplementer), Commit: "head-42"}, admission.engine, admission)
 }
 
 // sendBackKeptWork applies the current worker's move to implementing with no admission pass.
 func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, from phase.Phase) {
 	t.Helper()
-	role := phase.RoleFor(from)
-	entry := spPhaseRow(t, pool, key, role).Entry
+	role := recordtest.LineRole(from)
+	entry := roleEntry(t, pool, key, role)
 	accepted(t, pool, "sent-back-"+key, intake.BackwardMove{Issue: key, Requester: role,
 		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}, admission.engine)
 	standsIn(t, pool, key, phase.Implementing, "the worker sent the task back to implementing")

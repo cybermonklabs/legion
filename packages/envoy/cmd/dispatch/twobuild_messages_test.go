@@ -26,18 +26,54 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── messages and subscription settings ───────────────────────────────────
 
-// settingsPolls is two of the delivery intake's settings polls (delivery.settingsPollInterval,
-// 30 s, unexported) and a margin: the window a standby of the build before generations compares
-// the consumers' settings with its own, twice.
-const settingsPolls = 2*30*time.Second + 5*time.Second
+// settingsPollsAfter is how many settings polls of durable p logged after the byte cursor. A
+// standby of a build before holds compares the durable's settings with its own and updates them in
+// place under the durable's consumer lease, at most every 30 s (consumerReconcileInterval in those
+// builds), and logs each pass. A build whose intake holds the hold, legion-envoy-v30.21.0 on,
+// stands by without touching the durable.
+func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
+	polls := 0
+	for line := range strings.Lines(p.Output.String()[cursor:]) {
+		line = strings.TrimRight(line, "\n")
+		message, _ := horizontest.Field(line, "msg")
+		lease, _ := horizontest.Field(line, "lease")
+		if message == "dispatch duty: leased pass ran" && lease == "delivery-consumer-"+durable {
+			polls++
+		}
+	}
+	return polls
+}
+
+// previousBuildPollsSettings reports whether the previous build is a build before holds: its
+// server_processes row is at the defaults of the fleet columns (schema_version 0), which
+// legion-envoy-v30.21.0 is the first release to write (firstRolloutRelease). It first waits for
+// both builds' processes to be registered.
+func previousBuildPollsSettings(t *testing.T, builds *twoBuilds) bool {
+	t.Helper()
+	ctx := testwait.Context(t)
+	type registry struct{ processes, beforeHolds int }
+	return testwait.Until(t, "both builds' processes registered in server_processes", func() (registry, bool) {
+		var read registry
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select count(*), count(*) filter (where schema_version = 0) from server_processes
+		`).Scan(&read.processes, &read.beforeHolds); err != nil {
+			t.Fatalf("read the registered server processes: %v", err)
+		}
+		return read, read.processes >= 2
+	}).beforeHolds > 0
+}
 
 // consumerGenerationKey is the consumer metadata key this tree stamps its generation under
 // (delivery.consumerGenerationKey, unexported).
@@ -194,6 +230,21 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 	return server.URL
 }
 
+// requireNoEligiblePartialPullRequests requires that the reconcile's counted FetchPullRequest
+// producer has no work. The fake lists no App installations, so the reconcile's merged-PR search
+// has none to search, and the unlabelled deploy pull requests fail classification before the
+// intake writes a row.
+func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when string) {
+	t.Helper()
+	partials, err := delivery.ListPartialPullRequests(testwait.Context(t), pool)
+	if err != nil {
+		t.Fatalf("%s, read eligible partial pull requests: %v", when, err)
+	}
+	if len(partials) > 0 {
+		t.Fatalf("%s, %d eligible partial pull requests leave the reconcile's counted handling producer active, so no handling snapshot can be taken", when, len(partials))
+	}
+}
+
 // handled is each pull request's done handlings, by number, in the order they were done, and how
 // many times a stopping process abandoned it.
 func (f *pullRequestFake) handled() (done map[int][]handling, abandoned map[int]int) {
@@ -223,9 +274,7 @@ func seedPullRequestSettings(t *testing.T, builds *twoBuilds) {
 
 // publishMergedPullRequest publishes a GitHub-shaped message, a merge of pull request number of
 // acme/deploy by octocat, on notifications.github.acme.deploy.pr.<number>, with delivery as its
-// message id, and answers the sequence the stream stored it at. That sequence is what tells a
-// repeat of the message from a replay of settled work: a take-over creates the durable again at
-// the ack floor it found, so the messages it delivers again are exactly those above that floor.
+// message id, and answers the sequence the stream stored it at.
 //
 // The payload names the head -- its repository, its branch and its commit -- as
 // publishMergedPullRequests does in multiprocess_test.go, so that handling it once settles the
@@ -282,11 +331,115 @@ func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before
 	}
 }
 
-// standbyWindow is how long a restarted process of this tree is watched while a process of the
-// build before holds delivers from a durable: a hold's whole TTL (delivery.intakeHoldTTL, 15 s),
-// two bind attempts (delivery.durableBindInterval, 2 s each) and a margin. A hold the process left
-// behind when it stopped has lapsed within it, so a take-over that waits for that lapse is seen.
-const standbyWindow = 15*time.Second + 2*2*time.Second + 3*time.Second
+// intakeHoldTTL is the production hold's TTL (delivery.intakeHoldTTL). The observation waits for
+// the database to record a renewal beyond the first expiry plus this TTL, not for a quiet span.
+const intakeHoldTTL = 15 * time.Second
+
+// bindingCheckEvery is how often a wait reads whether the restarted current build changed the
+// durable's binding: each read copies and scans the process's output and asks NATS for the
+// consumer, so a wait makes it at this pace rather than at testwait's.
+const bindingCheckEvery = 200 * time.Millisecond
+
+// readIntakeDecision reports whether p logged a terminal events-intake decision in a complete line
+// after the byte cursor. It advances the cursor past each complete line and leaves an unfinished
+// line for the next read. A cursor inside a line skips that line even once it is finished: it did
+// not begin after the observation boundary.
+func readIntakeDecision(p *dispatchProcess, cursor *int) bool {
+	output := p.Output.String()
+	for *cursor < len(output) {
+		end := strings.IndexByte(output[*cursor:], '\n')
+		if end < 0 {
+			break
+		}
+		start := *cursor
+		*cursor += end + 1
+		if start > 0 && output[start-1] != '\n' {
+			continue
+		}
+		line := output[start : *cursor-1]
+		if name, _ := horizontest.Field(line, "name"); name != bus.DispatchDeliveryDurable {
+			continue
+		}
+		switch message, _ := horizontest.Field(line, "msg"); message {
+		case "dispatch delivery: NATS consumer held by another process; standing by",
+			"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
+			"dispatch delivery: NATS consumer bound":
+			return true
+		}
+	}
+	return false
+}
+
+// waitForIntakeDecision waits for this process's next terminal events-intake decision, a forbidden
+// bind among them, so the caller's ownership assertion judges it. A changed binding, read every
+// bindingCheckEvery, also ends the wait rather than hiding a failed ownership assertion behind the
+// missing next refusal.
+func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, bindingChanged func() bool) {
+	t.Helper()
+	var lastBindingCheck time.Time
+	testwait.Until(t, fmt.Sprintf("a terminal %s intake decision %s", bus.DispatchDeliveryDurable, when), func() (*cmdtest.LockedBuffer, bool) {
+		if readIntakeDecision(p, &cursor) {
+			return nil, true
+		}
+		if bindingChanged != nil && time.Since(lastBindingCheck) >= bindingCheckEvery {
+			lastBindingCheck = time.Now()
+			if bindingChanged() {
+				return nil, true
+			}
+		}
+		return p.Output, false
+	})
+}
+
+// waitForIntakeHoldRenewal observes one holder/token until its expiry advances a whole TTL.
+// Ownership changes return to the caller's original assertion first; a vanished or replaced
+// hold that assertion cannot explain is an error, never an observation of renewal.
+func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged func() bool) error {
+	t.Helper()
+	ctx := testwait.Context(t)
+	read := func() (holder, token string, expiresAt time.Time, err error) {
+		err = pool.QueryRow(ctx, `
+			select holder::text, token, expires_at from duty_holds where name = $1
+		`, "delivery-intake-"+bus.DispatchDeliveryDurable).Scan(&holder, &token, &expiresAt)
+		return
+	}
+	holder, token, expiry, err := read()
+	if err != nil {
+		return fmt.Errorf("read the events intake's hold before its renewal: %w", err)
+	}
+	var observationErr error
+	var lastBindingCheck time.Time
+	previousExpiry := expiry
+	renewedPast := expiry.Add(intakeHoldTTL)
+	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (time.Time, bool) {
+		nowHolder, nowToken, expiresAt, err := read()
+		now := time.Now()
+		if lastBindingCheck.IsZero() || !expiresAt.Equal(previousExpiry) || now.Sub(lastBindingCheck) >= bindingCheckEvery {
+			lastBindingCheck = now
+			if bindingChanged() {
+				return time.Time{}, true
+			}
+		}
+		previousExpiry = expiresAt
+		if err != nil {
+			observationErr = fmt.Errorf("read the events intake's hold during its renewal: %w", err)
+			return time.Time{}, true
+		}
+		if nowHolder != holder || nowToken != token {
+			observationErr = fmt.Errorf("the events intake's hold changed from holder %s token %q to holder %s token %q before its renewal", holder, token, nowHolder, nowToken)
+			return time.Time{}, true
+		}
+		return expiresAt, !expiresAt.Before(renewedPast)
+	})
+	return observationErr
+}
+
+func twoBuildsBuffers(builds *twoBuilds) func() string {
+	return func() string {
+		return fmt.Sprintf("the %s:\n%s\nthe %s:\n%s",
+			builds.previousName(), builds.previous().Output.String(), builds.currentName(), builds.current().Output.String())
+	}
+}
 
 // consumerBinding is where the durable delivers and whether a subscriber is bound there.
 func consumerBinding(t *testing.T, js natsgo.JetStreamContext, durable string) string {
@@ -302,64 +455,184 @@ func consumerBinding(t *testing.T, js natsgo.JetStreamContext, durable string) s
 // each build while it holds the intake.
 const pullRequestMessages = 50
 
-// handOver is one stop of the process holding the events durable and the take-over that follows
-// it: which build stopped and which took over, when the stopping process had exited, the stream
-// sequence each of that half's messages was stored at, the sequence the durable delivered from
-// once the take-over had bound it, the messages the stopping process logged handing back, and
-// the durable's in-flight window.
-//
-// Those two last are what bound the messages a hand-over may have handled twice, and between
-// them they are the whole of it, since a message is delivered a second time only where the
-// durable was made to deliver it again:
-//
-//   - A take-over of this tree's deletes the durable and creates it again at the ack floor it
-//     read plus one (delivery.takeOverConfig), and every message from that sequence on is
-//     delivered to the new holder. The floor is contiguous and four handlers run at once (the
-//     durable's MaxAckPending), so the messages above it are the ones the stopping process had
-//     in its handlers and the ones whose acknowledgement landed while an earlier message's had
-//     not. The stopping process can still be finishing those handlers while the take-over runs:
-//     a build before holds unsubscribes first and acknowledges after (its own StopDelivering
-//     says so), which is what leaves its last handlings on both sides of the hand-over.
-//   - A hand-back is the other way, and the stopping process says so in its log, naming the
-//     message's subject: a handler the stop gave up, or an acknowledgement neither it nor the
-//     stop could publish.
-//
-// A take-over that binds the durable as it stands, which is what a build before holds does
-// when it finds it unbound, delivers nothing again: start is then past every sequence, and a
-// hand-back is the only repeat that half allows.
-type handOver struct {
-	stopping, taking string
-	at               time.Time
-	sequences        map[int]uint64
-	start            uint64
-	handedBack       map[int]bool
-	window           int
+// messagesRow is what TestTwoBuildsPassMessagesBothWays keeps across its hand-overs: its builds,
+// the JetStream context it publishes and reads the durables on, the fake its builds call, and the
+// stream sequence of each message it published, whichever half published it. It also keeps what
+// a failure of the row logs (logOnFailure): the events durable's whole consumer info as read at
+// each bind of it and just before each stop of its holder (readEventsDurable), and every process
+// the row started, since builds.a and builds.b name only the latest process of each build.
+type messagesRow struct {
+	builds    *twoBuilds
+	js        natsgo.JetStreamContext
+	fake      *pullRequestFake
+	sequences map[int]uint64
+
+	durableReads []string
+	processes    []startedProcess
 }
 
-// holds reports whether number is one of the messages this hand-over's half published.
-func (h handOver) holds(number int) bool { _, published := h.sequences[number]; return published }
+// startedProcess is a process the row started, and what the failure's log calls it.
+type startedProcess struct {
+	name    string
+	process *dispatchProcess
+}
 
-// replayed reports whether this hand-over had number delivered a second time: the take-over
-// created the durable again at or below its sequence, or the stopping process handed it back.
-func (h handOver) replayed(number int) bool {
-	return h.sequences[number] >= h.start || h.handedBack[number]
+// started keeps p, a process of build the row has just started, for the failure's log, and
+// returns it.
+func (r *messagesRow) started(build string, p *dispatchProcess) *dispatchProcess {
+	r.processes = append(r.processes, startedProcess{
+		name:    fmt.Sprintf("process %d the row started, of the %s", len(r.processes)+1, build),
+		process: p,
+	})
+	return p
+}
+
+// readEventsDurable keeps the events durable's whole consumer info as it reads now, as JSON, for
+// the failure's log, under when: the bind or the stop it is read at, and returns it, or the read's
+// error. A read that fails is kept as its error. An encoding that fails is kept as its error too,
+// and is no error of the read, which still returns the info it read.
+func (r *messagesRow) readEventsDurable(when string) (*natsgo.ConsumerInfo, error) {
+	read := when + " (" + time.Now().Format("15:04:05.000") + "): "
+	info, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	if err != nil {
+		r.durableReads = append(r.durableReads, read+"the read failed: "+err.Error())
+		return nil, err
+	}
+	encoded, err := json.Marshal(info)
+	if err != nil {
+		r.durableReads = append(r.durableReads, read+"the encoding failed: "+err.Error())
+		return info, nil
+	}
+	r.durableReads = append(r.durableReads, read+string(encoded))
+	return info, nil
+}
+
+// waitForBinds waits for p, which a failure calls name, to have bound each delivery durable more
+// times than before says, and reads the events durable once p has bound it (readEventsDurable).
+// That read serves only the failure's log, so one that fails is kept there and fails nothing.
+func (r *messagesRow) waitForBinds(t *testing.T, p *dispatchProcess, name string, before map[string]int) {
+	t.Helper()
+	for _, durable := range deliveryDurables {
+		waitForBound(t, p, name, durable, before[durable], 60*time.Second)
+		if durable == bus.DispatchDeliveryDurable {
+			r.readEventsDurable("once the " + name + " bound it")
+		}
+	}
+}
+
+// logOnFailure has the row, once it has failed, log the events durable's consumer info as it read
+// it and the `dispatch delivery:` lines of every process it started, in the order it started them.
+func (r *messagesRow) logOnFailure(t *testing.T) {
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		t.Logf("the %s durable's consumer info, as read at each bind of it and just before each stop of its holder:\n%s",
+			bus.DispatchDeliveryDurable, strings.Join(r.durableReads, "\n"))
+		for _, started := range r.processes {
+			t.Logf("the `dispatch delivery:` lines of %s:\n%s", started.name,
+				strings.Join(started.process.logLines("dispatch delivery:"), "\n"))
+		}
+	})
+}
+
+// handOver is one stop of the process holding the events durable and the take-over that follows
+// it: which build stopped and which took over, when the stop began (stopBegan) and when the
+// stopping process had exited (exited), the durable's ack floor just before the stop (floor, when
+// floorRead says its read did not fail), the lowest sequence the taking build handled after the
+// stop began (start, deliveredFrom), the messages the stopping process logged handing back, and
+// the durable's in-flight window, the most repeats the row allows the hand-over.
+//
+// A message at or below the floor read just before the stop was acknowledged before the stop
+// began: a repeat of one that the hand-over delivered fails the row. A failed read before the
+// stop fails the row as well (publishAcrossStop), and leaves the hand-over no floor to check its
+// repeats against, while every other check of them still runs.
+//
+// start is read off the handlings, never off the durable's config: a kept durable keeps the
+// OptStartSeq it was created with, which says nothing of where it delivers from after the
+// hand-over.
+type handOver struct {
+	stopping, taking  string
+	stopBegan, exited time.Time
+	floor             uint64
+	floorRead         bool
+	start             uint64
+	handedBack        map[int]bool
+	window            int
+}
+
+// floorText is what a report says of the durable's ack floor just before the stop.
+func (h handOver) floorText() string {
+	if !h.floorRead {
+		return "no ack floor, since its read just before the stop failed, which fails the row, so no repeat was checked against one"
+	}
+	return "ack floor " + strconv.FormatUint(h.floor, 10)
+}
+
+// delivered is what a report says of start (deliveredFrom).
+func (h handOver) delivered() string {
+	if h.start == math.MaxUint64 {
+		return "none of the row's messages"
+	}
+	return "from sequence " + strconv.FormatUint(h.start, 10)
+}
+
+// deliveredFrom is the lowest stream sequence among the messages done records over's taking
+// build handling after over's stop began (stopBegan), or past every sequence when that build
+// handled none of them.
+func deliveredFrom(over handOver, done map[int][]handling, sequences map[int]uint64) uint64 {
+	start := uint64(math.MaxUint64)
+	for number, handlings := range done {
+		for _, handled := range handlings {
+			if handled.build == over.taking && handled.at.After(over.stopBegan) {
+				start = min(start, sequences[number])
+			}
+		}
+	}
+	return start
+}
+
+// deliveredAgainBy is the index in overs of the hand-over that delivered a message handled twice,
+// as handlings, a second time, whichever half published it: the one whose stopping build did the
+// first handling before its process had exited (exited) and whose taking build did the second
+// after its stop began (stopBegan). Both handlings can lie between those two times, since the
+// taking build can take the durable over before the stopping process has exited. It answers false
+// for any other handlings.
+func deliveredAgainBy(overs []handOver, handlings []handling) (int, bool) {
+	if len(handlings) != 2 {
+		return 0, false
+	}
+	first, second := handlings[0], handlings[1]
+	for index, over := range overs {
+		if first.build == over.stopping && first.at.Before(over.exited) &&
+			second.build == over.taking && second.at.After(over.stopBegan) {
+			return index, true
+		}
+	}
+	return 0, false
 }
 
 // publishAcrossStop publishes a merged pull request for each of numbers while holder delivers from
-// the events durable, stops holder gracefully once ten of them are handled, and waits for standby to
-// take both delivery durables over and for every one of numbers to be handled. It returns that
-// hand-over: its time is after holder's process exited, so every handling holder did is before it.
+// the events durable, keeping each one's stream sequence in r.sequences, stops holder gracefully
+// once ten of them are handled, and waits for standby to take both delivery durables over and for
+// every one of numbers to be handled. It returns that hand-over, whose start deliveredFrom reads
+// once every message of the row is handled. Its stopBegan is read just before holder is signalled,
+// so every handling standby does after the hand-over comes after it, those before holder's
+// process exited included; its exited is read once holder's process has exited, so every handling
+// holder did comes before it.
 //
 // Nothing reads a durable from holder's stop until standby has bound it. A take-over of this
-// tree's deletes the durable and creates it again (delivery.takeOverConfig), so between those two
-// calls the durable does not exist, and standby can be in that gap as holder's process exits:
-// holder lets go of its hold before it exits, and standby's next poll takes the hold and the
-// durable. Every release from legion-envoy-v30.21.0 on takes the durables over that way, so the
-// gap comes in both hand-overs. The window is therefore read while holder still delivers.
-func publishAcrossStop(t *testing.T, builds *twoBuilds, js natsgo.JetStreamContext, fake *pullRequestFake, numbers []int, holder, standby *dispatchProcess) handOver {
+// tree's that creates the durable again deletes it first (delivery.heldDurable.finishTakeOver), so
+// between those two calls the durable does not exist, and standby can be in that gap as holder's
+// process exits. The window, and the consumer info that gives the hand-over its ack floor and the
+// failure's log its read (readEventsDurable), are therefore read while holder still delivers, and
+// the consumer info again once standby has bound the durable.
+// A failed read just before the stop fails the row, naming its error, and leaves the hand-over no
+// ack floor; the row goes on, so its failure still reports every other finding.
+func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, standby *dispatchProcess) handOver {
 	t.Helper()
 	handledOf := func() int {
-		done, _ := fake.handled()
+		done, _ := r.fake.handled()
 		count := 0
 		for _, number := range numbers {
 			if len(done[number]) > 0 {
@@ -368,16 +641,15 @@ func publishAcrossStop(t *testing.T, builds *twoBuilds, js natsgo.JetStreamConte
 		}
 		return count
 	}
-	sequences := make(map[int]uint64, len(numbers))
 	for _, number := range numbers {
-		sequences[number] = publishMergedPullRequest(t, js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))))
+		r.sequences[number] = publishMergedPullRequest(t, r.js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))))
 	}
 	// The holder stops with the messages part handled: past the first ten, well before the last,
 	// at 300 ms a message.
 	deadline := time.Now().Add(60 * time.Second)
 	for handledOf() < 10 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the %s handled %d of %d pull requests within 60s:\n%s", builds.buildName(holder), handledOf(), len(numbers), holder.Output.String())
+			t.Fatalf("the %s handled %d of %d pull requests within 60s:\n%s", r.builds.buildName(holder), handledOf(), len(numbers), holder.Output.String())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -385,24 +657,25 @@ func publishAcrossStop(t *testing.T, builds *twoBuilds, js natsgo.JetStreamConte
 	for _, durable := range deliveryDurables {
 		standbyBound[durable] = boundLines(standby, durable)
 	}
-	before := deliverSubjectOf(t, js, bus.DispatchDeliveryDurable)
-	window := readBusSettings(t, js).Consumers[bus.DispatchDeliveryDurable].MaxAckPending
-	stop(t, holder)
 	over := handOver{
-		stopping: builds.buildName(holder), taking: builds.buildName(standby), at: time.Now(),
-		sequences: sequences, window: window,
+		stopping: r.builds.buildName(holder), taking: r.builds.buildName(standby),
+		window: readBusSettings(t, r.js).Consumers[bus.DispatchDeliveryDurable].MaxAckPending,
 	}
+	info, err := r.readEventsDurable("just before the " + over.stopping + "'s stop")
+	if err != nil {
+		t.Errorf("the read of the %s durable just before the %s's stop failed, so the hand-over from the %s to the %s has no ack floor to check its repeats against: %v",
+			bus.DispatchDeliveryDurable, over.stopping, over.stopping, over.taking, err)
+	} else {
+		over.floor, over.floorRead = info.AckFloor.Stream, true
+	}
+	over.stopBegan = time.Now()
+	stop(t, holder)
+	over.exited = time.Now()
 	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handledOf(), len(numbers))
-	for _, durable := range deliveryDurables {
-		waitForBound(t, standby, over.taking, durable, standbyBound[durable], 60*time.Second)
-	}
-	// Read once the take-over has bound the durable: a take-over that created it again delivers
-	// from the sequence it created it at, and one that bound the durable as it stands -- which
-	// leaves the deliver subject it had -- delivers nothing again.
-	over.start = startedFrom(t, js, bus.DispatchDeliveryDurable, before)
+	r.waitForBinds(t, standby, over.taking, standbyBound)
 	over.handedBack = handedBackNumbers(holder)
-	t.Logf("the %s took the durable over delivering from sequence %d; the %s had logged handing back %v",
-		over.taking, over.start, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
+	t.Logf("the %s took the durables over; the %s had logged handing back %v",
+		over.taking, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
 	deadline = time.Now().Add(120 * time.Second)
 	for handledOf() < len(numbers) {
 		if time.Now().After(deadline) {
@@ -414,51 +687,52 @@ func publishAcrossStop(t *testing.T, builds *twoBuilds, js natsgo.JetStreamConte
 	return over
 }
 
-// deliverSubjectOf is where durable delivers now.
-func deliverSubjectOf(t *testing.T, js natsgo.JetStreamContext, durable string) string {
-	t.Helper()
-	info, err := js.ConsumerInfo(bus.Stream, durable)
-	if err != nil {
-		t.Fatalf("read the durable %s: %v", durable, err)
-	}
-	return info.Config.DeliverSubject
+// acknowledgeCall is what intakeDelivery.acknowledge (delivery/intake_delivery.go) names its call
+// to callNATS, callNATS(d.tuning, "acknowledge message", ...), which builds each line it logs when
+// that call fails from "dispatch delivery: " and that name (handBackMessages).
+const acknowledgeCall = "acknowledge message"
+
+// handBackMessages is the lines of the events intake that the row counts as a hand-back, each
+// logged with the message's subject:
+//
+//   - a handler its stop gave up: Intake.deliver's line (delivery/intake.go), before it calls
+//     intakeDelivery.handBack;
+//   - an envelope whose pull request's head row was not stored: Intake.deliver's line
+//     (delivery/intake.go), before it hands the envelope back with a delay;
+//   - an acknowledgement NATS refused, which intakeDelivery.acknowledge hands back when the refusal
+//     comes in time: callNATS's line for acknowledgeCall (delivery/intake_delivery.go), "dispatch
+//     delivery: "+what for any error but two, and that followed by ": the connection had closed"
+//     or ": the connection is reconnecting, so the message is left with the durable for its ack
+//     wait" for those two.
+//
+// The job intake's line for a message it hands back (delivery/jobs.go) names a job event's
+// subject, never a pull request's, so it is not one of them.
+var handBackMessages = []string{
+	"dispatch delivery: the intake stopped before the event's handling finished; handing it back",
+	"dispatch delivery: a pull request's head row was not stored; handing the envelope back",
+	"dispatch delivery: " + acknowledgeCall,
+	"dispatch delivery: " + acknowledgeCall + ": the connection had closed",
+	"dispatch delivery: " + acknowledgeCall + ": the connection is reconnecting, so the message is left with the durable for its ack wait",
 }
 
-// startedFrom is the stream sequence durable delivers from after a take-over that left it
-// delivering somewhere other than before: its OptStartSeq, which a take-over of this tree sets
-// to the ack floor it read plus one. A durable still delivering at before was bound as it
-// stands and delivers nothing again, which is every sequence past the stream's last.
-func startedFrom(t *testing.T, js natsgo.JetStreamContext, durable, before string) uint64 {
-	t.Helper()
-	info, err := js.ConsumerInfo(bus.Stream, durable)
-	if err != nil {
-		t.Fatalf("read the durable %s: %v", durable, err)
-	}
-	if info.Config.DeliverSubject == before || info.Config.OptStartSeq == 0 {
-		return math.MaxUint64
-	}
-	return info.Config.OptStartSeq
-}
-
-// handedBackNumbers is every pull request p logged handing back rather than acknowledging: a
-// handler its stop gave up, and an acknowledgement neither the handler nor the stop could
-// publish. Both lines name the message's subject, whose last token is the pull request number.
+// handedBackNumbers is every pull request p logged handing back rather than acknowledging, by
+// handBackMessages. Each line names the message's subject, whose last token is the pull request
+// number.
 func handedBackNumbers(p *dispatchProcess) map[int]bool {
 	numbers := map[int]bool{}
-	lines := append(
-		p.logLines(`msg="dispatch delivery: the intake stopped before the event's handling finished; handing it back"`),
-		p.logLines(`msg="dispatch delivery: answer the held message"`)...)
-	for _, line := range lines {
-		_, after, found := strings.Cut(line, "subject=notifications.github.acme.deploy.pr.")
-		if !found {
-			continue
-		}
-		digits := after
-		if end := strings.IndexAny(digits, " \t\""); end >= 0 {
-			digits = digits[:end]
-		}
-		if number, err := strconv.Atoi(digits); err == nil {
-			numbers[number] = true
+	for _, message := range handBackMessages {
+		for _, line := range p.logLines(`msg="` + message + `"`) {
+			_, after, found := strings.Cut(line, "subject=notifications.github.acme.deploy.pr.")
+			if !found {
+				continue
+			}
+			digits := after
+			if end := strings.IndexAny(digits, " \t\""); end >= 0 {
+				digits = digits[:end]
+			}
+			if number, err := strconv.Atoi(digits); err == nil {
+				numbers[number] = true
+			}
 		}
 	}
 	return numbers
@@ -479,34 +753,48 @@ func pullRequestNumbers(first, count int) []int {
 // messages are each handled, the set of their delivery ids the set handled, across a graceful
 // stop of the build that holds the intake: this tree first, then the previous build.
 //
-// A hand-over is where a repeat can come from, and the durable's ack floor is what bounds it. A
-// take-over creates the durable again at the floor it found plus one
-// (delivery.takeOverConfig), so the next holder is delivered every message above that floor.
-// Four handlers run at once (the durable's MaxAckPending), each finishing in its own time, so
-// at the moment a holder's process exits the messages above its floor are the ones it had in
-// its handlers and the ones whose acknowledgement landed while an earlier message's had not.
-// Each of those may be handled a second time, by the build that took the durable over, after
-// the stopping process exited.
+// Four handlers run at once (the durable's MaxAckPending), each finishing in its own time, so when
+// a holder's process exits it may not have had every message it was delivered acknowledged, and a
+// take-over delivers some of them again (takeOverStart's doc states how many a take-over of this
+// tree's does). Each message delivered again may be handled a second time, by the build that took
+// the durable over, even before the stopping process has exited (deliveredAgainBy).
 //
-// So a repeat is allowed only where the row can show it was one of those: the message's stream
-// sequence is above the floor the stopping process left (handOver.replayed), its first handling
-// is the stopping build's before that process exited, its second is the taking build's after,
-// and there are no more of them at one hand-over than the durable's in-flight window. Every
-// other repeat fails the row — a message handled twice by one build, a third handling, a
-// handling once the hand-over has settled, and above all a repeat of a message at or below the
-// floor, which is work the hand-over had no reason to deliver again. A message no build handled
-// fails it too.
+// So a repeat is allowed only where the row can show it came from a hand-over: its first handling
+// is the stopping build's before that process exited, its second the taking build's after that
+// stop began (deliveredAgainBy), whichever half published the message, its stream sequence is
+// above the ack floor the durable had just before that stop (handOver.floor), and there are no
+// more of them at one hand-over than the durable's in-flight window. Every other repeat fails the
+// row -- a message handled twice by one build, a third handling, two handlings no hand-over
+// accounts for, and above all a repeat of a message at or below that floor, which was
+// acknowledged before the stop began. A failed read of the durable before a stop fails the row as
+// well, and leaves that hand-over no floor to check its repeats against, while every other check
+// of the row still runs. A message no build handled fails the row too. A failure of the row also
+// logs the events durable's consumer info as read at each bind of it and just before each stop of
+// its holder, and the `dispatch delivery:` lines of every process the row started
+// (messagesRow.logOnFailure).
 //
 // The delivery durables' filter, ack wait, ack bound and generation, and the stream's age,
-// duplicate window, subjects and replicas, stay as they are across two settings polls with both
-// builds running, and across a restart of each build in turn. While a process of the previous
-// build delivers from the durable, a restarted process of this tree stands by rather than take
-// the durable from it. From legion-envoy-v30.21.0 on, the previous build holds the durable's
-// hold, and the restarted process stands by because takeHold refuses a live hold. A build before
-// holds, such as the first-rollout build, delivers under no hold, and the restarted process
-// stands by because it finds the durable bound to a subject no hold recorded (boundElsewhere).
+// duplicate window, subjects and replicas, stay as they are with both builds running, and across a
+// restart of each build in turn. A previous build before holds, such as the first-rollout build,
+// polls the durables' settings while it stands by, and the settings are read after two of its
+// polls of each durable; a build that holds the hold polls nothing, so there is nothing to wait for.
+// While a process of the previous build delivers from the durable, a restarted process of this
+// tree stands by rather than take the durable from it. From legion-envoy-v30.21.0 on, the previous
+// build holds the durable's hold, and the restarted process stands by because takeHold refuses a
+// live hold. A build before holds delivers under no hold, and the restarted process stands by
+// because it finds the durable bound to a subject no hold recorded (boundElsewhere).
+//
+// Reconcile stays enabled, with no eligible partial rows after both builds boot or after either
+// hand-over drains. The final handling snapshot follows the drained durable and the restarted
+// previous process's terminal events-intake decision.
+//
+// The restarted current process must stand by on its first terminal decision and on a fresh one
+// after the same holder/token's expiry advances by a full 15-second hold TTL. These checks cover
+// the observed attempts and published work, not every future poll of a running process.
 func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	seedPullRequestSettings(t, builds)
 	// One App key for both builds; each build calls its own server of the one fake, so each
 	// handling is recorded with the build that did it.
@@ -515,21 +803,23 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	previousEnv, currentEnv := maps.Clone(app), maps.Clone(app)
 	previousEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.previousName())
 	currentEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.currentName())
-
-	// This tree creates the durables, stamped with its generation, and holds them; the previous
-	// build starts beside it as a standby, which is a rolling release's first moment.
-	builds.startCurrent(t, currentEnv)
-	for _, durable := range deliveryDurables {
-		waitForBound(t, builds.current(), builds.currentName(), durable, 0, 60*time.Second)
-	}
-	builds.startPrevious(t, previousEnv)
-
 	js, err := testnats.Connect(t, builds.nats).JetStream()
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
+	row := &messagesRow{builds: builds, js: js, fake: fake, sequences: map[int]uint64{}}
+	row.logOnFailure(t)
+
+	// This tree creates the durables, stamped with its generation, and holds them; the previous
+	// build starts beside it as a standby, which is a rolling release's first moment.
+	row.started(builds.currentName(), builds.startCurrent(t, currentEnv))
+	row.waitForBinds(t, builds.current(), builds.currentName(), nil)
+	row.started(builds.previousName(), builds.startPrevious(t, previousEnv))
+
 	head := streamHead(t, js)
+	settingsCursor := builds.previous().Output.Len()
 	baseline := readBusSettings(t, js)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before publishing")
 	t.Logf("bus settings with both builds running: %+v", baseline)
 
 	t.Run("outbox events", func(t *testing.T) {
@@ -552,58 +842,91 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		}
 	})
 
-	time.Sleep(settingsPolls)
-	requireBusSettings(t, js, baseline, "after two settings polls with both builds running")
+	if previousBuildPollsSettings(t, builds) {
+		for _, durable := range deliveryDurables {
+			testwait.Until(t, fmt.Sprintf("two settings polls of %s by the %s", durable, builds.previousName()), func() (int, bool) {
+				polls := settingsPollsAfter(builds.previous(), settingsCursor, durable)
+				return polls, polls >= 2
+			})
+		}
+		requireBusSettings(t, js, baseline, "after two settings polls of each durable by the previous build")
+	} else {
+		t.Logf("the %s holds the intake's hold, so its standby polls no durable's settings", builds.previousName())
+	}
 
 	if boundLines(builds.previous(), bus.DispatchDeliveryDurable) != 0 {
 		t.Fatalf("the %s bound %s while the %s held it:\n%s", builds.previousName(), bus.DispatchDeliveryDurable,
 			builds.currentName(), builds.previous().Output.String())
 	}
 	half := pullRequestMessages / 2
-	currentHandOver := publishAcrossStop(t, builds, js, fake, pullRequestNumbers(1001, half), builds.current(), builds.previous())
+	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
 
 	// This tree, stopped above, comes back while the previous build delivers from the durable: it
 	// stands by and never takes the binding from it. A previous build from legion-envoy-v30.21.0 on
 	// holds the durable's hold, which takeHold refuses while it is live; a build before holds
 	// delivers under no hold, and the restarted build finds the durable bound elsewhere.
 	binding := consumerBinding(t, js, bus.DispatchDeliveryDurable)
-	builds.startCurrent(t, currentEnv)
-	time.Sleep(standbyWindow)
-	if bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable); bound > 0 || now != binding {
-		t.Errorf("the restarted %s took %s from the %s, which delivers from it under no hold: the durable was %s and is %s, and the restarted build logged %d binds:\n%s",
-			builds.currentName(), bus.DispatchDeliveryDurable, builds.previousName(), binding, now, bound, builds.current().Output.String())
+	row.started(builds.currentName(), builds.startCurrent(t, currentEnv))
+	waitForIntakeDecision(t, builds.current(), 0, "after the current build restarted", nil)
+	bindingChanged := func() bool {
+		return boundLines(builds.current(), bus.DispatchDeliveryDurable) > 0 || consumerBinding(t, js, bus.DispatchDeliveryDurable) != binding
 	}
+	requireStandby := func() {
+		t.Helper()
+		if bindingChanged() {
+			bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable)
+			t.Fatalf("the restarted %s took %s from the %s, which delivers from it under no hold: the durable was %s and is %s, and the restarted build logged %d binds:\n%s",
+				builds.currentName(), bus.DispatchDeliveryDurable, builds.previousName(), binding, now, bound, builds.current().Output.String())
+		}
+	}
+	requireStandby()
+	renewalErr := waitForIntakeHoldRenewal(t, builds.database.Pool, bindingChanged)
+	requireStandby()
+	if renewalErr != nil {
+		t.Fatal(renewalErr)
+	}
+	cursor := builds.current().Output.Len()
+	waitForIntakeDecision(t, builds.current(), cursor, "after the events intake's hold renewed past its original expiry", bindingChanged)
+	requireStandby()
 	requireBusSettings(t, js, baseline, "after the current build restarted")
 
 	// The previous build, now the holder, stops with the second half part handled; this tree
 	// takes the durables over, and the previous build comes back.
-	previousHandOver := publishAcrossStop(t, builds, js, fake, pullRequestNumbers(1001+half, pullRequestMessages-half), builds.previous(), builds.current())
-	builds.startPrevious(t, previousEnv)
+	previousHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001+half, pullRequestMessages-half), builds.previous(), builds.current())
+	row.started(builds.previousName(), builds.startPrevious(t, previousEnv))
 	requireBusSettings(t, js, baseline, "after the previous build restarted")
 
 	// Read last, after both restarts, so a message either hand-over delivered again and had
 	// handled again is counted. A handling a stopping process abandoned is one of them: it is
 	// counted at its read of the first commit, which it made, and NATS delivers that message again,
-	// so the build that took the durable over handles it once more -- a repeat the hand-over's
-	// in-flight window bounds, with the messages whose acknowledgement landed above the floor.
-	time.Sleep(5 * time.Second)
+	// so the build that took the durable over handles it once more.
+	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", nil)
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over", 60*time.Second)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before the handling snapshot")
 	done, abandoned := fake.handled()
 	handOvers := []handOver{currentHandOver, previousHandOver}
-	var twice, again, unhandled []string
-	repeats := map[string]int{}
+	for index := range handOvers {
+		handOvers[index].start = deliveredFrom(handOvers[index], done, row.sequences)
+	}
+	var twice, unhandled []string
+	again := make([][]string, len(handOvers))
 	for number, handlings := range done {
-		over, found := handOverOf(handOvers, number)
+		if len(handlings) == 1 {
+			continue
+		}
+		described := fmt.Sprintf("#%d seq %d %d time(s) %v", number, row.sequences[number], len(handlings), handlings)
+		index, found := deliveredAgainBy(handOvers, handlings)
 		switch {
-		case len(handlings) == 1 && found:
-		case len(handlings) == 2 && found && over.replayed(number) &&
-			handlings[0].build == over.stopping && handlings[0].at.Before(over.at) &&
-			handlings[1].build == over.taking && handlings[1].at.After(over.at):
-			repeats[over.stopping]++
-			again = append(again, fmt.Sprintf("#%d %v", number, handlings))
+		case !found:
+			twice = append(twice, described)
+		case handOvers[index].floorRead && row.sequences[number] <= handOvers[index].floor:
+			over := handOvers[index]
+			twice = append(twice, fmt.Sprintf("%s, at or below the ack floor %d the durable had just before the %s's stop, delivered again by the hand-over to the %s",
+				described, over.floor, over.stopping, over.taking))
 		default:
-			twice = append(twice, fmt.Sprintf("#%d seq %d %d time(s) %v (the %s's hand-over delivered from sequence %d and handed back %v)",
-				number, over.sequences[number], len(handlings), handlings, over.stopping, over.start,
-				slices.Sorted(maps.Keys(over.handedBack))))
+			again[index] = append(again[index], described)
 		}
 	}
 	for _, number := range pullRequestNumbers(1001, pullRequestMessages) {
@@ -613,32 +936,22 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	}
 	if len(done) != pullRequestMessages || len(twice) > 0 || len(unhandled) > 0 {
 		slices.Sort(twice)
-		t.Errorf("the %d GitHub messages were handled as %d distinct pull requests; handled again outside what the hand-overs had to deliver again: %v; never handled: %v",
+		t.Errorf("the %d GitHub messages were handled as %d distinct pull requests; handled more than once other than once by a hand-over's stopping build before its process exited and once by its taking build after its stop began, or delivered again by a hand-over at or below the ack floor the durable had just before its stop: %v; never handled: %v",
 			pullRequestMessages, len(done), twice, unhandled)
 	}
-	for _, over := range handOvers {
-		if repeats[over.stopping] > over.window {
-			t.Errorf("the hand-over from the %s had %d message(s) handled again, more than the durable's in-flight window of %d: the stop left more unsettled than it can have had in its handlers (it delivered again from sequence %d)",
-				over.stopping, repeats[over.stopping], over.window, over.start)
+	for index, over := range handOvers {
+		slices.Sort(again[index])
+		t.Logf("the hand-over from the %s to the %s, its stop begun at %s and the %s's process exited at %s: the durable had %s just before the stop; handled %s by the %s after the stop began; the %s logged handing back %v; handled again by the %s, against an in-flight window of %d: %v",
+			over.stopping, over.taking, over.stopBegan.Format("15:04:05.000"), over.stopping, over.exited.Format("15:04:05.000"), over.floorText(), over.delivered(), over.taking,
+			over.stopping, slices.Sorted(maps.Keys(over.handedBack)), over.taking, over.window, again[index])
+		if len(again[index]) > over.window {
+			t.Errorf("the hand-over from the %s had %d message(s) handled again, more than the durable's in-flight window of %d: the take-over delivered again more than the stopping process can have had unacknowledged (handled %s by the %s after it)",
+				over.stopping, len(again[index]), over.window, over.delivered(), over.taking)
 		}
 	}
 	if len(abandoned) > 0 {
 		t.Logf("handlings a stopping process abandoned unfinished, each handled again after: %v", abandoned)
 	}
-	if len(again) > 0 {
-		slices.Sort(again)
-		t.Logf("messages this hand-over had to deliver again, handled once more by the build that took the durable over: %v", again)
-	}
-}
-
-// handOverOf is the hand-over whose half published number, and whether one did.
-func handOverOf(overs []handOver, number int) (handOver, bool) {
-	for _, over := range overs {
-		if over.holds(number) {
-			return over, true
-		}
-	}
-	return handOver{}, false
 }
 
 // publishedEventIDs is the id of every event the outbox has published, as the stream's envelopes

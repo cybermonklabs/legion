@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -41,6 +42,7 @@ func earlierSlotAdmission(cap int) *Admission {
 // after a current pass. The rollback must let the old rule run the one start it would otherwise
 // strand, without losing any queued row or retry state or leaving a binding for a roll forward.
 func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	old, current := earlierSlotAdmission(1), pwAdmission(t, 1)
 	const accepting, retro, merging = "LEGION-710", "LEGION-720", "LEGION-730"
@@ -66,7 +68,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scope the accepting start: %v", err)
 		}
-		held, err := old.engine.StartPromotedWorker(t.Context(), tx, s, claim.RoleArchitect, false)
+		held, err := old.engine.StartPromotedWorker(t.Context(), tx, s, claim.RoleArchitect, false, nil)
 		if err != nil || held {
 			t.Fatalf("queue the accepting start: held %t, error %v", held, err)
 		}
@@ -90,7 +92,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 		if got := issue(t, pool, key); got.SlotBinding != nil || holdsSlot(t, pool, key) {
 			t.Fatalf("%s holds slots %+v with binding %+v, want neither for an approval by the old writer", key, slots(t, pool), got.SlotBinding)
 		}
-		claimableWithoutSlot(t, pool, key, phase.RoleFor(at), "old work needs no slot under either rule")
+		claimableWithoutSlot(t, pool, key, recordtest.LineRole(at), "old work needs no slot under either rule")
 	}
 	tick(t, pool, current, "first-pass-under-current-rule")
 	assertSlots(t, pool, []record.Slot{beforeReview})

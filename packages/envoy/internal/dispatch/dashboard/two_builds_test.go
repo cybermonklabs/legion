@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -29,12 +30,13 @@ import (
 var twoBuildsSigningKey = auth.SingleSigningKey("two-builds-asset-test-key")
 
 // newAssetRouter is a Dispatch process serving the build at distDir, with assets behind it for a
-// file that build does not hold: routes.AppContext's WebDistDir and AssetStore, as
-// cmd/dispatch/main.go wires them after it publishes its own build. A caller signs in by naming
-// itself in identity.UserHeader (identity.HeaderIdentity), which records the person.
+// file that build does not hold: routes.AppContext's WebDistDir and AssetStore, as cmd/dispatch
+// wires them (startup_services.go) after it publishes its own build (startup_database.go). A
+// caller signs in by naming itself in identity.UserHeader (identity.HeaderIdentity), which
+// records the person.
 func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets routes.AssetStore) http.Handler {
 	t.Helper()
-	people := store.NewPgPeopleStore(pool, twoBuildsSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(pool, twoBuildsSigningKey, nil)
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
 	// BuildAppContext requires a document service, which the test shuts down once the router's

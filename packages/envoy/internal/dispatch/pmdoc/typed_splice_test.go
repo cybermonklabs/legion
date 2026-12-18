@@ -36,7 +36,7 @@ func TestSpliceKeepsAnAskItsReplacementDoesNotFit(t *testing.T) {
 	for _, child := range ask.Children {
 		children = append(children, child.Type)
 	}
-	if ask.Type != "ask" || ask.Attrs[BlockIDAttr] != "a1" || !slices.Equal(children, []string{"paragraph", "code_block"}) {
+	if ask.Type != "ask" || ask.ID() != "a1" || !slices.Equal(children, []string{"paragraph", "code_block"}) {
 		t.Fatalf("Splice() second block = %s %v holding %v, want ask a1 holding the paragraph and the code block",
 			ask.Type, ask.Attrs, children)
 	}
@@ -130,8 +130,8 @@ func TestSpliceKeepsATypedBlockAReplacementOfItsTypeUnderAnotherIDLandsIn(t *tes
 				t.Fatalf("Splice() error = %v", err)
 			}
 			block := got.Children[1]
-			if block.Type != test.parent || block.Attrs[BlockIDAttr] != test.id || len(block.Children) != 1 ||
-				block.Children[0].Type != test.parent || block.Children[0].Attrs[BlockIDAttr] == test.id {
+			if block.Type != test.parent || block.ID() != test.id || len(block.Children) != 1 ||
+				block.Children[0].Type != test.parent || block.Children[0].ID() == test.id {
 				rendered, _ := Render(got)
 				t.Fatalf("Splice() = %q, want %s %s holding the replacement %s under its own id", rendered, test.parent, test.id, test.parent)
 			}

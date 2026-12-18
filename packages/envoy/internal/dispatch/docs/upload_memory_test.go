@@ -22,7 +22,7 @@ import (
 )
 
 // roomAllowance is what a room in use may hold beyond the bytes its writes add to the store: the
-// heap a resident room's caches, replica and settlement keep whatever the history's length.
+// heap a resident room's caches, rendering state and settlement keep whatever the history's length.
 const roomAllowance = 2 << 20
 
 // A room in use holds its stored history decoded, so what it retains grows with what each write

@@ -4,18 +4,20 @@ import { inboxQuery, projectsQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { askArtifactId } from "./ask-comment";
 
+/** The lists of the issue or project document that owns the ask. */
+export function ownerListKeys(ask: Ask): QueryKey[] {
+  if (ask.issue_key === null) {
+    return [["artifact", askArtifactId(ask)], projectsQuery().queryKey];
+  }
+  return [["asks", ask.issue_key], ["issue", ask.issue_key], ["issues"]];
+}
+
 /**
  * The reads that carry an ask besides its own thread: the Inbox, and the lists of whatever owns
  * it - its issue, or the project document it is written on.
  */
 export function ownerReadKeys(ask: Ask): QueryKey[] {
-  const keys: QueryKey[] = [inboxQuery().queryKey];
-  if (ask.issue_key === null) {
-    keys.push(["artifact", askArtifactId(ask)], projectsQuery().queryKey);
-  } else {
-    keys.push(["asks", ask.issue_key], ["issue", ask.issue_key], ["issues"]);
-  }
-  return keys;
+  return [inboxQuery().queryKey, ...ownerListKeys(ask)];
 }
 
 /**

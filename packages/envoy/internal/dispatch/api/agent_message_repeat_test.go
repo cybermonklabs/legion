@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // agentSessions is the registry the keyed-send tests' fake listener answers: two sessions that
@@ -170,9 +171,10 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 	// from the canonical login so the reads have to compare identities rather than raw IDs.
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		update messages set author = jsonb_set(author, '{id}', '"Alice"')
-		where target = 'session:s1' and send_request_key = 'press-1'
-		returning id::text
+		update messages m set author = jsonb_set(m.author, '{id}', '"Alice"')
+		from message_send_request_keys k
+		where k.message_id = m.id and m.target = 'session:s1' and k.send_request_key = 'press-1'
+		returning m.id::text
 	`).Scan(&id); err != nil {
 		t.Fatalf("restated the committed send's author: %v", err)
 	}
@@ -681,7 +683,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update request_keys set attempt = 2`); err != nil {
 		t.Fatalf("take the key over: %v", err)
 	}
-	slow := context.WithValue(store.WithTransactionTracking(context.Background()), requestKeyClaimKey{},
+	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), requestKeyClaimKey{},
 		requestKeyClaim{login: "alice", key: "slow", attempt: 1})
 	target := "session:s1"
 	delivery := "btw"

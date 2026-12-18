@@ -12,8 +12,8 @@ offers.
 (Option). A shortcut written `g i` is a sequence: press `g`, let go, then press `i` within a
 second. While you wait, the keys pressed so far show in the bottom right corner.
 
-While you type in a text field, only `Ctrl+K`, `Escape`, and `Ctrl+Alt+M` in a document work as
-shortcuts, so single letters never interrupt your typing.
+While you type, single-letter page shortcuts do not interrupt your typing.
+Text fields keep their own send, close, reference-picker and list keys, and a document also keeps `Ctrl+Alt+M` and `Ctrl+Alt+Y`.
 
 ## The help and the palette
 
@@ -70,6 +70,9 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `Shift+X` | Tick or untick every row from the last row you ticked or unticked without the shift key to the selected row, as a shift-click on its checkbox does |
 | `Shift+J` / `Shift+K` | Next / previous row, with that range carried to it; with no row to run from, they only move |
 | `h` | Snooze the selected ask, or every ticked ask; below 1280 px, on a focused row, open it at its **Snooze** |
+| `e` | Dismiss the selected thread row; in **Done**, move it back to the Inbox |
+| `a` | In **Done**, press **Agree** on the selected answered ask, or take the mark off |
+| `r` | In **Done**, press **Change answer** on the selected answered ask, which opens its card in the change form |
 | `f` | Move the focus to the **Search asks** box above the list |
 | `n` | Write a message to one or more agents (the **New message** dialog); in a text field it types the letter |
 | `Escape` | From the search box, to the selected row, or the first row where none is selected; from the right column, back to the row `l` was pressed on, else the row it is showing; then back to the row, then off it; below 1280 px, from an open row - its **Snooze** and **Priority** included - back to the list (from inside its question, first out of the question; in a text field, Escape is the field's); from the bulk snooze menu, back to the list; with no row focused, drop every tick |
@@ -81,6 +84,28 @@ If a step cannot reach another row, no ticks change.
 `Enter`, `1` – `9` and `h` are an open question's: a thread row has no options, no answer box and
 no snooze, so they do nothing on one. An agent-message row has no `dispatch://` reference, so `y`
 does nothing on one either.
+
+## Ask card
+
+These act on the ask card in hand: the card that holds the focus, or the card of the row the Inbox has selected.
+`?` lists them first, under **Ask card**.
+Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other letters type text.
+
+| Keys | Action |
+| --- | --- |
+| `1` – `9` | Pick option 1–9 |
+| `Enter` | Put the cursor in the answer box |
+| `r` | Rewrite the question |
+| `b` | Send what the answer box holds as a question back |
+| `a` | Hand this question to… |
+| `n` | Decline to answer |
+| `d` | Define the words selected in the question |
+| `q` | Quote the words selected in the question in your answer |
+| `w` | Show or hide the original wording of a rewritten question |
+| `Ctrl+Enter` | Send the answer, or the question back |
+| `Escape` | Close a definition |
+
+`r` and `n` do nothing on an approval request, which is not rewritten and cannot be declined.
 
 ## Project
 
@@ -149,6 +174,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 
 `0` – `3` and `Shift+P` do nothing while focus is in an ask's card or on a checkbox or option,
 where the key belongs to that control.
+In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
 ## Document
 
@@ -157,11 +183,19 @@ These work in an issue's documents and in a project's documents.
 | Keys | Action |
 | --- | --- |
 | `Ctrl+Alt+M` | Comment on the selected text |
+| `Ctrl+Alt+Y` | Define the selected words, while you edit the document |
+| `d` | Define the selected words of a document you are reading |
 
 `Ctrl+Alt+M` is the shortcut Google Docs uses. It does what the selection bar's **Comment** does:
 it opens a comment on the text you selected and puts the cursor in it. It works while the cursor is
 in the document and text is selected. With nothing selected, in a comment you are writing, or on a
 document you cannot edit, it does nothing.
+
+## Threads
+
+| Keys | Action |
+| --- | --- |
+| `q` | Quote the selected words of an ask, a comment, a reply or a message in the box that answers them |
 
 ## Agents
 
@@ -185,9 +219,10 @@ While a dialog is open, only its own keys work.
 
 ## Writing
 
-These keys belong to the message boxes rather than to a page, so `?` does not list them. The live
-view's message box is the exception to the `Enter` row only: there `Enter` sends, as at the agent's
-terminal, `Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
+These keys belong to the message boxes rather than to a page. `?` lists the list keys of the last
+two rows under **Writing**, and none of the other keys in this table. The live view's message box
+is the exception to the `Enter` row only: there `Enter` sends, as at the agent's terminal,
+`Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
 
 | Keys | Action |
 | --- | --- |
@@ -197,3 +232,10 @@ terminal, `Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
 | `Shift+Enter` in the live view's message box | New line |
 | After `/` in the live view's Send or Aside box | Arrow keys choose a command; `Tab` or `Enter` picks it; `Escape` closes the list |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |
+| `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. |
+| `Control+M`, then `Tab` / `Shift+Tab` | Leave a list using the next key. On a Mac, use Control, not Command. |
+
+These list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
+A new numbered sublist starts at 1.
+Outside a list, `Tab` and `Shift+Tab` move focus as before.
+Another key, or leaving the box, cancels a pending `Control+M` exit.

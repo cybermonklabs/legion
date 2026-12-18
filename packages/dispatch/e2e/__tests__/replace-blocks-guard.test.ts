@@ -20,8 +20,9 @@
  *
  *  Every row that runs the driver skips where psql is not on PATH: the driver requires it before
  *  its guard and the guard asks each server through it. The rows that need a server also skip
- *  where LEGION_TEST_PG_DSN names none, as in CI's `dispatch-ui` job; the two of them the guard
- *  lets through run on a scratch database they make and drop on that server, as
+ *  where LEGION_TEST_PG_DSN names none, as in //packages/dispatch:bun_test_harness_cached, a target
+ *  that inherits no job service URL; the two of them the guard lets through run on a scratch
+ *  database they make and drop on that server, as
  *  psql-session.test.ts does. The refusal rows that need none hold strings psql gets no answer
  *  through: a database named `mine`, which the pod's server does not hold, a port nothing listens
  *  on, or a string libpq refuses outright. One more row reads two source files and runs nothing.
@@ -39,6 +40,7 @@ import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
+import { shellQuote } from "../../scripts/shell-quote";
 import { dropDatabase, sqlAt } from "../psql";
 import { masked, rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -51,9 +53,10 @@ const handOverPath = join(dispatchPackage, "e2e/local-instance-support.ts");
  *  unchanged, so the guard reads it through the driver's own strip of its quotes. */
 const exportedServer = process.env.LEGION_TEST_PG_DSN ?? "";
 /** The pod's shared test database, and the server the rows that need one make a database on. An
- *  issue pod names it, a developer names it, and CI's `dispatch-ui` job has no Postgres, so those
- *  rows skip there. It is LEGION_TEST_PG_DSN with one `"` or `'` taken off its start and one off
- *  its end, each whether or not the other was there. That is the same rule as the driver's own
+ *  issue pod names it, a developer names it, and //packages/dispatch:bun_test_harness_cached
+ *  inherits none, so those rows skip there. It is LEGION_TEST_PG_DSN with one `"` or `'` taken off
+ *  its start and one off its end, each whether or not the other was there. That is the same rule
+ *  as the driver's own
  *  strip of it, `${shared_dsn#[\"\']}` then `${shared_dsn%[\"\']}` in
  *  e2e/acceptance/replace-blocks.sh, before its guard reads it, so every row here reads the string
  *  the driver reads. */
@@ -149,7 +152,7 @@ async function drive(
   writeFileSync(logFile, log);
   writeFileSync(
     join(bin, "bun"),
-    `#!/usr/bin/env bash\n: >'${marker}'\ncat '${logFile}'\nexit 1\n`,
+    `#!/usr/bin/env bash\n: >${shellQuote(marker)}\ncat ${shellQuote(logFile)}\nexit 1\n`,
     {
       mode: 0o755,
     }
@@ -325,12 +328,14 @@ async function driveWithStandIn(
   const bin = fakeBunDirectories();
   const marker = join(bin, "bun-ran");
   const record = join(bin, "psql-calls");
-  writeFileSync(join(bin, "bun"), `#!/usr/bin/env bash\n: >'${marker}'\nexit 1\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "bun"), `#!/usr/bin/env bash\n: >${shellQuote(marker)}\nexit 1\n`, {
+    mode: 0o755,
+  });
   writeFileSync(
     join(bin, "psql"),
     [
       "#!/usr/bin/env bash",
-      `{ printf 'call\\0'; printf '%s\\0' "$@"; printf 'PGPASSWORD=%s\\0' "\${PGPASSWORD-unset}"; } >>'${record}'`,
+      `{ printf 'call\\0'; printf '%s\\0' "$@"; printf 'PGPASSWORD=%s\\0' "\${PGPASSWORD-unset}"; } >>${shellQuote(record)}`,
       "exit 1",
       "",
     ].join("\n"),

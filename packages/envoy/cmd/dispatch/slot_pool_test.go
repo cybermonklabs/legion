@@ -131,9 +131,9 @@ func (n namedTB) Name() string { return n.name }
 // first slot. With one count for a whole root test, the second sibling's first start counted the
 // first sibling's process as its own and was refused (dispatch-memory job 138518824605, every row
 // of TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound). Rows run one after another
-// each take a slot for their own process once the row before has given its back. And a subtest
-// uses the slots its parent reserved, as TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound's
-// rows do.
+// each take a slot for their own process once the row before has given its back. A subtest uses
+// the slots its parent reserved, as the snapshot subtest in
+// TestAtOnceClosesEachWindowWhenItsOwnRequestReturns does.
 func TestASubtestHoldsTheSlotsOfTheTestsAboveIt(t *testing.T) {
 	t.Parallel()
 	// Sibling b starts while sibling a holds its slot, on every run. Two real parallel subtests

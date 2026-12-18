@@ -39,9 +39,7 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
-			if _, err := r.pool.Exec(r.ctx, `update issues set phase = $2 where key = $1`, pauseIssue, string(phase.Implementing)); err != nil {
-				t.Fatalf("move %s into implementing: %v", pauseIssue, err)
-			}
+			r.standAt(phase.Implementing)
 			// The worker took entry 1 and holds a task of entry 2 unconfirmed, while its row stands
 			// on entry 3: it is behind its entry.
 			worker := r.claim(claim.RoleImplementer, supervise.StateSuspended)

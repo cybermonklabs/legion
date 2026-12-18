@@ -393,6 +393,15 @@ func (s *unknownOutcomeStore) PutClaimAndDelivery(ctx context.Context, c Claim, 
 	return errOutcomeUnknown
 }
 
+func (s *unknownOutcomeStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	if s.landed {
+		if err := s.memStore.MarkDeliveryRan(ctx, token, deliveryID); err != nil {
+			return err
+		}
+	}
+	return errOutcomeUnknown
+}
+
 // claimRefusedStore refuses the claim's own write (PutClaim), as a store that refuses the
 // decision's write does, and takes the claim written with the delivery in one transaction
 // (PutClaimAndDelivery), which memStore makes through its own PutClaim. The take-back of a
@@ -476,6 +485,7 @@ func (claimRefusedStore) PutClaim(context.Context, Claim) error { return errStor
 // that ended nothing worth telling (markDisplaced), so D1's store holds no record in the row
 // holding nothing.
 func TestAnEndFromOutsideMetAgainIsContinuedUnchargedInEveryPossibleOrder(t *testing.T) {
+	t.Parallel()
 	for _, o := range append(possibleOrders(t), besideTheProduct()...) {
 		t.Run(o.name, o.walk)
 	}
