@@ -941,7 +941,20 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   return st
 
 /-- Go's `EffectStartTask`: the runner prepares `step`'s task for its first step (the engine's start of a ready task:
-its branch), before the join the same step asks of that task. -/
+its branch), before the join the same step asks of that task.
+
+The runner's application of `start_task` holds one engine write the copy does not model (LEGION's decision of
+2026-12-18 17:58Z: it stays runner-side, the core unchanged), as main's `startReady` writes it (`workflow/tasks.go` at
+`689380f4`): a lost role. Where the deployment no longer defines the first step's role or model, the runner stops the
+task by the engine's `stopLostRole` instead of preparing it (`tasks.go:143-152`), and applies neither the start nor
+the task's join. The core reads no step as lost: the daemon refuses to boot with a deployment that loses a role or a
+model a registered plan uses (`core/workflow/doc.go:89-91`), and the loader reads a stopped task as held. The core's
+output is the same either way, and every statement of the copy about it holds as stated: they read the step's effects
+and state, which the runner's later write does not change.
+
+No children hold meets a start: the engine's holds a plan of at most one task (`unboundChildrenHold`,
+`workflow/awaiting_children.go:415-417`), as the copy's `childrenHold` does, and a task that may start has a need, so
+its plan has two tasks or more (`StartRules.startsReady_no_children_hold`). -/
 def EffectStartTask : EffectKind := "start_task"
 
 /-- The `start_task` of `t`, its first place's role and claim read in `s0`. -/
@@ -952,12 +965,15 @@ def startEffect (s0 : State) (t : Task) : Effect :=
       task := t.id, place := 1, role := (stepAt t 1).1.role, claim := claimOf s0 t 1 } }
 
 /-- The join a start asks of `u`, the started task at place 1, standing at `«from»` before: its attempt, its first
-step's role and phase, no reason (a start, not a rejoin), not carried. -/
+step's role and phase, no reason (a start, not a rejoin), not carried, and moved back where the task ran before (a
+restart: Pass above 0, LEGION's rule of 2026-12-18 on the restart; the engine's join end writes it to the step's run
+entry, as `record.WaitedStart`'s `StartMovedBack`). -/
 def startJoin (u : Task) («from» : Phase) : Effect :=
   { (default : Effect) with
     kind := EffectJoin
     join := { task := u.id, attempt := u.joinAttempt, role := (stepAt u 1).1.role, place := 1,
-              phase := (stepAt u 1).1.phase, «from», reason := "", carried := false } }
+              phase := (stepAt u 1).1.phase, «from», reason := "", carried := false,
+              movedBack := decide (0 < u.pass) } }
 
 /-- The task a start leaves: `cur` at place 1, running, waiting for its join, its join attempt raised; its Pass and
 everything else as it was. -/

@@ -656,7 +656,9 @@ structure ReadInputs where
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Join` (`attest.go`). -/
+/-- `workflow.Join` (`attest.go`). `movedBack` is the start's move back that the join holds until it is made
+(`record.WaitedStart`'s `StartMovedBack`, which the engine's join end writes to the step's run entry): a core start of
+a task that ran before (a restart, Pass above 0) moves it back (LEGION's rule of 2026-12-18 on the restart). -/
 structure Join where
   task : String
   attempt : Int64
@@ -666,6 +668,7 @@ structure Join where
   «from» : Phase
   reason : String
   carried : Bool := false
+  movedBack : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Message` (`review.go`). -/

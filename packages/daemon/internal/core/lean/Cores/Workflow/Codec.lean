@@ -648,7 +648,7 @@ instance : Wire ReadInputs where
 
 instance : Wire Join where
   put x rest := Wire.put x.task <| Wire.put x.attempt <| Wire.put x.role <| Wire.put x.place <|
-    Wire.put x.phase <| Wire.put x.from <| Wire.put x.reason <| Wire.put x.carried rest
+    Wire.put x.phase <| Wire.put x.from <| Wire.put x.reason <| Wire.put x.carried <| Wire.put x.movedBack rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (attempt, bs) ← Wire.get (α := Int64) bs
@@ -658,7 +658,8 @@ instance : Wire Join where
     let (from_, bs) ← Wire.get (α := Phase) bs
     let (reason, bs) ← Wire.get (α := String) bs
     let (carried, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, attempt, role, place, phase, from_, reason, carried⟩, bs)
+    let (movedBack, bs) ← Wire.get (α := Bool) bs
+    pure (⟨task, attempt, role, place, phase, from_, reason, carried, movedBack⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Message where
@@ -1043,7 +1044,7 @@ instance : Mark ReadInputs where
 instance : Mark Join where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.attempt, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.place, Mark.mark (p + 5) x.phase, Mark.mark (p + 6) x.from,
-    Mark.mark (p + 7) x.reason, Mark.mark (p + 8) x.carried⟩
+    Mark.mark (p + 7) x.reason, Mark.mark (p + 8) x.carried, Mark.mark (p + 9) x.movedBack⟩
 
 instance : Mark Message where
   mark p x := ⟨Mark.mark (p + 1) x.to, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.body⟩

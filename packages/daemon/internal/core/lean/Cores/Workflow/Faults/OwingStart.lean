@@ -103,6 +103,23 @@ theorem control :
       (oldStartOne idleB.s idleB dIdle).effects = (startOne idleB.s idleB dIdle).effects := by
   decide +kernel
 
+/-- `caseB` with `d` a task that ran before: back before its first step with Pass 1 (a restart). -/
+def restartB : Stepping :=
+  { s := { caseState TaskDone with
+      tasks := (caseState TaskDone).tasks.map fun t => if t.id == "d" then { t with pass := 1 } else t }
+    effects := [], «at» := 100 }
+
+def dRestart : Task := restartB.s.tasks.getD 1 default
+
+/-- A restart asks its join moved back and keeps its Pass; a first start asks its join not moved back (LEGION's rule of
+2026-12-18 on the restart). -/
+theorem restart_moves_back :
+    ((startOne restartB.s restartB dRestart).effects.any fun f =>
+        f.kind == EffectJoin && f.join.task == "d" && f.join.movedBack) = true ∧
+      ((startOne restartB.s restartB dRestart).s.tasks.getD 1 default).pass = 1 ∧
+      ((startOne caseB.s caseB dTask).effects.any fun f => f.kind == EffectJoin && f.join.movedBack) = false := by
+  decide +kernel
+
 /-- info: 'Workflow.Faults.OwingStart.holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms holds
 /-- info: 'Workflow.Faults.OwingStart.copy_asks_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -115,5 +132,7 @@ theorem control :
 #guard_msgs in #print axioms refutes
 /-- info: 'Workflow.Faults.OwingStart.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
+/-- info: 'Workflow.Faults.OwingStart.restart_moves_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms restart_moves_back
 
 end Workflow.Faults.OwingStart

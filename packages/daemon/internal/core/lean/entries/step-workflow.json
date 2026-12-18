@@ -5356,6 +5356,11 @@
       "test": "TestLean_StartRules_startReady_starts"
     },
     {
+      "name": "Workflow.StartRules.startsReady_no_children_hold",
+      "module": "Cores.Workflow.StartRules",
+      "test": "TestLean_StartRules_startsReady_no_children_hold"
+    },
+    {
       "name": "Workflow.StartRules.start_asks_join",
       "module": "Cores.Workflow.StartRules",
       "test": "TestLean_StartRules_start_asks_join"
@@ -5384,6 +5389,11 @@
       "name": "Workflow.Faults.OwingStart.control",
       "module": "Cores.Workflow.Faults.OwingStart",
       "test": "TestLean_Faults_OwingStart_control"
+    },
+    {
+      "name": "Workflow.Faults.OwingStart.restart_moves_back",
+      "module": "Cores.Workflow.Faults.OwingStart",
+      "test": "TestLean_Faults_OwingStart_restart_moves_back"
     },
     {
       "name": "Workflow.SeveralMergesRules.take_verifies_iff",

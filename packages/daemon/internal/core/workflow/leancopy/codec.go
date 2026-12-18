@@ -1018,11 +1018,13 @@ func PutJoin(w *leancodec.Writer, j workflow.Join) {
 	w.String(string(j.From))
 	w.String(j.Reason)
 	w.Bool(j.Carried)
+	w.Bool(j.MovedBack)
 }
 
 func GetJoin(r *leancodec.Reader) workflow.Join {
 	return workflow.Join{Task: r.String(), Attempt: r.Int64(), Role: r.String(), Place: r.Int64(),
-		Phase: workflow.Phase(r.String()), From: workflow.Phase(r.String()), Reason: r.String(), Carried: r.Bool()}
+		Phase: workflow.Phase(r.String()), From: workflow.Phase(r.String()), Reason: r.String(), Carried: r.Bool(),
+		MovedBack: r.Bool()}
 }
 
 func MarkJoin(at int64, j workflow.Join) workflow.Join {
@@ -1030,7 +1032,7 @@ func MarkJoin(at int64, j workflow.Join) workflow.Join {
 		Role: leancodec.MarkString(at+3, j.Role), Place: leancodec.MarkInt64(at+4, j.Place),
 		Phase: workflow.Phase(leancodec.MarkString(at+5, string(j.Phase))),
 		From:  workflow.Phase(leancodec.MarkString(at+6, string(j.From))), Reason: leancodec.MarkString(at+7, j.Reason),
-		Carried: leancodec.MarkBool(at+8, j.Carried)}
+		Carried: leancodec.MarkBool(at+8, j.Carried), MovedBack: leancodec.MarkBool(at+9, j.MovedBack)}
 }
 
 func PutMessage(w *leancodec.Writer, m workflow.Message) {

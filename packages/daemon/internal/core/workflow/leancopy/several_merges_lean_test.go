@@ -25,12 +25,13 @@ var severalMergesRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Seve
 var startRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartRules",
 	"Workflow.StartRules.needReady_merging", "Workflow.StartRules.startsReady_needs",
 	"Workflow.StartRules.start_asks_join", "Workflow.StartRules.startReady_frame",
-	"Workflow.StartRules.startReady_starts")
+	"Workflow.StartRules.startReady_starts", "Workflow.StartRules.startsReady_no_children_hold")
 
 var owingStart = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OwingStart",
 	"Workflow.Faults.OwingStart.holds", "Workflow.Faults.OwingStart.copy_asks_join",
 	"Workflow.Faults.OwingStart.copy_withdraws_stale", "Workflow.Faults.OwingStart.owes",
-	"Workflow.Faults.OwingStart.refutes", "Workflow.Faults.OwingStart.control")
+	"Workflow.Faults.OwingStart.refutes", "Workflow.Faults.OwingStart.control",
+	"Workflow.Faults.OwingStart.restart_moves_back")
 
 func TestLean_Faults_OwingStart_copy_withdraws_stale(t *testing.T) {
 	owingStart.Check(t, "Workflow.Faults.OwingStart.copy_withdraws_stale")
@@ -58,6 +59,10 @@ func TestLean_Faults_OwingStart_refutes(t *testing.T) {
 
 func TestLean_Faults_OwingStart_control(t *testing.T) {
 	owingStart.Check(t, "Workflow.Faults.OwingStart.control")
+}
+
+func TestLean_Faults_OwingStart_restart_moves_back(t *testing.T) {
+	owingStart.Check(t, "Workflow.Faults.OwingStart.restart_moves_back")
 }
 
 var gatedInputJoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.GatedInputJoin",
@@ -166,6 +171,10 @@ func TestLean_StartRules_startReady_frame(t *testing.T) {
 
 func TestLean_StartRules_startReady_starts(t *testing.T) {
 	startRules.Check(t, "Workflow.StartRules.startReady_starts")
+}
+
+func TestLean_StartRules_startsReady_no_children_hold(t *testing.T) {
+	startRules.Check(t, "Workflow.StartRules.startsReady_no_children_hold")
 }
 
 func TestLean_Faults_GatedInputJoin_joins_c(t *testing.T) {

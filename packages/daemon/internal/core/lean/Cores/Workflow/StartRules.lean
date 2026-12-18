@@ -13,18 +13,25 @@ A start asks the task's join, as the engine starts a task with needs (LEGION's r
 coordinator: `workflow/line.go:531-545` and `:616`, `effects_starts.go:138`): a `start_task`, the moots of the starts
 still owed to the task, the task put at place 1, running and waiting for its join, its attempt raised, and the join
 (`startOne`). It owes no entry; the join's end starts the step, as for every join. It is a start, not a rejoin: no
-rejoin reason and its Pass kept.
+rejoin reason and its Pass kept. A start of a task that ran before (a restart: Pass above 0) asks its join moved back
+(LEGION's rule of 2026-12-18 on the restart). The runner may stop the task for a lost role, or hold its first step
+awaiting children, when it applies the `start_task` (two engine writes, cited at `EffectStartTask`); the core's output
+and these statements are the same either way.
 
 - `needReady_merging`: a need that merges by itself and that the task does not attest is ready only where its work is
   on main (`onMain`).
 - `startsReady_needs`: a task that may start has each of its needs, a task of the plan, ready.
 - `start_asks_join`: a core start owes no entry; it asks the task's join (`AsksJoin`): the task stands at place 1,
   running, waiting for its join, its attempt raised and its Pass as it was; no start stays owed to it; and the start
-  emits its `start_task`, the join (attempt raised, place 1, no reason, not carried) and moots, and nothing else.
+  emits its `start_task`, the join (attempt raised, place 1, no reason, not carried, moved back exactly where the task
+  ran before) and moots, and nothing else.
 - `startReady_frame`: the start pass keeps the task ids and appends to the effects, and leaves each task that may not
   start as it was or made done (`DoneOrSame`): a task starts only where it may start.
 - `startReady_starts`: where the issue is in the workflow and its tree does not linger, each task that may start is
   started: the pass emits its `start_task` and asks its join. No such task waits for ever.
+- `startsReady_no_children_hold`: no children hold meets a start. A task that may start and does not need itself
+  (`register_plan` refuses a cycle of waits) lives in a plan of two tasks or more, and `childrenHold` holds a plan of
+  at most one (as the engine's `unboundChildrenHold`, `workflow/awaiting_children.go:415-417`, does).
 -/
 
 namespace Workflow
@@ -46,6 +53,56 @@ theorem startsReady_needs {s : State} {t : Task} (h : startsReady s t = true) :
   simp only [Bool.and_eq_true, List.all_eq_true] at h
   exact h.2
 
+/-- Two different members make a list of two or more. -/
+theorem two_le_length_of_ne {l : List Task} {a b : Task} (ha : a ∈ l) (hb : b ∈ l) (hab : a ≠ b) :
+    2 ≤ l.length := by
+  match l, ha, hb with
+  | [], ha, _ => simp at ha
+  | [x], ha, hb =>
+    simp only [List.mem_singleton] at ha hb
+    exact absurd (ha.trans hb.symm) hab
+  | _ :: _ :: _, _, _ =>
+    simp only [List.length_cons]
+    omega
+
+/-- A task that may start and does not need itself lives in a plan of two tasks or more: it has a need, a task of the
+plan, which is not the task itself. -/
+theorem startsReady_two_tasks {s : State} {t : Task} (h : startsReady s t = true) (ht : t ∈ s.tasks)
+    (hself : t.id ∉ t.needs) : 2 ≤ s.tasks.length := by
+  have hne : t.needs ≠ [] := by
+    have h' := h
+    unfold startsReady at h'
+    simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at h'
+    exact h'.1.2
+  obtain ⟨id, hid⟩ := List.exists_mem_of_ne_nil t.needs hne
+  have hf : (taskIndex s.tasks id).2 = true := by
+    have h1 := (startsReady_needs h id hid).1
+    revert h1
+    unfold taskOf
+    cases taskIndex s.tasks id with
+    | mk i ok => cases ok <;> simp
+  have hlt := (C5Frames.taskIndex_found hf).1
+  have huid := (C5Frames.taskIndex_found hf).2.2
+  have hu : s.tasks.getD (taskIndex s.tasks id).1 default ∈ s.tasks := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt]
+    exact List.getElem_mem hlt
+  refine two_le_length_of_ne hu ht fun heq => hself ?_
+  have htid : t.id = id := by
+    rw [← heq]
+    exact huid
+  rw [htid]
+  exact hid
+
+/-- No children hold meets a start: where `t` may start in `s` and does not need itself, `childrenHold` reads false
+for `t` in any stepping with as many tasks as `s` (the start pass keeps the task list's length). -/
+theorem startsReady_no_children_hold {s : State} {t : Task} (h : startsReady s t = true) (ht : t ∈ s.tasks)
+    (hself : t.id ∉ t.needs) (st : Stepping) (hl : st.s.tasks.length = s.tasks.length) («from» : Phase) :
+    childrenHold st t «from» = false := by
+  have h2 := startsReady_two_tasks h ht hself
+  have hn : ¬ st.s.tasks.length ≤ 1 := by omega
+  unfold childrenHold
+  simp [hn]
+
 /-- A start where `t` may start and its id is found, written out: the `start_task`, the moots of the starts still owed
 to the task, the task put at its index as `startedTask`, and the join. -/
 def startLeaf (s0 : State) (b : Stepping) (t : Task) : Stepping :=
@@ -63,8 +120,8 @@ theorem startOne_eq {s0 : State} {b : Stepping} {t : Task} (hr : startsReady s0 
 function `start` from the stepping `b`, for the task `t` found at index `ti`: it owes no entry; it asks the task's
 join. The task stands as `startedTask` leaves it (place 1, running, waiting for its join, its attempt raised, its Pass
 and the rest as they were); every owed task stays owed from before, and none is owed to `t`; and the start's effects
-are its `start_task`, its join (the attempt raised, place 1, no reason, not carried) and moots, and nothing else: no
-`owe_task`, `await_agent` or `open`. -/
+are its `start_task`, its join (the attempt raised, place 1, no reason, not carried, moved back exactly where the task
+ran before: a restart, Pass above 0) and moots, and nothing else: no `owe_task`, `await_agent` or `open`. -/
 def AsksJoin (start : State → Stepping → Task → Stepping) (s0 : State) (b : Stepping) (t : Task) : Prop :=
   let ti := (taskIndex b.s.tasks t.id).1
   let cur := b.s.tasks.getD ti default
@@ -74,7 +131,7 @@ def AsksJoin (start : State → Stepping → Task → Stepping) (s0 : State) (b 
     ∃ l, out.effects = b.effects ++ l ∧
       (∃ f ∈ l, f.kind = EffectStartTask ∧ f.step.task = t.id) ∧
       (∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = t.id ∧ f.join.attempt = cur.joinAttempt + 1 ∧
-        f.join.place = 1 ∧ f.join.reason = "" ∧ f.join.carried = false) ∧
+        f.join.place = 1 ∧ f.join.reason = "" ∧ f.join.carried = false ∧ f.join.movedBack = decide (0 < cur.pass)) ∧
       ∀ f ∈ l, f.kind = EffectStartTask ∨ f.kind = EffectMoot ∨ f.kind = EffectJoin
 
 /-- A core start owes no entry; it asks the task's join: every start of a task that may start and whose id is found
@@ -95,7 +152,7 @@ theorem start_asks_join (s0 : State) (b : Stepping) (t : Task) (hr : startsReady
     exact ⟨ho.1, by rw [← hid]; exact ho.2⟩
   · refine ⟨_, by simp only [List.append_assoc]; rfl, ⟨_, List.mem_append_left _ (List.mem_append_left _
       (List.mem_singleton_self _)), rfl, rfl⟩, ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, hid,
-      rfl, rfl, rfl, rfl⟩, ?_⟩
+      rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
     intro f hf
     simp only [List.mem_append, List.mem_singleton] at hf
     rcases hf with (rfl | hf) | rfl
@@ -188,7 +245,7 @@ start emits its `start_task` and asks its join. -/
 theorem startOne_emits (s0 : State) (b : Stepping) (t : Task) (hm : t.id ∈ b.s.tasks.map (·.id))
     (hr : startsReady s0 t = true) : StartedIn (startOne s0 b t).effects t := by
   have hf : (taskIndex b.s.tasks t.id).2 = true := taskIndex_found_of_mem hm
-  obtain ⟨-, -, l, hl, ⟨f, hf1, hf2⟩, ⟨g, hg1, hg2, hg3, -, hg4, hg5, hg6⟩, -⟩ := start_asks_join s0 b t hr hf
+  obtain ⟨-, -, l, hl, ⟨f, hf1, hf2⟩, ⟨g, hg1, hg2, hg3, -, hg4, hg5, hg6, -⟩, -⟩ := start_asks_join s0 b t hr hf
   rw [hl]
   exact ⟨⟨f, List.mem_append_right _ hf1, hf2⟩, ⟨g, List.mem_append_right _ hg1, hg2, hg3, hg4, hg5, hg6⟩⟩
 
@@ -233,6 +290,8 @@ theorem startReady_starts (P : Stepping) (hN : (P.s.tasks.map (·.id)).Nodup)
 #guard_msgs in #print axioms startReady_frame
 /-- info: 'Workflow.StartRules.startReady_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms startReady_starts
+/-- info: 'Workflow.StartRules.startsReady_no_children_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms startsReady_no_children_hold
 
 end StartRules
 
