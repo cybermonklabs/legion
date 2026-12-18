@@ -25,41 +25,45 @@ func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 
 // Only a listener whose NATS user holds the session consumers' calls asks for ClickHouse's
 // durable: an edge listener, a host's and the listener beside envoy-dispatch, whose user holds
-// none of those calls (natsgrant.Dispatch, its consumer-grant answer a refusal), make no create
-// call and log nothing; the shared listener whose answer is yes makes one. A no that is no refusal,
-// a grant read that got no answer, makes no create call either, and is logged at WARN, since
-// nothing asks again until the next start.
+// none of those calls (natsgrant.Dispatch, its consumer-grant answer a refusal, false with no
+// error), make no create call and log nothing; the shared listener whose answer is yes makes one.
+// A grant read that got no answer, which the session delivery's holdsConsumerGrant returns as its
+// error, makes no create call either, and is logged at WARN with that error, since nothing asks
+// again until the next start: the error is never read as a refusal.
 func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *testing.T) {
 	t.Parallel()
-	granted := func(context.Context) bool { return true }
-	no := func(context.Context) bool { return false }
-	isRefused := func() bool { return true }
-	notRefused := func() bool { return false }
+	errUnanswered := errors.New("read the session consumers' grant: nats: timeout")
+	granted := func(context.Context) (bool, error) { return true, nil }
+	refused := func(context.Context) (bool, error) { return false, nil }
+	unanswered := func(context.Context) (bool, error) { return false, errUnanswered }
 	for _, row := range []struct {
-		name    string
-		edge    *edgeGrant
-		host    bool
-		holds   func(context.Context) bool
-		refused func() bool
-		asked   int
-		warned  bool
+		name   string
+		edge   *edgeGrant
+		host   bool
+		holds  func(context.Context) (bool, error)
+		asked  int
+		warned string
 	}{
-		{"an edge listener", &edgeGrant{}, false, granted, notRefused, 0, false},
-		{"a host's listener", nil, true, granted, notRefused, 0, false},
-		{"the listener beside envoy-dispatch, whose user holds no consumer call", nil, false, no, isRefused, 0, false},
-		{"a listener whose grant read got no answer", nil, false, no, notRefused, 0, true},
-		{"a shared listener whose user holds the consumer calls", nil, false, granted, notRefused, 1, false},
+		{"an edge listener", &edgeGrant{}, false, granted, 0, ""},
+		{"a host's listener", nil, true, granted, 0, ""},
+		{"the listener beside envoy-dispatch, whose user holds no consumer call", nil, false, refused, 0, ""},
+		{"a listener whose grant read got no answer", nil, false, unanswered, 0, errUnanswered.Error()},
+		{"a shared listener whose user holds the consumer calls", nil, false, granted, 1, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var logs bytes.Buffer
 			creates := &countedCreates{}
-			asked := ensureClickHouseDurable(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), row.edge, row.host, row.holds, row.refused, creates)
+			asked := ensureClickHouseDurable(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), row.edge, row.host, row.holds, creates)
 			if creates.asked != row.asked || asked != (row.asked == 1) {
 				t.Fatalf("the start asked for the durable %d times (reported %t), want %d", creates.asked, asked, row.asked)
 			}
-			if warned := strings.Contains(logs.String(), "level=WARN"); warned != row.warned {
-				t.Fatalf("the start logged %q; want a WARN: %t", logs.String(), row.warned)
+			warned := strings.Contains(logs.String(), "level=WARN")
+			if warned != (row.warned != "") {
+				t.Fatalf("the start logged %q; want a WARN: %t", logs.String(), row.warned != "")
+			}
+			if row.warned != "" && !strings.Contains(logs.String(), row.warned) {
+				t.Fatalf("the start's WARN %q does not name the grant read's error %q", logs.String(), row.warned)
 			}
 		})
 	}
@@ -92,7 +96,7 @@ func TestTheListenerBesideDispatchSendsNoRequestForClickHousesDurable(t *testing
 	dispatch, dispatchDelivery := start(dispatchURL)
 
 	var dispatchLogs bytes.Buffer
-	if ensureClickHouseDurable(ctx, slog.New(slog.NewTextHandler(&dispatchLogs, nil)), nil, false, dispatchDelivery.holdsConsumerGrant, dispatchDelivery.grantRefused, dispatch) {
+	if ensureClickHouseDurable(ctx, slog.New(slog.NewTextHandler(&dispatchLogs, nil)), nil, false, dispatchDelivery.holdsConsumerGrant, dispatch) {
 		t.Fatal("the listener beside envoy-dispatch asked for ClickHouse's durable")
 	}
 	if log := server.Log(); strings.Contains(log, bus.ClickHouseDurable) {
@@ -105,7 +109,7 @@ func TestTheListenerBesideDispatchSendsNoRequestForClickHousesDurable(t *testing
 		t.Fatalf("the durable after the dispatch listener's start: %v, want none", err)
 	}
 
-	if !ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, listenerDelivery.holdsConsumerGrant, listenerDelivery.grantRefused, listener) {
+	if !ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, listenerDelivery.holdsConsumerGrant, listener) {
 		t.Fatal("the listener whose user holds the consumer calls did not ask for ClickHouse's durable")
 	}
 	info, err := listener.JS().ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
