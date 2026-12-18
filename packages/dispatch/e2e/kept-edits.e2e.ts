@@ -612,10 +612,10 @@ test("safe delete: rows: a 404 answer keeps the row", async ({ browser }) => {
     const rows = await savedOffline(alice, document, "Typed before a 404.");
     const page = await alice.newPage();
     const read = await admissionMeetsRemoval(page, document.id, () => page.goto(document.path));
+    await rowsStay(page, document.id, rows, "the row stays");
     expect((await answerOf(read)).code, "the page's read of the text").toBe(
       "404 ARTIFACT_TEXT_NOT_FOUND"
     );
-    await rowsStay(page, document.id, rows, "the row stays");
   } finally {
     await alice.close();
   }
@@ -635,8 +635,8 @@ test("safe delete: rows: a 410 answer keeps the row", async ({ browser }) => {
       () => page.goto(document.path),
       () => markDeleted(document.id)
     );
-    expect((await answerOf(read)).code, "the page's read of the text").toBe("410 ARTIFACT_DELETED");
     await rowsStay(page, document.id, rows, "the row stays");
+    expect((await answerOf(read)).code, "the page's read of the text").toBe("410 ARTIFACT_DELETED");
   } finally {
     await alice.close();
   }
@@ -653,9 +653,9 @@ test("safe delete: rows: the deleted-document page keeps the row", async ({ brow
     await markDeleted(document.id);
     const page = await alice.newPage();
     await page.goto(document.path);
+    await rowsStay(page, document.id, rows, "the row stays");
     await expect(page.getByText("This Dispatch does not restore documents yet.")).toBeVisible();
     await expect(documentEditor(page)).toHaveCount(0);
-    await rowsStay(page, document.id, rows, "the row stays");
     await expect(keptEditEntry(keptEditsPanel(page), typed)).toBeVisible();
   } finally {
     await alice.close();
@@ -1057,6 +1057,7 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
         { message: "the page opens a fresh copy at the new count" }
       )
       .toContain("1");
+    await neverStored(document.id, typed, "doc_updates never holds text F");
     await expect(connectedDot(page)).toHaveText("connected");
     await expect(documentEditor(page)).not.toContainText(typed);
     await page.getByTestId("kept-edits-link").click();
@@ -1065,8 +1066,6 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
       panel.getByRole("heading", { name: "Saved before this document's last delete" })
     ).toBeVisible();
     await expect(keptEditEntry(panel, typed), "the page shows F as kept work").toBeVisible();
-
-    await neverStored(document.id, typed, "doc_updates never holds text F");
     await quiesceDocuments();
     const fresh = await alice.newPage();
     await openWritable(fresh, document);

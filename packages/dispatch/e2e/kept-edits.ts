@@ -389,15 +389,20 @@ export const REMOVED_TEXT =
   "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.";
 
 /** Sends a test hook's write as alice, with the dashboard's `Origin` a cookie write needs, and
- *  fails unless it answers 204. A hook acts on the process its call reaches, the one process of a
- *  one-stack run. */
-async function testHook(method: "POST" | "PUT", path: string, body: object): Promise<void> {
+ *  fails unless it answers `answers`. A hook acts on the process its call reaches, the one process
+ *  of a one-stack run. */
+async function testHook(
+  method: "POST" | "PUT",
+  path: string,
+  body: object,
+  answers = 204
+): Promise<void> {
   const response = await fetch(new URL(path, baseUrl), {
     body: JSON.stringify(body),
     headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
     method,
   });
-  if (response.status !== 204) {
+  if (response.status !== answers) {
     throw new Error(`${method} ${path} answered ${response.status}: ${await response.text()}`);
   }
 }
@@ -412,6 +417,13 @@ export function markDeleted(id: string): Promise<void> {
 /** Clears the delete mark of the document `id` and keeps its count, as a restore clears it. */
 export function clearDeleteMark(id: string): Promise<void> {
   return testHook("POST", `/api/v1/artifacts/${id}/_test/delete-mark`, { action: "clear" });
+}
+
+/** Appends to issue `key` an event of `type` with `payload`, as alice, and publishes it to the
+ *  pages that follow the issue (`_test/events`): the event a delete of a written document sends,
+ *  which S1's delete-mark hook does not append. */
+export function appendIssueEvent(key: string, type: string, payload: object): Promise<void> {
+  return testHook("POST", `/api/v1/issues/${key}/_test/events`, { payload, type }, 201);
 }
 
 /** The safe delete's switches a row sets, in the hook's own names (`safedeletehooks.Settings`). */
@@ -584,6 +596,10 @@ declare global {
     /** Text `recordDocumentSockets` types into the focused editor in the task in which the next
      *  document socket closes, before any other listener of that close runs. */
     __typeOnDocumentSocketClose?: string;
+    /** Text `recordDocumentSockets` types into the focused editor in the task in which the live
+     *  socket delivers the next `artifact.removed` event, before the page's own listener of that
+     *  frame runs. */
+    __typeOnDocumentRemovedEvent?: string;
   }
 }
 
@@ -602,7 +618,10 @@ export type DocumentSocketReader = () => Promise<DocumentSocketRecord[]>;
  * subclass installed here sees each frame the page sends, each frame it receives before the
  * provider does, and its close first. Where `window.__typeOnDocumentSocketClose` holds text, that
  * close types it into the focused editor (`document.execCommand("insertText")`, the input a key
- * makes) in the close's own task: a character typed in the same browser task as the close.
+ * makes) in the close's own task: a character typed in the same browser task as the close. Where
+ * `window.__typeOnDocumentRemovedEvent` holds text, the live socket's frame that carries an
+ * `artifact.removed` event types it the same way, in that frame's own task, before the page reads
+ * the frame.
  */
 export async function recordDocumentSockets(page: Page): Promise<DocumentSocketReader> {
   await page.addInitScript(
@@ -641,6 +660,14 @@ export async function recordDocumentSockets(page: Page): Promise<DocumentSocketR
         readonly record: Record | undefined;
         constructor(url: string | URL, protocols?: string | string[]) {
           super(url, protocols);
+          if (new URL(String(url), location.href).pathname === "/ws/live") {
+            this.addEventListener("message", (event: MessageEvent) => {
+              const typed = window.__typeOnDocumentRemovedEvent;
+              if (typed === undefined || !String(event.data).includes('"artifact.removed"')) return;
+              window.__typeOnDocumentRemovedEvent = undefined;
+              document.execCommand("insertText", false, typed);
+            });
+          }
           if (!new URL(String(url), location.href).pathname.startsWith("/ws/doc/")) return;
           const record: Record = {
             closedWith: null,
