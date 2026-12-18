@@ -942,10 +942,10 @@ const commentSideTablesQuery = `
 `
 
 // commentScopeRowColumns is the select list of scopedCommentSideTablesQuery's arm of scopes, in
-// the places of commentDeliveryColumns: the id of the listed comment, aliased scoped, and a typed
+// the places of commentDeliveryColumns: the id of the listed comment, aliased ids, and a typed
 // null in every other place. Like commentMentionColumns, it must list the same columns in the same
 // order and types as commentDeliveryColumns.
-const commentScopeRowColumns = `scoped.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
+const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
 
 // scopedCommentSideTablesQuery is commentSideTablesQuery for a read that names each comment's
 // documents for the reader bound at $2: its two arms, each with a null body_scope, block_scope and
@@ -966,9 +966,9 @@ var scopedCommentSideTablesQuery = `
 	from comment_mentions
 	where comment_id = any($1::uuid[])
 	union all
-	select ` + commentScopeRowColumns + `, null::boolean, scoped.body_scope, scoped.block_scope,
-		` + refs.CommentScopesReaderBound("scoped.id", "scoped.replies_to_block") + `
-	from ` + refs.CommentScopes(3, "$2") + ` scoped
+	select ` + commentScopeRowColumns + `, null::boolean, ids.body_scope, ids.block_scope,
+		` + refs.CommentScopesReaderBound("ids.id", "ids.replies_to_block") + `
+	from ` + refs.CommentScopes(3, "$2") + ` ids
 	order by comment_id, target, attempt
 `
 
