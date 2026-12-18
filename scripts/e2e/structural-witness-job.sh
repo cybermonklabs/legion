@@ -128,12 +128,17 @@
 # Job fails at once when the check container exits nonzero, so a check that fails by itself never
 # runs again, while a stopped pod's rows, which reached no verdict, all run again in the new pod;
 # ttlSecondsAfterFinished 86400; a checkpoint of the results every 300 seconds while the rows run;
-# and a time budget for each step of a Job, which ends 600 seconds before the Job's deadline
-# (--deadline, which the Job reads as SWJ_DEADLINE), counted from the start of its script. Each
-# step runs in the background, in a process group of its own: at the budget's end the Job stops
-# the group (TERM, then KILL 5 seconds later), records the step's status as timeout and ends its
-# script, whose last checkpoint uploads that step's log; a pod stopped at its deadline runs the
-# script's TERM trap at once, so it stops the step and uploads its results the same way.
+# and a time budget for each step of a Job, which ends 600 seconds before --deadline counted from
+# the start of its script (the Job reads --deadline as SWJ_DEADLINE). Kubernetes counts the Job's
+# own deadline from the Job's start, so the budget ends before that deadline by 600 seconds less
+# the time the pod took to start, and after it for a pod that replaces a stopped one. Each step
+# runs in the background, in a process group of its own: at the budget's end the Job stops the
+# group (TERM, then KILL 5 seconds later), records the step's status as timeout and ends its
+# script, whose last checkpoint uploads that step's log. A pod stopped at the Job's deadline takes
+# the TERM within a second while a step runs, or else once the checkpoint in progress ends, whose
+# token request and upload have 5 and 20 seconds at most; the TERM trap then stops the step and
+# uploads its results the same way. Where a stalled upload spent 20 of the pod's 30 seconds of
+# grace, the stop's 5 seconds and an ordinary upload still fit in them.
 #
 # What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
 # jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json from
@@ -175,14 +180,15 @@
 #      --commit, this file, compare-controls.ts or scripts/e2e/lib/dispatch-driver.sh not
 #      committed there or changed, a manifest the namespace refused, a Job that started no pod, a
 #      Job that stopped before its controls or its rows other than at its deadline or its time
-#      budget, a Job that could not keep its witness records, a base-side Job that listed no rows,
-#      missing results, or shards that together did not run every row or a comparison without
-#      every shard's records, for a cause other than a Job that reached no verdict. Nothing is
-#      proved either way.
+#      budget, a Job whose listing of its rows failed, a Job that could not keep its witness
+#      records, a base-side Job that listed no rows, a shard that ran other than its share of the
+#      rows, missing results, or shards that together did not run every row or a comparison
+#      without every shard's records, for a cause other than a Job that reached no verdict.
+#      Nothing is proved either way.
 #   3  a Job reached no verdict inside its deadline: its controls or its rows had not finished by
 #      then, or one of its steps reached its time budget. The rows such Jobs did not run, and a
-#      comparison their records are missing from, count here too where no other shard falls
-#      short. Nothing is proved either way.
+#      comparison their records are missing from, count here too where every other shard ran
+#      exactly its share. Nothing is proved either way.
 #
 # A run with more than one of these exits 1 where anything failed, else 2 where anything could not
 # run, else 3; summary.json gives each Job's own verdict and reasons. Read the verdict from the Jobs'
@@ -612,8 +618,13 @@ mkdir -p "$OUT"
 out=$W pg_bin=$W/pg/usr/lib/postgresql/18/bin dispatch_driver_isolate_work
 unset CI
 
+# Both requests have a time limit, so a stalled one ends and the TERM trap runs after it. The
+# largest results object of a full run was 2.9 MB (run 20261218T123513Z-e7f25a2a), which 20
+# seconds carries at 146 kB/s; the token comes from the node's metadata server in milliseconds.
+# With them, a TERM that meets a stalled upload still leaves the trap's stop and final checkpoint
+# inside the pod's 30 seconds of grace: 20 s, then at most 5 s of stop, then one ordinary upload.
 structural_witness_token() {
-  curl -fsS -H 'Metadata-Flavor: Google' \
+  curl -fsS --max-time 5 -H 'Metadata-Flavor: Google' \
     http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token |
     jq -er .access_token
 }
@@ -621,7 +632,7 @@ structural_witness_upload() { # structural_witness_upload <file>: the file as th
   local tok name
   tok=$(structural_witness_token) || return 1
   name=$(printf '%s' "$SWJ_OBJECT" | jq -sRr @uri)
-  curl -fsS -X POST -H @/dev/fd/3 -H 'Content-Type: application/octet-stream' --data-binary @"$1" \
+  curl -fsS --max-time 20 -X POST -H @/dev/fd/3 -H 'Content-Type: application/octet-stream' --data-binary @"$1" \
     "https://storage.googleapis.com/upload/storage/v1/b/$SWJ_BUCKET/o?uploadType=media&name=$name" \
     3< <(printf 'Authorization: Bearer %s\n' "$tok") > /dev/null
 }
@@ -633,8 +644,8 @@ structural_witness_checkpoint() {
   [ "$rc" -le 1 ] && structural_witness_upload "$W/results.tgz"
 }
 # Each step runs in the background, in a process group of its own, so that the time budget below
-# and the pod's own stop end it with everything it started, and so that the TERM trap runs while it
-# runs: bash runs a trap only once its foreground command returns.
+# and the pod's own stop end it with everything it started, and so that the TERM trap runs within
+# the wait's one-second poll: bash runs a trap only once its foreground command returns.
 running=""
 structural_witness_start() { # structural_witness_start <log> <command...>: the command as the running step
   local log=$1
@@ -676,10 +687,12 @@ sha256sum "$W/job.sh" | cut -d ' ' -f 1 > "$OUT/job-script.sha256"
 printf '%s\n' "commit=$SWJ_COMMIT" "base=$SWJ_BASE" "side=$SWJ_SIDE" "processes=$SWJ_PROCESSES" \
   "shard=$SWJ_SHARD/$SWJ_SHARDS" "grep=$SWJ_GREP" > "$OUT/job.env"
 
-# Every step ends BUDGET_END seconds into this script ($SECONDS), 600 seconds before the Job's
-# deadline. That deadline runs from the Job's start, which precedes this script's by the pod's
-# scheduling and image pull, unseen here; the margin covers those, the stop of the step and the
-# final checkpoint. Where they take longer, the pod's stop at the deadline still runs the EXIT trap.
+# Every step ends BUDGET_END seconds into this script ($SECONDS), 600 seconds before a deadline
+# counted from here. The Job's own deadline counts from the Job's start, which precedes this
+# script's by the pod's scheduling and image pull, unseen here; the margin covers those, the stop
+# of the step and the final checkpoint. Where they take longer, or where this pod replaced a
+# stopped one and so starts late, the budget ends after the Job's deadline, and the pod's stop at
+# that deadline runs the TERM and EXIT traps instead.
 BUDGET_END=$((SWJ_DEADLINE - 600))
 structural_witness_over_budget() { # structural_witness_over_budget <name>: the running step stopped, <name>=timeout in statuses, and the script ended
   structural_witness_stop
@@ -687,17 +700,34 @@ structural_witness_over_budget() { # structural_witness_over_budget <name>: the 
   tail -n 40 "$OUT/$1.log"
   exit 124
 }
-structural_witness_step() { # structural_witness_step <name> <command...>: its own log, its status in statuses, then a checkpoint
-  local name=$1 rc=0
+# structural_witness_wait <name> [<seconds> <command...>]: waits for the running step, runs the
+# command every <seconds> while it runs, and returns its status; at the budget's end it stops the
+# step as <name> and ends the script.
+structural_witness_wait() {
+  local name=$1 every=0 last=$SECONDS rc=0
   shift
-  structural_witness_start "$OUT/$name.log" "$@"
+  if [ $# -gt 0 ]; then
+    every=$1
+    shift
+  fi
   while kill -0 "$running" 2> /dev/null; do
     [ "$SECONDS" -lt "$BUDGET_END" ] || structural_witness_over_budget "$name"
     sleep 1 &
     wait "$!"
+    if [ "$every" -gt 0 ] && [ $((SECONDS - last)) -ge "$every" ]; then
+      "$@"
+      last=$SECONDS
+    fi
   done
   wait "$running" || rc=$?
   running=""
+  return "$rc"
+}
+structural_witness_step() { # structural_witness_step <name> <command...>: its own log, its status in statuses, then a checkpoint
+  local name=$1 rc=0
+  shift
+  structural_witness_start "$OUT/$name.log" "$@"
+  structural_witness_wait "$name" || rc=$?
   printf '%s=%s\n' "$name" "$rc" | tee -a "$OUT/statuses"
   [ "$rc" -eq 0 ] || tail -n 40 "$OUT/$name.log"
   structural_witness_checkpoint || echo "the checkpoint after $name failed" >&2
@@ -882,26 +912,18 @@ fi
 
 # This Job's shard of the rows, a step whose records are uploaded as they come.
 collected="e2e/test-results/witness-$SWJ_SIDE/$count"
+# Best effort: a record the rows are still writing can vanish before cp reads it, or be copied
+# half-written; the copy after the rows, a step of its own, is the one the driver reads.
+structural_witness_keep_collected() {
+  structural_witness_keep_results collect "$collected" ||
+    echo 'a periodic copy of the collected records failed; the copy after the rows decides' >&2
+  structural_witness_checkpoint || echo 'a checkpoint failed' >&2
+}
 structural_witness_start "$OUT/collect.log" env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/collect-report.json" bunx playwright test \
   --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list,json \
   --fully-parallel --shard "$SWJ_SHARD/$SWJ_SHARDS" --output="$collected" "$spec" "${grep_args[@]}"
-kept=$SECONDS
-while kill -0 "$running" 2> /dev/null; do
-  [ "$SECONDS" -lt "$BUDGET_END" ] || structural_witness_over_budget collect
-  sleep 10 &
-  wait "$!"
-  if [ $((SECONDS - kept)) -ge 300 ]; then
-    # Best effort: a record the rows are still writing can vanish before cp reads it, or be copied
-    # half-written; the copy after the rows, a step of its own, is the one the driver reads.
-    structural_witness_keep_results collect "$collected" ||
-      echo 'a periodic copy of the collected records failed; the copy after the rows decides' >&2
-    structural_witness_checkpoint || echo 'a checkpoint failed' >&2
-    kept=$SECONDS
-  fi
-done
 collect=0
-wait "$running" || collect=$?
-running=""
+structural_witness_wait collect 300 structural_witness_keep_collected || collect=$?
 printf 'collect=%s\n' "$collect" | tee -a "$OUT/statuses"
 structural_witness_step collect-records structural_witness_keep_results collect "$collected"
 collect_records=$?
@@ -1248,6 +1270,24 @@ structural_witness_rows_of() {
     echo null
   fi
 }
+# structural_witness_shared_of <report> <listing>: "<shared> <ran>": how many of the listing's tests
+# Playwright's shard split shares out, and how many of those the report ran. The split counts the
+# tests the listing does not skip at load, or every test where it skips them all; a row that skips
+# itself as it runs, as the base side's report rows do, still counts.
+# shellcheck disable=SC2016 # $path, $title, $listing, $report, $l, $r and $static are jq's own variables
+shared_filter='def tests($path):
+    ((.specs // [])[] | (($path + [.title]) | map(select(. != "")) | join(" › ")) as $title
+      | .tests[]? | {title: $title, expected: .expectedStatus}),
+    ((.suites // [])[] | tests($path + [.title]));
+  def all_tests: [(.suites // [])[] | tests([.title])];
+  ($listing[0] | all_tests) as $l
+  | [$l[] | select(.expected == "skipped") | .title] as $static
+  | ($report[0] | all_tests) as $r
+  | if ($static | length) == ($l | length) then "\($l | length) \($r | length)"
+    else "\(($l | length) - ($static | length)) \([$r[] | select(.title | IN($static[]) | not)] | length)" end'
+structural_witness_shared_of() {
+  jq -nr --slurpfile report "$1" --slurpfile listing "$2" "$shared_filter"
+}
 # structural_witness_status_of <dir> <step>: the status the Job recorded for one step, or nothing.
 structural_witness_status_of() { if [ -f "$1/statuses" ]; then awk -v key="$2" 'index($0, key "=") == 1 { value = substr($0, length(key) + 2); found = 1 } END { if (found) print value }' "$1/statuses"; fi; }
 structural_witness_read_file() { if [ -f "$1" ]; then tr -d '\n' < "$1"; fi; }
@@ -1257,14 +1297,14 @@ structural_witness_clean_of() { jq -r 'if . != null and .unexpected == 0 and .fl
 any_fail=0
 any_cannot=0
 any_late=0
-declare -A collected_part=() listed_part=() ran_part=() late_part=()
+declare -A collected_part=() listed_part=() ran_part=() late_part=() shared_part=()
 
 # structural_witness_judge_part <part>: verdict.json of one Job, from its own results.
 structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
   local cloned base_cloned base_built ran_sha postgres_preload controls controls_records collect collect_records
   local controls_report collect_report rows ran verdict path hashed ran_hash scripts='[]' skip_faults='[]' listing
-  local budget_step budget_reason
+  local budget_step budget_reason listed_status shared
   IFS=- read -r side processes shard <<< "$part"
   state=${part_outcome[$part]}
   case "$state" in
@@ -1326,6 +1366,13 @@ structural_witness_judge_part() {
         fail=1
         reasons+=("the Job built the merge base [$base_built], not $base")
       fi
+    fi
+    # A failed listing leaves no row count to hold the shards to, whether or not the Job reached
+    # its budget later.
+    listed_status=$(structural_witness_status_of "$dir" rows)
+    if [[ $listed_status =~ ^[0-9]+$ ]] && [ "$listed_status" != 0 ]; then
+      cannot=1
+      reasons+=("the listing failed (rows=$listed_status)")
     fi
     if [ -z "$controls" ] || [ "$controls" = timeout ]; then
       local stopped
@@ -1391,6 +1438,14 @@ structural_witness_judge_part() {
           reasons+=("$(jq length <<< "$skip_faults") row(s) skipped other than the $report_row_title rows the listing holds, or ran where the merge base skips them; skip_faults names each")
         else
           reasons+=("$(jq length <<< "$skip_faults") row(s) skipped, and a head-side Job runs every row; skip_faults names each")
+        fi
+      fi
+      if [ "$rows" != null ]; then
+        if shared=$(structural_witness_shared_of "$dir/collect-report.json" "$dir/rows.json"); then
+          shared_part[$part]=$shared
+        else
+          cannot=1
+          reasons+=("the Job's report or listing could not be read for its share of the rows")
         fi
       fi
       # The copy after the rows is the one whole set of the Job's records. A part whose copy failed,
@@ -1480,24 +1535,45 @@ for side in head base; do
         [ "$value" = "$listed" ] || agree=0
       done
     fi
-    # Every shard listed the same rows, every shard's report is read, the file lists at least one
-    # row, and the shards' rows add up to the rows it lists. A skipped row is in that sum: each
-    # Job's verdict judges its skips. Where the only shards short of a listing or of collected
-    # records reached no verdict inside their deadline, and the others ran no more rows than the
-    # file lists, the rows are unproved for want of time, not for a fault.
+    # Playwright 1.64.1 gives shard i of n floor(T/n) of the T tests it shares out, and one more to
+    # each of the first T mod n shards (filterForShard in playwright/lib/runner/index.js). The Jobs'
+    # --reporter=list,json replaces the config's reporters, e2e/shard-reporter.ts among them, which
+    # would place rows by measured time instead, so that split is the one that runs. Each row of
+    # the witness files is a test group of its own (no serial suite, no beforeAll or afterAll), so a
+    # shard that finished ran exactly that share; one that ran another count ran other rows than its
+    # own, and the rows of a late shard beside it are unknown.
+    off_share=""
+    for part in "${group[@]}"; do
+      [ -n "${collected_part[$part]:-}" ] && [ -n "${shared_part[$part]:-}" ] || continue
+      read -r shared shard_ran <<< "${shared_part[$part]}"
+      shard=${part##*-}
+      n=${part_shards[$part]}
+      share=$((shared / n))
+      [ "$shard" -gt $((shared % n)) ] || share=$((share + 1))
+      if [ "$shard_ran" -ne "$share" ]; then
+        off_share="shard $part ran $shard_ran of the $shared rows Playwright shares out, not its share of $share"
+        break
+      fi
+    done
+    # Every shard listed the same rows, every shard's report is read, each finished shard ran its
+    # share, the file lists at least one row, and the shards' rows add up to the rows it lists. A
+    # skipped row is in that sum: each Job's verdict judges its skips. Where the only shards short of
+    # a listing or of collected records reached no verdict inside their deadline, the rows are
+    # unproved for want of time, not for a fault.
     exhaustive=false
     reason=""
-    if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] &&
+    if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$off_share" ] &&
       [ "$listed" -gt 0 ] && [ "$ran_sum" -eq "$listed" ]; then
       exhaustive=true
-    elif [ "$late_short" -eq 1 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] &&
-      { [ "$listed" = null ] || { [ "$listed" -gt 0 ] && [ "$ran_sum" -le "$listed" ]; }; }; then
+    elif [ "$late_short" -eq 1 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$off_share" ] &&
+      { [ "$listed" = null ] || [ "$listed" -gt 0 ]; }; then
       any_late=1
       reason="a shard reached no verdict inside its deadline"
     else
       any_cannot=1
       if [ "$other_short" -eq 1 ]; then reason="a shard left no listing or no collected records"
       elif [ "$agree" -eq 0 ]; then reason="the shards listed different numbers of rows"
+      elif [ -n "$off_share" ]; then reason=$off_share
       elif [ "$listed" = 0 ]; then reason="the file lists no row"
       else reason="the shards ran $ran_sum rows, and the file lists $listed"
       fi
