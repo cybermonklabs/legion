@@ -1,24 +1,15 @@
 -- 20261218184406_events_issue_moves.up.sql — an issue moved to another project takes its events and
 -- the rows keyed from them, and locks their tables before it locks any issue row.
 --
--- 20261217063010 and 20261217063012 do both for slice 2k's tables; these triggers stand beside
--- theirs on issues rather than replacing their functions, so two key slices open at once never
--- replace one function each with a body the other lacks.
---
 -- issues_move_lock_order_events takes ROW EXCLUSIVE on each table of this slice whose key trigger
--- reads an issue `for key share` (events, event_write_ids, outbox_role_copy_expiries,
--- outbox_role_undelivered_notes, project_access_changes), before the move's statement locks any
--- issue row, as issues_move_lock_order does and for its reason: a writer takes the table and then
+-- reads an issue `for key share`, before the move's statement locks any issue row, as
+-- issues_move_lock_order (20261217063012) does and for its reason: a writer takes the table and then
 -- the issue row, so a move that took the issue row first and then waited on a table held by a writer
 -- waiting on that row would deadlock. ROW EXCLUSIVE conflicts with no ordinary insert or update.
 --
--- issues_rekey_events re-keys, in the move's own statement, what the move takes to the new project:
--- the issue's events (subject_project; an issue's event has no owner), the copy expiries of those
--- events and the undelivered notes posted on the issue (project_key). event_write_ids takes the move
--- by its foreign key's `on update cascade` (20261218184402), and project_access_changes are a
--- project's, which no issue's move changes. It fires only where project_key changes (its WHEN),
--- after the row is written. Each update writes key columns alone, which no trigger on those tables
--- acts on.
+-- issues_rekey_events leaves out event_write_ids, which takes the move by its foreign key's `on
+-- update cascade` (20261218184402), and project_access_changes, a project's rows, which no issue's
+-- move changes.
 --
 -- Both functions run as their owner (security definer, search_path pinned), so they lock and
 -- re-key rows the writer's policy would not show, and revoke EXECUTE from PUBLIC and grant it to

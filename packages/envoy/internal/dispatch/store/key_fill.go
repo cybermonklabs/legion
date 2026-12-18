@@ -223,14 +223,16 @@ func eventSubjectOf(row string) string {
 }
 
 // eventsFill is events' Fill: keysetFill's walk by id, with a batch that carries an event's payload
-// only where its subject reads it (eventSubjectOf). It writes no event whose subject no row gives:
-// an event of an issue or a document that is gone, or of a kind of no owner
+// only where its subject reads it (eventSubjectOf) and an issue event's project read in the batch's
+// own join, so dispatch_subject_of_event runs no statement of its own for it. It writes no event whose
+// subject no row gives: an event of an issue or a document that is gone, or of a kind of no owner
 // dispatch_subject_of_event does not name, each of which the census counts.
 var eventsFill = `
 	with batch as materialized (
-		select t.id, t.project_key, t.issue_key, t.artifact_id, t.type,
+		select t.id, coalesce(t.project_key, i.project_key) as project_key, t.issue_key, t.artifact_id, t.type,
 			case when num_nonnulls(t.project_key, t.issue_key, t.artifact_id) = 0 then t.payload end as payload
 		from public.events t
+		left join public.issues i on i.key = t.issue_key
 		where $1::jsonb is null or t.id > ($1::jsonb ->> 0)::bigint
 		order by t.id
 		limit $2

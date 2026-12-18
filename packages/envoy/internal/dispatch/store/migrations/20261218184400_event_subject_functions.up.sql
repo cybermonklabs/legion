@@ -7,34 +7,18 @@
 -- key slice adds, so an event the fill has not reached, and a row keyed from it, still gets its true
 -- subject.
 --
--- - dispatch_subject_of_message(issue_key, author, target, in_reply_to) is a message's subject: an
---   issue's message is its issue's project. A direct message is its thread root's (up in_reply_to,
---   64 deep at most, as user_threads_message walks): the project of the root's author session, else
---   of its target session; else owned by the root's author, else by its target, else by the
---   deployment, with parties the root's author and target and each person session_owners ties
---   either session to. It takes the message's columns rather than its id, so a messages trigger can
---   call it for the row its own insert is writing.
--- - dispatch_subject_of_event(project_key, issue_key, artifact_id, type, payload) is an event's
---   subject: its project_key where set; else its issue's project; else its document's project, or a
---   conversation file's session's project or owner (dispatch_session_owner). An event of no owner
---   is the deployment's for priority.updated, access_group.changed and
---   github_repository.invalidated, which name no project; its payload document's for
---   references.published; its message's for message.*; else its payload session's, the one target
---   names, else session_id. An event of references.published, message.* or
---   user_agent_state.updated, the other kinds of no owner Dispatch writes (events.eventOwnerKey),
---   whose payload names no row it can read is the deployment's too. An event of any other kind of
---   no owner whose payload names no session, or of an issue or a document that is gone, is left
---   unkeyed, so the key census names it, flip slice 3's check refuses it, and no new kind of event
---   becomes readable to every full member unseen
+-- - dispatch_subject_of_message takes a message's columns rather than its id, so a messages trigger
+--   can call it for the row its own insert is writing.
+-- - dispatch_subject_of_event gives the deployment an event of no owner whose payload names nothing
+--   readable only for the kinds it names; an event of any other kind of no owner whose payload names
+--   no session is left unkeyed, so the key census names it, flip slice 3's check refuses it, and no
+--   new kind of event becomes readable to every full member unseen
 --   (store.TestOnlyTheNamedKindsOfNoOwnerFallToTheDeployment).
--- - dispatch_keys_of_event() is events' key trigger. It reads an issue event's issue `for key share`,
---   as each issue-keyed key trigger does (20261217062945), so an insert and the issue's move
---   serialize and the move's re-key (20261218184406) sees the event.
--- - dispatch_keys_from_event() is the key trigger of a row whose event_id names its event
---   (outbox_role_copy_expiries, project_access_changes): project_key, and owner and parties where the
---   trigger's argument is 'owner', from that event's subject. project_access_changes holds a column
---   named owner already, the project owner's login, so the trigger writes owner columns only where
---   it is told the table's are the key's. It reads the event's issue `for key share` as above.
+-- - The key triggers read an event's issue `for key share`, as each issue-keyed key trigger does
+--   (20261217062945), so an insert and the issue's move serialize and the move's re-key
+--   (20261218184406) sees the row.
+-- - dispatch_keys_from_event writes owner and parties only where its argument is 'owner':
+--   project_access_changes holds a column named owner already, the project owner's login.
 --
 -- Each runs as its owner (security definer) with search_path pinned, so it reads the true rows past
 -- every policy, and revokes EXECUTE from PUBLIC and grants it to dispatch_app
@@ -158,11 +142,16 @@ grant execute on function public.dispatch_subject_of_event(text, text, uuid, tex
 create function public.dispatch_keys_of_event() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
+declare
+  issue_project text;
 begin
-  perform 1 from public.issues i where i.key = new.issue_key for key share;
+  if new.issue_key is not null then
+    select i.project_key into issue_project from public.issues i where i.key = new.issue_key for key share;
+  end if;
   select s.subject_project, s.subject_owner, s.subject_parties
   into new.subject_project, new.subject_owner, new.subject_parties
-  from public.dispatch_subject_of_event(new.project_key, new.issue_key, new.artifact_id, new.type, new.payload) s;
+  from public.dispatch_subject_of_event(coalesce(new.project_key, issue_project), new.issue_key, new.artifact_id, new.type,
+    new.payload) s;
   return new;
 end $$;
 revoke execute on function public.dispatch_keys_of_event() from public;
