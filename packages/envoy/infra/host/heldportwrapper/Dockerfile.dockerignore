@@ -3,7 +3,7 @@
 # leaves out what the root .dockerignore leaves out of packages/envoy but infra, which this build
 # compiles: test files, internal/integration, internal/smoke, deploy, the changelog fragments and
 # build output. It also leaves out infra/frontdoor-tailscale, the front-door Tailscale image's
-# recipe, a module of its own that neither module compiles.
+# recipe, which neither module compiles: its servetest is a Go module of its own.
 *
 !packages/envoy
 packages/envoy/**/*_test.go

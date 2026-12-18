@@ -2,11 +2,10 @@
 // through Tailscale Serve's HTTP proxy, the code tailscaled runs for the front door, must reach the
 // client with the representation the backend chose and that representation's own validator.
 //
-// The front door is a tsnet node of the tailscale.com module this go.mod requires, or, with
-// SERVETEST_TAILSCALED set to the path of a tailscaled binary, that binary, run as its own process
-// in userspace networking, as the image runs it. Through upstream v1.104.7 the test fails: the
-// proxy asks the backend for gzip on behalf of a client that sent no Accept-Encoding, decodes the
-// answer and keeps the gzip coding's ETag.
+// The front door is the tailscaled binary that SERVETEST_TAILSCALED names, run as its own process
+// in userspace networking, as the image runs it. Through upstream v1.104.7's tailscaled the test
+// fails: the proxy asks the backend for gzip on behalf of a client that sent no Accept-Encoding,
+// decodes the answer and keeps the gzip coding's ETag.
 //
 // The backend is a model of Dispatch's document route, or, with SERVETEST_ORIGIN set to the base
 // URL of a running Dispatch server, such as http://127.0.0.1:8766, that server. Each read through
@@ -73,12 +72,12 @@ func ifNoneMatch(field, tag string) bool {
 // request whose Accept-Encoding names gzip and the identity bytes otherwise, each with its own
 // strong ETag, Vary, Cache-Control and the service-description link, and 304 with no body and no
 // Content-Encoding to an If-None-Match that names the chosen representation's tag. It records the
-// Accept-Encoding each request reached it with, which tells a header the proxy added from one the
-// client sent.
+// Accept-Encoding of the last request that reached it since forget, which tells a header the proxy
+// added from one the client sent.
 type origin struct {
 	identity, gzipped []byte
 	mu                sync.Mutex
-	received          []string
+	received          *string
 }
 
 func newOrigin(t *testing.T) *origin {
@@ -97,7 +96,7 @@ func newOrigin(t *testing.T) *origin {
 func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ae := strings.Join(r.Header.Values("Accept-Encoding"), ", ")
 	o.mu.Lock()
-	o.received = append(o.received, ae)
+	o.received = &ae
 	o.mu.Unlock()
 	body, coding := o.identity, ""
 	if strings.Contains(ae, "gzip") {
@@ -119,10 +118,20 @@ func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Write(body)
 }
 
-func (o *origin) last() string {
+func (o *origin) forget() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.received[len(o.received)-1]
+	o.received = nil
+}
+
+// last returns the Accept-Encoding of the last request since forget, and whether one arrived.
+func (o *origin) last() (string, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.received == nil {
+		return "", false
+	}
+	return *o.received, true
 }
 
 // answer is what a read delivered: its status, the headers the case checks and its bytes.
@@ -242,14 +251,18 @@ func startTailscaled(ctx context.Context, t *testing.T, binary, controlURL strin
 	}
 }
 
-// TestServeProxyKeepsEachRepresentation starts two tailnet nodes on Tailscale's own test control
-// server and DERP, gives one of them a Serve config whose web handler proxies to the backend, and
-// reads the backend through that node's proxy from the other with a client that sends only the
-// headers each case names and decodes nothing. The front door serves HTTPS for a Tailscale
-// Service; this node serves HTTP on its own name, and both reach the backend through one proxy
-// (ipn/ipnlocal/serve.go: serveWebHandler, reverseProxy), so the representation each case
-// receives is the one the front door's clients receive.
+// TestServeProxyKeepsEachRepresentation starts the tailscaled and a tsnet client node on
+// Tailscale's own test control server and DERP, gives the tailscaled a Serve config whose web
+// handler proxies to the backend, and reads the backend through that proxy from the client, which
+// sends only the headers each case names and decodes nothing. The front door serves HTTPS for a
+// Tailscale Service; the tailscaled serves HTTP on its own name, and both reach the backend
+// through one proxy (ipn/ipnlocal/serve.go: serveWebHandler, reverseProxy), so the representation
+// each case receives is the one the front door's clients receive.
 func TestServeProxyKeepsEachRepresentation(t *testing.T) {
+	binary := os.Getenv("SERVETEST_TAILSCALED")
+	if binary == "" {
+		t.Fatal("SERVETEST_TAILSCALED is unset: set it to the path of the tailscaled to run as the front door")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	netns.SetEnabled(false)
@@ -275,24 +288,12 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 	control.HTTPTestServer.Start()
 	t.Cleanup(control.HTTPTestServer.Close)
 
-	node := func(hostname string) *tsnet.Server {
-		s := &tsnet.Server{Dir: t.TempDir(), ControlURL: control.HTTPTestServer.URL, Hostname: hostname, Store: new(mem.Store), Ephemeral: true, Logf: logger.Discard}
-		t.Cleanup(func() { s.Close() })
-		if _, err := s.Up(ctx); err != nil {
-			t.Fatal(err)
-		}
-		return s
+	lc := startTailscaled(ctx, t, binary, control.HTTPTestServer.URL)
+	client := &tsnet.Server{Dir: t.TempDir(), ControlURL: control.HTTPTestServer.URL, Hostname: "client", Store: new(mem.Store), Ephemeral: true, Logf: logger.Discard}
+	t.Cleanup(func() { client.Close() })
+	if _, err := client.Up(ctx); err != nil {
+		t.Fatal(err)
 	}
-	var lc *local.Client
-	if binary := os.Getenv("SERVETEST_TAILSCALED"); binary != "" {
-		lc = startTailscaled(ctx, t, binary, control.HTTPTestServer.URL)
-	} else {
-		var err error
-		if lc, err = node("frontdoor").LocalClient(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	client := node("client")
 	status, err := lc.StatusWithoutPeers(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -383,9 +384,14 @@ func TestServeProxyKeepsEachRepresentation(t *testing.T) {
 					t.Fatalf("read directly, the backend answers %d with ETag %s, Content-Encoding %q, Cache-Control %q, Link %q and %d bytes, want %d with %s, %q, %q, %q and %d bytes",
 						want.status, want.etag, want.coding, want.cacheControl, want.link, len(want.body), wantStatus, rep.own.etag, wantCoding, cacheControl, serviceDesc, len(wantBody))
 				}
+				if model != nil {
+					model.forget()
+				}
 				got := readProxied(t, rep.acceptEncoding, c.ifNoneMatch)
 				if model != nil {
-					if received := model.last(); received != rep.acceptEncoding {
+					if received, ok := model.last(); !ok {
+						t.Errorf("the origin received no request through the proxy")
+					} else if received != rep.acceptEncoding {
 						t.Errorf("the origin received Accept-Encoding %q, the client sent %q", received, rep.acceptEncoding)
 					}
 				}

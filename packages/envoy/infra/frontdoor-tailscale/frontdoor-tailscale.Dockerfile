@@ -23,9 +23,7 @@
 # must report.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4 AS upstream
 
-# Alpine, not the golang image: the build runs Tailscale's Go alone, and the golang row moves with
-# every Go bump of the repository (check-ci-images.sh, rule 7), which would push a new image for an
-# unchanged tailscaled.
+# docker.io/library/alpine:3.24.4's index.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
 
 # Upstream builds tailscaled with Tailscale's own Go (build_docker.sh runs tool/go), at the

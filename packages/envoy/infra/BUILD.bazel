@@ -30,6 +30,14 @@ exports_files(
     ],
 )
 
+# The front-door Tailscale image's Dockerfile, a file of CI's reach (check-ci-images.sh), whose
+# FROMs the package mode reads.
+# keep
+exports_files(
+    ["frontdoor-tailscale/frontdoor-tailscale.Dockerfile"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
 # under this directory.

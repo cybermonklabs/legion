@@ -16,14 +16,11 @@ on:
   pull_request:
     paths:
       - packages/envoy/infra/frontdoor-tailscale/**
-      # The Bazel file that exports the Dockerfile to CI's image checks, which the build does not read.
-      - "!packages/envoy/infra/frontdoor-tailscale/BUILD.bazel"
       - .github/workflows/frontdoor-tailscale-image.yaml
   push:
     branches: [main]
     paths:
       - packages/envoy/infra/frontdoor-tailscale/**
-      - "!packages/envoy/infra/frontdoor-tailscale/BUILD.bazel"
       - .github/workflows/frontdoor-tailscale-image.yaml
   workflow_dispatch:
 
@@ -31,7 +28,24 @@ permissions:
   contents: read
 
 jobs:
+  # Says whether the run is on main, for the login, the push and attest, which cannot test that in
+  # an `if:`: GitHub compares `github.ref` with a string ignoring case, so a branch named `Main`
+  # would push. .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says
+  # more. It holds no permission and checks nothing out.
+  ref:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      main: ${{ steps.ref.outputs.main }}
+    steps:
+      - id: ref
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
+          echo "main=$main" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: ref
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # One run of a commit at a time, never cancelled: a cancelled push can leave a digest that no
@@ -76,9 +90,9 @@ jobs:
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
-      # A pull request's run pushes nothing and pulls only public images.
+      # A run off main pushes nothing and pulls only public images.
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        if: github.ref == 'refs/heads/main'
+        if: needs.ref.outputs.main == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -96,14 +110,17 @@ jobs:
           # The front door's nodes are linux/amd64.
           platforms: linux/amd64
           provenance: false
-          push: ${{ github.ref == 'refs/heads/main' }}
+          # A second run of a main commit pushes a new digest under the same tag and attests it. A
+          # deployment pins by digest, and its pin check holds that digest to its revision label and
+          # its attestation, so either digest is as good a pin as the other.
+          push: ${{ needs.ref.outputs.main == 'true' }}
           tags: ${{ env.IMAGE }}:sha-${{ env.BUILT_SHA }}
           labels: |
             org.opencontainers.image.revision=${{ env.BUILT_SHA }}
 
   attest:
-    needs: build
-    if: ${{ github.ref == 'refs/heads/main' }}
+    needs: [ref, build]
+    if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
