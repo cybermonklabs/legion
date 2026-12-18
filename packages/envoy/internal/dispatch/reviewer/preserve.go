@@ -101,6 +101,35 @@ func (k Keep) Sentence() string {
 	return ""
 }
 
+// KeepsOf are the rules of what a rewrite keeps that Preserve weighs for a text of kind, in
+// Keep's order.
+func KeepsOf(kind Kind) []Keep {
+	keeps := []Keep{KeepMostWords, KeepNoRecordTags, KeepNoRecordRun, KeepFenceLines}
+	switch {
+	case kind.asks():
+		keeps = append(keeps, KeepOptionCount, KeepOptionOrder, KeepOptionLabels, KeepChoice, KeepFirstLine,
+			KeepRefLine, KeepPictureLines, KeepLinks)
+		if kind == KindDecisionBlock {
+			keeps = append(keeps, KeepOptionLines)
+		}
+	case kind == KindComment:
+		keeps = append(keeps, KeepCommentFirstLine)
+	}
+	return keeps
+}
+
+// keptOf is the rules of a text of kind that names names, each once, in Keep's order; a name of
+// no rule of the kind is dropped, and no such name is nil.
+func keptOf(kind Kind, names []string) []Keep {
+	var kept []Keep
+	for _, keep := range KeepsOf(kind) {
+		if slices.Contains(names, string(keep)) {
+			kept = append(kept, keep)
+		}
+	}
+	return kept
+}
+
 // firstLineWords is the most words a first line a rewrite keeps has.
 const firstLineWords = 12
 

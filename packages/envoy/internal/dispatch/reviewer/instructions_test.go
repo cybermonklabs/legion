@@ -1,6 +1,9 @@
 package reviewer
 
 import (
+	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,5 +95,56 @@ func TestTheRefineOfARunWithInstructionsCarriesThem(t *testing.T) {
 		if strings.Count(parts[1].text, marker) != 1 || strings.Contains(parts[0].text, marker) {
 			t.Errorf("%s is not in the second part once:\nfirst:\n%s\nsecond:\n%s", marker, parts[0].text, parts[1].text)
 		}
+	}
+}
+
+// keptReply is keptRewrite as a stand-in's reply that names kept, the rules an instruction asked
+// the rewrite to change and it kept.
+func keptReply(t *testing.T, kept []string) string {
+	t.Helper()
+	text := keptRewrite()
+	return asJSON(t, map[string]any{"body": text.Body, "options": text.Options, "multiple": text.Multiple, "kept": kept})
+}
+
+// A rewrite with instructions names the rules of what a rewrite keeps that an instruction asked
+// it to change and it kept: the rules of its text's kind that the reply named, each once, in
+// Keep's order, and no name that is no such rule. Its reply schema asks for them; a rewrite with
+// no instructions has the reply schema of a call that names none, and names no rule.
+func TestARewriteNamesTheRulesItKeptAgainstAnInstruction(t *testing.T) {
+	named := []string{"option_labels", "no_such_rule", "comment_first_line", "first_line", "option_labels"}
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: keptReply(t, named)}})
+	m := anthropicModel(stand.URL, "rewriter")
+	with, err := Rewrite(t.Context(), m, DefaultRules, askRecord(), Answer{}, "Rename the option Ship to Release now.", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Keep{KeepOptionLabels, KeepFirstLine}; !slices.Equal(with.Kept, want) || with.NotApplied != nil {
+		t.Fatalf("the rewrite with instructions kept %v (not applied %v), want %v", with.Kept, with.NotApplied, want)
+	}
+	without, err := Rewrite(t.Context(), m, DefaultRules, askRecord(), Answer{}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if without.Kept != nil {
+		t.Fatalf("the rewrite with no instructions kept %v, want none", without.Kept)
+	}
+	requests := stand.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("the stand-in got %d requests, want 2", len(requests))
+	}
+	keptOf := func(schema json.RawMessage) []string {
+		var object struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if err := json.Unmarshal(schema, &object); err != nil {
+			t.Fatal(err)
+		}
+		return slices.Sorted(maps.Keys(object.Properties))
+	}
+	if got := keptOf(sentSchema(t, requests[0])); !slices.Contains(got, "kept") {
+		t.Errorf("the reply schema with instructions has %v, want kept among them", got)
+	}
+	if got, want := string(sentSchema(t, requests[1])), string(mustJSON(object(textProperties(KindAsk)...))); got != want {
+		t.Errorf("the reply schema with no instructions is %s, want the text's own schema, %s", got, want)
 	}
 }
