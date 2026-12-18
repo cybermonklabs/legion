@@ -42,7 +42,7 @@ import re
 import sys
 from pathlib import Path
 
-# The same top-level test, fuzz and example names as .github/scripts/go_legs.py.
+# The top-level test, fuzz and example names among the lines go test -list prints.
 test_name = re.compile(r"^(?:Test|Fuzz|Example)[^\s.*+?()\[\]{}|^$\\]*$")
 # Every shard must use the same order, independent of package-listing output order.
 names = sorted({line for line in Path(sys.argv[1]).read_text().splitlines()

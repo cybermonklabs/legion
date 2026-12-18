@@ -163,7 +163,9 @@ go_test(
     race = "on",  # keep
     # rules_go's testsInShard assigns each top-level test to exactly one shard.
     shard_count = 4,  # keep
+    # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
     tags = [
+        "external",
         "no-sandbox",
         "requires-network",
     ],  # keep

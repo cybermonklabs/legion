@@ -34,6 +34,8 @@ go_test(
     ],
     embed = [":holdnative"],
     race = "on",  # keep
+    # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
+    tags = ["external"],  # keep
     deps = select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/infra/seed",

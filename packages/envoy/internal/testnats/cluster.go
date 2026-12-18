@@ -158,10 +158,10 @@ func (l FileStoreLimit) StartClusterConfig(t testing.TB, n int, config string) *
 }
 
 // StartConfig is StartConfig with the server taking l as its file store limit.
-func (l FileStoreLimit) StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool) (*Server, string) {
+func (l FileStoreLimit) StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool, options ...StartOption) (*Server, string) {
 	t.Helper()
 	l.require(t)
-	return StartConfig(t, l.jetStreamConfig()+"\n"+config, serverArgs, anonymous)
+	return StartConfig(t, l.jetStreamConfig()+"\n"+config, serverArgs, anonymous, options...)
 }
 
 // require fails t unless l is a limit of at least one byte: nats-server reads a max_file_store of 0

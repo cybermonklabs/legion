@@ -761,6 +761,7 @@ func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *
 				"$JS.API.STREAM.INFO.KV_envoy_listener",
 				"$JS.API.STREAM.INFO.ENVOY_MEASURE",
 				"$JS.API.STREAM.INFO.KV_legion_tasks",
+				"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
 			},
 			Subscribe: []string{"_INBOX_envoy._topology.>"},
 		},

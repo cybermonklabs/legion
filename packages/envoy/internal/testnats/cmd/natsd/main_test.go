@@ -56,7 +56,9 @@ func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
 	}
 
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys, adminUser(adminKey))
+	// The declared streams' byte limits pass what a test machine's disk gives (ENVOY_CI_EVENTS's
+	// among them), so the server takes a limit as given, as natsd's own server does.
+	_, url := testnats.LargeFileStoreLimit.StartConfig(t, testnats.CalloutAuthorization(keys, adminUser(adminKey)), []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
 	require.NoError(t, makeStreams(url, admin))
 	conn, err := natsgo.Connect(url, natsgo.Nkey(adminKey, admin.Sign))
 	require.NoError(t, err)

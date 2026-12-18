@@ -2,7 +2,7 @@
 
 ## The forced-order execution and time budget
 
-Four targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the three below run the envoy module's, and `forced_order_daemon_test` the daemon module's.
+Six targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the three below run the envoy module's, `forced_order_daemon_test` the daemon module's, and `forced_order_writer_hold_linked_test` and `forced_order_writer_hold_v2_10_29_test` the infra module's writer hold and census rows (`./writerhold/` and `./streams/`, with `-noskip`), on the linked server and on v2.10.29, each with a 1,200-second deadline and a 15-minute Go timeout.
 `forced_order_test` runs the refusal harness.
 `forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links, v2.15.4, which the clustered hub runs.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29.
@@ -48,5 +48,5 @@ The three builds that run at once each compile the race standard library and the
 A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last.
 Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
 A target's package deadlines are not extra steps outside that 900-second bound: a build of more than five minutes leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
-The four forced-order targets, these three and the daemon's `forced_order_daemon_test`, can overlap with each other and with the leg's other tests; none is exclusive.
+The six forced-order targets, these three, the daemon's `forced_order_daemon_test` and the writer hold's two, can overlap with each other and with the leg's other tests; none is exclusive.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.

@@ -89,13 +89,12 @@ go_test(
     data = [
         "testdata/nats-server-releases.json",
         "//:.github/ci-images.yaml",
+        "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
-        "//bazel/tools:nats_server_2_15_4",
         "@nats_server_2_15_3//:nats-server",
     ],
     embed = [":holddriver"],
-    race = "on",  # keep
     env = {
         "HOLDDRIVER_CI_IMAGES": "$(rootpath //:.github/ci-images.yaml)",
         "HOLDDRIVER_CIPHERD": "$(rootpath //packages/envoy/cmd/cipherd)",
@@ -104,10 +103,14 @@ go_test(
         "HOLDDRIVER_OIDC_ISSUER": "$(rootpath //packages/envoy/cmd/dev-oidc-issuer)",
     },
     env_inherit = ["GITHUB_SHA"],
+    race = "on",  # keep
+    # external: Bazel reuses no cached result, so each run CI selects proves the exclusion at its
+    # head.
     tags = [
+        "external",
         "no-sandbox",
         "requires-network",
-    ],
+    ],  # keep
     deps = [
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/infra/writerhold/holdnative",

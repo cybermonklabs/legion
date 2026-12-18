@@ -1479,6 +1479,9 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.INFO.KV_legion_tasks",
 		"$JS.API.STREAM.CREATE.KV_legion_tasks",
 		taskBucketUpdate,
+		"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 	)

@@ -744,10 +744,13 @@ harness_test(
     )
     for name, server in [
         ("forced_order_writer_hold_linked_test", []),
-        ("forced_order_writer_hold_v2_10_29_test", [
-            "-server",
-            "2.10.29",
-        ]),
+        (
+            "forced_order_writer_hold_v2_10_29_test",
+            [
+                "-server",
+                "2.10.29",
+            ],
+        ),
     ]
 ]
 

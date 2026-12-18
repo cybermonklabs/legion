@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Host-Go race helpers for local runs and cache compilation. CI runs the database-free
-# and writer-hold units through Bazel. The writer-hold unit also runs run_2153_race.sh.
+# Host-Go race helpers for local runs and cache compilation. CI runs these packages through their
+# Bazel go_test targets, and writerhold and buckets on 2.15.3 through
+# //packages/envoy/infra/writerhold:writerhold_buckets_2153_race_test (run_2153_race.sh).
 #
 # The race build of envoy-infra's unit tests by the host go. No workflow runs it: the module's
 # go_test targets set race = "on" (packages/envoy/infra/**/BUILD.bazel) and run in the test legs of
