@@ -3207,26 +3207,24 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 	return artifact, nil
 }
 
-// artifactAtSlugStatement is the read of target's artifact at slug (artifactTarget.atSlug), its
-// row alone, and its values.
-func artifactAtSlugStatement(target artifactTarget, slug string) (string, []any) {
-	where, args := target.atSlug(slug)
-	return `
+// artifactAtSlugSelect reads target's artifact at slug, its row alone, once the caller appends
+// artifactTarget.atSlug's condition. It is a constant so the keyed-write guard can read the
+// statement as a read.
+const artifactAtSlugSelect = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts` + docs.ArtifactDeletionJoin + ` where ` + where, args
-}
+		from artifacts` + docs.ArtifactDeletionJoin + ` where `
 
 // loadArtifactAtSlug reads target's artifact at slug (artifactTarget.atSlug).
 func (s *server) loadArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
-	statement, args := artifactAtSlugStatement(target, slug)
-	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, statement, args...))
+	where, args := target.atSlug(slug)
+	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
 
 // loadArtifactRowAtSlug is loadArtifactAtSlug's artifact as its row alone, without its versions
 // and its approval, as loadArtifactRowByID reads one by id.
 func loadArtifactRowAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
-	statement, args := artifactAtSlugStatement(target, slug)
-	return scanArtifactOrNotFound(q.QueryRow(ctx, statement, args...))
+	where, args := target.atSlug(slug)
+	return scanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
 
 // loadArtifactRow reads one artifact from the row a lookup by slug or by any other column

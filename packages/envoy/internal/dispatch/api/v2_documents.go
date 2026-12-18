@@ -1086,6 +1086,12 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// This read takes the row with its count in one statement rather than through
+	// loadArtifactRowByID, so it holds the hidden-document rule that function holds itself.
+	if hidesDocument(ctx, parsed) {
+		s.writeHandlerError(w, r, artifactNotFound())
+		return
+	}
 	var total int
 	artifact, err := liveArtifact(scanArtifactOrNotFound(pool.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`, `+model.KeptVersionCount+`
