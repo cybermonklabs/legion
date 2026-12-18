@@ -1575,10 +1575,11 @@ func TestRateReadingReadsAtOnceAnInstallationWhoseLastMinuteBeganDuringThePass(t
 // A reset whose last minute a line has read schedules no second early pass, whatever GitHub's
 // header says of it at the next read: GitHub names the same reset a second apart within one hour.
 // acme's core counter resets 50 s after the first pass, which reads it in that last minute;
-// initech's, 80 s after, schedules the second pass BeforeReset before it, where acme is read again
-// in its last minute with the reset GitHub now names a second later. Each line read in its last
-// minute marks that reset read, so no reset is left for the next pass but the GraphQL counters',
-// half an hour on, and the third pass is due an Interval after the second.
+// initech's, 80 s after, schedules the second pass BeforeReset before it, which reads initech
+// first, the one installation with a reset in its last minute that no line has read there, and
+// then acme, again in its last minute, with the reset GitHub now names a second later. Each line
+// read in its last minute marks that reset read, so no reset is left for the next pass but the
+// GraphQL counters', half an hour on, and the third pass is due an Interval after the second.
 func TestRateReadingSchedulesNoSecondPassForASampledResetThatDrifts(t *testing.T) {
 	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 50 * time.Second}
@@ -1593,10 +1594,10 @@ func TestRateReadingSchedulesNoSecondPassForASampledResetThatDrifts(t *testing.T
 
 	second := github.coreReset(initech).Add(-githubrate.BeforeReset)
 	checkDueAt(t, "the second pass", dues[0], second)
-	if ids := lineIDs(passes[1]); !slices.Equal(ids, []string{"77", "78"}) {
-		t.Fatalf("the second pass read %v, want 77 and 78", ids)
+	if ids := lineIDs(passes[1]); !slices.Equal(ids, []string{"78", "77"}) {
+		t.Fatalf("the second pass read %v, want 78, whose last minute no line has read, then 77", ids)
 	}
-	checkReadLine(t, github, passes[1][0], drifted)
+	checkReadLine(t, github, passes[1][1], drifted)
 	if !passes[1][0].BeforeReset || !passes[1][1].BeforeReset {
 		t.Errorf("the second pass's lines say before_reset %t and %t, want both read in their last minute", passes[1][0].BeforeReset, passes[1][1].BeforeReset)
 	}
