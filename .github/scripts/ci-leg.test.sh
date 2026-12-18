@@ -54,7 +54,8 @@
 #     49732616412) holding targets' base rather than main's tip, a base off HEAD's history
 #     refused, and a checkout the history step never ran in refused with nothing fetched;
 #   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
-#     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner;
+#     wrapper whose data holds a ci-inner go_test, never a shell harness, the inner or a model's
+#     leg (tests/models/matrix-leg.sh, whose test.log is the models command's report);
 #     the listener image, built in the leg (uncached) only for its inheritors and the held-port
 #     image's, before the held-port image built on it, each built once (the ordinary run builds
 #     neither again) and read back by its ID and its linux/amd64 platform; a part with no
@@ -1672,7 +1673,7 @@ query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
-query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
+query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags,args
 query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "runs no Docker command" "$(is "$docker_calls" "")"
@@ -1700,13 +1701,16 @@ for labels in '["//:pass_test", "//tools/moves/registry:registry_test"]' '["//to
   check "runs no go for $labels" "$(is "$go_calls" "")"
 done
 
-new_case "prepare lists direct and service-wrapped Go tests without their internal runners"
-select_leg test-arm64 1 '["//pkg:harness_test", "//pkg:plain_test", "//pkg:wrapped_test", "//pkg:service_test", "//pkg:timed_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-# The public service and timed-service rules also hold their ci-inner Go test directly in data.
+new_case "prepare lists direct and service-wrapped Go tests without their internal runners or a model's leg"
+select_leg test-arm64 1 '["//pkg:harness_test", "//pkg:plain_test", "//pkg:wrapped_test", "//pkg:service_test", "//pkg:timed_test", "//pkg:model_leg_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+# The public service and timed-service rules also hold their ci-inner Go test directly in data. A
+# model's leg holds its ci-inner trace driver too, and runs the models command, which step_test
+# writes shell-quoted in its args.
 rule() {
-  jq -nc --arg name "$1" --arg class "$2" --argjson tags "$3" --argjson data "$4" \
+  jq -nc --arg name "$1" --arg class "$2" --argjson tags "$3" --argjson data "$4" --argjson args "${5:-[]}" \
     '{type: "RULE", rule: {name: $name, ruleClass: $class, attribute: [
-      {name: "tags", stringListValue: $tags}, {name: "data", stringListValue: $data}]}}'
+      {name: "tags", stringListValue: $tags}, {name: "data", stringListValue: $data},
+      {name: "args", stringListValue: $args}]}}'
 }
 {
   rule //pkg:harness_test sh_test '[]' '["//pkg:harness.test.sh", "//bazel/sh:harness.sh"]'
@@ -1717,6 +1721,9 @@ rule() {
   rule //pkg:service_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files"]'
   rule //pkg:timed_test timed_service_test '["deadline:900"]' '["//pkg:timed_test_inner", "//pkg:timed_test_service"]'
   rule //pkg:timed_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files"]'
+  rule //pkg:model_leg_test sh_test '["deadline:900"]' '["//pkg:model_leg_inner", "//bazel/sh:checkout.sh"]' \
+    '["900", "$(rootpath //bazel/sh:checkout.sh)", "--in", ".", "--", "'"'bash'"'", "'"'tests/models/matrix-leg.sh'"'", "'"'run'"'", "'"'model'"'"]'
+  rule //pkg:model_leg_inner go_test '["ci-inner", "manual"]' '["//:bazel_pins"]'
 } > "$temp/graph.jsonl"
 export STUB_GRAPH=$temp/graph.jsonl
 leg prepare test-arm64 1

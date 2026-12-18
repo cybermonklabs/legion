@@ -186,13 +186,6 @@ type queuedWrite struct {
 	done  chan error
 }
 
-// queuedRaise is a RaiseFence to epoch, outside the model, that waits behind a raise holding the
-// gate (queueBehind); once that raise commits, its answer comes on done.
-type queuedRaise struct {
-	epoch int64
-	done  chan raised
-}
-
 type replay struct {
 	t        testing.TB
 	ctx      context.Context
@@ -203,12 +196,15 @@ type replay struct {
 	// returned is the highest epoch of the raises the code has answered, 0 where none has: what
 	// the model's returnedEpoch is.
 	returned int64
+	// at names the trace's state the replay is in, as modelreplay.Replay names a failed step's.
+	at string
 	// probed names each probe this trace ran, so a state that lasts several steps is probed once.
 	probed  map[string]bool
 	covered coverage
-	// queuedWrites and queuedRaise are the probes waiting behind the raise the model commits now.
+	// queuedWrites and queuedRaise are the probes waiting behind the raise the model commits now:
+	// queuedRaise carries the answer of a RaiseFence to that raise's own epoch, nil where none waits.
 	queuedWrites []*queuedWrite
-	queuedRaise  *queuedRaise
+	queuedRaise  chan raised
 }
 
 func newReplay(t *testing.T, database *store.Store, project string) *replay {
@@ -261,12 +257,13 @@ func (r *replay) close() {
 	for _, q := range r.queuedWrites {
 		_ = testwait.Receive(r.t, fmt.Sprintf("the probe's write at epoch %d after the trace", q.epoch), q.done)
 	}
-	if q := r.queuedRaise; q != nil {
-		testwait.Receive(r.t, fmt.Sprintf("the probe's raise to %d after the trace", q.epoch), q.done)
+	if r.queuedRaise != nil {
+		testwait.Receive(r.t, "the probe's raise after the trace", r.queuedRaise)
 	}
 }
 
 func (r *replay) step(state modelreplay.State) error {
+	r.at = fmt.Sprintf("state %d (%s)", state.Index, state.Action)
 	var err error
 	switch state.Action {
 	case "init":
@@ -647,11 +644,11 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 		}
 	}
 	if moves {
-		q := &queuedRaise{epoch: epoch, done: make(chan raised, 1)}
-		r.queuedRaise = q
+		done := make(chan raised, 1)
+		r.queuedRaise = done
 		go func() {
 			result, err := legion.RaiseFence(r.ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, nil)
-			q.done <- raised{result, err}
+			done <- raised{result, err}
 		}()
 	}
 	if len(r.queuedWrites) == 0 && r.queuedRaise == nil {
@@ -668,11 +665,11 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 			default:
 			}
 		}
-		if q := r.queuedRaise; q != nil {
+		if r.queuedRaise != nil {
 			select {
-			case out := <-q.done:
+			case out := <-r.queuedRaise:
 				r.queuedRaise = nil
-				early = fmt.Errorf("the probe's RaiseFence to %d answered %+v, %v while the raise to %d held the gate, instead of waiting for it", q.epoch, out.result, out.err, epoch)
+				early = fmt.Errorf("the probe's RaiseFence answered %+v, %v while the raise to %d held the gate, instead of waiting for it", out.result, out.err, epoch)
 				return true
 			default:
 			}
@@ -748,10 +745,10 @@ func (r *replay) settleQueued(epoch, fence int64, moved bool) error {
 		}
 		r.covered.writeQueued = r.covered.writeQueued || moved
 	}
-	if q := queuedRaise; q != nil {
-		out := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d behind the raise to %d to end", q.epoch, epoch), q.done)
+	if queuedRaise != nil {
+		out := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence behind the raise to %d to end", epoch), queuedRaise)
 		if failure == nil && (out.err != nil || out.result.Raised || out.result.Fence.Epoch != fence) {
-			failure = fmt.Errorf("the probe's RaiseFence to %d, queued behind the raise to %d, answered %+v, %v: want the fence %d, raised false", q.epoch, epoch, out.result, out.err, fence)
+			failure = fmt.Errorf("the probe's RaiseFence to %d, queued behind the raise to that epoch, answered %+v, %v: want the fence %d, raised false", epoch, out.result, out.err, fence)
 		}
 		r.covered.raiseQueued = true
 	}
@@ -765,7 +762,7 @@ type gateWaiter struct {
 }
 
 // untilWaiters reads the backends that wait for the project's gate until holds reports true of a
-// reading, and returns that reading; a read that fails fails the test.
+// reading, and returns that reading; a read that fails fails the test, naming the trace's state.
 func (r *replay) untilWaiters(what string, holds func([]gateWaiter) bool) []gateWaiter {
 	r.t.Helper()
 	return testwait.Until(r.t, what, func() ([]gateWaiter, bool) {
@@ -776,14 +773,14 @@ func (r *replay) untilWaiters(what string, holds func([]gateWaiter) bool) []gate
 				and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)`,
 			legion.FenceGateNamespace, r.project)
 		if err != nil {
-			r.t.Fatalf("read who waits for the gate of %s: %v", r.project, err)
+			r.t.Fatalf("%s: read who waits for the gate of %s, for %s: %v", r.at, r.project, what, err)
 		}
 		waiters, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (gateWaiter, error) {
 			var w gateWaiter
 			return w, row.Scan(&w.pid, &w.mode)
 		})
 		if err != nil {
-			r.t.Fatalf("read who waits for the gate of %s: %v", r.project, err)
+			r.t.Fatalf("%s: read who waits for the gate of %s, for %s: %v", r.at, r.project, what, err)
 		}
 		return waiters, holds(waiters)
 	})
