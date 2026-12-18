@@ -161,8 +161,11 @@ interface SchedulerState {
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
 
 /** Whether an event's refresh of `query` is still owed (`owe`) or waits on the fetch it has out
- *  (a deferred check): its data may then be older than an event already asked for, though no
- *  stale mark says so, since a fetch begun before the event clears that mark when it lands. */
+ *  (a deferred check). An owed refresh keeps the query's stale mark: `owe` sets it, and the cache
+ *  subscription sets it again on each answer that lands while the debt is unpaid. A deferred check
+ *  sets none: the fetch out may have begun before the event, so its answer can be older than the
+ *  event with no stale mark, and a cancel of that fetch puts back the state from before it while
+ *  the check still waits. */
 export function owesRefresh(queryClient: QueryClient, query: Pick<Query, "queryHash">): boolean {
   const state = schedulers.get(queryClient);
   return (
