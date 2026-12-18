@@ -38,7 +38,8 @@ import (
 )
 
 // baseListIssuesV2PageSQL is the plain paged /api/v2 issue-list statement of main at 20f7ea15e309
-// (internal/dispatch/api/issue_queries.go, listIssuesV2PageQuery), frozen as the negative control
+// (internal/dispatch/api/issue_queries.go, listIssuesV2PageQuery) with the delivery-rank revision
+// after last_seq (store.IssueRankRevisionOf("i.key")'s text) added, frozen as the negative control
 // for TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead: it has no access.ProjectClause and
 // therefore answers private-project issues to a non-member.
 //

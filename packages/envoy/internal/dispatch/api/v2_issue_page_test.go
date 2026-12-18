@@ -29,9 +29,11 @@ import (
 // before the page read its keys, its count and its summaries apart: the plain ones gather, sort and
 // count every issue their filters keep in one statement, the unpaged ones answering every such
 // issue's summary, and the filtered ones (ancestor=, key=, changed_after=) read their summaries by
-// a semi-join to the page. They are frozen here as the builder wrote them, so no later change to
-// the package moves them, and TestTheV2PageAnswersWhatTheGatheringTextAnswered holds every page to
-// their answers. Each takes $1 to $19 as answerIssueListV2 binds them (v2GatheringArguments), then
+// a semi-join to the page. They are frozen here as the builder wrote them, with the delivery-rank
+// revision after last_seq (store.IssueRankRevisionOf("i.key")'s text) added to each summary, so
+// no later change to the package moves them, and
+// TestTheV2PageAnswersWhatTheGatheringTextAnswered holds every page to their answers. Each takes
+// $1 to $19 as answerIssueListV2 binds them (v2GatheringArguments), then
 // what its own filters bind: the anchor (ancestor), the keys (key), or the cursor and the horizon
 // (changed_after); the pinned ones the reader's login after those; and a paged one the limit and
 // the offset last, a changed_after one the limit alone. A changed_after read's examined count takes
