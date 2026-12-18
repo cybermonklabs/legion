@@ -1940,6 +1940,15 @@ var grammarCensus = map[string]map[string]map[string]string{
 				"checks one, in the input grammar the server reads the stored body in.",
 		},
 	},
+	"going/chips/chips.go": {
+		"itemHeadline": {
+			"pmdoc.ReadForDisplay(markdown, texttrees.ModeOfKind(kind))": "The command bar titles a link to an ask, a " +
+				"comment or a message with that item's text as Dispatch answers it (Items.ItemText): a comment's or a " +
+				"message's body or an ask's question, request input, read in the input grammar it was written in. A block " +
+				"ask's question there is its block's flat text, read the same way; this build creates no math, so its " +
+				"input grammar is the base grammar. Nothing in this module calls the bar's chips yet.",
+		},
+	},
 	"internal/dispatch/api/answers.go": {
 		"server.readMyAnswers": {
 			"reader.blockAskFields(block.BlockArtifactID, *block.BlockID, &row.QuestionTree, row.Question, nil)": "A " +
@@ -1987,7 +1996,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 		},
 	},
 	"internal/dispatch/api/artifacts.go": {
-		"server.getArtifactText": {
+		"server.writeArtifactText": {
 			"pmdoc.RenderedText(answer.Markdown, answer.math)": "The document's text as the document service answers it " +
 				"(docs.AskedText) is renderer output, in the grammar of the render that wrote it (AskedText.Math).",
 		},
@@ -1997,7 +2006,7 @@ var grammarCensus = map[string]map[string]map[string]string{
 		"server.documentText": {
 			"s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept)": grammarDocumentTextFlags,
 			"math: text.Math": "The grammar of the render that wrote the document's text (docs.AskedText.Math), kept " +
-				"beside it for the RenderedText the text route makes of it (getArtifactText).",
+				"beside it for the RenderedText the text route makes of it (writeArtifactText).",
 		},
 		"server.serveArtifactVersion": {
 			"pmdoc.RenderedText(markdown, math)": "A stored version's markdown, read in the grammar its stamp names; with " +

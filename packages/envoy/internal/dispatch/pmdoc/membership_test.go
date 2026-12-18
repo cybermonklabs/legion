@@ -134,6 +134,9 @@ func TestTheBoundaryRowsOfTheSpec(t *testing.T) {
 		{"a mark on a formula's source", func() error {
 			return CheckMark("math_inline", "strong", map[string]any{})
 		}, []string{"math_inline", "strong", "cannot contain"}, false},
+		{"a mark on a display formula's source", func() error {
+			return CheckMark("math_block", "strong", map[string]any{})
+		}, []string{"math_block", "strong", "cannot contain"}, false},
 		{"a formula's surrounding marks are no object", func() error {
 			return CheckAttribute("math_inline", mathMarksAttr, "strong")
 		}, []string{"inline math marks", "want object", "string"}, false},
