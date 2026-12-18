@@ -17,16 +17,15 @@ import (
 // description and whatever the report adds after them.
 
 // RulesHost is a Tailscale MagicDNS host of invented words, a machine of the fixture's invented
-// tailnet, which the host rule refuses. It is spelled in two pieces so that the text of this file
-// does not match the host rule it is the fixture of.
+// tailnet, which the host rule refuses. It and AllowedHost are spelled in two pieces so that the
+// text of this file does not match the host rule it is the fixture of.
 const RulesHost = "amber-kite.still-meadow.ts" + ".net"
 
 // RulesHostClass is the description of the fixture's host rule.
 const RulesHostClass = "names a machine of the invented tailnet"
 
 // AllowedHost is the invented tailnet's example machine, which the host rule's match allowlist
-// clears: the content rule with an allowlist of the fixture. It is spelled in two pieces for the
-// reason RulesHost is.
+// clears: the content rule with an allowlist of the fixture.
 const AllowedHost = "example.still-meadow.ts" + ".net"
 
 // The two-word rule: PairName and PairWord on one line of one record, in that order and in any

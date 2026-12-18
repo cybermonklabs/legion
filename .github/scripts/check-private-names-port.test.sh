@@ -19,7 +19,7 @@
 # that the rule file alone decides every verdict here; with no check resolvable the command
 # answers 2 (a setup failure) and nothing would be compared.
 #
-# The corpus is .github/scripts/check-private-names.test.sh's, case for case: its 16 rule cases
+# The corpus is .github/scripts/check-private-names.test.sh's, case for case: its 15 rule cases
 # are ported here with the mapping table below, and its 13 argument-handling cases are run too,
 # each one recording what the engine does instead of the frozen script's own path handling, which
 # the engine replaces rather than inherits. Its pull-request-text cases belong to check-pr-text.sh,
@@ -156,8 +156,6 @@ host_suffix="quietforge"
 example_host_suffix="example"
 tailnet_suffix="ts.net"
 tailnet_label="quiet-harbor"
-tailnet_machine="mossy-lantern"
-tailnet_example="example-tailnet"
 
 # ---------------------------------------------------------------------------------------------
 # The mapping table: each class the frozen script labels a finding with, and the rule of
@@ -415,36 +413,21 @@ compare bare-host "$(printf 'Point it at %s.%s:4000 now.\nSee https://%s.%s/x fo
   "$host_label" "$internal" "$host_label" "$internal" "$host_label" "$internal")"
 check "bare-host: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 
-echo "rule case 6: a Tailscale MagicDNS host passes on both sides, whatever its case"
-tailnet_hosts=(
-  "https://nats.$tailnet_label.$tailnet_suffix:4222"
-  "https://nats.${tailnet_label^^}.$tailnet_suffix:4222"
-  "https://nats.$tailnet_label.${tailnet_suffix^^}"
-  "https://a.$tailnet_example.$tailnet_suffix and https://b.$tailnet_label.$tailnet_suffix"
-  "see _nats.$tailnet_label.${tailnet_suffix}_ in italics"
-  "NATS_$tailnet_label.$tailnet_suffix"
-  "https://$tailnet_machine.$tailnet_label.$tailnet_suffix"
-)
-for index in "${!tailnet_hosts[@]}"; do
-  compare "tailnet-$index" "${tailnet_hosts[index]}"
-  check "tailnet-$index: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
-done
-
-echo "rule case 7: an example tailnet, a bucket path and a token audience pass on both sides"
-compare example-tailnet "$(printf 'https://nats.%s.%s:4222\nhttps://%s.%s.%s\nnats://<tailnet>.%s:4222\nnats://<name>.<tailnet>.%s:4222\nhost.%s.%swork, a longer word the boundary must not mistake for one' \
-  "$tailnet_example" "$tailnet_suffix" "$tailnet_machine" "$tailnet_example" "$tailnet_suffix" \
-  "$tailnet_suffix" "$tailnet_suffix" "$tailnet_label" "$tailnet_suffix")"
-check "example-tailnet: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
+echo "rule case 6: a Tailscale MagicDNS host, a bucket path and a token audience pass on both sides," \
+  "since no rule reads one"
+compare tailnet "$(printf 'https://nats.%s.%s:4222\nNATS_%s.%s' \
+  "$tailnet_label" "$tailnet_suffix" "$tailnet_label" "$tailnet_suffix")"
+check "tailnet: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 compare bucket-path "gs://quiet-ledger-archive/runs/7/log.txt"
 check "bucket-path: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 compare token-audience "audience: https://broker.quietforge.dev and aud=agent-secrets"
 check "token-audience: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 
-echo "rule case 8: identifiers that merely start with those letters, and the English word, pass"
+echo "rule case 7: identifiers that merely start with those letters, and the English word, pass"
 compare lookalikes "$(printf 'agentCursor AgentConversationPage subagentContext agentCount agentCalls agentCard\nleaveAgentComposer AGENT_COMPOSER_SELECTOR agent-composer agent-cursor agent-card agent-credentials\nagent cards, an agent class, the agents C and D\nThe models may take a different %s in tool calling; %s, plotted. %sPlot.' \
   "$company" "$company" "$company_proper")"
 
-echo "rule case 9: the frozen script names the file, the line and the class; the engine names the text too"
+echo "rule case 8: the frozen script names the file, the line and the class; the engine names the text too"
 compare quiet "the $repo repository"
 check "the frozen script names the file and the line" \
   "$(contains "$frozen_out" '^::error file=docs/notes.md,line=1::docs/notes.md:1:')"
@@ -452,19 +435,19 @@ check "the frozen script does not repeat the name" "$(is "$(contains "$frozen_ou
 check "the engine names the record it refused" "$(contains "$door_out" '^  the title: names the private deployment repository')"
 check "the engine names the match as written, and the line of the record it stands on" \
   "$(contains "$door_out" "^  the title: names the private deployment repository or its Dispatch project key: matched \"[^\"]*${repo}[^\"]*\" on line 1: \"the $repo repository\"\$")"
-note "rule-9-record" "names the file and the line a hit is on, and never the text" \
+note "rule-8-record" "names the file and the line a hit is on, and never the text" \
   "names the record of the write (for a text its title or its body), the text that matched and the line of that record it stands on" \
   "the engine scans a write's records, not a checkout's files, so its line counts from the record's first line; it shows the text because the agent it refuses wrote that text, and this suite reads the class alone out of its report"
 
-echo "rule case 10: a line naming two classes"
+echo "rule case 9: a line naming two classes"
 compare both "$repo, by $company_proper Labs"
 check "the frozen script counts one finding" "$(contains "$frozen_out" '^check-private-names: 1 finding(s)')"
 check "the engine names both classes" "$(is "$(printf '%s\n' "$door_classes" | wc -l)" 2)"
-note "rule-10-two-classes" "reports one class for a line (sort -u over the file and the line)" \
+note "rule-9-two-classes" "reports one class for a line (sort -u over the file and the line)" \
   "reports every class of a record" \
   "a verdict both agree on; the engine's report is the longer one, and no class is lost"
 
-echo "rule case 11: a file git has not been told about, and an ignored one"
+echo "rule case 10: a file git has not been told about, and an ignored one"
 untracked=$(mktemp -d "$work/untracked.XXXX")
 mkdir -p "$untracked/.github/scripts" "$untracked/docs"
 ln -s "$frozen_script" "$untracked/.github/scripts/check-private-names.sh"
@@ -478,7 +461,7 @@ status=$?
 set -e
 read_frozen "$out" "$status"
 check "the frozen script refuses a file git has not been told about" "$(is "$frozen_status" 1)"
-note "rule-11-untracked" "scans a file git has not been told about" \
+note "rule-10-untracked" "scans a file git has not been told about" \
   "never sees it: a file no commit holds is in no push, and no publisher hands it to the text door" \
   "the guard checks what a write would publish, so an unadded file is caught at the push that adds it"
 printf 'dist/\n' > "$untracked/.gitignore"
@@ -540,21 +523,21 @@ compare_file() {
   agree "$name"
 }
 
-echo "rule case 12: a file git tracks under an ignored path"
+echo "rule case 11: a file git tracks under an ignored path"
 root=$(push_fixture tracked-ignored)
 printf 'notes/\n' > "$root/.gitignore"
 git -C "$root" add .gitignore
 git -C "$root" commit -q -m "chore: ignore notes"
 compare_file tracked-ignored "$root" "notes/report.md" "$key-7"
 
-echo "rule case 13: a name in a file's path"
+echo "rule case 12: a name in a file's path"
 root=$(push_fixture path-name)
 compare_file path-name "$root" "docs/notes/$key-7-runbook.md" "clean text"
 check "the frozen script masks the component" "$(contains "$frozen_out" 'docs/notes/<name>')"
 check "the frozen script does not print it" "$(is "$(contains "$frozen_out" "$key")" false)"
 check "the engine names the path as written" \
   "$(contains "$door_out" "^  docs/notes/$key-7-runbook\.md: names the private deployment repository or its Dispatch project key in its path: matched the path\$")"
-note "rule-13-path-as-written" "masks the component of a path that names something private" \
+note "rule-12-path-as-written" "masks the component of a path that names something private" \
   "names the path as written" \
   "the agent the guard refuses named the file itself, and no code of the guard masks a name; this suite reads the class alone out of the report"
 
@@ -563,7 +546,7 @@ compare_file path-name-dir "$root" "docs/${company_proper}/notes.md" "clean text
 check "a directory component naming the company is named as written" \
   "$(contains "$door_out" "^  docs/$company_proper/notes\.md: names the company in its path: matched the path\$")"
 
-echo "rule case 14: a non-ASCII file name reaches the rules unquoted"
+echo "rule case 13: a non-ASCII file name reaches the rules unquoted"
 root=$(push_fixture path-name-dash)
 compare_file path-name-dash "$root" "docs/$repo_en_dash.md" "clean text"
 check "the engine names it as written" \
@@ -572,7 +555,7 @@ root=$(push_fixture path-unicode)
 compare_file path-unicode "$root" "docs/café.md" "$key-7"
 check "the engine names the file as it is, unquoted" "$(contains "$door_out" '^  docs/café\.md: ')"
 
-echo "rule case 15: lockfiles and binary files"
+echo "rule case 14: lockfiles and binary files"
 root=$(push_fixture skipped-lockfile)
 mkdir -p "$root/docs"
 printf '"%s": "sha512-%s"\n' "$repo" "$key" > "$root/bun.lock"
@@ -767,14 +750,6 @@ push_door "$root"
 frozen_tree "$root"
 agree path-host
 check "a host-shaped file name with clean content: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
-root=$(push_fixture path-rule-tailnet)
-printf 'clean text\n' > "$root/$tailnet_label.$tailnet_suffix.md"
-git -C "$root" add -A
-git -C "$root" commit -q -m "chore: add a file"
-push_door "$root"
-frozen_tree "$root"
-agree path-tailnet
-check "a tailnet-shaped file name with clean content: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 
 echo "beyond: a directory entry holding no scanned file"
 root=$(arg_fixture dir-entry)
@@ -842,7 +817,7 @@ frozen_tree "$root"
 check "the frozen script skips go.sum as well" "$(is "$frozen_status" 0)"
 check "the engine refuses the line it added, as the lockfile divergence above says" "$(is "$door_status" 3)"
 
-echo "rule case 16: the suite's own output never names a private thing"
+echo "rule case 15: the suite's own output never names a private thing"
 exec 1>&3 2>&4
 wait "$tee_pid" 2> /dev/null || true
 frozen_self=0

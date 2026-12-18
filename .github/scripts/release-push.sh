@@ -488,8 +488,8 @@ leak_engine=''
 # .github/private-names.toml as this checkout holds
 # it. That rule file alone is run, and no shared check: this job holds no
 # credential for the private repository that publishes the shared one and needs
-# none, since every refusal of the measured window was of a class this
-# repository's own rules held.
+# none, since every refusal of the measured window was of this repository's own
+# classes.
 #
 # <write> names the write in the refusal. It is a fixed phrase, never anything
 # read from the release, so the refusal carries no private name of its own. An

@@ -204,8 +204,8 @@ export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
 leak_refuse=''
 # An invented host the stand-in engine refuses, standing for a name the rule
 # file refuses. The refusing cases plant it in what a write publishes.
-tailnet_suffix="ts.net"
-leak_host="quartz-lantern.marble-otter.$tailnet_suffix"
+leak_internal="internal"
+leak_host="quartz-lantern.$leak_internal.marble-otter"
 leak_rules_file="$script_dir/../private-names.toml"
 leak_rules_into() {
   mkdir -p "$1/.github"

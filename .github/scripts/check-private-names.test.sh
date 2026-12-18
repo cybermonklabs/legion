@@ -122,19 +122,14 @@ printf '%s\n' "${hosts[@]}" > "$root/docs/notes.md"
 run_check "$root"
 check "every one of the ${#hosts[@]} lines passes" "$(is "$status" 0)"
 
-echo "case: a Tailscale MagicDNS host names nothing private, whatever its case"
-tailnet_hosts=(
-  "https://nats.$tailnet_label.$tailnet_suffix:4222"
-  "https://nats.${tailnet_label^^}.$tailnet_suffix:4222"
-  "https://nats.$tailnet_label.${tailnet_suffix^^}"
-  "https://a.example-tailnet.$tailnet_suffix and https://b.$tailnet_label.$tailnet_suffix"
-  "see _nats.$tailnet_label.${tailnet_suffix}_ in italics"
-  "NATS_$tailnet_label.$tailnet_suffix"
-)
-root=$(fixture tailnet-hosts)
-printf '%s\n' "${tailnet_hosts[@]}" > "$root/docs/notes.md"
+echo "case: a Tailscale MagicDNS host passes, since no rule reads it"
+root=$(fixture tailnet-host)
+{
+  printf 'https://nats.%s.%s:4222\n' "$tailnet_label" "$tailnet_suffix"
+  printf 'NATS_%s.%s\n' "$tailnet_label" "$tailnet_suffix"
+} > "$root/docs/notes.md"
 run_check "$root"
-check "every one of the ${#tailnet_hosts[@]} lines passes" "$(is "$status" 0)"
+check "exits 0" "$(is "$status" 0)"
 
 echo "case: a host, a tailnet address, a bucket path and a token audience pass, in the tree and in a" \
   "pull request's body, while a term and the first two rules' names beside them still fail"
