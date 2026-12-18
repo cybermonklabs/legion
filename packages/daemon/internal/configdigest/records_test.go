@@ -232,9 +232,11 @@ func TestRecordsFollowEachRouteOfAMountedConfigMap(t *testing.T) {
 	}
 }
 
-// Each refusal of the records: a ConfigMap a mount reads, or a key it shows, that is missing; a key
-// in both data and binaryData, consumed or not; two ConfigMaps of one identity; a ConfigMap whose
-// identity is not explicit; and each route the canonical records do not cover.
+// Each refusal of the records: a ConfigMap a mount reads, or a key a mounted volume selects, that
+// is missing, though a later source writes its path; a whole-map Secret after a ConfigMap file one
+// of its keys could replace; a key in both data and binaryData, consumed or not; two ConfigMaps of
+// one identity; a ConfigMap whose identity is not explicit; and each route the canonical records
+// do not cover.
 func TestRecordsRefuseWhatTheyCannotResolve(t *testing.T) {
 	t.Parallel()
 	const route = `      volumes:
@@ -262,6 +264,28 @@ func TestRecordsRefuseWhatTheyCannotResolve(t *testing.T) {
 			}()},
 		{name: "a selected key that is missing", pod: route, want: ErrMissingKey,
 			objects: []corev1.ConfigMap{configMap("operator-route", map[string]string{"retired": "r"}, nil)}},
+		{name: "a selected key that is missing, at a path a later source writes", want: ErrMissingKey,
+			objects: []corev1.ConfigMap{routeMap(), configMap("operator-models", map[string]string{"models.yml": "later"}, nil)},
+			pod: `      volumes:
+        - name: route
+          projected:
+            sources:
+              - config_map: {name: operator-route, items: [{key: absent, path: models.yml}]}
+              - config_map: {name: operator-models}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/route}
+`},
+		{name: "a whole-map Secret after a ConfigMap file one of its keys could replace", want: ErrSecretShadow,
+			objects: []corev1.ConfigMap{routeMap()},
+			pod: `      volumes:
+        - name: route
+          projected:
+            sources:
+              - config_map: {name: operator-route, items: [{key: models.yml, path: models.yml}]}
+              - secret: {name: operator-keys}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/route}
+`},
 		{name: "a consumed key in both data and binaryData", pod: route, want: ErrDataAndBinaryData,
 			objects: func() []corev1.ConfigMap {
 				cm := routeMap()
@@ -347,8 +371,11 @@ func TestRecordsOfOneIdentityReachDigestAsADuplicate(t *testing.T) {
 // a whole-map source's key that another source also writes, since it cannot know the keys. So two
 // whole-map sources holding one key give the records the later source's file alone, and swapping
 // the two sources, which changes the file the pod reads, changes the digest. A later item, or a
-// later source of another kind (a service-account token here), at a whole-map key's path replaces
-// that file, which then contributes nothing.
+// later source of another kind (a service-account token or a Secret's item here), at a whole-map
+// key's path replaces that file, which then contributes nothing, and no Secret value is hashed. A
+// whole-map Secret before every ConfigMap file, or after a ConfigMap file in a subdirectory, which
+// no key can name, leaves each ConfigMap file in the records; after one a key could name, it is
+// refused (TestRecordsRefuseWhatTheyCannotResolve).
 func TestALaterSourceReplacesAFileAtItsPath(t *testing.T) {
 	t.Parallel()
 	objects := []corev1.ConfigMap{
@@ -416,4 +443,31 @@ func TestALaterSourceReplacesAFileAtItsPath(t *testing.T) {
       volume_mounts:
         - {volume: kube-api, mount_path: /var/run/kube-api}
 `, []Record{file("route-a", "models.yml", "/var/run/kube-api/models.yml", "from a")})
+	digestOf(`      volumes:
+        - name: route
+          projected:
+            sources:
+              - config_map: {name: route-a}
+              - secret: {name: operator-keys, items: [{key: models.yml, path: models.yml}]}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/route}
+`, []Record{file("route-a", "only-a", "/etc/route/only-a", "a")})
+	digestOf(`      volumes:
+        - name: route
+          projected:
+            sources:
+              - secret: {name: operator-keys}
+              - config_map: {name: route-a, items: [{key: models.yml, path: models.yml}]}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/route}
+`, []Record{file("route-a", "models.yml", "/etc/route/models.yml", "from a")})
+	digestOf(`      volumes:
+        - name: route
+          projected:
+            sources:
+              - config_map: {name: route-a, items: [{key: models.yml, path: conf/models.yml}]}
+              - secret: {name: operator-keys}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/route}
+`, []Record{file("route-a", "models.yml", "/etc/route/conf/models.yml", "from a")})
 }

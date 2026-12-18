@@ -1230,7 +1230,7 @@ func configMapRolloutSentinels(err error) []string {
 		{"ErrDestinationKind", configdigest.ErrDestinationKind}, {"ErrConfigMapIdentity", configdigest.ErrConfigMapIdentity},
 		{"ErrDuplicateConfigMap", configdigest.ErrDuplicateConfigMap}, {"ErrDataAndBinaryData", configdigest.ErrDataAndBinaryData},
 		{"ErrMissingConfigMap", configdigest.ErrMissingConfigMap}, {"ErrMissingKey", configdigest.ErrMissingKey},
-		{"ErrUncoveredRoute", configdigest.ErrUncoveredRoute},
+		{"ErrUncoveredRoute", configdigest.ErrUncoveredRoute}, {"ErrSecretShadow", configdigest.ErrSecretShadow},
 	} {
 		if errors.Is(err, sentinel.err) {
 			names = append(names, "configdigest."+sentinel.name)

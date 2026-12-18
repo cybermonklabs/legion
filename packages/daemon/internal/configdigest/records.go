@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -26,13 +27,20 @@ var (
 	ErrDataAndBinaryData = errors.New("a ConfigMap holds a key in both data and binaryData")
 	// ErrMissingConfigMap is a ConfigMap a mount reads that is not among the ConfigMaps.
 	ErrMissingConfigMap = errors.New("a ConfigMap a mount reads is missing")
-	// ErrMissingKey is a key a mount shows that its ConfigMap does not hold.
-	ErrMissingKey = errors.New("a ConfigMap key a mount shows is missing")
+	// ErrMissingKey is a key a source of a mounted volume selects that its ConfigMap does not
+	// hold. The kubelet fails such a source before a later source writes anything, so a later
+	// file at the same path does not hide it.
+	ErrMissingKey = errors.New("a ConfigMap key a mounted volume selects is missing")
 	// ErrUncoveredRoute is a mount that reads ConfigMap data by a route the canonical records do
 	// not cover: a subPathExpr, a sub_path naming a directory of projected files, or a sub_path or
 	// projected path that is no clean relative path. Such a route is refused rather than read as
 	// consuming nothing.
 	ErrUncoveredRoute = errors.New("a mount reads ConfigMap data by a route the canonical records do not cover")
+	// ErrSecretShadow is a projected volume where a Secret source that lists no items comes after
+	// a ConfigMap file at a path one of its keys could name, one with no "/". The digest reads no
+	// Secret, so it cannot tell whether the pod reads the ConfigMap's file or the Secret's there,
+	// and the volume is refused rather than hashed either way.
+	ErrSecretShadow = errors.New("a whole-map Secret may replace a ConfigMap file the digest cannot resolve")
 )
 
 type objectName struct{ namespace, name string }
@@ -87,9 +95,6 @@ func Records(namespace string, volumes []corev1.Volume, mounts []corev1.VolumeMo
 			if !visible {
 				continue
 			}
-			if shown.missing {
-				return nil, fmt.Errorf("%w: ConfigMap %s/%s has no key %q for %s", ErrMissingKey, namespace, shown.configMap, shown.key, destination)
-			}
 			records = append(records, Record{Input{namespace, shown.configMap, shown.key, KindFile, destination}, shown.value})
 		}
 	}
@@ -99,12 +104,10 @@ func Records(namespace string, volumes []corev1.Volume, mounts []corev1.VolumeMo
 
 // shownFile is the file a volume shows at one path. configMap is empty where that file is no
 // ConfigMap data the records cover: a Secret's, a service-account token, the downward API's, a
-// ClusterTrustBundle's, kube-root-ca.crt's or the legion.yaml key's. missing is a key its
-// ConfigMap does not hold, refused only where a mount shows the file.
+// ClusterTrustBundle's, kube-root-ca.crt's or the legion.yaml key's.
 type shownFile struct {
 	configMap, key string
 	value          []byte
-	missing        bool
 }
 
 // volumeFiles is the file volume shows at each path, as the kubelet writes a ConfigMap or projected
@@ -113,11 +116,14 @@ type shownFile struct {
 // when two sources name one path, and a change of their order that changes those bytes changes the
 // digest. A source of another kind replaces a ConfigMap file at each path it names: a Secret's
 // items, a service-account token's path, the downward API's items, a ClusterTrustBundle's path and
-// kube-root-ca.crt's items, or its one key ca.crt where it lists none. A whole-map Secret's keys
-// are not known here, so a ConfigMap file it would replace is still hashed: the digest then moves
-// with data the pod does not read, which replaces a pod it need not, and never misses one. A
-// ConfigMap source whose ConfigMap is missing is refused, as is a projected path that is no clean
-// relative path.
+// kube-root-ca.crt's items, or its one key ca.crt where it lists none. A Secret that lists no
+// items writes a file at each of its keys, which the digest does not read: one that comes after a
+// ConfigMap file at a path a key can name is refused (ErrSecretShadow), and one that comes before
+// every such file is replaced by them at any path they share. Each source's selected keys are
+// checked before the next source writes, as the kubelet checks them: a missing one is refused
+// (ErrMissingKey) whatever a later source writes at its path. A ConfigMap source whose ConfigMap is
+// missing is refused, as is a projected path that is no clean relative path. An optional source
+// is held to the same rules.
 func volumeFiles(namespace string, volume *corev1.Volume, byName map[objectName]*corev1.ConfigMap) (map[string]shownFile, error) {
 	files := map[string]shownFile{}
 	other := func(paths ...string) {
@@ -162,7 +168,7 @@ func volumeFiles(namespace string, volume *corev1.Volume, byName map[objectName]
 			} else if data, ok := cm.BinaryData[item.Key]; ok {
 				shown.value = data
 			} else {
-				shown.missing = true
+				return fmt.Errorf("%w: ConfigMap %s/%s has no key %q, which the volume selects at %q", ErrMissingKey, namespace, name, item.Key, item.Path)
 			}
 			files[item.Path] = shown
 		}
@@ -183,6 +189,11 @@ func volumeFiles(namespace string, volume *corev1.Volume, byName map[objectName]
 				return nil, err
 			}
 		case source.Secret != nil:
+			if len(source.Secret.Items) == 0 {
+				if shadowed := keyPaths(files); len(shadowed) > 0 {
+					return nil, fmt.Errorf("%w: Secret %s/%s lists no items and comes after ConfigMap file %s", ErrSecretShadow, namespace, source.Secret.Name, shadowed[0])
+				}
+			}
 			for _, item := range source.Secret.Items {
 				other(item.Path)
 			}
@@ -197,6 +208,19 @@ func volumeFiles(namespace string, volume *corev1.Volume, byName map[objectName]
 		}
 	}
 	return files, nil
+}
+
+// keyPaths is the sorted paths of files that hold ConfigMap data at a path a Secret's key could
+// name: a key holds no "/", so a file in a subdirectory is not among them.
+func keyPaths(files map[string]shownFile) []string {
+	var paths []string
+	for p, shown := range files {
+		if shown.configMap != "" && !strings.Contains(p, "/") {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
+	return paths
 }
 
 // indexConfigMaps is objects by namespace and name, each checked: a v1 ConfigMap with an explicit
