@@ -898,9 +898,9 @@ A design change that makes the head stale still sends it back under the design g
 
 The merger takes an entry out of the merge queue, or enters the same head again, only where its
 prompt says so, and never to change the entry's place in the queue: an entry taken out and entered
-again goes to the back, and a push to a queued head starts its checks again. A merge group's
-checks are never re-run: GitHub builds a new merge group for an entry and never runs an old one
-again. A merge queue that takes the pull request out because its checks failed comes to the merger
+again goes to the back, and a push to a queued head starts its checks again. The merger re-runs no
+merge group's checks; a re-run of a group's failed jobs on the same commit, GitHub's standard retry,
+can pass only a group the queue still holds. A merge queue that takes the pull request out because its checks failed comes to the merger
 as a check that failed. The merger reads each required check that failed on the removal's merge
 group commit, its `beforeCommit`. Before it reads any log, it leaves out a check that the removal
 itself ended, ending `cancelled` at or after the removal's time, and a check that its own run's
