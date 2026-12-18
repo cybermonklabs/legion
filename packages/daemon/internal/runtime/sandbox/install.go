@@ -259,27 +259,45 @@ func treeVolumeLayout(object unstructured.Unstructured, kind podKind, project st
 
 // legacyIssueSandbox is why object's pod is not the one this runtime builds for kind, the kind its
 // labels name (podKindOf), following its name in the census's refusal, or "" when it is one: its
-// kind's one container, or an issue pod of the earlier layout (earlierLayout), which the next launch
-// of any of its roles replaces (movedLayout).
+// kind's one container, an issue pod under roles_during_fill (fillBesideShape: the holder as its
+// one container and its kind's container a sidecar among its init containers), or an issue pod of
+// the earlier layout (earlierLayout), which the next launch of any of its roles replaces
+// (movedLayout).
 func legacyIssueSandbox(object unstructured.Unstructured, kind podKind) string {
-	containers, found, err := unstructured.NestedSlice(object.Object, "spec", "podTemplate", "spec", "containers")
+	names, reason := templateContainerNames(object, "containers")
+	if reason != "" {
+		return reason
+	}
+	if slices.Equal(names, []string{kind.container()}) {
+		return ""
+	}
+	_, issue := kind.(issuePod)
+	if issue && earlierLayout(names) {
+		return ""
+	}
+	if issue && slices.Equal(names, []string{holdContainer}) {
+		if inits, _ := templateContainerNames(object, "initContainers"); slices.Contains(inits, kind.container()) {
+			return ""
+		}
+	}
+	return fmt.Sprintf(" runs containers %v, not the one container %s its labels name", names, kind.container())
+}
+
+// templateContainerNames is the names of the containers object's pod template lists under field,
+// "containers" or "initContainers", or the census's reason where it cannot read them.
+func templateContainerNames(object unstructured.Unstructured, field string) ([]string, string) {
+	containers, found, err := unstructured.NestedSlice(object.Object, "spec", "podTemplate", "spec", field)
 	if err != nil || !found {
-		return " has no issue-pod container shape"
+		return nil, " has no issue-pod container shape"
 	}
 	var names []string
 	for _, raw := range containers {
 		container, ok := raw.(map[string]any)
 		if !ok {
-			return " has an unreadable container shape"
+			return nil, " has an unreadable container shape"
 		}
 		name, _ := container["name"].(string)
 		names = append(names, name)
 	}
-	if slices.Equal(names, []string{kind.container()}) {
-		return ""
-	}
-	if _, issue := kind.(issuePod); issue && earlierLayout(names) {
-		return ""
-	}
-	return fmt.Sprintf(" runs containers %v, not the one container %s its labels name", names, kind.container())
+	return names, ""
 }

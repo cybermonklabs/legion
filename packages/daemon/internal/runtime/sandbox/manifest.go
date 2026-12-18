@@ -36,6 +36,11 @@ import (
 
 const initContainer = "workspace-init"
 
+// holdContainer is the one main container of an issue pod whose roles container runs beside its
+// workspace-init (fillBesideShape): a pod must have a main container, and its launcher is a
+// sidecar among its init containers there.
+const holdContainer = "hold"
+
 const (
 	provisionVolume             = "provision"
 	tempVolume                  = "tmp"
@@ -883,6 +888,10 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
+	inits, containers := l.kind.initContainers(r, l), []corev1.Container{r.launcherContainer(l, providersMounts)}
+	if _, issue := l.kind.(issuePod); issue && r.rolesDuringFill {
+		inits, containers = r.fillBesideShape(l, inits, containers[0])
+	}
 	spec := corev1.PodSpec{
 		RestartPolicy:                 corev1.RestartPolicyAlways,
 		TerminationGracePeriodSeconds: new(int64(math.Ceil(r.terminationGrace.Seconds()))),
@@ -895,8 +904,8 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		Tolerations:                   tolerations,
 		PriorityClassName:             r.scheduling.PriorityClass,
 		Volumes:                       r.volumes(l),
-		InitContainers:                l.kind.initContainers(r, l),
-		Containers:                    []corev1.Container{r.launcherContainer(l, providersMounts)},
+		InitContainers:                inits,
+		Containers:                    containers,
 	}
 	for i := range spec.InitContainers {
 		kubeletLiteral(&spec.InitContainers[i])
@@ -927,6 +936,57 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		Metadata: podMetadata{Labels: labels, Annotations: annotations},
 		Spec:     spec,
 	}
+}
+
+// fillBesideShape is the init and main containers of an issue pod under roles_during_fill
+// (Options.RolesDuringFill), from inits, the kind's init containers (workspace-init), and roles,
+// its launcher container. The launcher goes first among the init containers as a native sidecar
+// (restartPolicy Always): the kubelet starts it and then starts workspace-init at once beside it,
+// rather than starting the launcher only once workspace-init has ended 0, so the launcher boots,
+// serves the pod's test database, connects to the daemon and installs the shared leak check while
+// the workspace fills. No role starts before then: a launch sends a role's start to such a pod only
+// once its workspace-init has ended 0 (awaitFill), and every step of a role that reads the
+// workspace — the git lock sweep's first pass (launcher's gitLockSweep.learn), the role's copy of
+// the jj configuration workspace-init writes, its chdir into the workspace, the agent's working
+// directory — comes after that start. Workspace-init itself is unchanged, the provisioning Secret
+// mounted in it alone, so a failed provision fails the launch as before (failedInit), and the pod
+// stays Pending until it ends 0. The main container is a holder that does nothing (holdContainer):
+// a pod must have one, and the kubelet starts it once workspace-init has ended 0, so the pod reads
+// Running from then on. The holder exits at once on SIGTERM, since the kubelet stops a pod's
+// sidecars only after its main containers have ended, and a holder that waited out the grace
+// would take it from the roles' own stop. Its reservation is a sliver, its requests equal to its
+// limits so a Guaranteed pod stays Guaranteed; the pod's reservation is the launcher's and
+// workspace-init's together, since the two now run at once.
+//
+// The launcher starts in TreeRoot rather than in the issue's workspace, which workspace-init has
+// not made yet: a container runtime makes a working directory that does not exist, and would hand
+// workspace-init an empty directory where it makes the workspace. The launcher is told the
+// workspace by launcher.WorkspaceFlag instead.
+func (r *Runtime) fillBesideShape(l launch, inits []corev1.Container, roles corev1.Container) (init, main []corev1.Container) {
+	roles.RestartPolicy = new(corev1.ContainerRestartPolicyAlways)
+	roles.WorkingDir = TreeRoot
+	roles.Command = append(slices.Clone(roles.Command), "--"+launcher.WorkspaceFlag, l.workspace)
+	sliver := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")}
+	hold := corev1.Container{
+		Name:            holdContainer,
+		Image:           r.image,
+		Command:         []string{"/bin/sh", "-c", "trap 'exit 0' TERM; sleep infinity & wait"},
+		Resources:       corev1.ResourceRequirements{Requests: sliver, Limits: sliver},
+		SecurityContext: restrictedContainer(),
+	}
+	return append([]corev1.Container{roles}, inits...), []corev1.Container{hold}
+}
+
+// containerOf is the container of spec named name and whether spec has one, whether it is a main
+// container or an init container: the roles container of a pod under roles_during_fill is a
+// sidecar among its init containers (fillBesideShape).
+func containerOf(spec corev1.PodSpec, name string) (corev1.Container, bool) {
+	for _, containers := range [][]corev1.Container{spec.Containers, spec.InitContainers} {
+		if i := slices.IndexFunc(containers, func(c corev1.Container) bool { return c.Name == name }); i >= 0 {
+			return containers[i], true
+		}
+	}
+	return corev1.Container{}, false
 }
 
 // podSecurityContext is every Legion pod's own security context: the pod user, and its group

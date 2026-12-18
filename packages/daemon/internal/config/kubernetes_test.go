@@ -343,6 +343,7 @@ func TestLoadForValidationDefaultsTheKubernetesBlock(t *testing.T) {
 		{"setup", block.Setup, []string(nil)},
 		{"test_postgres", block.TestPostgres, false},
 		{"warm_volumes", block.WarmVolumes, false},
+		{"roles_during_fill", block.RolesDuringFill, false},
 		{"repository_cache", block.RepositoryCache, RepositoryCacheConfig{
 			Volume: "20Gi", RefreshMinutes: 10, RetainHours: 168,
 			Resources: Reservation{CPU: "1", CPURequest: "1", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"},
@@ -2645,5 +2646,24 @@ func TestWarmVolumesSettleFromTheFile(t *testing.T) {
 		if got := cfg.Runtime.Kubernetes.WarmVolumes; got != want {
 			t.Errorf("%q settled warm_volumes %v, want %v", block, got, want)
 		}
+	}
+}
+
+// roles_during_fill settles from the file, true and false alike, and refuses anything but a
+// boolean, so the runtime starts an issue pod's roles container beside its workspace-init only
+// where the operator turned it on.
+func TestRolesDuringFillSettlesFromTheFile(t *testing.T) {
+	for block, want := range map[string]bool{"    roles_during_fill: true\n": true, "    roles_during_fill: false\n": false, "": false} {
+		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+block), noEnv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Runtime.Kubernetes.RolesDuringFill; got != want {
+			t.Errorf("%q settled roles_during_fill %v, want %v", block, got, want)
+		}
+	}
+	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    roles_during_fill: soon\n"), noEnv); err == nil ||
+		!strings.Contains(err.Error(), "runtime.kubernetes.roles_during_fill must be true or false") {
+		t.Errorf("roles_during_fill: soon loaded with %v, want it refused as no boolean", err)
 	}
 }

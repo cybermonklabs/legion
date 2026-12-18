@@ -39,6 +39,7 @@ runtime:
     test_postgres: true         # optional, default false: every issue pod's roles container serves its own PostgreSQL for tests (docs/kubernetes/a-test-database-in-the-pod.md)
     test_postgres_disk: 20Gi    # optional, default none: the test database's own disk, a generic ephemeral volume of this size, at least 4Gi, that the pod's ephemeral-storage limit does not count; needs test_postgres: true (docs/kubernetes/a-test-database-in-the-pod.md)
     warm_volumes: true          # optional, default false: each new issue pod's own volume is made from its repository's newest ready warm snapshot (below)
+    roles_during_fill: true     # optional, default false: each new issue pod starts its roles container beside workspace-init rather than after it (below)
     memory_guard:               # optional: the memory guard in each gVisor issue pod's launcher and in the gVisor controller pod's; a microVM pod's launcher, an issue pod's or the controller's, runs the guest watch instead (docs/kubernetes/the-memory-guard-in-an-issue-pod.md, docs/kubernetes/the-memory-guard-in-the-controllers-pod.md, and docs/kubernetes/memory-in-a-microvm-pod.md)
       issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults
       controller_pod: { enabled: true, act_percent: 85, floor_percent: 10, wait_seconds: 1, interval_milliseconds: 100 }   # the defaults; read by the gVisor controller's pod under controller: daemon
@@ -109,6 +110,14 @@ A warm fill is a claim of `storage_class` at `issue_volume`, filled by a pod who
 With no such snapshot, or when the daemon cannot list VolumeSnapshots, the volume starts empty and the pod provisions as before;
 a kept volume and the controller's pod never take one, and the key is no part of the pod's shape, so a running pod keeps its volume until it is replaced.
 The daemon's ServiceAccount needs `get` and `list` on `volumesnapshots.snapshot.storage.k8s.io` in its namespace, and the cluster the CSI snapshot API with a driver for `storage_class` that takes snapshots.
+
+With `roles_during_fill: true`, each new issue pod runs its `roles` container as a native sidecar (an init container with `restartPolicy: Always`) ordered before `workspace-init`, and a holder that does nothing, `hold`, as its one main container (`fillBesideShape`, `packages/daemon/internal/runtime/sandbox/manifest.go`).
+The kubelet starts the launcher and then `workspace-init` beside it, so the launcher boots, serves the test database, connects to the daemon and installs the shared leak check while the workspace fills, rather than after.
+A launch sends no role's start to such a pod until its `workspace-init` has ended 0 (`awaitFill`, `packages/daemon/internal/runtime/sandbox/relaunch.go`), so no step of a role that reads the workspace runs before the fill succeeded: the git lock sweep takes its workspace from that first start, and role-init copies the jj configuration and enters the workspace after it.
+`workspace-init` itself is unchanged, the provisioning Secret is mounted in it alone, and a `workspace-init` that fails past its restart grace ends the launch with no role started, as before.
+The launcher starts in `/legion` and is told the workspace by `--workspace`, since the workspace does not exist when it starts.
+The pod then reserves the launcher's resources and `workspace-init`'s together, since the two run at once, plus the holder's 10m CPU and 32Mi.
+The key is no part of the pod's shape: a running pod keeps the shape it was built with until it is replaced, and the daemon reads each pod by its own shape.
 
 A cache trimmer in each issue pod's launcher process deletes the oldest entries of four of those directories when the volume reaches a mark, and leaves everything else on the volume alone; the controller's pod trims nothing.
 Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form and builds a trimmer, but the controller's answer from the daemon carries no trimmer settings, so that trimmer reads, deletes and reports nothing (`serveVolumeTrim`).

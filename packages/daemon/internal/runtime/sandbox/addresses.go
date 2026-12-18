@@ -345,15 +345,16 @@ func (r *Runtime) movedEnvironment(s *sandbox, pod *corev1.Pod, role claim.Role,
 
 // movedStream compares the stream the launcher in pod's container named container dials with the
 // one a pod created now is handed; ok is whether it moved. A container that is absent or runs no
-// connectFlag (never one this runtime built) has nothing to compare. The handed value is compared
-// as the pod spec carries it, escaped against the kubelet's expansion (kubeletLiteral).
+// connectFlag (never one this runtime built) has nothing to compare. The launcher is a main
+// container, or a sidecar among the init containers of a pod under roles_during_fill
+// (containerOf). The handed value is compared as the pod spec carries it, escaped against the
+// kubelet's expansion (kubeletLiteral).
 func (r *Runtime) movedStream(pod *corev1.Pod, container string) (movedAddress, bool) {
-	i := slices.IndexFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name == container })
-	if i < 0 {
+	c, found := containerOf(pod.Spec, container)
+	if !found {
 		return movedAddress{}, false
 	}
-	command := pod.Spec.Containers[i].Command
-	held, ok := flagValue(command, connectFlag)
+	held, ok := flagValue(c.Command, connectFlag)
 	if !ok {
 		return movedAddress{}, false
 	}

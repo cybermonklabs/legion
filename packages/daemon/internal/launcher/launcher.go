@@ -101,8 +101,12 @@ type Config struct {
 	LeakCheckDir string
 	// Workspace is the issue workspace the launcher reads when the daemon asks (readWorkspace); ""
 	// is the launcher's own working directory, which the pod sets to the issue's workspace
-	// (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). A test names a workspace of its
-	// own.
+	// (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). A pod that starts the roles
+	// container beside its workspace-init (runtime.kubernetes.roles_during_fill) starts it in the
+	// tree's root, since the workspace does not exist yet, and names the workspace here
+	// (WorkspaceFlag); its git lock sweep then takes no workspace at the launcher's start and
+	// learns it from the first role start (serveGitLockSweep), which the daemon sends only once
+	// workspace-init has ended 0. A test names a workspace of its own.
 	Workspace string
 	// GHDir is where the single-role form reads the gh files a start names (awaitGitHubCredential);
 	// "" is the directory the start's LEGION_GH_OWNERS_DIR names, where the controller's container

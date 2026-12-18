@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The new key `runtime.kubernetes.roles_during_fill`, off by default, starts each new issue pod's
+  `roles` container as a native sidecar before `workspace-init` rather than after it, with a holder
+  that does nothing as the pod's main container, so the launcher boots, connects to the daemon and
+  installs the shared leak check while the workspace fills. A launch sends no role's start to such
+  a pod until its `workspace-init` has ended 0, and a `workspace-init` that fails ends the launch as
+  before. The pod reserves the launcher's and `workspace-init`'s resources at once. An earlier
+  release refuses the key, so take it out of `legion.yaml` before a rollback to such a release.
+time: 2026-12-18T23:20:10Z
+custom:
+    Issue: INFRA-759

@@ -354,8 +354,18 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 // launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose: every
 // answer, an error's included, names pod. It reads through the pod's reading launcher
 // (launchers.podLaunchers, launcherRead), and a pod with none is noLauncherRead's answer for it,
-// with no evidence of a shim and no shim left unasked.
+// with no evidence of a shim and no shim left unasked. A pod whose launcher runs beside its
+// workspace-init (fillBeside) and has not filled its workspace yet (filling) is read by no one,
+// an ordinary error: its launcher is connected, but the workspace it would read is the one
+// workspace-init is still making, and no role has worked in it. The same pod of the other shape
+// has no launcher then, and is answered with an ordinary error too (noLauncherRead).
 func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	if name, err := issueSandboxName(r.project, issue); err == nil {
+		if p := r.storedPod(name); p != nil && string(p.UID) == pod && fillBeside(p) && filling(p) {
+			return runtime.WorkspaceWork{PodUID: pod}, fmt.Errorf("read %s's workspace: pod %s runs its launcher beside its %s, which has not filled the workspace yet, so no role has worked in it and it cannot be read",
+				issue, pod, initContainer)
+		}
+	}
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)

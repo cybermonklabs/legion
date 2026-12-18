@@ -534,8 +534,8 @@ func (o *observation) markOutOfMemory(pod *corev1.Pod, ranOut bool) {
 	if !ranOut {
 		return
 	}
-	for _, c := range pod.Spec.Containers {
-		if limit := c.Resources.Limits.Memory().Value(); c.Name == runtime.IssuePodContainer && limit > 0 {
+	if c, found := containerOf(pod.Spec, runtime.IssuePodContainer); found {
+		if limit := c.Resources.Limits.Memory().Value(); limit > 0 {
 			o.Cause = runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: limit}
 		}
 	}
@@ -607,11 +607,18 @@ func fetchRepositoryName(pod *corev1.Pod) string {
 	return repo.String()
 }
 
+// containerStatus is the status of pod's container name, or nil when the kubelet reports none for
+// it yet: a main container's, or else a sidecar's among the init containers, where the roles
+// container of a pod under roles_during_fill runs (fillBesideShape). A sidecar's status reads as a
+// main container's does: it runs, restarts and ends as one.
 func containerStatus(pod *corev1.Pod, name string) *corev1.ContainerStatus {
 	for i := range pod.Status.ContainerStatuses {
 		if pod.Status.ContainerStatuses[i].Name == name {
 			return &pod.Status.ContainerStatuses[i]
 		}
+	}
+	if sidecarInit(pod.Spec, name) {
+		return initContainerStatus(pod, name)
 	}
 	return nil
 }

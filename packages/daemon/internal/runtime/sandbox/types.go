@@ -375,6 +375,16 @@ type Options struct {
 	// empty as it always did. It is no part of the pod shape (podShapeRecord), so setting it opens
 	// no update round: a pod created after it is set gets the snapshot.
 	WarmVolumes bool
+	// RolesDuringFill is runtime.kubernetes.roles_during_fill: a new issue pod runs its roles
+	// container as a native sidecar ordered before workspace-init, rather than as its one main
+	// container after it, and a holder that does nothing as its main container (podTemplate), so
+	// the launcher boots, connects and installs the shared leak check while the workspace fills. A
+	// launch then starts no role of such a pod before its workspace-init has ended 0 (awaitFill),
+	// which is when every step of a role that needs the workspace may run. It is no part of the
+	// pod shape (podShapeRecord), so setting it opens no update round: a pod created after it is
+	// set gets the shape, and every reading of a pod reads the shape the pod itself has
+	// (fillBeside).
+	RolesDuringFill bool
 	// MemoryGuard is what the memory guard in an issue pod's launcher runs by
 	// (runtime.kubernetes.memory_guard.issue_pods), handed to it on the daemon's answer to each
 	// of its roles' hellos (LauncherResolver) where that hello says its guard acts again after a

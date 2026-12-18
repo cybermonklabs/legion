@@ -129,6 +129,14 @@ type Kubernetes struct {
 	// False when the file sets none. Like TestPostgresDisk it is no part of the pod shape, so
 	// setting it opens no update round.
 	WarmVolumes bool
+	// RolesDuringFill is `runtime.kubernetes.roles_during_fill`: each new issue pod starts its
+	// roles container beside workspace-init, as a native sidecar ordered before it, rather than
+	// after it, so the launcher boots, connects to the daemon and installs the shared leak check
+	// while the workspace fills, and a launch starts no role of the pod before workspace-init has
+	// ended 0 (sandbox's awaitFill). False when the file sets none. Like WarmVolumes it is no part
+	// of the pod shape, so setting it opens no update round: a pod created after it is set gets
+	// the shape, and a running pod keeps its own.
+	RolesDuringFill bool
 	// IdleRelease is `runtime.kubernetes.idle_release`, settled: how long an issue pod with no
 	// turn in progress and no turn due is kept before the daemon releases it, and how long after
 	// a release the backstop wakes the phase worker of the pod whose phase is open and that gets
@@ -923,6 +931,9 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.WarmVolumes, err = readOn(fields["warm_volumes"], kubernetesKey+".warm_volumes"); err != nil {
 		return nil, err
 	}
+	if block.RolesDuringFill, err = readOn(fields["roles_during_fill"], kubernetesKey+".roles_during_fill"); err != nil {
+		return nil, err
+	}
 	if block.TestPostgresDisk, err = readTestPostgresDisk(fields["test_postgres_disk"], block.TestPostgres); err != nil {
 		return nil, err
 	}
@@ -950,8 +961,9 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	return block, nil
 }
 
-// readOn reads a key of the block that turns one thing on, `runtime.kubernetes.test_postgres` and
-// `runtime.kubernetes.warm_volumes`, false when absent. Only true or false, and `false` reads as
+// readOn reads a key of the block that turns one thing on, `runtime.kubernetes.test_postgres`,
+// `runtime.kubernetes.warm_volumes` and `runtime.kubernetes.roles_during_fill`, false when absent.
+// Only true or false, and `false` reads as
 // the default so an operator can write the key out.
 func readOn(value *yaml.Node, key string) (bool, error) {
 	if value == nil {

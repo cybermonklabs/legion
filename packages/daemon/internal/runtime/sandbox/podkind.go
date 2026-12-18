@@ -607,10 +607,12 @@ func lackedRoles(built, roles []claim.Role) []claim.Role {
 }
 
 // builtRoles are the roles a pod of spec runs: the roleFlag values its launcher container's
-// command names, read off a running pod's spec or off a stored template's alike.
+// command names, read off a running pod's spec or off a stored template's alike. The launcher is
+// a main container, or a sidecar among the init containers of a pod under roles_during_fill
+// (fillBesideShape).
 func builtRoles(spec corev1.PodSpec) []claim.Role {
 	var roles []claim.Role
-	for _, container := range spec.Containers {
+	for _, container := range slices.Concat(spec.Containers, spec.InitContainers) {
 		for i := 0; i+1 < len(container.Command); i++ {
 			if container.Command[i] == roleFlag {
 				roles = append(roles, claim.Role(container.Command[i+1]))

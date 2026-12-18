@@ -128,6 +128,7 @@ var settingsEmitted = map[string]string{
 	"Kubernetes.TestPostgres":                        "runtime.kubernetes.test_postgres",
 	"Kubernetes.TestPostgresDisk":                    "runtime.kubernetes.test_postgres_disk (absent while the file sets none)",
 	"Kubernetes.WarmVolumes":                         "runtime.kubernetes.warm_volumes (absent while false)",
+	"Kubernetes.RolesDuringFill":                     "runtime.kubernetes.roles_during_fill (absent while false)",
 	"Kubernetes.RepositoryCache":                     "runtime.kubernetes.repository_cache",
 	"Kubernetes.IdleRelease":                         "runtime.kubernetes.idle_release",
 	"IdleReleaseConfig.IdleMinutes":                  "runtime.kubernetes.idle_release.idle_minutes",

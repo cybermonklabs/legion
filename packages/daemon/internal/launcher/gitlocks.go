@@ -259,6 +259,13 @@ type gitLockSweep struct {
 // built over the cover of this launcher's roles (roleCoverFor of its --roles-dir), the one
 // role-init and the trimmer's deleter are built over, made once here for the sweep's life, in
 // those the pod's sandbox allows (Config.MicroVM), as a role-init's are.
+//
+// A launcher told its workspace (Config.Workspace) runs in a pod that starts it beside its
+// workspace-init (runtime.kubernetes.roles_during_fill), which may still be writing the clone, its
+// locks among them, from a container whose processes this one cannot see. Its sweep takes no
+// workspace here, so its first pass sweeps nothing, and learns the workspace from the first role
+// start instead (learn), which the daemon sends only once workspace-init has ended 0: no process
+// of the pod then holds a lock but the container's own, which is the first pass's rule.
 func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{} {
 	if !containerInit() {
 		managers[0].log.linef("launcher: git lock sweep: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may hold a lock",
@@ -267,7 +274,12 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 		close(done)
 		return done
 	}
-	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), roleCoverFor(managers[0].cfg.RolesDir))
+	var sweep *gitLockSweep
+	if dir := managers[0].cfg.Workspace; dir != "" {
+		sweep = newGitLockSweepBesideFill(managers[0].log.linef, managers[0].guard.starter(), roleCoverFor(managers[0].cfg.RolesDir), dir)
+	} else {
+		sweep = newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), roleCoverFor(managers[0].cfg.RolesDir))
+	}
 	sweep.microVM = managers[0].cfg.MicroVM
 	for _, m := range managers {
 		m.gitLocks = sweep
@@ -315,11 +327,7 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 // be a view of the container the launcher's process reaches without having chosen it. The pack's
 // program is git from the launcher's PATH, the image's own.
 func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover) *gitLockSweep {
-	s := &gitLockSweep{
-		proc: gitLockProc, guard: gitLockGuard, interval: gitLockInterval, recheck: gitLockRecheck,
-		remove: gitLockRemove, now: time.Now, log: log,
-		git: "git", start: start, launch: packLaunch, cover: cover, firstBound: gitLockFirstPassBound,
-	}
+	s := newGitLockSweepUnset(log, start, cover)
 	dir, err := os.Getwd()
 	if err != nil {
 		s.log("launcher: the git lock sweep cannot read the launcher's working directory (%q); it takes its workspace from the first role start", err)
@@ -335,6 +343,25 @@ func newGitLockSweep(log func(format string, args ...any), start procgroup.Start
 	s.learned = true
 	s.log("launcher: the git lock sweep works the workspace %q, which is the launcher's own working directory, and its clone %q", dir, ws.Clone)
 	return s
+}
+
+// newGitLockSweepBesideFill is the sweep of a launcher that starts beside its pod's workspace-init
+// (serveGitLockSweep), told its workspace, dir: it derives nothing at the start, whatever the
+// working directory or dir hold, and takes its workspace from the first role start (learn).
+func newGitLockSweepBesideFill(log func(format string, args ...any), start procgroup.Starter, cover RoleCover, dir string) *gitLockSweep {
+	s := newGitLockSweepUnset(log, start, cover)
+	s.log("launcher: the git lock sweep takes its workspace from the first role start: this container starts beside the pod's workspace-init, which makes the workspace %q", dir)
+	return s
+}
+
+// newGitLockSweepUnset is a sweep with no workspace yet, holding the package's numbers and the
+// caller's start and cover (newGitLockSweep).
+func newGitLockSweepUnset(log func(format string, args ...any), start procgroup.Starter, cover RoleCover) *gitLockSweep {
+	return &gitLockSweep{
+		proc: gitLockProc, guard: gitLockGuard, interval: gitLockInterval, recheck: gitLockRecheck,
+		remove: gitLockRemove, now: time.Now, log: log,
+		git: "git", start: start, launch: packLaunch, cover: cover, firstBound: gitLockFirstPassBound,
+	}
 }
 
 // serve runs the launcher's first pass and then one pass per interval until ctx ends, and answers

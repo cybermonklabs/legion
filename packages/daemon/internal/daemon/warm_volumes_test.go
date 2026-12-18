@@ -29,3 +29,25 @@ func TestWarmVolumesReachTheSandboxRuntime(t *testing.T) {
 		}
 	}
 }
+
+// runtime.kubernetes.roles_during_fill reaches sandbox.Options as it is set, which is what has the
+// runtime start a new issue pod's roles container beside its workspace-init, and the key left out
+// hands the runtime none.
+func TestRolesDuringFillReachesTheSandboxRuntime(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
+	for _, on := range []bool{true, false} {
+		k := config.Kubernetes{
+			Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
+			StorageClass: "gp2", IssueVolume: "50Gi", Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
+			RolesDuringFill: on,
+		}
+		opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+		if err != nil {
+			t.Fatalf("sandboxOptions: %v", err)
+		}
+		if opts.RolesDuringFill != on {
+			t.Errorf("runtime.kubernetes.roles_during_fill %t reaches Options.RolesDuringFill as %t", on, opts.RolesDuringFill)
+		}
+	}
+}

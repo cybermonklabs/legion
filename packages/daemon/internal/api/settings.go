@@ -257,7 +257,11 @@ type KubernetesSettings struct {
 	// WarmVolumes is whether each new issue pod's volume is made from its repository's warm
 	// snapshot, absent while false. It is no credential, and a role reads it to know whether its
 	// pod's disk may have started as a copy of a warm fill's, so every pod may read it.
-	WarmVolumes     bool                    `json:"warm_volumes,omitempty"`
+	WarmVolumes bool `json:"warm_volumes,omitempty"`
+	// RolesDuringFill is whether each new issue pod starts its roles container beside
+	// workspace-init rather than after it, absent while false. It is no credential, and a role
+	// reads it to know how its pod started, so every pod may read it.
+	RolesDuringFill bool                    `json:"roles_during_fill,omitempty"`
 	RepositoryCache RepositoryCacheSettings `json:"repository_cache"`
 	// IdleRelease is the settled `runtime.kubernetes.idle_release`: how long an issue pod must
 	// have had no turn in progress and no turn due before the daemon releases it, and how long
@@ -794,6 +798,7 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 		TestPostgres:     block.TestPostgres,
 		TestPostgresDisk: block.TestPostgresDisk,
 		WarmVolumes:      block.WarmVolumes,
+		RolesDuringFill:  block.RolesDuringFill,
 		RepositoryCache: RepositoryCacheSettings{
 			Volume:         block.RepositoryCache.Volume,
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,

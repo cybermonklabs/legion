@@ -6,6 +6,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -71,12 +72,17 @@ func startingAgain(pod *corev1.Pod, status corev1.ContainerStatus) bool {
 // failedInit is the init container whose non-zero end is pod's death, and how it ended: no
 // launcher can start in such a pod. It includes a failed attempt the kubelet is restarting, since
 // nothing ends those on their own, except the workspace-init restarts the grace covers, which are
-// the pod provisioning (startingAgain).
+// the pod provisioning (startingAgain). A sidecar among the init containers, the roles container
+// of a pod under roles_during_fill (fillBesideShape), is no init container here: it is the pod's
+// launcher, whose end is read as the roles container's (containerStatus).
 func failedInit(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated) {
 	if pod == nil {
 		return "", nil
 	}
 	for _, status := range pod.Status.InitContainerStatuses {
+		if sidecarInit(pod.Spec, status.Name) {
+			continue
+		}
 		if ended := initEnd(status); ended != nil && !startingAgain(pod, status) {
 			return status.Name, ended
 		}
@@ -139,17 +145,22 @@ func endedByKubelet(pod *corev1.Pod) bool {
 // provisioning is whether pod is still coming up through its init containers (an issue pod's
 // workspace-init; the controller's pod has none): it is running, or between the restarts the grace
 // covers, which is the same pod failedInit leaves alive. It is the rule the liveness mapping reads
-// such a pod alive by (evaluate), and the rule by which a launch's wait for the pod's launcher
-// keeps giving it longer (awaitRoleLauncher). A pod being deleted is coming up no longer, whatever
-// its init container's status says: a pod on a lost node keeps a Running status while it waits in
-// Terminating, and a wait that read that as coming up would run to the boot timeout and the whole
-// ProvisionBound on a pod that is going away. The deletion mark is read here as well as in
-// startingAgain, since this reads a container that is running, which no grace covers.
+// such a pod alive by (evaluate), and the rule by which a launch's wait for the pod's launcher, and
+// for its fill (awaitFill), keeps giving it longer (awaitRoleLauncher). A pod being deleted is
+// coming up no longer, whatever its init container's status says: a pod on a lost node keeps a
+// Running status while it waits in Terminating, and a wait that read that as coming up would run
+// to the boot timeout and the whole ProvisionBound on a pod that is going away. The deletion mark
+// is read here as well as in startingAgain, since this reads a container that is running, which no
+// grace covers. A sidecar among the init containers (sidecarInit) runs for the pod's whole life,
+// so its running says nothing of provisioning and is not read.
 func provisioning(pod *corev1.Pod) bool {
 	if pod == nil || pod.DeletionTimestamp != nil || phaseOf(pod) != corev1.PodPending {
 		return false
 	}
 	return slices.ContainsFunc(pod.Status.InitContainerStatuses, func(status corev1.ContainerStatus) bool {
+		if sidecarInit(pod.Spec, status.Name) {
+			return false
+		}
 		return status.State.Running != nil || (initEnd(status) != nil && startingAgain(pod, status))
 	})
 }
@@ -164,14 +175,56 @@ func provisioning(pod *corev1.Pod) bool {
 // its images, and a workspace-init the grace restarts, are in it too, since neither has started a
 // launcher either. A pod past Pending is never this, whatever its statuses list, and neither is the
 // controller's pod, which runs no init container.
+//
+// A pod under roles_during_fill (fillBeside) runs its launcher as a sidecar among its init
+// containers, which never ends 0 and is not read here. Its launcher may be running and connected
+// while workspace-init fills, but no role's process is: a launch sends a role's start to such a pod
+// only once workspace-init has ended 0 (awaitFill), which is exactly when this stops reading true,
+// so "no role's process runs in it" holds for both shapes.
 func beforeLaunchers(pod *corev1.Pod) bool {
 	if pod == nil || phaseOf(pod) != corev1.PodPending {
 		return false
 	}
 	return slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool {
+		if isSidecar(c) {
+			return false
+		}
 		status := initContainerStatus(pod, c.Name)
 		return status == nil || status.State.Terminated == nil || status.State.Terminated.ExitCode != 0
 	})
+}
+
+// isSidecar is whether c, an init container, is a native sidecar: restartPolicy Always, which the
+// kubelet starts in its turn and keeps running beside the init containers after it and the main
+// containers, rather than waiting for it to end.
+func isSidecar(c corev1.Container) bool {
+	return c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
+}
+
+// sidecarInit is whether spec's init container name is a native sidecar (isSidecar): the roles
+// container of a pod under roles_during_fill (fillBesideShape).
+func sidecarInit(spec corev1.PodSpec, name string) bool {
+	return slices.ContainsFunc(spec.InitContainers, func(c corev1.Container) bool { return c.Name == name && isSidecar(c) })
+}
+
+// fillBeside is whether pod runs its launcher beside its workspace-init (fillBesideShape): its
+// roles container is a sidecar among its init containers. It reads the pod's own spec, not the
+// runtime's setting, so a pod built before roles_during_fill was turned on or off is read by the
+// shape it was built with.
+func fillBeside(pod *corev1.Pod) bool {
+	return pod != nil && sidecarInit(pod.Spec, runtime.IssuePodContainer)
+}
+
+// filling is whether pod, one that runs its launcher beside its workspace-init (fillBeside), has
+// not yet filled its workspace in its current run: its workspace-init has no status yet, or one
+// that has not ended 0 — waiting, running, or ended non-zero, restarting or not. It reads the
+// container's own current state rather than the pod's phase, so a pod whose sandbox the kubelet
+// made anew, which runs workspace-init again, is filling again from the moment the kubelet reports
+// that run. It is the gate a launch holds a role's start at (awaitFill): no step of a role that
+// reads the workspace runs before it reads false.
+func filling(pod *corev1.Pod) bool {
+	status := initContainerStatus(pod, initContainer)
+	return status == nil || status.State.Terminated == nil || status.State.Terminated.ExitCode != 0
 }
 
 // settingUp is whether pod has not finished setting up and still may: it is not being deleted, it

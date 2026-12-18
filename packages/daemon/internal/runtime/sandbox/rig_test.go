@@ -1616,15 +1616,21 @@ func runningStatus() corev1.PodStatus {
 	return runningStatusOf(corev1.PodSpec{Containers: []corev1.Container{{Name: runtime.IssuePodContainer}}})
 }
 
-// runningStatusOf is the status of a pod of spec once Running: workspace-init done and each of its
-// containers running.
+// runningStatusOf is the status of a pod of spec once Running: workspace-init done, each sidecar
+// among its init containers running (the roles container of a pod under roles_during_fill,
+// fillBesideShape), and each of its containers running.
 func runningStatusOf(spec corev1.PodSpec) corev1.PodStatus {
-	status := corev1.PodStatus{
-		Phase: corev1.PodRunning,
-		InitContainerStatuses: []corev1.ContainerStatus{{
-			Name: initContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}},
-		}},
+	status := corev1.PodStatus{Phase: corev1.PodRunning}
+	for _, c := range spec.InitContainers {
+		if isSidecar(c) {
+			status.InitContainerStatuses = append(status.InitContainerStatuses, corev1.ContainerStatus{
+				Name: c.Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			})
+		}
 	}
+	status.InitContainerStatuses = append(status.InitContainerStatuses, corev1.ContainerStatus{
+		Name: initContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}},
+	})
 	for _, c := range spec.Containers {
 		status.ContainerStatuses = append(status.ContainerStatuses, corev1.ContainerStatus{
 			Name: c.Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},

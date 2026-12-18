@@ -628,12 +628,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
 	// The start bound is read from the Sandbox the launch ends on: after a replacement of another
 	// disk shape (replaceSupersededSandbox), the new Sandbox whose volume the pod mounts.
-	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s))
+	ended, wait, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s))
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
-	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
-	defer cancel()
+	starting, cancel := r.clock.WithDeadline(bounded, wait.deadline.Add(r.terminationGrace))
+	defer func() { cancel() }()
 	if ended {
 		// The pod this launch waited on has ended — gone, replaced, terminal, or its init container
 		// failed — so no role could start in it. Return its recorded pod: the supervisor's next
@@ -694,9 +694,27 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("serve the shared public leak check", err)
 	}
+	// The gate of a pod whose launcher runs beside its workspace-init (fillBeside, read off the
+	// pod's own spec): its launcher has connected and installed the leak check while the workspace
+	// fills, and the role's start waits here until workspace-init has ended 0, so nothing of the
+	// role that reads the workspace runs before the fill has succeeded (awaitFill). A
+	// workspace-init whose failure is the pod's death ends the launch as an ended pod ends the
+	// launcher's wait above: no start is sent, and the supervisor's next probe reads the init
+	// container's end. The start's own bound moves with the wait's deadline. A pod of the other
+	// shape filled before its launcher ran, and its launch goes on as it always did.
+	if fillBeside(pod) {
+		if ended, err := r.awaitFill(bounded, loc, wait); err != nil {
+			return fail("wait for its workspace", err)
+		} else if ended {
+			r.join(loc)
+			return loc, nil
+		}
+		cancel()
+		starting, cancel = r.clock.WithDeadline(bounded, wait.deadline.Add(r.terminationGrace))
+	}
 	// Write the kept pod's slot credential and hold off the refresher until the start is answered.
 	if !replace {
-		credential, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
+		credential, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, wait.deadline)
 		defer release()
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
@@ -1275,11 +1293,12 @@ func cacheWaits(bootTimeout time.Duration) time.Duration {
 	return 2*bootTimeout + time.Duration(cacheEnsureCalls)*apiTimeout + 2*bootTimeout + bootTimeout
 }
 
-// launcherBackstop is await's own budget for a role launcher's wait (awaitRoleLauncher), given the
-// pod's start bound, the boot timeout and ProvisionBound: the wait first sees the pod provisioning
-// within the start bound of its start or never, no launcher deadline lies past the boot timeout
-// plus ProvisionBound from that first sight (launcherDeadline), and two recheck intervals more let
-// the wait's own check end it first.
+// launcherBackstop is await's own budget for a role launcher's wait (awaitRoleLauncher) and the
+// wait for its pod's fill that goes on from it (awaitFill), together, given the pod's start bound,
+// the boot timeout and ProvisionBound: the wait first sees the pod provisioning within the start
+// bound of its start or never, no launcher deadline lies past the boot timeout plus ProvisionBound
+// from that first sight (launcherDeadline), and two recheck intervals more let the wait's own check
+// end it first.
 func launcherBackstop(start, boot, bound time.Duration) time.Duration {
 	return start + boot + bound + 2*recheckInterval
 }
@@ -1304,9 +1323,21 @@ func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
 	return r.bootTimeout
 }
 
+// launcherWait is one launch's wait on its pod: the wait for its role launcher (awaitRoleLauncher)
+// begins it, and the wait for the pod's fill (awaitFill), where the launcher runs beside its
+// workspace-init, goes on with it, so the two together keep the one deadline rule and the one
+// backstop (launcherBackstop) the launcher's wait alone kept before. It holds when the wait began,
+// the start bound it gives the pod until it first sees the pod provisioning, when it first saw the
+// pod provisioning (zero until it has), and the deadline it stands at.
+type launcherWait struct {
+	began, first, deadline time.Time
+	start                  time.Duration
+}
+
 // awaitRoleLauncher waits until loc's role launcher has connected, reporting false, or loc's pod
-// has ended, reporting true, and returns the deadline the wait stood at when it stopped. The
-// launcher starts only once workspace-init has finished (the controller's pod has none). The steps
+// has ended, reporting true, and returns the wait, whose deadline is where it stood when it
+// stopped. The launcher starts only once workspace-init has finished (the controller's pod has
+// none), or, in a pod under roles_during_fill, beside it (fillBesideShape). The steps
 // whose duration follows the repository's size run in workspace-init: the fill's stream from the
 // repository cache, which no clock ends while it keeps receiving
 // (workspace.CacheStreamLowSpeedBytes), its transfers with their retries, the restarts the grace
@@ -1318,21 +1349,46 @@ func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
 // move; from then on, the boot timeout from the last moment it saw the pod provisioning, never past
 // the boot timeout plus ProvisionBound from the first (launcherDeadline). A pod that never
 // provisions waits its start bound alone, and the failure names that bound.
-func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration) (bool, time.Time, error) {
-	what := "role launcher " + string(loc.Claim)
+func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration) (bool, *launcherWait, error) {
 	began := r.clock.Now()
-	deadline := began.Add(start)
-	var first time.Time
+	w := &launcherWait{began: began, deadline: began.Add(start), start: start}
+	ended, err := r.awaitPod(ctx, loc, w, "role launcher "+string(loc.Claim), func(*corev1.Pod) bool {
+		_, ready := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+		return ready
+	})
+	return ended, w, err
+}
+
+// awaitFill goes on with w, loc's launcher's wait, until loc's pod has filled its workspace,
+// reporting false, or has ended, reporting true: in a pod whose launcher runs beside its
+// workspace-init (fillBeside), until that workspace-init has ended 0 (filling). This is the gate
+// between the two: the launch sends no role's start before it, so no step of a role that reads the
+// workspace — the git lock sweep's first pass over the clone, the role's copy of the jj
+// configuration workspace-init writes, its chdir, its agent's working directory — runs before the
+// fill has succeeded, and a workspace-init whose failure is the pod's death (failedInit) ends the
+// launch here, with no role started, as it ended the launcher's wait before. A pod of the other
+// shape has filled once its launcher runs, and is answered at once.
+func (r *Runtime) awaitFill(ctx context.Context, loc runtime.Locator, w *launcherWait) (bool, error) {
+	return r.awaitPod(ctx, loc, w, "the "+initContainer+" of role launcher "+string(loc.Claim)+"'s pod", func(pod *corev1.Pod) bool {
+		return !fillBeside(pod) || !filling(pod)
+	})
+}
+
+// awaitPod waits on loc's pod for w until done answers true for it, reporting false, or the pod has
+// ended, reporting true: gone, replaced, terminal, or dead in an init container (failedInit). It
+// moves w's deadline as awaitRoleLauncher says, and fails, naming what, once the deadline passes.
+// Its backstop is the rest of w's (launcherBackstop), counted from when w began.
+func (r *Runtime) awaitPod(ctx context.Context, loc runtime.Locator, w *launcherWait, what string, done func(*corev1.Pod) bool) (bool, error) {
 	ended := false
 	// await's own budget is only a backstop (launcherBackstop). The check below runs at every
 	// informer event and recheckInterval after each check began (await), and it ends the wait
 	// before it extends the deadline, so the pod is first seen provisioning within the start bound
 	// of the wait's start or never, and no deadline lies past the start bound, the boot timeout and
 	// ProvisionBound from the wait's start.
-	backstop := launcherBackstop(start, r.bootTimeout, r.ProvisionBound())
+	backstop := w.began.Add(launcherBackstop(w.start, r.bootTimeout, r.ProvisionBound())).Sub(r.clock.Now())
 	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
-		if serverBusy(err) && r.clock.Now().Before(deadline) {
+		if serverBusy(err) && r.clock.Now().Before(w.deadline) {
 			// A store whose list or watch the API server answers overloaded is waited out within the
 			// wait's deadline, as the launch's own requests are (resend): the informer lists and
 			// watches again by itself.
@@ -1346,22 +1402,22 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 			ended = true
 			return true, nil
 		}
-		if _, ready := r.launchers.state(loc.Claim, loc.Sandbox.PodUID); ready {
+		if done(view.pod) {
 			return true, nil
 		}
 		now := r.clock.Now()
-		if !now.Before(deadline) {
-			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, r.stillFetching(view.pod))
+		if !now.Before(w.deadline) {
+			return false, fmt.Errorf("timed out after %s waiting for %s%s", w.deadline.Sub(w.began), what, r.stillFetching(view.pod))
 		}
 		if provisioning(view.pod) {
-			if first.IsZero() {
-				first = now
+			if w.first.IsZero() {
+				w.first = now
 			}
-			deadline = launcherDeadline(first, now, r.bootTimeout, r.ProvisionBound())
+			w.deadline = launcherDeadline(w.first, now, r.bootTimeout, r.ProvisionBound())
 		}
 		return false, nil
 	})
-	return ended, deadline, err
+	return ended, err
 }
 
 // launcherDeadline is when a wait for a role launcher gives up, having first seen its pod

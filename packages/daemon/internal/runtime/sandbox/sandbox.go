@@ -149,6 +149,9 @@ type Runtime struct {
 	// warmVolumes is Options.WarmVolumes: whether a new issue pod's ephemeral volume is made from
 	// its repository's warm snapshot (warmVolumeSource).
 	warmVolumes bool
+	// rolesDuringFill is Options.RolesDuringFill: whether a new issue pod runs its roles container
+	// as a native sidecar beside workspace-init (podTemplate).
+	rolesDuringFill bool
 	// prepushRepositories is Options.PrepushRepositories as every launcher role's Secret holds it
 	// under PrepushRepositoriesKey (ghconfig.RenderPrepushRepositories), rendered once: a launch
 	// writes it and a refresh holds the Secret to it.
@@ -580,7 +583,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
-		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, warmVolumes: opts.WarmVolumes, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
+		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, warmVolumes: opts.WarmVolumes, rolesDuringFill: opts.RolesDuringFill,
+		leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),

@@ -333,6 +333,15 @@ const (
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
 )
 
+// WorkspaceFlag names the issue workspace to an issue pod's launcher whose container does not
+// start in it: a pod that runs the roles container beside its workspace-init
+// (runtime.kubernetes.roles_during_fill), where the workspace does not exist yet when the
+// launcher starts (Config.Workspace).
+const (
+	WorkspaceFlag      = "workspace"
+	WorkspaceFlagUsage = "the issue workspace, where the container does not start in it: a pod that starts this container beside its workspace-init, which makes the workspace; the git lock sweep then takes its workspace from the first role start, which the daemon sends only once workspace-init has ended 0"
+)
+
 // launcherUIDMap reports whether text, the whole of a /proc/self/uid_map, is the map of the
 // one-uid user namespace the launcher clones a microVM pod's role-init into (roleNamespaceAttr):
 // exactly one line, `0 <id> 1`, its own uid 0 over one uid outside. It is what a microVM role-init
