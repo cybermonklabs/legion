@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -876,8 +874,19 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
 	// once the listing commits.
 	leftOut := map[string]listedWriteOwed{}
+	reconcile := watch != nil
 	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
+		// The links of the row the issue reconcile read for this key ride on the fact, where the
+		// read is the summary itself: admission takes them where it applies the summary, at once
+		// or at the release of a held one, as a Dispatch event of the issue takes its links past
+		// its sequence fence (admit's applySummary, workflow.Engine.TakeRead). A listing the boot
+		// or a recovery reads carries none.
+		if watch != nil {
+			if read, ok := watch.reads[summary.Key]; ok && read.Seq == fact.Seq {
+				fact.Links, fact.LinksKnown = read.Links, read.LinksKnown
+			}
+		}
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		switch {
 		// Every recorded issue of the listing is prepared, whatever its status, and so is every
@@ -922,11 +931,12 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// so the engine sets its lifecycle status back as it sets back that change's own event
 			// (workflow's sessionStatusWrite), rather than taking it as a person's move.
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
-			// its record and identity as they stand, and owes it to the retry after the boot;
-			// every other failed read fails the listing (listedWriteLeftOut says which is which).
+			// its record and identity as they stand, and owes it to the caller that reads it again,
+			// the retry after the boot or the issue reconcile; every other failed read fails the
+			// listing (listedWriteLeftOut says which is which).
 			if recorded := records[summary.Key]; recorded != nil {
 				change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
-				if w.listedWriteLeftOut(summary.Key, err) {
+				if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
 				}
@@ -1081,21 +1091,6 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		if refused, err = reconcile(ctx, tx, decided, target, position); err != nil {
 			return err
 		}
-		// What a Dispatch event of each read issue carries past its sequence fence and this path
-		// does not: its links and the refresh of a request waiting for its merge read, taken once
-		// admission's decision has recorded the row's sequence, which fences those very events
-		// (workflow.Engine.TakeRead). An issue the decision left out takes nothing: its record
-		// keeps its old sequence, so those events still reach it.
-		if watch != nil {
-			for _, key := range slices.Sorted(maps.Keys(watch.reads)) {
-				if _, decidedHere := watch.before[key]; !decidedHere {
-					continue
-				}
-				if err := w.engine.TakeRead(ctx, tx, watch.reads[key]); err != nil {
-					return err
-				}
-			}
-		}
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
@@ -1118,11 +1113,10 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 // takes the lock the transaction holds. Both stand only once reconcileListing returns no error.
 //
 // reads is the caller's own input, not a reading: the row of Dispatch each key's read showed the
-// caller (the issue reconcile's reads, reconcileIssues). The listing takes each read in its own
-// transaction, after admission's decision recorded that row's sequence, as a Dispatch event of the
-// issue takes what it carries past its sequence fence (workflow.Engine.TakeRead). A caller that
-// reads no rows gives none, and the listing takes none: the boot's own listing and a recovery's
-// take their links elsewhere.
+// caller (the issue reconcile's reads, reconcileIssues). A summary that is that row carries the
+// row's links on its fact, which admission takes where it applies the summary (admit's
+// applySummary, workflow.Engine.TakeRead). A caller that reads no rows gives none, and its facts
+// carry no links: the boot's own listing and a recovery's take their links elsewhere.
 type listingWatch struct {
 	before, after map[string]*record.Issue
 	reads         map[string]intake.DispatchIssue

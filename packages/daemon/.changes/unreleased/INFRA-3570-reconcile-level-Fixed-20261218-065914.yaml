@@ -1,12 +1,17 @@
 kind: Fixed
 body: |-
     The issue reconcile takes the sequence, title, rank and priority of a Dispatch row that has run
-    past the daemon's record of an issue while showing the record's own status, label and parent.
-    Before, it wrote nothing for such a row, so the record kept its old sequence, and an older event
-    of the issue delivered after the read, or replayed from its give-up with `legion intake replay`,
-    applied above that sequence and moved the record back: a person's backlog that the person had
-    already undone stopped the issue while Dispatch showed it in work, and a title or rank whose
-    event was given up stayed stale until the issue's next event.
+    past the daemon's record of an issue while showing the record's own status, label and parent,
+    and admission applies such a row at once, even while the Dispatch consumer is behind its stream.
+    Before, the record kept its old sequence, so an older event of the issue delivered after the
+    read, or replayed from its give-up with `legion intake replay`, applied above that sequence and
+    moved the record back: a person's backlog that the person had already undone stopped the issue
+    while Dispatch showed it in work. The record now also takes from the row what the events it
+    passed carry past their sequence fence: the issue's links to pull requests, and one more read of
+    the links for a request that waits for its merge read, so a link a person added is no longer
+    lost when the intake gives up its event. A record an event made stale while the reconcile read
+    it has its repair logged and counted, and a level record whose event log Dispatch answers with
+    a server error is logged at Warn, not Error.
 time: 2026-12-18T06:59:14Z
 custom:
     Issue: INFRA-3570

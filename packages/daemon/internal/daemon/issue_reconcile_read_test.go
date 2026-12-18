@@ -33,6 +33,11 @@ const reconcileMerged = "CAPTURE-962"
 // mergedLink is the pull request a person links on reconcileMerged to end that wait.
 const mergedLink = "https://github.com/acme/widgets/pull/7"
 
+// levelServerErrorLine is the Warn line of the issue reconcile's listing that leaves a level issue
+// out of admission because Dispatch answered the read of its event log with a 5xx
+// (listedWriteLeftOut).
+const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
+
 // giveUp records the give-up of event, a Dispatch event of the stand-in's log, at stream sequence
 // seq on the Dispatch durable, as the intake records a message it gave up at its bound
 // (record.Store.NoteFailure, then GiveUpIntakeMessage): the envelope Dispatch published, whole.
@@ -133,12 +138,24 @@ func stoppedRoot(t *testing.T, what string, got reconcileView) {
 	}
 }
 
+// leaveUnread puts one event of another issue on the Dispatch consumer's subjects that no consumer
+// reads, so the consumer stands behind the stream's target and admission holds every summary it
+// may hold (admit's applySummary with hold set).
+func (r *issueReconcileRig) leaveUnread(t *testing.T) {
+	t.Helper()
+	if _, err := r.stream.Publish(t.Context(), "notifications.dispatch.issue.CAPTURE-999.issue.updated",
+		[]byte(`{"seq":1,"type":"issue.updated","payload":{"status":"todo"}}`)); err != nil {
+		t.Fatalf("publish the unread event: %v", err)
+	}
+}
+
 // A person moves a running root to backlog and back to in_progress, and the intake gives up both
 // events. The give-up's read finds the record level with Dispatch at sequence 3, and the record
-// takes that sequence, so the later replay of the backlog's give-up (`legion intake replay`) is
-// outdated and stops nothing. A record left at its old sequence lets the replay stop the root
-// while Dispatch shows it in_progress. The control replays the backlog with no read before it,
-// which stops the root, so the check can fail.
+// takes that sequence at once, whether the Dispatch consumer has caught up with its stream or not
+// (admit's summaryLevel), so the later replay of the backlog's give-up (`legion intake replay`) is
+// outdated and stops nothing. A record left at its old sequence, by a read that wrote nothing or
+// by a hold, lets the replay stop the root while Dispatch shows it in_progress. The control replays
+// the backlog with no read before it, which stops the root, so the check can fail.
 func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -149,18 +166,30 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 			control.replay(t, control.giveUp(t, control.client.move(t, reconcileRunning, "status", backlog), 11))
 		}))
 
-	rig := newIssueReconcileRig(t)
-	given := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", backlog), 11)
-	rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", back), 12)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-	working(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
+	for _, behind := range []bool{false, true} {
+		name := "the consumer caught up"
+		if behind {
+			name = "the consumer behind its stream"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueReconcileRig(t)
+			given := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", backlog), 11)
+			rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", back), 12)
+			if behind {
+				rig.leaveUnread(t)
+			}
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			atWork(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
 
-	rig.replay(t, given)
-	atWork(t, "the replay of the backlog's give-up", viewOf(t, rig.w.pool, reconcileRunning))
-	if lines := rig.repairsLogged(t); len(lines) != 0 {
-		t.Fatalf("the read logged repairs %v, want none: the record was level with Dispatch", lines)
+			rig.replay(t, given)
+			atWork(t, "the replay of the backlog's give-up", viewOf(t, rig.w.pool, reconcileRunning))
+			if lines := rig.repairsLogged(t); len(lines) != 0 {
+				t.Fatalf("the read logged repairs %v, want none: the record was level with Dispatch", lines)
+			}
+			rig.client.assertNoWrite(t)
+		})
 	}
-	rig.client.assertNoWrite(t)
 }
 
 // A person moves a running root to backlog and back to in_progress, and a read of every issue
@@ -217,6 +246,46 @@ func TestALevelReadTakesTheRowsTitleAndRank(t *testing.T) {
 	}
 }
 
+// A record level at the pass's first read that an event makes stale before the listing's
+// transaction (the queued backlog delivered while the listing reads the issue's log) is repaired by
+// that transaction, which moves it to the row's in_progress at 3; the repair is logged and counted,
+// since the repairs are what the transaction changed, whatever the earlier reads found. The control
+// is the same pass with no event delivered meanwhile, which finds the record level and logs no
+// repair, so the check can fail.
+func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
+	t.Parallel()
+	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
+	back := func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }
+
+	control := newIssueReconcileRig(t)
+	control.client.move(t, reconcileRunning, "status", backlog)
+	control.client.move(t, reconcileRunning, "status", back)
+	control.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+	atWork(t, "the control's pass", viewOf(t, control.w.pool, reconcileRunning))
+	if lines := control.repairsLogged(t); len(lines) != 0 {
+		t.Fatalf("the control's pass over a level record logged repairs %v, want none: the control cannot fail", lines)
+	}
+
+	rig := newIssueReconcileRig(t)
+	toBacklog := rig.client.move(t, reconcileRunning, "status", backlog)
+	rig.client.move(t, reconcileRunning, "status", back)
+	delivered := false
+	rig.client.onLog = func(key string) {
+		if key == reconcileRunning {
+			rig.deliver(t, "dispatch-1002", toBacklog)
+			delivered = true
+		}
+	}
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+	if !delivered {
+		t.Fatalf("the pass read no event log of %s, so no backlog was delivered during it and this case decides nothing", reconcileRunning)
+	}
+	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 3 {
+		t.Fatalf("%s after the pass = %+v, want Dispatch's in_progress recorded at 3", reconcileRunning, got)
+	}
+	rig.assertRepaired(t, reconcileRunning, "status", "backlog", "in_progress")
+}
+
 // waitingRoot adds reconcileMerged to the rig: a root at done, out of the workflow, whose request
 // for new work waits for its merge read (record.Store.QueueMergeRead, which the record reads as
 // Issue.MergeReadWaits). A person ends such a wait by linking the merged pull request.
@@ -255,16 +324,16 @@ func (d *droppingDispatch) linkPullRequest(t *testing.T, key, url string) intake
 }
 
 // linksOf is each pull request the record holds as key's link, by repository and number
-// (record.Store.PullRequestSetsOf, which answers each pull request the issue links).
+// (record.Store.PullRequestLinksOf, the links table, whatever pull requests the daemon has read).
 func linksOf(t *testing.T, rig *issueReconcileRig, key string) []workflow.PullRequestKey {
 	t.Helper()
 	var links []workflow.PullRequestKey
 	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		sets, err := record.NewStore().PullRequestSetsOf(ctx, tx, []string{key})
+		rows, err := record.NewStore().PullRequestLinksOf(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		for _, row := range sets[key] {
+		for _, row := range rows {
 			links = append(links, workflow.PullRequestKey{Repo: row.Repo, Number: row.Number})
 		}
 		return nil
@@ -272,6 +341,14 @@ func linksOf(t *testing.T, rig *issueReconcileRig, key string) []workflow.PullRe
 		t.Fatalf("read the links of %s: %v", key, err)
 	}
 	return links
+}
+
+// linked holds key's links to want alone, the one pull request a person linked.
+func linked(t *testing.T, rig *issueReconcileRig, key, what string, want workflow.PullRequestKey) {
+	t.Helper()
+	if got := linksOf(t, rig, key); len(got) != 1 || got[0] != want {
+		t.Fatalf("%s after %s holds links %+v (record at sequence %d), want %+v", key, what, got, viewOf(t, rig.w.pool, key).LastDispatchSeq, want)
+	}
 }
 
 // refreshesOf is how many reads of its links the standing merge read of key has been asked for
@@ -296,22 +373,21 @@ func refreshesOf(t *testing.T, rig *issueReconcileRig, key string) (int, bool) {
 // A person links the merged pull request of a root at done whose request waits for its merge read,
 // and the intake gives up that event. The give-up's read records the row's sequence, which fences
 // the link event, so the read takes what that event carries past the fence: the row's links, and
-// one read of them for the waiting request (workflow.Engine.TakeRead). The root is out of the
-// workflow, which is where such a wait stands. The control delivers the link event with no read
-// before it, which writes the same link, so the check can fail.
+// one read of them for the waiting request (workflow.Engine.TakeRead), and the replay of the link's
+// give-up then finds it outdated. The root is out of the workflow, which is where such a wait
+// stands. The control replays the link's give-up with no read before it, which writes the link and
+// asks the read, so the check can fail.
 func TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone(t *testing.T) {
 	t.Parallel()
-	want := []workflow.PullRequestKey{{Repo: "acme/widgets", Number: 7}}
+	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 7}
 
 	control := newIssueReconcileRig(t)
 	waitingRoot(t, control)
 	controlBefore, _ := refreshesOf(t, control, reconcileMerged)
-	control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileMerged, mergedLink))
-	if got := linksOf(t, control, reconcileMerged); len(got) != 1 || got[0] != want[0] {
-		t.Fatalf("the control's delivered link leaves %s with links %+v, want %+v: the control cannot fail", reconcileMerged, got, want)
-	}
+	control.replay(t, control.giveUp(t, control.client.linkPullRequest(t, reconcileMerged, mergedLink), 11))
+	linked(t, control, reconcileMerged, "the control's replay of the link", want)
 	if controlAfter, stands := refreshesOf(t, control, reconcileMerged); !stands || controlAfter <= controlBefore {
-		t.Fatalf("the control's delivered link leaves the merge read of %s stands=%t at %d refreshes, want one more than %d: the control cannot fail",
+		t.Fatalf("the control's replay of the link leaves the merge read of %s stands=%t at %d refreshes, want one more than %d: the control cannot fail",
 			reconcileMerged, stands, controlAfter, controlBefore)
 	}
 
@@ -321,85 +397,75 @@ func TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone(t *testing.T) {
 	if !stands {
 		t.Fatalf("%s waits for no merge read before the read, so this case decides nothing", reconcileMerged)
 	}
-	rig.giveUp(t, rig.client.linkPullRequest(t, reconcileMerged, mergedLink), 11)
-
+	given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileMerged, mergedLink), 11)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileMerged})
+	rig.replay(t, given)
 
-	if got := linksOf(t, rig, reconcileMerged); len(got) != 1 || got[0] != want[0] {
-		t.Fatalf("%s after the give-up's read holds links %+v, want %+v: the read passed the person's link", reconcileMerged, got, want)
-	}
+	linked(t, rig, reconcileMerged, "the give-up's read and the link's replay", want)
 	after, stands := refreshesOf(t, rig, reconcileMerged)
 	if !stands || after <= before {
 		t.Fatalf("the merge read of %s after the give-up's read stands=%t at %d refreshes, want it asked for one more than %d",
 			reconcileMerged, stands, after, before)
 	}
-	got := readIssue(t, rig.w.pool, reconcileMerged)
-	if got == nil || got.LastDispatchSeq != 2 {
+	if got := readIssue(t, rig.w.pool, reconcileMerged); got == nil || got.LastDispatchSeq != 2 {
 		t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 2 recorded", reconcileMerged, got)
 	}
 }
 
-// A person links a pull request on an issue, and the intake loses that event: a give-up of the
-// running root's link alone (its record level with the row), a give-up of the waiting root's link
-// and its move to backlog (its record stale), and a consumer made past a gap that dropped the
-// running root's link (a read of every issue, which lists summaries with no links and so reads the
-// row of each record it has run past). In each, the read records the row's sequence, which fences
-// the link event, so the read must take the row's links as the event would have. Each case's
-// control delivers the same events with no read before them, which writes the same link, so the
-// check can fail.
+// A person links a pull request on the running root, and the intake loses that event and a later
+// one: a give-up whose read is followed by the replay of the link's give-up, or a consumer made past
+// a gap whose read of every issue (a listing of summaries with no links, so it reads the row of each
+// record it has run past) is followed by the delivery of both events. The later event is a rename
+// (the read finds the record level) or a todo (the read finds it stale, and admission records the
+// todo with the root's status kept). In each the read records the row's sequence, which fences the
+// link event, so the read must take the row's links as the event would have; the replay or the
+// delivery then finds the link event outdated. Each case's control runs the same replay or delivery
+// with no read before it, which writes the link, so the check can fail.
 func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/8"
-	want := []workflow.PullRequestKey{{Repo: "acme/widgets", Number: 8}}
-	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
-	for _, c := range []struct {
-		name  string
-		key   string
-		cause string
-		moves func(*issueReconcileRig) []intake.DispatchIssue
-	}{
-		{name: "a level record's give-up", key: reconcileRunning, cause: issueReconcileOnGiveUp,
-			moves: func(rig *issueReconcileRig) []intake.DispatchIssue {
-				return []intake.DispatchIssue{rig.client.linkPullRequest(t, reconcileRunning, link)}
-			}},
-		{name: "a stale record's give-up", key: reconcileWaiting, cause: issueReconcileOnGiveUp,
-			moves: func(rig *issueReconcileRig) []intake.DispatchIssue {
-				return []intake.DispatchIssue{rig.client.linkPullRequest(t, reconcileWaiting, link),
-					rig.client.move(t, reconcileWaiting, "status", backlog)}
-			}},
-		{name: "a level record past a gap", key: reconcileRunning, cause: issueReconcileOnGap,
-			moves: func(rig *issueReconcileRig) []intake.DispatchIssue {
-				return []intake.DispatchIssue{rig.client.linkPullRequest(t, reconcileRunning, link)}
-			}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 8}
+	later := map[string]func(*issueReconcileRig) intake.DispatchIssue{
+		"level": func(rig *issueReconcileRig) intake.DispatchIssue {
+			return rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" })
+		},
+		"stale": func(rig *issueReconcileRig) intake.DispatchIssue {
+			return rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+		},
+	}
+	for _, read := range []string{"level", "stale"} {
+		t.Run("the replay after a "+read+" give-up's read", func(t *testing.T) {
 			t.Parallel()
 			control := newIssueReconcileRig(t)
-			for i, move := range c.moves(control) {
-				control.deliver(t, "dispatch-"+strconv.Itoa(1002+i), move)
-			}
-			if got := linksOf(t, control, c.key); len(got) != 1 || got[0] != want[0] {
-				t.Fatalf("the control's delivered events leave %s with links %+v, want %+v: the control cannot fail", c.key, got, want)
-			}
+			control.replay(t, control.giveUp(t, control.client.linkPullRequest(t, reconcileRunning, link), 11))
+			linked(t, control, reconcileRunning, "the control's replay of the link", want)
 
 			rig := newIssueReconcileRig(t)
-			moves := c.moves(rig)
-			var keys []string
-			if c.cause == issueReconcileOnGiveUp {
-				for i, move := range moves {
-					rig.giveUp(t, move, uint64(11+i))
-				}
-				keys = []string{c.key}
+			given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
+			rig.giveUp(t, later[read](rig), 12)
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
+				t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
 			}
-			rig.w.reconcileIssues(t.Context(), c.cause, keys)
+			rig.replay(t, given)
+			linked(t, rig, reconcileRunning, "the give-up's read and the link's replay", want)
+		})
+		t.Run("the delivery after a "+read+" gap's read", func(t *testing.T) {
+			t.Parallel()
+			control := newIssueReconcileRig(t)
+			control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileRunning, link))
+			linked(t, control, reconcileRunning, "the control's delivered link", want)
 
-			last := moves[len(moves)-1].Seq
-			if got := readIssue(t, rig.w.pool, c.key); got == nil || got.LastDispatchSeq != last {
-				t.Fatalf("%s after the read = %+v, want the row's sequence %d recorded", c.key, got, last)
+			rig := newIssueReconcileRig(t)
+			linkEvent := rig.client.linkPullRequest(t, reconcileRunning, link)
+			laterEvent := later[read](rig)
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
+				t.Fatalf("%s after the gap's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
 			}
-			if got := linksOf(t, rig, c.key); len(got) != 1 || got[0] != want[0] {
-				t.Fatalf("%s after the read holds links %+v, want %+v: the read passed the person's link", c.key, got, want)
-			}
+			rig.deliver(t, "dispatch-1002", linkEvent)
+			rig.deliver(t, "dispatch-1003", laterEvent)
+			linked(t, rig, reconcileRunning, "the gap's read and the delivery of both events", want)
 		})
 	}
 }

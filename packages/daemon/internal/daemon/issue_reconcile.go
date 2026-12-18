@@ -204,11 +204,11 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // which is to be fixed where it happens.
 //
 // Each record the reading shows stale (issueStale) is applied as a recovery's listing is
-// (reconcileListing, boot false), scoped to the issues still stale once the catch-up of their own writes
-// has applied: through admission's reconcile (admit's Recover), which runs a status move through
-// the engine's own transition table as the move's event would, the move's author read from the
-// issue's event log (listedWrite), and records a label or parent as that event's observation. That
-// is the path the boot's listing takes, so the reconcile adds no second writer and no second
+// (reconcileListing, boot false), scoped to the issues still behind once the catch-up of their own
+// writes has applied: through admission's reconcile (admit's Recover), which runs a status move
+// through the engine's own transition table as the move's event would, the move's author read from
+// the issue's event log (listedWrite), and records a label or parent as that event's observation.
+// That is the path the boot's listing takes, so the reconcile adds no second writer and no second
 // decision: a lost backlog stops the issue, a lost done closes it in the record, a lost label removal
 // takes a waiting root out of the line, and a session's lost status is set back, each as the
 // delivered event would. The reconcile makes no Dispatch write of its own; the writes the path
@@ -216,12 +216,20 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // record.ReassertStatusWrite row, as workflow's sessionStatusWrite does for that event).
 //
 // Each record the reading has run past (record.Issue.Behind) that shows Dispatch's status, label
-// and parent already is level, not stale, and is applied through the same listing: admission's
-// reconcile records the reading's sequence and its title, rank and priority on it (admit's
-// applyListed). A level record left at its old sequence would let an older event of the issue,
-// delivered after the read or replayed from its give-up (`legion intake replay`), apply above that
-// sequence and move the record back to a status Dispatch has left. A pass with no record behind
-// its reading opens no transaction and reads no event log.
+// and parent already is level, not stale, and is applied through the same listing: admission
+// applies it at once, never holding it for the Dispatch consumer (admit's summaryLevel), and records
+// the reading's sequence and its title, rank and priority on it (admit's applyListed). A level
+// record left at its old sequence would let an older event of the issue, delivered after the read
+// or replayed from its give-up (`legion intake replay`), apply above that sequence and move the
+// record back to a status Dispatch has left.
+//
+// The read's sequence fences the events it passed, so the record takes from the row what those
+// events carry past their sequence fence and the listing does not (workflow.Engine.TakeRead): the
+// row's links, and the refresh of a request that waits for its merge read. Every row the pass applies
+// is a row it read singly (dispatch.Client.IssueRow), which names the issue's links: a gap's pass
+// lists summaries, which carry none, so it reads the row of each record its listing has run past
+// and applies that row in place of the summary, and the sequence and the links come from one read.
+// A pass with no record behind its reading opens no transaction and reads no event log.
 //
 // Only the reads of what Dispatch shows take the attempt bound, each its own. The reads of the
 // issues' event logs and the transaction run under ctx, the refresher's, as the boot's listing runs
@@ -229,10 +237,12 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 // (dispatch.HTTPClient), so a pass with many stale issues reads each in its turn and commits.
 //
 // The repairs are what the listing's transaction changed (listingWatch, issueChanges), never what a
-// fact applied before or after it: each field changed is logged at Warn (issueRepairedLine), naming
-// the issue, the field and both values, and counted (issueRepairs), the count riding on the line. A
-// stale record the transaction changed nothing of is logged at Info (issueLeftLine): a summary
-// admission holds for the consumer is applied at its release, which counts no repair.
+// fact applied before or after it, for each issue the listing found stale on the record it read
+// (an issue level at the pass's first read that an event made stale before the listing is one):
+// each field changed is logged at Warn (issueRepairedLine), naming the issue, the field and both
+// values, and counted (issueRepairs), the count riding on the line. A stale record the transaction
+// changed nothing of is logged at Info (issueLeftLine): a summary admission holds for the consumer
+// is applied at its release, which counts no repair.
 //
 // It answers what the pass could not read or apply, for the refresher to owe again: every issue,
 // where the listing, the records or the apply failed; each issue whose own read failed, and, where
@@ -382,12 +392,12 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	if len(behind) == 0 {
 		return left
 	}
-	stales := slices.Sorted(maps.Keys(stale))
 	var watch listingWatch
 	watch.reads = reads
-	// kept is each stale issue the listing still found stale once its catch-up had applied, and
-	// level each other issue it found behind the reading then: each one it kept for admission's
-	// decision.
+	// kept is each issue the listing found stale on the record it read once its catch-up had
+	// applied, whatever the pass's first read found, and level each other issue it found behind the
+	// reading then: each one it kept for admission's decision. An issue level at the first read that
+	// an event made stale before the listing read it is stale here, so its repair is logged.
 	kept, level := map[string]bool{}, map[string]bool{}
 	if _, _, err := w.reconcileListing(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 		_, isBehind := behind[summary.Key]
@@ -395,7 +405,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		if !isBehind || recorded == nil || !recorded.Behind(summary.LastSeq) {
 			return false
 		}
-		if _, isStale := stale[summary.Key]; isStale && issueStale(*recorded, summary) {
+		if issueStale(*recorded, summary) {
 			kept[summary.Key] = true
 		} else {
 			level[summary.Key] = true
@@ -407,31 +417,38 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 		return failed()
 	}
-	for _, key := range slices.Sorted(maps.Keys(level)) {
-		if _, decided := watch.before[key]; !decided {
-			// The listing kept the level issue for admission's decision and then left it out of it,
-			// so its record keeps the old sequence: the pass owes it again.
-			w.log.Debug("workflow: the issue reconcile's listing left a level issue behind Dispatch out of admission's decision; it reads it again",
-				"issue", key, "sequence", behind[key].LastSeq, "cause", cause)
-			owe(key)
-		}
-	}
-	for _, key := range stales {
-		summary := stale[key]
+	for _, key := range slices.Sorted(maps.Keys(stale)) {
 		if !kept[key] {
 			w.log.Debug("workflow: the issue reconcile found a stale record level once the listing's catch-up applied", "issue", key, "cause", cause)
+		}
+	}
+	// Every issue the listing kept for admission's decision, stale or level: one left out of the
+	// decision is owed again; the repairs of one decided are what the transaction changed of its
+	// record (issueChanges), whatever the pass's earlier reads found, so a record an event made stale
+	// after them is repaired with its line.
+	for _, key := range slices.Sorted(maps.Keys(behind)) {
+		if !kept[key] && !level[key] {
 			continue
 		}
+		summary := behind[key]
 		if _, decided := watch.before[key]; !decided {
 			// The listing kept the issue for admission's decision and then left it out of it, so
-			// nothing applied what it showed and no later listing is due: the pass owes it again.
-			w.log.Info(leftOutOfAdmissionLine, "issue", key, "dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause)
+			// nothing applied what it showed, its record keeps its old sequence, and no later listing
+			// is due: the pass owes it again.
+			if kept[key] {
+				w.log.Info(leftOutOfAdmissionLine, "issue", key, "dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause)
+			} else {
+				w.log.Debug("workflow: the issue reconcile's listing left a level issue behind Dispatch out of admission's decision; it reads it again",
+					"issue", key, "sequence", summary.LastSeq, "cause", cause)
+			}
 			owe(key)
 			continue
 		}
 		changed := issueChanges(watch.before[key], watch.after[key])
 		if len(changed) == 0 {
-			w.log.Info(issueLeftLine, "issue", key, "dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause)
+			if kept[key] {
+				w.log.Info(issueLeftLine, "issue", key, "dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause)
+			}
 			continue
 		}
 		for _, change := range changed {

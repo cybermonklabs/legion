@@ -1755,7 +1755,17 @@ func (a *Admission) declaredAssignments() []record.DeclaredExperiment {
 // With hold set — Reconcile's call while the consumer has not reached its target — a summary the
 // listing shows behind Dispatch's event log (Reconcile says why) applies nothing either, and
 // applySummary answers summaryHeld for it, for the caller to defer. A stale summary is answered
-// so before it could be held, since no fact the stream still delivers makes it any less stale.
+// so before it could be held, since no fact the stream still delivers makes it any less stale. A
+// summary that leaves its recorded issue level is never held (summaryLevel): it carries no move
+// whose author a later event must decide, and held, it would leave the record at its old sequence,
+// so an older event of the issue delivered or replayed meanwhile would move the record back to a
+// status Dispatch has left.
+//
+// A summary that carries the links of the row it was read from (intake.DispatchIssue.LinksKnown,
+// the issue reconcile's reads) has the engine take them once it applies, at once or at the release
+// of a held one, as a Dispatch event of the issue takes what it carries past its sequence fence
+// (workflow.Engine.TakeRead): the record now stands at the summary's sequence, which fences the
+// events whose links these are.
 func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, live map[string]struct{}, hold bool) (summaryOutcome, error) {
 	stored, err := a.store.Issue(ctx, tx, summary.Key)
 	if err != nil {
@@ -1770,10 +1780,27 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 			return summaryStale, nil
 		}
 	}
-	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq)) {
+	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq) && !summaryLevel(*stored, summary)) {
 		return summaryHeld, nil
 	}
-	return summaryApplied, a.applyListed(ctx, tx, summary, stored, live)
+	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
+		return summaryApplied, err
+	}
+	if summary.LinksKnown {
+		if err := a.engine.TakeRead(ctx, tx, summary); err != nil {
+			return summaryApplied, fmt.Errorf("take the links of the read of %s: %w", summary.Key, err)
+		}
+	}
+	return summaryApplied, nil
+}
+
+// summaryLevel says whether summary leaves stored, admission's record of its issue, level: it shows
+// the status the record last saw Dispatch show, the record's own status is that status, and it
+// shows the record's legion label and parent. Such a summary moves nothing an event would move:
+// what it can change is the title, the rank, the priority and the sequence.
+func summaryLevel(stored record.Issue, summary intake.DispatchIssue) bool {
+	return summary.Status == stored.DispatchStatus && stored.Status == stored.DispatchStatus &&
+		summary.HandedOver == stored.HandedOver && storetext.Text(summary.Parent) == intake.ParentKey(stored.Parent)
 }
 
 // summaryOutcome is what applySummary did with a summary.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -212,16 +213,19 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 }
 
 // issueReconcileRig is a daemon over the board and its stand-in Dispatch, logging JSON to logs.
+// stream is its NATS server's JetStream, for a test that leaves a message on the Dispatch
+// consumer's subjects that no consumer has read, so the consumer stands behind its target.
 type issueReconcileRig struct {
 	w      *workflowRuntime
 	client *droppingDispatch
 	logs   *syncBuffer
+	stream jetstream.JetStream
 }
 
 func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	consumers := bootClaimConsumers(t, pool)
+	consumers, stream := bootClaimConsumersOn(t, pool)
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	records := record.NewStore()
@@ -248,7 +252,7 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger)
 	admission := admit.New(records, engine, 1, "CAPTURE", logger)
-	return &issueReconcileRig{client: client, logs: logs, w: &workflowRuntime{
+	return &issueReconcileRig{client: client, logs: logs, stream: stream, w: &workflowRuntime{
 		pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
 		repositories: repos, defaultBranches: branches, dispatch: client, dispatchProject: "CAPTURE", bootID: "reconcile-boot",
 		log: logger, consumers: consumers, installs: &installations{}, issueReconcileWake: make(chan struct{}, 1),
@@ -686,37 +690,68 @@ func TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord(t *testing.T) {
 	}
 }
 
-// A stale issue the listing leaves out of admission's decision — its own event log read answered
-// with a 5xx (listedWriteLeftOut) — is owed again: no fact of it reached admission, the given-up
-// event is never delivered a second time, and no later read is due of its own. The pass says so at
-// Info, counts no repair, and the read it owes applies the move once Dispatch answers.
-func TestAStaleIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
+// An issue behind its reading that the listing leaves out of admission's decision — its own event
+// log read answered with a 5xx (listedWriteLeftOut) — is owed again: no fact of it reached
+// admission, the given-up event is never delivered a second time, and no later read is due of its
+// own. A stale issue's pass says so at Info and logs the 5xx at Error; a level issue's (a lost
+// rename) logs the 5xx at Warn, since it moves nothing and the reconcile reads it again on its own
+// backoff. Neither counts a repair, and the read it owes applies the row once Dispatch answers.
+func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 	t.Parallel()
-	rig := newIssueReconcileRig(t)
-	rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
-	rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
+	for _, c := range []struct {
+		name    string
+		change  string
+		move    func(*dispatch.IssueSummary)
+		level   bool
+		applied func(reconcileView, *record.Issue) bool
+	}{
+		{name: "a stale move", change: "status", move: func(summary *dispatch.IssueSummary) { summary.Status = "backlog" },
+			applied: func(got reconcileView, _ *record.Issue) bool { return got.DispatchStatus == "backlog" && !got.Slot }},
+		{name: "a level rename", change: "title", move: func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" }, level: true,
+			applied: func(got reconcileView, issue *record.Issue) bool {
+				return issue != nil && issue.Title == "renamed in Dispatch" && got.LastDispatchSeq == 2 && got.Phase == phase.Implementing && got.Slot
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueReconcileRig(t)
+			rig.client.move(t, reconcileRunning, c.change, c.move)
+			rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
 
-	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 
-	if !left.issues[reconcileRunning] || left.all {
-		t.Fatalf("the pass left %+v owed, want %s alone: its listing left the issue out of admission", left, reconcileRunning)
-	}
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || !got.Slot {
-		t.Fatalf("%s after the left-out pass = %+v, want it as it stood: nothing applied what the listing showed", reconcileRunning, got)
-	}
-	if lines := rig.repairsLogged(t); len(lines) != 0 || rig.w.issueRepairs.Load() != 0 {
-		t.Fatalf("the pass logged repairs %v and counted %d, want none", lines, rig.w.issueRepairs.Load())
-	}
-	if lines := loggedMessages(t, rig.logs.String(), leftOutOfAdmissionLine); len(lines) != 1 || lines[0]["issue"] != reconcileRunning {
-		t.Fatalf("the pass's lines of an issue the listing left out = %v, want one naming %s:\n%s", lines, reconcileRunning, rig.logs.String())
-	}
+			if !left.issues[reconcileRunning] || left.all {
+				t.Fatalf("the pass left %+v owed, want %s alone: its listing left the issue out of admission", left, reconcileRunning)
+			}
+			if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
+				t.Fatalf("%s after the left-out pass = %+v, want it as it stood: nothing applied what the listing showed", reconcileRunning, got)
+			}
+			if lines := rig.repairsLogged(t); len(lines) != 0 || rig.w.issueRepairs.Load() != 0 {
+				t.Fatalf("the pass logged repairs %v and counted %d, want none", lines, rig.w.issueRepairs.Load())
+			}
+			errorLines := loggedMessages(t, rig.logs.String(), serverErrorLine)
+			warnLines := loggedMessages(t, rig.logs.String(), levelServerErrorLine)
+			leftLines := loggedMessages(t, rig.logs.String(), leftOutOfAdmissionLine)
+			if c.level {
+				if len(errorLines) != 0 || len(warnLines) != 1 || warnLines[0]["level"] != "WARN" || warnLines[0]["issue"] != reconcileRunning || len(leftLines) != 0 {
+					t.Fatalf("a level issue's left-out pass logged errors %v, warnings %v and left-out lines %v, want one WARN naming %s:\n%s",
+						errorLines, warnLines, leftLines, reconcileRunning, rig.logs.String())
+				}
+			} else if len(errorLines) != 1 || errorLines[0]["level"] != "ERROR" || len(warnLines) != 0 || len(leftLines) != 1 || leftLines[0]["issue"] != reconcileRunning {
+				t.Fatalf("a stale issue's left-out pass logged errors %v, warnings %v and left-out lines %v, want one ERROR and one left-out line naming %s:\n%s",
+					errorLines, warnLines, leftLines, reconcileRunning, rig.logs.String())
+			}
 
-	rig.client.logErrs = nil
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" || got.Slot {
-		t.Fatalf("%s after the owed read = %+v, want Dispatch's backlog applied", reconcileRunning, got)
+			rig.client.logErrs = nil
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			if got := viewOf(t, rig.w.pool, reconcileRunning); !c.applied(got, readIssue(t, rig.w.pool, reconcileRunning)) {
+				t.Fatalf("%s after the owed read = %+v, want the row applied", reconcileRunning, got)
+			}
+			if !c.level {
+				rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
+			}
+		})
 	}
-	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
 }
 
 // A read of one issue Dispatch does not answer at all says nothing of that issue, and every read
