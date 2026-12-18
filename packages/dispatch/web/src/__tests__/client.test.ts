@@ -1071,6 +1071,26 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
 });
 
+// A Rewrite of the person's own instructions sends them as its body; a Rewrite without sends no
+// body at all, which the route reads as today's Rewrite, with no Content-Type either.
+test("API client sends a Rewrite's instructions as its body, and no body without them", async () => {
+  const stub = stubFetch();
+  const api = createApiClient(stub.fetch);
+
+  await api.rewriteAsk("ask-1", keyed("write-1"), "Make it shorter.");
+  await api.rewriteAsk("ask-1", keyed("write-2"));
+
+  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+    ["POST", "/api/v1/asks/ask-1/rewrites"],
+    ["POST", "/api/v1/asks/ask-1/rewrites"],
+  ]);
+  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
+    instructions: "Make it shorter.",
+  });
+  expect(stub.requests[1]?.body).toBeUndefined();
+  expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
+});
+
 // The revision of a comment's body travels only as the read's strong ETag, so the read answers
 // that header beside the body, and a read with no strong ETag names nothing a save could be held
 // to, so it rejects rather than answering a body.

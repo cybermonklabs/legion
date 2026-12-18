@@ -163,10 +163,11 @@ const readersPlaceRows =
 // that `row-configurations.test.ts` refuses (e2e/README.md, "The Playwright configuration").
 const visualSpecs = /visual\.e2e\.ts$/;
 
-// The one spec of the ask card's pictures (`ask-card-pictures.e2e.ts`), which runs in the
+// The two specs of pictures laid beside a design's (`ask-card-pictures.e2e.ts`, and
+// `rewrite-instructions-pictures.e2e.ts` beside its preview), which run in the
 // `ask-card-pictures` project at the end of this list and in no project above it, for the reason
 // `visualSpecs` gives above.
-const picturesSpecs = /ask-card-pictures\.e2e\.ts$/;
+const picturesSpecs = /(ask-card|rewrite-instructions)-pictures\.e2e\.ts$/;
 
 // The one spec of the stubbed layer's layout rows (`layout-rule.stub.e2e.ts`), which `stub`
 // ignores so that `stub-layout` runs it alone (e2e/README.md, "The Playwright configuration").
