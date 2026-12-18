@@ -17,4 +17,4 @@ body: |-
   no row is journalled.
 time: 2026-12-17T19:45:54Z
 custom:
-    Issue: INFRA-7964
+    Issue: pr10277
