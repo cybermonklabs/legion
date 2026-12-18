@@ -1,4 +1,5 @@
 import type { AgentStreamResponder } from "./agent-stream";
+import type { AgentStreamStateFrameName } from "./agent-stream-tools";
 import type {
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
@@ -91,6 +92,10 @@ export interface AgentLiveView {
   readonly kind: "agent";
   /** The session's id, a UUID. */
   readonly session_id: string;
+  /** The state frames the page reads, which Dispatch names in each replay request for this view
+   *  (`AgentStreamControlMessage.frames`); a page that names none gets none in a replay. An older
+   *  Dispatch ignores the member. */
+  readonly frames?: readonly AgentStreamStateFrameName[];
 }
 export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
 

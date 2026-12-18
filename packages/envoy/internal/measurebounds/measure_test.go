@@ -135,7 +135,7 @@ func TestMeasureTheFourRequestsWithNoBoundOfTheHelpers(t *testing.T) {
 	for range runs {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		started := time.Now()
-		frame, err := source.Replay(ctx, sessionID)
+		frame, err := source.Replay(ctx, sessionID, nil)
 		replay = append(replay, time.Since(started))
 		cancel()
 		if err != nil || string(frame) != "frame" {

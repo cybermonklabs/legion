@@ -31,6 +31,9 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
 
+- The agent stream (`src/agent-stream.ts`, `src/agent-stream-tools.ts`) stays at version 1 and grows only by optional fields that an older viewer ignores and by state frames that an older viewer gets only live, never in a replay it did not ask for.
+  A viewer names the state frames it reads in its replay request (`AgentStreamControlMessage.frames`), and a viewer drops a part or an optional field it cannot read, never the message.
+
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
 ## Import rules

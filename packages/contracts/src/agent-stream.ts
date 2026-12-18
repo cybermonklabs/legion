@@ -13,6 +13,16 @@
  * the browser.
  */
 
+import type {
+  AgentStreamImage,
+  AgentStreamPlan,
+  AgentStreamStateFrameName,
+  AgentStreamSubagent,
+  AgentStreamToolCallView,
+  AgentStreamToolKind,
+  AgentStreamToolResultView,
+  AgentStreamToolStatus,
+} from "./agent-stream-tools";
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
 
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
@@ -117,6 +127,18 @@ export type AgentStreamPart =
       readonly toolName: string;
       /** The call's arguments as pretty JSON; the viewer renders it, never re-parses it. */
       readonly argsText: string;
+      /** What the call does, from the publisher's table of kinds (`agent-stream-tools.ts`). A
+       *  call from an older publisher has none, and draws by its name and arguments. */
+      readonly kind?: AgentStreamToolKind;
+      /** ACP's one-line title of the call, such as the command it runs or the file it reads. */
+      readonly title?: string;
+      /** How the call stands when this snapshot went out: `pending` while its arguments stream,
+       *  `in_progress` once the runtime runs it. Its result's `status` is final. */
+      readonly status?: AgentStreamToolStatus;
+      /** Epoch ms on the session's clock when the runtime started the call. */
+      readonly startedAt?: number;
+      /** What the arguments say, by the call's kind. */
+      readonly view?: AgentStreamToolCallView;
     };
 
 export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
@@ -266,6 +288,19 @@ export interface AgentStreamMessage {
    * access to it, or a build older than this field).
    */
   readonly model?: string;
+  /** The images the message holds, each with a cursor for its bytes; its parts carry a
+   *  placeholder for each, as an older viewer shows them. */
+  readonly images?: readonly AgentStreamImage[];
+  /** On a runtime event (an `e:` id), what kind of event its runtime's record says it is: a
+   *  `compaction`, whose body is the summary the runtime kept, which a viewer draws as a divider,
+   *  or a `notice`, the default. A viewer that does not know the field draws the event as before. */
+  readonly eventKind?: AgentStreamEventKind;
+}
+
+export type AgentStreamEventKind = "notice" | "compaction";
+
+export function readAgentStreamEventKind(value: unknown): AgentStreamEventKind | undefined {
+  return value === "notice" || value === "compaction" ? value : undefined;
 }
 
 export interface AgentStreamToolResult {
@@ -274,6 +309,14 @@ export interface AgentStreamToolResult {
   readonly at: number;
   readonly output: string;
   readonly isError: boolean;
+  /** The call's final status: `completed` or `failed`, as `isError` says, or `incomplete`. */
+  readonly status?: AgentStreamToolStatus;
+  /** Epoch ms on the session's clock when the call ended. */
+  readonly endedAt?: number;
+  /** What only the result says, by the call's kind. */
+  readonly view?: AgentStreamToolResultView;
+  /** The images the result holds, as on a message. */
+  readonly images?: readonly AgentStreamImage[];
 }
 
 /**
@@ -441,6 +484,32 @@ export type AgentStreamFrame =
       readonly commands: readonly AgentStreamCommand[];
     }
   /**
+   * The session's newest to-do list, whole, each time it changes, kept in every replay that names
+   * it (`AgentStreamControlMessage.frames`) after `context` and before `commands`, so a viewer pins
+   * the current plan after a reload even when the list's last update is older than the replay. An
+   * empty list is the runtime's own clearing of it. An older viewer gets it only live, and drops a
+   * frame of a kind it does not know.
+   */
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "plan";
+      readonly seq: number;
+      readonly plan: AgentStreamPlan;
+      /** The call whose update this is, where a call made it. */
+      readonly toolCallId?: string;
+    }
+  /**
+   * The subagents the session started, newest last, each time one changes, kept in every replay
+   * that names it, after `plan`: a child that still runs stays pinned after a reload even when
+   * the call that started it is older than the replay. A list past its cap keeps the newest.
+   */
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "subagents";
+      readonly seq: number;
+      readonly subagents: readonly AgentStreamSubagent[];
+    }
+  /**
    * How much of its context window the session fills now, as the host's own `getContextUsage()`
    * reports it (INFRA-812). The publisher sends it after each message of a turn, at each turn
    * start and after a compaction, at most one time in each of its own intervals, and keeps in
@@ -503,6 +572,10 @@ export type AgentStreamFrame =
 export interface AgentStreamControlMessage {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly type: "replay" | "watch";
+  /** On a replay, the state frames the viewer reads (`AGENT_STREAM_STATE_FRAMES`): the replay
+   *  carries a `plan` or `subagents` frame only when its request names it. An older publisher
+   *  ignores the field, and an older relay sends none. */
+  readonly frames?: readonly AgentStreamStateFrameName[];
 }
 
 export const AGENT_STREAM_HISTORY_PROBE = "probe" as const;

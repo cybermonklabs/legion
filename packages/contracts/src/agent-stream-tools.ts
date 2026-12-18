@@ -1,0 +1,552 @@
+/**
+ * What a session's publisher says about a tool call beyond its name and arguments, and the two
+ * state frames a viewer pins: the session's to-do list (`plan`) and the subagents it started
+ * (`subagents`). Each publisher reads these from its runtime's own structured records and maps its
+ * runtime's tool names to one table of kinds, so a viewer draws each call by its kind and never by
+ * a runtime's tool name, and never parses a call's `argsText`.
+ *
+ * The kinds and statuses take the Agent Client Protocol's names where it has one (`ToolKind`,
+ * `ToolCallStatus`, `PlanEntryStatus`) and add Legion's own where it has none.
+ *
+ * Everything here rides in optional fields of frames an older viewer already reads, which it
+ * ignores, or in the two state frames, which a replay carries only to a viewer that names them
+ * (`AgentStreamControlMessage.frames`). A reader of each field drops the field, never the frame,
+ * when it does not have the shape below: a newer publisher can send a shape this build does not
+ * know, and the call still draws from its name and arguments.
+ */
+
+import {
+  AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  type AgentStreamControlMessage,
+} from "./agent-stream";
+
+/** The kinds a call takes: ACP's `ToolKind` subset Legion's runtimes need, and Legion's `plan`
+ *  (a to-do update), `subagent` (a call that starts subagents) and `question` (a form that waits
+ *  for the person in the session's own terminal). */
+export const AGENT_STREAM_TOOL_KINDS = [
+  "read",
+  "edit",
+  "search",
+  "execute",
+  "fetch",
+  "other",
+  "plan",
+  "subagent",
+  "question",
+] as const;
+export type AgentStreamToolKind = (typeof AGENT_STREAM_TOOL_KINDS)[number];
+
+/** ACP's `ToolCallStatus`, and Legion's `incomplete`: a call whose turn ended with no result. */
+export const AGENT_STREAM_TOOL_STATUSES = [
+  "pending",
+  "in_progress",
+  "completed",
+  "failed",
+  "incomplete",
+] as const;
+export type AgentStreamToolStatus = (typeof AGENT_STREAM_TOOL_STATUSES)[number];
+
+/** ACP's `PlanEntryStatus`, and Oh My Pi's `blocked` and `abandoned`. */
+export const AGENT_STREAM_PLAN_STATUSES = [
+  "pending",
+  "in_progress",
+  "completed",
+  "blocked",
+  "abandoned",
+] as const;
+export type AgentStreamPlanStatus = (typeof AGENT_STREAM_PLAN_STATUSES)[number];
+
+/** A subagent's state, from its runtime's lifecycle records: `incomplete` for a child whose session
+ *  process ended with no end record for it. */
+export const AGENT_STREAM_SUBAGENT_STATES = [
+  "pending",
+  "running",
+  "completed",
+  "failed",
+  "incomplete",
+] as const;
+export type AgentStreamSubagentState = (typeof AGENT_STREAM_SUBAGENT_STATES)[number];
+
+/** The state frames a viewer names in its replay request, so a replay carries them only to a
+ *  viewer that reads them: an older viewer counts a frame of a kind it does not know in a replay
+ *  as an unreadable record. */
+export const AGENT_STREAM_STATE_FRAMES = ["plan", "subagents"] as const;
+export type AgentStreamStateFrameName = (typeof AGENT_STREAM_STATE_FRAMES)[number];
+
+/** Caps on each structured field. A list past its cap keeps its first items and counts the rest
+ *  in `omitted`; a text past its cap is cut as `capAgentStreamText` cuts it. */
+export const AGENT_STREAM_TOOL_LIMITS = {
+  /** A call's one-line title, a path, a URL, a query or a command. */
+  lineChars: 2_000,
+  /** A question's words, a subagent's task. */
+  entryChars: 2_000,
+  planEntries: 100,
+  /** One plan entry's words, and each of its other texts. */
+  planEntryChars: 500,
+  questionChoices: 50,
+  /** Lines of one edit's diff, across its files. */
+  diffLines: 400,
+  /** Characters of one edit's diff lines, across its files, as `toolChars` bounds its arguments. */
+  diffChars: 16_000,
+  subagents: 64,
+  /** A subagent's last tool calls, as Happy shows them. */
+  recentCalls: 3,
+  /** A subagent's final words, which its starting call's result holds whole. */
+  outcomeChars: 2_000,
+  /** A subagent's latest activity. */
+  activityChars: 500,
+  /** The tasks one subagent call starts. */
+  subagentTasks: 64,
+  /** Images on one message or result. */
+  images: 16,
+  /** One `plan` or `subagents` frame, as JSON: both ride in every replay that names them, beside
+   *  the conversation, inside its 512 KiB. A publisher keeps a plan's first entries, and a list
+   *  of subagents' newest, that fit. */
+  stateFrameBytes: 48 * 1024,
+} as const;
+
+/** One line of a diff: `context`, `added` or `removed`, as assistant-ui's `CodeDiff` draws it. */
+export interface AgentStreamDiffLine {
+  readonly kind: "context" | "added" | "removed";
+  readonly text: string;
+}
+
+/** One hunk of an edit, numbered as a unified diff numbers it. */
+export interface AgentStreamDiffHunk {
+  readonly oldStart: number;
+  readonly newStart: number;
+  readonly lines: readonly AgentStreamDiffLine[];
+}
+
+/** One file's change. A file the edit creates has no old lines; one it deletes has no new lines. */
+export interface AgentStreamDiffFile {
+  readonly path: string;
+  readonly hunks: readonly AgentStreamDiffHunk[];
+}
+
+export interface AgentStreamDiff {
+  readonly files: readonly AgentStreamDiffFile[];
+  /** Diff lines past `diffLines` or `diffChars`, left out. */
+  readonly omitted?: number;
+}
+
+export interface AgentStreamPlanEntry {
+  /** The runtime's own id for the entry, where it keeps one (Claude Code's task id). */
+  readonly id?: string;
+  readonly content: string;
+  readonly status: AgentStreamPlanStatus;
+  /** The words of an entry in progress, where the runtime keeps them (Claude Code's
+   *  `activeForm`). */
+  readonly activeForm?: string;
+  /** A blocked entry's blocker, in the runtime's words. */
+  readonly blocker?: string;
+  /** The phase the entry belongs to, where the runtime groups entries (Oh My Pi). */
+  readonly phase?: string;
+}
+
+/** A to-do list, whole: a runtime sends its whole list each time and the newest replaces the
+ *  last, as ACP's `plan` update does. */
+export interface AgentStreamPlan {
+  readonly entries: readonly AgentStreamPlanEntry[];
+  /** Entries past `planEntries`, left out. */
+  readonly omitted?: number;
+}
+
+/** A form that waits for the person in the session's own terminal. */
+export interface AgentStreamQuestion {
+  readonly question: string;
+  readonly choices: readonly string[];
+  readonly multiple?: boolean;
+}
+
+/** What a call's arguments say, by the call's kind. */
+export type AgentStreamToolCallView =
+  | { readonly kind: "execute"; readonly command: string; readonly cwd?: string }
+  | {
+      readonly kind: "read";
+      readonly path: string;
+      /** The first line read, from 1. */
+      readonly line?: number;
+      readonly limit?: number;
+    }
+  | { readonly kind: "edit"; readonly path: string; readonly diff?: AgentStreamDiff }
+  | { readonly kind: "search"; readonly query: string; readonly path?: string }
+  | { readonly kind: "fetch"; readonly url: string }
+  | { readonly kind: "question"; readonly question: AgentStreamQuestion }
+  | {
+      readonly kind: "subagent";
+      readonly tasks: readonly { readonly title: string; readonly agent?: string }[];
+      readonly omitted?: number;
+    }
+  /** A to-do update whose arguments hold the whole list (Claude Code's `TodoWrite`). */
+  | { readonly kind: "plan"; readonly plan?: AgentStreamPlan };
+
+/** What only a call's result says, by the call's kind. An execute call's output is the result's
+ *  own `output`, which the view draws as the terminal's output. */
+export type AgentStreamToolResultView =
+  | { readonly kind: "execute"; readonly exitCode?: number }
+  | { readonly kind: "edit"; readonly diff: AgentStreamDiff }
+  /** The whole list after this update. */
+  | { readonly kind: "plan"; readonly plan: AgentStreamPlan }
+  /** The ids of the children this call started (`AgentStreamSubagent.id`). */
+  | { readonly kind: "subagent"; readonly children: readonly string[] };
+
+/** An image a message or a result holds. Its bytes stay off the stream: the viewer asks for them
+ *  with the existing history request, `before` set to `cursor`, and each answer
+ *  (`AgentStreamImagePiece`) holds one piece and the cursor of the next. */
+export interface AgentStreamImage {
+  readonly mimeType: string;
+  readonly bytes: number;
+  readonly cursor: string;
+}
+
+/** One piece of an image's bytes, base64, answered on a history request for an image's cursor. */
+export interface AgentStreamImagePiece {
+  readonly v: 1;
+  readonly kind: "image";
+  readonly session_id: string;
+  readonly data: string;
+  /** The cursor of the next piece; absent on the last. */
+  readonly next?: string;
+}
+
+/** The largest image a viewer joins and shows: the most a session takes in through Dispatch's own
+ *  picture reads (`PICTURE_SHOWN_MAX_BYTES`). A larger one shows its type and size. */
+export const AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES = 3_750_000;
+
+/** One of a subagent's last tool calls. */
+export interface AgentStreamSubagentCall {
+  readonly toolName: string;
+  readonly kind?: AgentStreamToolKind;
+  readonly title?: string;
+  readonly status?: AgentStreamToolStatus;
+}
+
+/** A subagent the session started, keyed by its runtime's own id (Oh My Pi's job or agent id,
+ *  Claude Code's agent id, Codex's thread id), with the call that started it as a link: one Oh My
+ *  Pi `task` call starts several children, and a Codex child outlives its `spawn_agent` call. Its
+ *  state, outcome, times, tool count, latest activity and last calls come from the runtime's
+ *  lifecycle records for that child, never from the starting call's status or result. */
+export interface AgentStreamSubagent {
+  readonly id: string;
+  readonly toolCallId: string;
+  /** Its task, as one line. */
+  readonly title: string;
+  /** The kind of agent, where the runtime names one (`general-purpose`, `task`, a nickname). */
+  readonly agent?: string;
+  readonly state: AgentStreamSubagentState;
+  /** Its final words, folded by the view. */
+  readonly outcome?: string;
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly toolCount?: number;
+  /** What it does now, in one line. */
+  readonly activity?: string;
+  readonly recentCalls?: readonly AgentStreamSubagentCall[];
+  /** Its own to-do list, where its runtime keeps one apart from the session's (Oh My Pi, Codex). */
+  readonly plan?: AgentStreamPlan;
+  /** A history cursor for the child's own rows, where the runtime records them. */
+  readonly transcript?: string;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isMember<T extends string>(list: readonly T[], value: unknown): value is T {
+  return typeof value === "string" && (list as readonly string[]).includes(value);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** A capped text may end with the truncation marker past its cap (`capAgentStreamText`). */
+function isText(value: unknown, limit: number): value is string {
+  return (
+    typeof value === "string" && value.length <= limit + AGENT_STREAM_TRUNCATION_SUFFIX.length
+  );
+}
+
+function optional<T>(value: unknown, read: (value: unknown) => value is T): boolean {
+  return value === undefined || read(value);
+}
+
+export function readAgentStreamToolKind(value: unknown): AgentStreamToolKind | undefined {
+  return isMember(AGENT_STREAM_TOOL_KINDS, value) ? value : undefined;
+}
+
+export function readAgentStreamToolStatus(value: unknown): AgentStreamToolStatus | undefined {
+  return isMember(AGENT_STREAM_TOOL_STATUSES, value) ? value : undefined;
+}
+
+function isPlanEntry(value: unknown): value is AgentStreamPlanEntry {
+  if (!isObject(value)) return false;
+  const entryText = (v: unknown): v is string => isText(v, AGENT_STREAM_TOOL_LIMITS.planEntryChars);
+  return (
+    entryText(value["content"]) &&
+    isMember(AGENT_STREAM_PLAN_STATUSES, value["status"]) &&
+    optional(value["id"], entryText) &&
+    optional(value["activeForm"], entryText) &&
+    optional(value["blocker"], entryText) &&
+    optional(value["phase"], entryText)
+  );
+}
+
+/** The plan `value` holds, or undefined for any other shape. */
+export function readAgentStreamPlan(value: unknown): AgentStreamPlan | undefined {
+  if (!isObject(value)) return undefined;
+  const { entries, omitted } = value;
+  if (
+    !Array.isArray(entries) ||
+    entries.length > AGENT_STREAM_TOOL_LIMITS.planEntries ||
+    !entries.every(isPlanEntry) ||
+    !optional(omitted, isCount)
+  ) {
+    return undefined;
+  }
+  return value as unknown as AgentStreamPlan;
+}
+
+function isDiffLine(value: unknown): value is AgentStreamDiffLine {
+  return (
+    isObject(value) &&
+    (value["kind"] === "context" || value["kind"] === "added" || value["kind"] === "removed") &&
+    typeof value["text"] === "string"
+  );
+}
+
+function isDiffHunk(value: unknown): value is AgentStreamDiffHunk {
+  return (
+    isObject(value) &&
+    isCount(value["oldStart"]) &&
+    isCount(value["newStart"]) &&
+    Array.isArray(value["lines"]) &&
+    value["lines"].every(isDiffLine)
+  );
+}
+
+function isDiffFile(value: unknown): value is AgentStreamDiffFile {
+  return (
+    isObject(value) &&
+    isText(value["path"], AGENT_STREAM_TOOL_LIMITS.lineChars) &&
+    Array.isArray(value["hunks"]) &&
+    value["hunks"].every(isDiffHunk)
+  );
+}
+
+function isDiff(value: unknown): value is AgentStreamDiff {
+  if (!isObject(value) || !Array.isArray(value["files"]) || !optional(value["omitted"], isCount)) {
+    return false;
+  }
+  if (!value["files"].every(isDiffFile)) return false;
+  let lines = 0;
+  let chars = 0;
+  for (const file of value["files"] as AgentStreamDiffFile[]) {
+    for (const hunk of file.hunks) {
+      lines += hunk.lines.length;
+      for (const line of hunk.lines) chars += line.text.length;
+    }
+  }
+  return lines <= AGENT_STREAM_TOOL_LIMITS.diffLines && chars <= AGENT_STREAM_TOOL_LIMITS.diffChars;
+}
+
+function isQuestion(value: unknown): value is AgentStreamQuestion {
+  return (
+    isObject(value) &&
+    isText(value["question"], AGENT_STREAM_TOOL_LIMITS.entryChars) &&
+    Array.isArray(value["choices"]) &&
+    value["choices"].length <= AGENT_STREAM_TOOL_LIMITS.questionChoices &&
+    value["choices"].every((choice) => isText(choice, AGENT_STREAM_TOOL_LIMITS.entryChars)) &&
+    optional(value["multiple"], (v): v is boolean => typeof v === "boolean")
+  );
+}
+
+function isLine(value: unknown): value is string {
+  return isText(value, AGENT_STREAM_TOOL_LIMITS.lineChars);
+}
+
+function isPositive(value: unknown): value is number {
+  return isCount(value) && value > 0;
+}
+
+/** The view a call's part holds, or undefined for a shape this build does not know. */
+export function readAgentStreamToolCallView(value: unknown): AgentStreamToolCallView | undefined {
+  if (!isObject(value)) return undefined;
+  switch (value["kind"]) {
+    case "execute":
+      return isLine(value["command"]) && optional(value["cwd"], isLine)
+        ? (value as AgentStreamToolCallView)
+        : undefined;
+    case "read":
+      return isLine(value["path"]) &&
+        optional(value["line"], isPositive) &&
+        optional(value["limit"], isPositive)
+        ? (value as AgentStreamToolCallView)
+        : undefined;
+    case "edit":
+      return isLine(value["path"]) && optional(value["diff"], isDiff)
+        ? (value as AgentStreamToolCallView)
+        : undefined;
+    case "search":
+      return isLine(value["query"]) && optional(value["path"], isLine)
+        ? (value as AgentStreamToolCallView)
+        : undefined;
+    case "fetch":
+      return isLine(value["url"]) ? (value as AgentStreamToolCallView) : undefined;
+    case "question":
+      return isQuestion(value["question"]) ? (value as AgentStreamToolCallView) : undefined;
+    case "subagent": {
+      const tasks = value["tasks"];
+      return Array.isArray(tasks) &&
+        tasks.length <= AGENT_STREAM_TOOL_LIMITS.subagentTasks &&
+        tasks.every(
+          (task) =>
+            isObject(task) &&
+            isText(task["title"], AGENT_STREAM_TOOL_LIMITS.entryChars) &&
+            optional(task["agent"], isLine)
+        ) &&
+        optional(value["omitted"], isCount)
+        ? (value as AgentStreamToolCallView)
+        : undefined;
+    }
+    case "plan":
+      return value["plan"] === undefined || readAgentStreamPlan(value["plan"]) !== undefined
+        ? (value as AgentStreamToolCallView)
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/** The view a result holds, or undefined for a shape this build does not know. */
+export function readAgentStreamToolResultView(
+  value: unknown
+): AgentStreamToolResultView | undefined {
+  if (!isObject(value)) return undefined;
+  switch (value["kind"]) {
+    case "execute":
+      return optional(value["exitCode"], (v): v is number => Number.isSafeInteger(v))
+        ? (value as AgentStreamToolResultView)
+        : undefined;
+    case "edit":
+      return isDiff(value["diff"]) ? (value as AgentStreamToolResultView) : undefined;
+    case "plan":
+      return readAgentStreamPlan(value["plan"]) === undefined
+        ? undefined
+        : (value as AgentStreamToolResultView);
+    case "subagent": {
+      const children = value["children"];
+      return Array.isArray(children) &&
+        children.length <= AGENT_STREAM_TOOL_LIMITS.subagentTasks &&
+        children.every(isLine)
+        ? (value as AgentStreamToolResultView)
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function isImage(value: unknown): value is AgentStreamImage {
+  return (
+    isObject(value) &&
+    isLine(value["mimeType"]) &&
+    isCount(value["bytes"]) &&
+    typeof value["cursor"] === "string" &&
+    value["cursor"].length > 0
+  );
+}
+
+/** The images `value` lists, or undefined for any other shape. */
+export function readAgentStreamImages(value: unknown): readonly AgentStreamImage[] | undefined {
+  return Array.isArray(value) &&
+    value.length <= AGENT_STREAM_TOOL_LIMITS.images &&
+    value.every(isImage)
+    ? value
+    : undefined;
+}
+
+function isSubagentCall(value: unknown): value is AgentStreamSubagentCall {
+  return (
+    isObject(value) &&
+    isLine(value["toolName"]) &&
+    optional(value["kind"], (v): v is AgentStreamToolKind => readAgentStreamToolKind(v) !== undefined) &&
+    optional(value["title"], isLine) &&
+    optional(value["status"], (v): v is AgentStreamToolStatus => readAgentStreamToolStatus(v) !== undefined)
+  );
+}
+
+function isSubagent(value: unknown): value is AgentStreamSubagent {
+  if (!isObject(value)) return false;
+  const outcome = (v: unknown): v is string => isText(v, AGENT_STREAM_TOOL_LIMITS.outcomeChars);
+  const activity = (v: unknown): v is string => isText(v, AGENT_STREAM_TOOL_LIMITS.activityChars);
+  const calls = value["recentCalls"];
+  return (
+    isLine(value["id"]) &&
+    isLine(value["toolCallId"]) &&
+    isText(value["title"], AGENT_STREAM_TOOL_LIMITS.entryChars) &&
+    optional(value["agent"], isLine) &&
+    isMember(AGENT_STREAM_SUBAGENT_STATES, value["state"]) &&
+    optional(value["outcome"], outcome) &&
+    optional(value["startedAt"], isTime) &&
+    optional(value["endedAt"], isTime) &&
+    optional(value["toolCount"], isCount) &&
+    optional(value["activity"], activity) &&
+    (calls === undefined ||
+      (Array.isArray(calls) &&
+        calls.length <= AGENT_STREAM_TOOL_LIMITS.recentCalls &&
+        calls.every(isSubagentCall))) &&
+    (value["plan"] === undefined || readAgentStreamPlan(value["plan"]) !== undefined) &&
+    optional(value["transcript"], (v): v is string => typeof v === "string" && v.length > 0)
+  );
+}
+
+/** The subagents `value` lists, or undefined for any other shape. */
+export function readAgentStreamSubagents(
+  value: unknown
+): readonly AgentStreamSubagent[] | undefined {
+  return Array.isArray(value) &&
+    value.length <= AGENT_STREAM_TOOL_LIMITS.subagents &&
+    value.every(isSubagent)
+    ? value
+    : undefined;
+}
+
+/** The state frame names a replay request carries, in the order given, each once, or undefined
+ *  for a value that lists none of them; names this build does not know are dropped. */
+export function readAgentStreamStateFrameNames(
+  value: unknown
+): readonly AgentStreamStateFrameName[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const names: AgentStreamStateFrameName[] = [];
+  for (const name of value) {
+    if (isMember(AGENT_STREAM_STATE_FRAMES, name) && !names.includes(name)) names.push(name);
+  }
+  return names.length === 0 ? undefined : names;
+}
+
+/** A `replay` or `watch` control message, with the state frames a replay names, or null for any
+ *  other message. A list of names that holds none this build knows reads as no list. */
+export function parseAgentStreamControlMessage(value: unknown): AgentStreamControlMessage | null {
+  if (!isObject(value) || value["v"] !== AGENT_STREAM_PROTOCOL) return null;
+  const type = value["type"];
+  if (type !== "replay" && type !== "watch") return null;
+  const frames = type === "replay" ? readAgentStreamStateFrameNames(value["frames"]) : undefined;
+  return { type, v: AGENT_STREAM_PROTOCOL, ...(frames === undefined ? {} : { frames }) };
+}
+
+/** A list of `items` cut to `limit`, with the count it left out. */
+export function capAgentStreamList<T>(
+  items: readonly T[],
+  limit: number
+): { readonly items: readonly T[]; readonly omitted?: number } {
+  return items.length <= limit
+    ? { items }
+    : { items: items.slice(0, limit), omitted: items.length - limit };
+}

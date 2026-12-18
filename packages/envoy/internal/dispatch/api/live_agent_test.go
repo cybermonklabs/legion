@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -449,6 +451,35 @@ func TestAnAgentViewNamesItsKindAndItsSessionAlone(t *testing.T) {
 	}
 }
 
+// The state frames an agent view's page names reach the session in every replay request, in the
+// page's order and each once, less the ones Dispatch does not know; a page older than them names
+// none, and its requests carry none. A member that is not a list of names is refused.
+func TestAnAgentViewsReplayRequestNamesTheStateFramesItsPageReads(t *testing.T) {
+	t.Parallel()
+	source := agentstream.NewMemory()
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
+	client := rig.dialBuild(t, "dev", asUser("alice"))
+	for _, session := range []string{plannerSessionID, reviewerSessionID} {
+		source.SetResponder(session, true)
+	}
+	named := agentView(plannerSessionID)
+	named.Frames = json.RawMessage(`["subagents","later","plan","subagents"]`)
+	client.send(t, liveSubscribe("named", named, ""))
+	client.agentFrame(t, "named", "responder")
+	if got := source.ReplayFrames(plannerSessionID); !slices.Equal(got, []string{"subagents", "plan"}) {
+		t.Fatalf("the replay request named %q, want [subagents plan]", got)
+	}
+	client.send(t, liveSubscribe("older", agentView(reviewerSessionID), ""))
+	client.agentFrame(t, "older", "responder")
+	if got := source.ReplayFrames(reviewerSessionID); got != nil {
+		t.Fatalf("an older page's replay request named %q, want none", got)
+	}
+	malformed := agentView(plannerSessionID)
+	malformed.Frames = json.RawMessage(`"plan"`)
+	client.send(t, liveSubscribe("malformed", malformed, ""))
+	client.refusal(t, "malformed", "INVALID_FRAME")
+}
+
 // paddedFrame is a frame of exactly size bytes that names its place in the sequence.
 func paddedFrame(seq, size int) agentstream.Frame {
 	head := fmt.Sprintf(`{"seq":%d,"pad":"`, seq)
@@ -487,7 +518,7 @@ func TestAnAgentViewHoldsFramesWithinTheViewersBudget(t *testing.T) {
 			source := agentstream.NewMemory()
 			_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 			stream := newGatedStream()
-			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID, nil)
 			testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
@@ -516,7 +547,7 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	source := agentstream.NewMemory()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 	stream := newGatedStream()
-	running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+	running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID, nil)
 	testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 	waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
@@ -769,7 +800,7 @@ type heldReplay struct {
 	ended error
 }
 
-func (s *heldReplaySource) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
+func (s *heldReplaySource) Replay(ctx context.Context, sessionID string, stateFrames []string) (agentstream.Frame, error) {
 	if sessionID == s.held {
 		request := &heldReplay{}
 		s.asked <- request
@@ -780,7 +811,7 @@ func (s *heldReplaySource) Replay(ctx context.Context, sessionID string) (agents
 			return nil, ctx.Err()
 		}
 	}
-	return s.Memory.Replay(ctx, sessionID)
+	return s.Memory.Replay(ctx, sessionID, stateFrames)
 }
 
 // end records how the request ended.
@@ -983,7 +1014,7 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 			// A timer of the server's own due at the same moment would answer a wait for one armed
 			// there, so the wait counts the view's retry past those armed before the view started.
 			before := armedCountAt(fake, retry)
-			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID, nil)
 			testcleanup.Add(t, func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			fake.AwaitArmedCountAt(t, "the failed view's retry", retry, before+1)
 			// The view waits out its retry having let go of the session's frames and sent nothing.
@@ -1017,7 +1048,7 @@ func TestTheAgentStreamRouteIsGone(t *testing.T) {
 	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+plannerSessionID+"/stream/_test/publish?as=replay", map[string]any{"v": 1}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the publish hook: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	if replay, err := source.Replay(t.Context(), plannerSessionID); err != nil || string(replay) != `{"v":1}` {
+	if replay, err := source.Replay(t.Context(), plannerSessionID, nil); err != nil || string(replay) != `{"v":1}` {
 		t.Fatalf("the hook set the replay %s (%v), want the body it was sent", replay, err)
 	}
 }

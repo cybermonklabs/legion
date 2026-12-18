@@ -154,11 +154,11 @@ type agentStreamReplay struct {
 // answers with no bytes has an empty history. The wait for the answer is agentStreamReplayTimeout
 // on the server's clock, so a test that holds a replay decides when that wait ends.
 func (s *server) replayAgentStream(
-	ctx context.Context, source agentstream.Source, sessionID string,
+	ctx context.Context, source agentstream.Source, sessionID string, stateFrames []string,
 ) agentStreamReplay {
 	replayCtx, cancel := s.clock().WithTimeout(ctx, agentStreamReplayTimeout)
 	defer cancel()
-	replay, err := source.Replay(replayCtx, sessionID)
+	replay, err := source.Replay(replayCtx, sessionID, stateFrames)
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		return agentStreamReplay{state: replayNoResponder}
