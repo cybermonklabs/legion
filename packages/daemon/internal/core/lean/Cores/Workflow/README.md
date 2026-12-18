@@ -102,16 +102,15 @@ configuration loader's check of a project's default steps, and `CanMoveBack`), r
 (`validate_steps.go:138-142`, the cause `joinOff`, "joins of steps", `validate.go:114,151`, raised for each join
 `joins(t.Steps)` finds, whatever its roles), so `record.PlanStep.Together` is false on every stored step and the
 engine's `Walk.joinAt` (`packages/daemon/internal/workflow/join.go:38-49`) answers the one place. The copy reads the
-agent of the step at the task's place alone (`agentBusy`, `Step.lean`), which is the whole busy rule only under that
-contract: the engine's own read covers every step of a join (`stepAgentsForStart`,
-`packages/daemon/internal/workflow/effects.go:1134-1148`), and `LineStep` has no `Together` and `Task` no
-`JoinReported`. The pull request that turns joins back on adds both to the core's busy read before any registration
-accepts one (LEGION's plan v70, p-joins).
+agent of the step at the task's place alone (`agentBusy`, `Step.lean`, and the Go core's `agentBusy`, `step.go`),
+which is the whole busy rule only under that contract: `LineStep` has no `Together` and `Task` no `JoinReported`. The
+pull request that turns joins back on adds both to the core's busy read before any registration accepts one (LEGION's
+plan v70, p-joins).
 
 Every wait for an agent the loader gives is the core's own: its `Episode` is the `await_agent` effect that opened
-it, never 0. S2 takes the two sources of a wait the core does not own out of the Go: `CarryPlan` stops copying
-`step_wait` and the `start_*` columns into a new generation, and the adapter's `adoptWaits`
-(`corerun/workflowcore/events.go:120-169`) goes, so a record wait row and the project's open start obligation are
+it, never 0. S2 took the two sources of a wait the core does not own out of the Go: `CarryPlan` copies no
+`step_wait` and no `start_*` column into a new generation, and the adapter adopts no record wait onto the core's,
+so a record wait row and the project's open start obligation are
 written and cleared together (`keepAgentWait`, and the close or moot of the obligation). The loader
 (`corerun/workflowcore/settle_inputs.go:99-157`) skips a row whose mark names no open obligation rather than
 reading it as a waiter of no episode. The copy keeps the branches that read `Episode` 0 (`invalidAgentWait`,

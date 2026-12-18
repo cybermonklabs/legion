@@ -52,7 +52,8 @@ import (
 // name no agent; StepRunClaim supplies their role claim. A reader that goes from
 // a claim to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names
 // the claim it runs on. Busy-agent readers check both the logical agent and the actual claim —
-// workflow's agentBusyFor and agentBusyIn, the workflow core's agent waits, and the agent waiters (Store.AgentWaiters).
+// the workflow core's busy read (core/workflow's agentBusy) and its agent waits, and the agent
+// waiters (Store.AgentWaiters).
 // The design news is kept under RunsAsAgent (DesignTold.Agent), so it follows the claim and its
 // session: the holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records
 // OwedNews weighs (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
