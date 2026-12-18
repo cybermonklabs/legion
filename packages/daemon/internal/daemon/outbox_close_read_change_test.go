@@ -34,7 +34,8 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 	now := since.Add(2 * time.Minute)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, quietLogger())
-	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	// The change's start stamped its entry in its own generation, 4: a read counts only after it.
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since, EnteredGeneration: 4})
 	issue.Phase, issue.Status = phase.Implementing, "in_progress"
 	issue.Generation, issue.NextChange, issue.NextChanges = 4, 4, 1
 	merge := record.Merge{Number: 70, Head: "1111111111111111111111111111111111111111",

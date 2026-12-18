@@ -14,6 +14,7 @@ Lean proves the core's theorems over the copy.
 - `Cores/Codec.lean`: the byte encoding Go's `internal/core/leancodec` shares, the proof that its reader undoes its writer (`Codec.Wire`), and the marks of the round trip (`Codec.Mark`).
 - `Cores/Core/Link.lean`: the round trip of the leaf's types. The `step-daemon` entry runs the `leancodec` round trips and `leancopy` theorem checks.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
+- `Cores/Close/`: the copy of the close's judge, `record.CloseWaitOf` and `CloseWait.Done` (`Close.Rules`, over the check rules of `Close.Wait`, which also holds the judge before the five rules), with the string rules of Go's standard library and of `ghrepo` it reads (`Close.Strings`) over Go's Unicode tables (`Close.UnicodeTables`), guarantee 7b's statements over it (`Close.RulesGuarantee`, on the lemmas of `Close.Guarantee`), the table of its five rules (`Close.RuleCases`), and the decision of each door to the close of a merged issue, with the statement that only the close on its checks of a done wait or a person's close writes done (`Close.Doors`): see the close core, below.
 - `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the targets `<id>_archive`, `<id>_link`, `<id>_test`, `<id>_seeded_test` and `<id>_fuzz_test` of (`step-workflow` gives `step_workflow_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
 - `entries/models/<id>.json`: one file per Lean model that has no Go copy to compare, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `models_test` holds every model's modules built, so a broken proof or `#guard_msgs` line fails it; no model entry at all fails it as UNKNOWN.
 - `entries/harness/harness.json`: the harness every copy links: its `lean.modules`, its `lean.archive` and its `go.packages`, which `harness_test` runs.
@@ -32,6 +33,22 @@ Lean proves the core's theorems over the copy.
 - A planted fault in a rule is a module under `Cores/<Core>/Faults/` holding the faulted definition and a theorem `¬ <theorem>`, proved by a concrete sequence with `decide` or an explicit proof, never `native_decide`.
   A planted fault in Go is a subtest of the comparison that runs it against a faulted step and asserts the first event that differs.
 - The copy is written by structural recursion, so `decide` can evaluate a concrete sequence.
+
+## The close core
+
+The close's judge keeps no state, so `Cores.Close.Link` exports no load and no step: `cores_close_roundtrip` is the codec's round trip, and `cores_close_judge` answers, by its kind, the wait of encoded facts, whether that wait is done, and Go's `unicode.ToLower`, `unicode.ToUpper`, `unicode.SimpleFold` and `unicode.IsSpace` of a span of runes.
+Its Go package is `internal/record/leancopy`, which names both for `leanlink` through `leanlink.Module`'s round trip.
+Its comparison `TestCloseWaitAgreesWithLean` runs named cases and generated facts against `record.CloseWaitOf`, which the judge `Close.Rules.closeWaitOf` is; `TestRunesAgreeWithLean` holds the copy's case functions to Go's on every rune, and `TestUnicodeTablesCurrent` holds `Cores/Close/UnicodeTables.lean` to Go's `unicode` package (`-update` writes it again).
+
+The proofs rest on one thing nothing here proves: Go's decode of the stored read.
+The judge reads a read's answer as `record.DecodeCheckAnswer` reads `record.CheckRead.Answer` (`leancopy.AnswerOf`): absent where it is empty or does not decode, `null` where it is JSON null, and decoded otherwise.
+Dispatch's reader contract is not assumed: an approved check the answer does not list holds the close (`Close.Rules.ruled_every_agreed_check_passed` has no hypothesis).
+The loader contract (`Close.Rules.Loaded`) is a hypothesis of the statements that a read counts, not of the three statements of guarantee 7b: an issue in verifying or on a next change is loaded with an entry of its current generation.
+The store migration `20261218183712_close_entry_generation` writes that entry once for each row an earlier release stored (`Close.Rules.Migrated`, which meets the contract by `migrated_loaded`); the engine stamps no entry at its boot.
+
+The judge also holds the close on each task of the plan in force whose passed head no merged head of the issue holds (`Rules.Facts.unmerged`, LEGION 2026-12-18 15:49Z): no close happens over such a head (`Close.Unmerged.ruled_no_close_unmerged`, and over every door but a person's close, `no_close_over_unmerged`), and where no run of the issue is open, its tree does not linger and no next change of it is open, the engine starts the next change with those heads as its input (`judged`, `unmerged_starts_change`).
+This fact is a loader contract with no Go behind it yet: the loader reads each plan task's passed head against the merged heads of the issue's set.
+Until `record.CloseFacts` carries it, the codec's new trailing fields make `TestCloseWaitAgreesWithLean` fail to decode.
 
 ## Build and run it
 
