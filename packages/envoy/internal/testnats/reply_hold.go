@@ -357,7 +357,7 @@ func (h *ReplyHold) relay(client net.Conn) {
 	go h.down(conn, server, client)
 	lines := bufio.NewReader(client)
 	for {
-		line, payload, fields, err := readMessage(lines, "PUB", "HPUB")
+		line, payload, fields, err := ReadMessage(lines, "PUB", "HPUB")
 		if err != nil {
 			return
 		}
@@ -389,7 +389,7 @@ func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 	}()
 	lines := bufio.NewReader(server)
 	for {
-		line, payload, fields, err := readMessage(lines, "MSG", "HMSG")
+		line, payload, fields, err := ReadMessage(lines, "MSG", "HMSG")
 		if err != nil {
 			return
 		}
@@ -413,9 +413,11 @@ func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 	}
 }
 
-// readMessage reads one protocol line from lines and, when its verb is one of withPayload, the
-// payload its last field counts and the CRLF after it.
-func readMessage(lines *bufio.Reader, withPayload ...string) (line, payload []byte, fields []string, err error) {
+// ReadMessage reads one NATS protocol line from lines, skipping blank ones, and, when its verb is
+// one of withPayload (in any case), the payload its last field counts and the CRLF after it. A relay
+// between a client and a server reads each direction with it: "PUB" and "HPUB" from the client,
+// "MSG" and "HMSG" from the server.
+func ReadMessage(lines *bufio.Reader, withPayload ...string) (line, payload []byte, fields []string, err error) {
 	for {
 		if line, err = lines.ReadBytes('\n'); err != nil {
 			return nil, nil, nil, err

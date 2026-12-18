@@ -6,12 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1077,32 +1075,21 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 	reader := bufio.NewReader(client)
 	dropped := false
 	for {
-		line, err := reader.ReadString('\n')
+		line, payload, fields, err := testnats.ReadMessage(reader, "PUB", "HPUB")
 		if err != nil {
 			return
 		}
-		fields := strings.Fields(line)
-		var payload []byte
-		if len(fields) >= 3 && (fields[0] == "PUB" || fields[0] == "HPUB") {
-			size, err := strconv.Atoi(fields[len(fields)-1])
-			if err != nil {
-				return
-			}
-			payload = make([]byte, size+2)
-			if _, err := io.ReadFull(reader, payload); err != nil {
-				return
-			}
-			if r.armed.Load() && fields[1] == r.subject {
-				if r.sends.Add(1) == 1 {
-					dropped = true
-					if !r.forward.Load() {
-						continue
-					}
-					r.noteReply(fields)
+		isPub := len(fields) >= 3 && (strings.EqualFold(fields[0], "PUB") || strings.EqualFold(fields[0], "HPUB"))
+		if isPub && r.armed.Load() && fields[1] == r.subject {
+			if r.sends.Add(1) == 1 {
+				dropped = true
+				if !r.forward.Load() {
+					continue
 				}
+				r.noteReply(fields)
 			}
 		}
-		if dropped && strings.TrimSpace(line) == "PING" {
+		if dropped && len(fields) == 1 && strings.EqualFold(fields[0], "PING") {
 			select {
 			case r.pending <- heldFlushLink{client: client, server: server}:
 			case <-r.stop:
@@ -1111,13 +1098,8 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 			<-r.stop
 			return
 		}
-		if _, err := io.WriteString(server, line); err != nil {
+		if _, err := server.Write(append(line, payload...)); err != nil {
 			return
-		}
-		if len(payload) != 0 {
-			if _, err := server.Write(payload); err != nil {
-				return
-			}
 		}
 	}
 }
@@ -1125,7 +1107,8 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 // noteReply notes the reply subject of the selected request it forwards, from its PUB or HPUB line
 // (fields), before the request reaches the server, so no reply can come first.
 func (r *heldFlushRelay) noteReply(fields []string) {
-	if (fields[0] == "PUB" && len(fields) == 4) || (fields[0] == "HPUB" && len(fields) == 5) {
+	// `PUB <subject> <reply> <bytes>` and `HPUB <subject> <reply> <header bytes> <bytes>`.
+	if (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) || (strings.EqualFold(fields[0], "HPUB") && len(fields) == 5) {
 		r.mu.Lock()
 		r.reply = fields[2]
 		r.mu.Unlock()
@@ -1138,32 +1121,14 @@ func (r *heldFlushRelay) down(client, server net.Conn) {
 	reader := bufio.NewReader(server)
 	var msgs uint64
 	for {
-		line, err := reader.ReadString('\n')
+		line, payload, fields, err := testnats.ReadMessage(reader, "MSG", "HMSG")
 		if err != nil {
 			return
 		}
-		fields := strings.Fields(line)
-		isMsg := len(fields) >= 4 && (fields[0] == "MSG" || fields[0] == "HMSG")
-		var payload []byte
-		if isMsg {
-			size, err := strconv.Atoi(fields[len(fields)-1])
-			if err != nil {
-				return
-			}
-			payload = make([]byte, size+2)
-			if _, err := io.ReadFull(reader, payload); err != nil {
-				return
-			}
-		}
-		if _, err := io.WriteString(client, line); err != nil {
+		if _, err := client.Write(append(line, payload...)); err != nil {
 			return
 		}
-		if len(payload) != 0 {
-			if _, err := client.Write(payload); err != nil {
-				return
-			}
-		}
-		if !isMsg {
+		if len(fields) < 4 || !(strings.EqualFold(fields[0], "MSG") || strings.EqualFold(fields[0], "HMSG")) {
 			continue
 		}
 		msgs++
@@ -1285,13 +1250,17 @@ func interruptedFlushCases(t *testing.T, core bool) {
 				if subscriptions := conn.NumSubscriptions(); subscriptions != subscriptionsBefore+1 {
 					t.Fatalf("the request connection has %d subscriptions, want exactly one more than its initial %d", subscriptions, subscriptionsBefore)
 				}
-				// The relay counts the messages it writes to this connection, which it dialed once,
-				// and names how many it had written once it wrote the reply; once the connection's
-				// read loop has taken that many, it is handing the reply to the request's
-				// subscription, which it finishes before it processes EOF and reconnects after the cut.
+				// The relay counts the messages it writes to this connection, which has used one
+				// link through it (checked below), and names how many it had written once it wrote
+				// the reply; once the connection's read loop has taken that many, it is handing the
+				// reply to the request's subscription, which it finishes before it processes EOF and
+				// reconnects after the cut.
 				// A count alone would not do: a late answer to the client's connect-time read of the
 				// stream's subjects can reach its response subscription in the same window.
 				replyAt := testwait.Receive(t, "the relay to write the request's reply to the client", relay.replied)
+				if reconnects := conn.Stats().Reconnects; reconnects != before {
+					t.Fatalf("control: the connection reconnected %d times before the relay wrote the reply, so the relay's count of one link is not the connection's", reconnects-before)
+				}
 				testwait.Until(t, "the request connection to take the reply (the last read is the messages it took)", func() (uint64, bool) {
 					in := conn.Stats().InMsgs
 					return in, in >= replyAt
