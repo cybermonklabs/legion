@@ -11,10 +11,9 @@
  * recipients, the margin's threads, decisions and pinned cards, and every ask card, open or
  * answered.
  *
- * The marker is for a row whose list markup would change how a screen reader reads the page. One
- * row carries it: a send the reader made that Dispatch has not yet made (`PendingSendTurn`), a
- * turn of the session's transcript in its live view, whose stored turns are no list, and the same
- * turn above the composer in its Agents row. A page's own row attribute (`data-agent-row`,
+ * The marker is for a row whose list markup would change how a screen reader reads the page.
+ * A held Send carries it on `UserMessage` in the live transcript and on `PendingSendTurn` above
+ * the composer in its Agents row. A page's own row attribute (`data-agent-row`,
  * `data-board-card`, ...) stays the page's, for its own keys and tests; the marker says only that
  * the element is a row.
  *

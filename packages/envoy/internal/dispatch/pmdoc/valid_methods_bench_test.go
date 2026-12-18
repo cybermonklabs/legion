@@ -40,7 +40,7 @@ func benchmarkTableID(b *testing.B, doc *Node) string {
 				return true
 			}
 		}
-		found, _ = node.Attrs[BlockIDAttr].(string)
+		found = node.ID()
 		return found == ""
 	})
 	if found == "" {
@@ -54,7 +54,7 @@ func benchmarkTableID(b *testing.B, doc *Node) string {
 func benchmarkMovedBlockID(b *testing.B, doc *Node) string {
 	b.Helper()
 	for index := len(doc.Children) - 1; index >= 0; index-- {
-		if id, _ := doc.Children[index].Attrs[BlockIDAttr].(string); id != "" {
+		if id := doc.Children[index].ID(); id != "" {
 			return id
 		}
 	}

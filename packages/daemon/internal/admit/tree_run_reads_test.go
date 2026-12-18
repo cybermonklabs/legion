@@ -15,7 +15,7 @@ import (
 )
 
 // rootsNextChange raises root's own generation as its next change does, and leaves its tree's run
-// where it stands: PutIssue writes a record of the same tree with the tree_generation the store
+// where it stands: PutStanding writes a record of the same tree with the tree_generation the store
 // holds. It returns the root as the store reads it back, its architect still on the tree's run
 // (record.Issue.ArchitectGeneration).
 func rootsNextChange(t *testing.T, pool *pgxpool.Pool, root string) record.Issue {
@@ -100,9 +100,10 @@ func startsAt(starts []record.SuperviseRequest) []string {
 // run (readSlotHolders, record.Store.RoleRuns). A start of the tree's run queued before the change
 // and not yet run is such a start, and the sweep writes none beside it.
 func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	const root = "ACME-1"
+	const root = "LEGION-1"
 	fixture := architectWakeRoot(root)
 	fixture.generation, fixture.claimed = 1, false
 	seedArchitectWakeRoot(t, pool, fixture)
@@ -122,8 +123,9 @@ func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQu
 // After the root's next change that run is still the tree's run, so a start of it queued before
 // the change is the start that wakes the claim, and the report names nothing.
 func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	const root = "ACME-2"
+	const root = "LEGION-2"
 	fixture := architectWakeRoot(root)
 	fixture.generation, fixture.state, fixture.task = 1, supervise.StateFailed, false
 	seedArchitectWakeRoot(t, pool, fixture)
@@ -144,8 +146,9 @@ func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAft
 // architect whose queued start a newer suspend undoes is one nothing will wake, and the report
 // names it.
 func TestStrandedNamesAFailedRootArchitectWhoseStartOfTheTreesRunAStopOfTheRootsGenerationUndoes(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	const root = "ACME-3"
+	const root = "LEGION-3"
 	fixture := architectWakeRoot(root)
 	fixture.generation, fixture.state, fixture.task = 1, supervise.StateFailed, false
 	seedArchitectWakeRoot(t, pool, fixture)

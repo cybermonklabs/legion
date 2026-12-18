@@ -1,6 +1,7 @@
 // Merge colours, shared by the Timeline's dots and the PR list's leading dots so one PR reads the
-// same colour in both views. Pure: no React, no ECharts. The chart draws on a canvas, so these are
-// colour values rather than Tailwind classes.
+// same colour in both views. Pure: no React, no ECharts. Each colour is the name of a
+// `--color-series-*` token of `styles.css`, not a Tailwind class: the list draws it as a
+// `var()`, and the chart, which draws on a canvas, reads its value (`useColorTokens`).
 import type { DeliveryColorFacet, DeliveryPR } from "../../../api/types";
 import { NO_COMPONENT, NO_ISSUE, NO_PRIORITY, NO_SESSION, PLACEHOLDER_LABELS } from "./facets";
 
@@ -25,24 +26,30 @@ export const COLOR_COUNT_KEYS: Record<ColorFacet, DeliveryColorFacet> = {
 };
 
 export const COLOR_PALETTE = [
-  "#38bdf8",
-  "#f472b6",
-  "#a3e635",
-  "#fb923c",
-  "#c084fc",
-  "#facc15",
-  "#2dd4bf",
-  "#f87171",
-  "#818cf8",
-  "#4ade80",
-];
+  "--color-series-1",
+  "--color-series-2",
+  "--color-series-3",
+  "--color-series-4",
+  "--color-series-5",
+  "--color-series-6",
+  "--color-series-7",
+  "--color-series-8",
+  "--color-series-9",
+  "--color-series-10",
+] as const;
 
 /** Placeholder values ("No issue", "No session", ...) recede in neutral grey. */
-export const PLACEHOLDER_COLOR = "#64748b";
+export const PLACEHOLDER_COLOR = "--color-series-placeholder" as const;
 
 /** The values left out when some are chosen to have their own colour share this one. It sits
  *  outside the palette and apart from the placeholders' grey. */
-export const OTHER_COLOR = "#a8a29e";
+export const OTHER_COLOR = "--color-series-other" as const;
+
+/** The token a merge is coloured with. */
+export type SeriesToken =
+  | (typeof COLOR_PALETTE)[number]
+  | typeof PLACEHOLDER_COLOR
+  | typeof OTHER_COLOR;
 
 /** The value of `colorBy` a PR is coloured (and, with swimlanes on, laned) by: the first of its
  *  values, as the server's `color_counts` counts it. */
@@ -71,14 +78,14 @@ export function colorKeyFor(pr: DeliveryPR, colorBy: ColorFacet): string {
 export function buildColorScale(
   counts: Readonly<Record<string, number>>,
   chosen: readonly string[] = []
-): Map<string, string> {
-  const scale = new Map<string, string>();
+): Map<string, SeriesToken> {
+  const scale = new Map<string, SeriesToken>();
   const ranked = Object.keys(counts).sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0));
   const order = chosen.length === 0 ? ranked : [...new Set(chosen)];
   let next = 0;
   for (const key of order) {
     if (key in PLACEHOLDER_LABELS) continue;
-    scale.set(key, COLOR_PALETTE[next % COLOR_PALETTE.length] ?? "#38bdf8");
+    scale.set(key, COLOR_PALETTE[next % COLOR_PALETTE.length] ?? COLOR_PALETTE[0]);
     next += 1;
   }
   for (const key of ranked) {

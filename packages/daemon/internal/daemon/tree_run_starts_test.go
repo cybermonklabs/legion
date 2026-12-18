@@ -19,7 +19,7 @@ import (
 const fenceDropLine = "outbox supervise row serves an earlier generation; finished without acting"
 
 // nextChange raises the root's own generation as its next change does, and leaves its tree's run
-// where it stands: PutIssue writes a record of the same tree with the tree_generation the store
+// where it stands: PutStanding writes a record of the same tree with the tree_generation the store
 // holds. The root's architect runs on that run (record.Issue.ArchitectGeneration).
 func (r *mainPathRig) nextChange() record.Issue {
 	r.t.Helper()
@@ -108,10 +108,11 @@ func TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterI
 	root := r.nextChange()
 	r.release()
 	r.recordClaim()
+	// The mark holds the token of each claim the release suspended (20261203182606_release_suspends_claims).
 	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
 		values ('legion', $1, $2, 1, 2, 3, 0, 'architect', $3, now())`,
-		r.key, int64(root.Generation), []string{string(claim.RoleArchitect)}); err != nil {
+		r.key, int64(root.Generation), []string{string(mustClaimToken(t, r.key, claim.RoleArchitect))}); err != nil {
 		t.Fatalf("mark the release of the pod of %s: %v", r.key, err)
 	}
 

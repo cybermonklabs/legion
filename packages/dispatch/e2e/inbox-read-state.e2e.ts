@@ -1,3 +1,4 @@
+/** @stack real reading writes the read mark and the row is re-read */
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, listMyReplies } from "./api";
 import { selectedRow, selectRow } from "./inbox-pane";

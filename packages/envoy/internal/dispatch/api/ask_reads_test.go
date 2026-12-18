@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type askIdentity struct {
@@ -455,7 +457,7 @@ func TestTargetedReadsRejectNonUUIDIDsWithA400(t *testing.T) {
 }
 
 // An id written in RFC 4122's URN form is a whole uuid to Go's uuid.Parse, so requireUUIDPath
-// lets it through and the prefix layer leaves it as written (text.IsIDPrefix refuses the colons).
+// lets it through and the prefix layer leaves it as written (mentions.IsIDPrefix refuses the colons).
 // What the route must not do is send those characters to Postgres, which refuses them
 // ("invalid input syntax for type uuid", SQLSTATE 22P02) and makes the read answer 500. The same
 // defect was fixed for a document's reference key in this change by sending the canonical uuid;
@@ -532,7 +534,7 @@ func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Three decisions", strings.Join([]string{

@@ -34,6 +34,10 @@
 --
 -- phase_ended stays in the list: the daemon queues it for the admission pass's move of a parent
 -- whose worker is in the middle of its phase into awaiting_children (20261122154643 says why).
+--
+-- It carries no way back: an earlier daemon boots on the migrated schema. It writes no state kind,
+-- the commit trigger runs for those kinds alone, and it puts the three kinds in no outbox lane, so
+-- a state row left unpublished waits and holds back no other row.
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

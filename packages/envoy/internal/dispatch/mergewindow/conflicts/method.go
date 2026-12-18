@@ -200,7 +200,11 @@ func parseConflictMessages(result *mergeResult, fields [][]byte, i int) (int, bo
 // squash writes tree as one commit on parent. The runner fixes the author, the committer and the
 // date, so a squash of the same tree on the same parent has the same SHA every time.
 func (g *gitRunner) squash(ctx context.Context, parent, tree string) (string, error) {
-	out, err := g.run(ctx, []byte("priority-conflicts\n"), "commit-tree", "-p", parent, "--", tree)
+	return g.squashMessage(ctx, parent, tree, "priority-conflicts\n")
+}
+
+func (g *gitRunner) squashMessage(ctx context.Context, parent, tree, message string) (string, error) {
+	out, err := g.run(ctx, []byte(message), "commit-tree", "-p", parent, "--", tree)
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -498,7 +502,7 @@ func (c *comparison) entry(ctx context.Context, tree, path string) (treeEntry, e
 	if entry, ok := c.entries[key]; ok {
 		return entry, nil
 	}
-	data, err := c.g.run(ctx, nil, "--literal-pathspecs", "ls-tree", "-z", tree, "--", path)
+	data, err := c.g.run(ctx, nil, "--literal-pathspecs", "ls-tree", "-z", "--", tree, path)
 	if err != nil {
 		return treeEntry{}, err
 	}
@@ -528,7 +532,7 @@ func (c *comparison) unlabelled(ctx context.Context, tree, path string) ([]byte,
 	if blob, ok := c.blobs[entry.oid]; ok {
 		return blob, nil
 	}
-	blob, err := c.g.run(ctx, nil, "cat-file", "blob", entry.oid)
+	blob, err := c.g.run(ctx, nil, "cat-file", "blob", "--", entry.oid)
 	if err != nil {
 		return nil, err
 	}
@@ -568,7 +572,7 @@ func stripConflictLabels(blob []byte) []byte {
 // readRenames is the script's read_renames: each path the change renamed, mapped to the path it
 // renamed it from.
 func (g *gitRunner) readRenames(ctx context.Context, base, change string) (map[string]string, error) {
-	out, err := g.run(ctx, nil, "diff", "--find-renames", "--name-status", "-z", base, change, "--")
+	out, err := g.run(ctx, nil, "diff", "--find-renames", "--name-status", "-z", "--end-of-options", base, change, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -632,7 +636,7 @@ func addAncestorDirs(dst map[string]bool, path string) {
 
 // parseDiffTreeRaw parses the NUL-delimited output of
 //
-//	git diff-tree -r --no-renames --raw --no-abbrev -z <oldTree> <newTree> --
+//	git diff-tree -r --no-renames --raw --no-abbrev -z --end-of-options <oldTree> <newTree> --
 //
 // where each record is ":<oldMode> <newMode> <oldOID> <newOID> <status>\0<path>\0".
 func parseDiffTreeRaw(out []byte) ([]diffTreeEntry, error) {
@@ -678,7 +682,7 @@ func (g *gitRunner) diffTreeRaw(ctx context.Context, oldTree, newTree string) ([
 	if oldTree == newTree {
 		return nil, nil
 	}
-	out, err := g.run(ctx, nil, "diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", oldTree, newTree, "--")
+	out, err := g.run(ctx, nil, "diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", "--end-of-options", oldTree, newTree, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -993,7 +997,7 @@ func (c *comparison) compareOptimized(ctx context.Context, base, change string, 
 }
 
 func (c *comparison) compareUnchanged(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
-	out, err := c.g.run(ctx, nil, "diff", "--no-renames", "--name-only", "-z", applied.tree, ours.tree, "--")
+	out, err := c.g.run(ctx, nil, "diff", "--no-renames", "--name-only", "-z", "--end-of-options", applied.tree, ours.tree, "--")
 	if err != nil {
 		return nil, err
 	}

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, test as bunTest, expect, spyOn } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -23,11 +23,13 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
   DeliveryPR,
+  DeliveryRun,
   DeliverySessionGroup,
   DeliverySettings,
   DeliveryTimelineWithMeasures,
@@ -244,23 +246,6 @@ afterEach(() => {
   restoreLayout?.();
   restoreLayout = undefined;
 });
-
-/**
- * A row of this file: `bun:test`'s own, but its body ends by unmounting the page inside act
- * (`cleanup`), not in `afterEach`. DeliveryPage's search debounce (`useSettled`, 250 ms from
- * mount) and SourceFreshness's 1 s tick are real timers, and Bun gives the event loop a turn
- * between a row's body and its `afterEach`: a timer due then fires with the act environment on
- * and no act scope open, and React reports its setState as an update outside act. The unmount
- * clears both timers before that turn.
- */
-const test = (name: string, body: () => Promise<void>): void =>
-  bunTest(name, async () => {
-    try {
-      await body();
-    } finally {
-      cleanup();
-    }
-  });
 
 /** The page's live socket, once the page has opened one, as Dispatch accepts it. */
 async function openSocket(): Promise<FakeLiveSocket> {
@@ -647,9 +632,69 @@ test("the list sorts by its headers and a row opens the PR's details", async () 
   );
   expect(within(details).getByText("ACME-1 — Ship widgets")).toBeDefined();
   expect(within(details).getByText("Public API")).toBeDefined();
-  expect(within(details).getByText("70 min")).toBeDefined();
+  // A 70-minute lead time, written by the same rule as the list's Lead time cell.
+  expect(within(details).getByText("1.2h")).toBeDefined();
   await user.click(within(details).getByRole("button", { name: "Close details" }));
   expect(screen.queryByRole("dialog", { name: "Details" })).not.toBeInTheDocument();
+});
+
+test("the deploy drill-down writes job durations in minutes and hours beside their conclusions", async () => {
+  const user = userEvent.setup();
+  const completedAt = "2024-06-01T03:10:00Z";
+  const run: DeliveryRun = {
+    id: 500,
+    url: "https://github.com/acme/widgets/actions/runs/500",
+    head_sha: "abc123",
+    head_at: "2024-06-01T01:00:00Z",
+    started_at: "2024-06-01T01:10:00Z",
+    completed_at: completedAt,
+    conclusion: "success",
+    production: { conclusion: "success", completed_at: completedAt },
+    failed_jobs: [],
+    root_failing_job: null,
+    prs: [{ id: listedPR.id, title: listedPR.title }],
+  };
+  const getDeliveryRun = spyOn(api, "getDeliveryRun").mockResolvedValue({
+    id: run.id,
+    url: run.url,
+    jobs: [
+      {
+        name: "Build",
+        started_at: run.started_at,
+        completed_at: "2024-06-01T01:15:00Z",
+        conclusion: "success",
+      },
+      {
+        name: "Deploy",
+        started_at: run.started_at,
+        completed_at: run.completed_at,
+        conclusion: "success",
+      },
+    ],
+  });
+  try {
+    renderPage();
+    await answered({
+      ...emptyTimeline,
+      prs: [
+        {
+          ...listedPR,
+          deploy_run: run.id,
+          deployed_at: run.completed_at,
+          deployed_status: "deployed",
+        },
+      ],
+      runs: [run],
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Open deploy run #500" }));
+    const details = within(await screen.findByRole("dialog", { name: "Details" }));
+    expect(await details.findByText("success (5.0m)")).toBeInTheDocument();
+    expect(details.getByText("success (2.0h)")).toBeInTheDocument();
+    expect(getDeliveryRun).toHaveBeenCalledWith(500);
+  } finally {
+    getDeliveryRun.mockRestore();
+  }
 });
 
 test("the measures panel sits between the freshness row and the view controls and shows the timeline's own measures, subscribing no second view", async () => {
@@ -1082,7 +1127,7 @@ test("the freshness row says Live with the last change while the socket is open,
   );
 
   act(() => socket.drop(1006));
-  expect(prs?.textContent).toMatch(/^PRs Reconnecting, \d+ s$/);
+  expect(prs?.textContent).toMatch(/^PRs Reconnecting · lost \d+ s ago$/);
 });
 
 /** happy-dom has no canvas, and ECharts throws without a 2D context: a context that accepts every

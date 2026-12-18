@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import type { ColumnFiltersState, GroupingState, SortingState } from "@tanstack/react-table";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { renderAddress } from "../__tests__/render-address";
+import { addressValues, expectTableAddress } from "../__tests__/table-address";
 import {
   AddressRedirect,
   type AddressRedirectProps,
@@ -19,6 +21,9 @@ import {
   flagParam,
   numberParam,
   repeatedParam,
+  type TableAddressColumn,
+  type TableAddressOptions,
+  type TableAddressView,
   tableAddressGrammar,
   useAddressFields,
   useAddressParam,
@@ -26,6 +31,7 @@ import {
   useCappedAddressParam,
   useRepeatableAddressParams,
   useTableAddress,
+  withAddressFields,
 } from "./page-address";
 
 /** `AddressRedirect` drawn on the bare project path and nowhere else, as `ProjectPage` draws it,
@@ -71,6 +77,11 @@ test("a cut that would split a surrogate pair drops the lone high surrogate", ()
   // A pair that ends exactly on the cap is kept whole.
   const whole = `${"x".repeat(SEARCH_QUERY_MAX - 2)}😀`;
   expect(capSearchQuery(whole)).toBe(whole);
+});
+
+test("a cut drops a lone low surrogate at the cap", () => {
+  const query = `${"x".repeat(SEARCH_QUERY_MAX - 1)}\uDC00y`;
+  expect(capSearchQuery(query)).toBe("x".repeat(SEARCH_QUERY_MAX - 1));
 });
 
 // The one rule every page's write holds to: a reader trying filters out must be able to press
@@ -264,6 +275,19 @@ test("a parameter is absent from the address until the reader sets it", () => {
   }
 });
 
+// A move that keeps the rest of the address, the Architecture page's move from a key to another
+// component, writes its own fields onto a copy: the live address is never mutated.
+test("fields written onto an address go through the spec, keep every other parameter, and leave the given address as it was", () => {
+  const given = copyAddress("other=1&other=2&view=board&size=50&label=a");
+  const written = withAddressFields(given, PAGE_FIELDS, {
+    label: ["b", "c"],
+    "needs-you": true,
+    view: "list",
+  });
+  expect(written.toString()).toBe("other=1&other=2&size=50&label=b&label=c&needs-you=1");
+  expect(given.toString()).toBe("other=1&other=2&view=board&size=50&label=a");
+});
+
 const FACET_KEYS = ["repo", "parentAgent"] as const;
 
 test("every value of a repeatable parameter is read, and an absent one reads as none", () => {
@@ -448,4 +472,379 @@ test("two prefixed table addresses on one page do not read each other", () => {
   } finally {
     hook.unmount();
   }
+});
+
+/** The grammars of the rows below that give no option of a table's own: the bare names a
+ *  single-table page writes, and a table under a prefix that opens with ten rows a page. */
+const FIXTURE_TABLES = {
+  plain: PLAIN_TABLE,
+  d10: tableAddressGrammar({ prefix: "d", pageSize: 10 }),
+};
+
+/** One link and what a grammar made of it: the view it read (sorting, grouping, filters, search,
+ *  page, page size), then the three addresses `expectTableAddress` names, `null` for one the
+ *  capture did not hold. Every row holds all eleven, since Bun hands a row shorter than its
+ *  callback a `done` in the gap. */
+type NoColumnsFixture = readonly [
+  grammar: keyof typeof FIXTURE_TABLES,
+  link: string,
+  sorting: SortingState,
+  grouping: GroupingState,
+  filters: ColumnFiltersState,
+  search: string,
+  page: number,
+  pageSize: number,
+  rewritten: string,
+  fromEmpty: string,
+  withoutFilters: string | null,
+];
+
+// Every spelling a saved link holds reads and writes as these rows say, for a table that gives no
+// column, default sort or page sizes; the rows were captured from the grammar before it took those
+// options, so such a page keeps its links.
+test.each<NoColumnsFixture>([
+  ["plain", "", [], [], [], "", 0, 25, "", "", null],
+  [
+    "plain",
+    "?sort=-title,owner",
+    [
+      { id: "title", desc: true },
+      { id: "owner", desc: false },
+    ],
+    [],
+    [],
+    "",
+    0,
+    25,
+    "?sort=-title%2Cowner",
+    "?sort=-title%2Cowner",
+    null,
+  ],
+  ["plain", "?sort=", [], [], [], "", 0, 25, "", "", null],
+  ["plain", "?sort=-", [], [], [], "", 0, 25, "", "", null],
+  [
+    "plain",
+    "?sort=,-,a",
+    [{ id: "a", desc: false }],
+    [],
+    [],
+    "",
+    0,
+    25,
+    "?sort=a",
+    "?sort=a",
+    null,
+  ],
+  ["plain", "?group=owner", [], ["owner"], [], "", 0, 25, "?group=owner", "?group=owner", null],
+  ["plain", "?group=", [], [], [], "", 0, 25, "", "", null],
+  [
+    "plain",
+    "?f.status=todo&f.status=done&f.owner=",
+    [],
+    [],
+    [
+      { id: "status", value: ["todo", "done"] },
+      { id: "owner", value: [""] },
+    ],
+    "",
+    0,
+    25,
+    "?f.status=todo&f.status=done&f.owner=",
+    "?f.status=todo&f.status=done&f.owner=",
+    null,
+  ],
+  ["plain", "?q=x", [], [], [], "x", 0, 25, "?q=x", "?q=x", null],
+  ["plain", "?page=2", [], [], [], "", 1, 25, "?page=2", "?page=2", null],
+  ["plain", "?page=0", [], [], [], "", 0, 25, "", "", null],
+  ["plain", "?page=1.5", [], [], [], "", 0, 25, "", "", null],
+  ["plain", "?size=100", [], [], [], "", 0, 100, "?size=100", "?size=100", null],
+  ["plain", "?size=0", [], [], [], "", 0, 1, "?size=1", "?size=1", null],
+  ["plain", "?size=-5", [], [], [], "", 0, 1, "?size=1", "?size=1", null],
+  ["plain", "?size=25", [], [], [], "", 0, 25, "", "", null],
+  [
+    "plain",
+    "?sort=-rank&size=100&f.status=todo&q=x&page=2",
+    [{ id: "rank", desc: true }],
+    [],
+    [{ id: "status", value: ["todo"] }],
+    "x",
+    1,
+    100,
+    "?sort=-rank&size=100&q=x&page=2&f.status=todo",
+    "?sort=-rank&f.status=todo&q=x&page=2&size=100",
+    null,
+  ],
+  [
+    "plain",
+    "?other=1&sort=a",
+    [{ id: "a", desc: false }],
+    [],
+    [],
+    "",
+    0,
+    25,
+    "?other=1&sort=a",
+    "?sort=a",
+    null,
+  ],
+  ["d10", "", [], [], [], "", 0, 10, "", "", null],
+  [
+    "d10",
+    "?d.sort=-a",
+    [{ id: "a", desc: true }],
+    [],
+    [],
+    "",
+    0,
+    10,
+    "?d.sort=-a",
+    "?d.sort=-a",
+    null,
+  ],
+  ["d10", "?d.size=10", [], [], [], "", 0, 10, "", "", null],
+  ["d10", "?d.size=25", [], [], [], "", 0, 25, "?d.size=25", "?d.size=25", null],
+  [
+    "d10",
+    "?d.f.x=1&f.x=2",
+    [],
+    [],
+    [{ id: "x", value: ["1"] }],
+    "",
+    0,
+    10,
+    "?f.x=2&d.f.x=1",
+    "?d.f.x=1",
+    null,
+  ],
+  ["d10", "?d.page=3&page=9", [], [], [], "", 2, 10, "?d.page=3&page=9", "?d.page=3", null],
+  ["d10", "?d.group=g", [], ["g"], [], "", 0, 10, "?d.group=g", "?d.group=g", null],
+  [
+    "plain",
+    "?f.status=todo&q=x&d.sort=a",
+    [],
+    [],
+    [{ id: "status", value: ["todo"] }],
+    "x",
+    0,
+    25,
+    "?q=x&d.sort=a&f.status=todo",
+    "?f.status=todo&q=x",
+    "?q=x&d.sort=a",
+  ],
+  [
+    "d10",
+    "?d.f.x=1&d.q=long&q=keep&sort=keep",
+    [],
+    [],
+    [{ id: "x", value: ["1"] }],
+    "long",
+    0,
+    10,
+    "?d.q=long&q=keep&sort=keep&d.f.x=1",
+    "?d.f.x=1&d.q=long",
+    "?d.q=long&q=keep&sort=keep",
+  ],
+])(
+  "the %s grammar reads %p and writes it back as it did before the options",
+  (grammar, link, sorting, grouping, filters, search, page, pageSize, rewritten, fromEmpty, cleared) => {
+    const view = { sorting, grouping, filters, search, page, pageSize };
+    expectTableAddress(FIXTURE_TABLES[grammar], link, view, rewritten, fromEmpty, cleared);
+  }
+);
+
+/** A table that gives every option: `a` filters by typing, `b` filters by picking and groups,
+ *  and `c` has no filter; it opens sorted by `a`, ten rows a page, out of the sizes 10 and 20. */
+const OPTION_COLUMNS: readonly TableAddressColumn[] = [
+  { id: "a", groups: false, filter: "text" },
+  { id: "b", groups: true, filter: "values" },
+  { id: "c", groups: false, filter: "none" },
+];
+const BY_A: SortingState = [{ id: "a", desc: false }];
+const OPTION_TABLE = tableAddressGrammar({
+  columns: OPTION_COLUMNS,
+  defaultSorting: BY_A,
+  pageSizes: [10, 20],
+  pageSize: 10,
+});
+
+/** What `OPTION_TABLE` reads from an address that names nothing. */
+const OPENED: TableAddressView = {
+  sorting: [{ id: "a", desc: false }],
+  grouping: [],
+  filters: [],
+  search: "",
+  page: 0,
+  pageSize: 10,
+};
+
+/** One rule an option brings: the link that shows it, the view `OPTION_TABLE` reads from it, and
+ *  the three addresses `expectTableAddress` names. */
+type OptionRule = readonly [
+  rule: string,
+  link: string,
+  view: TableAddressView,
+  rewritten: string,
+  fromEmpty: string,
+  withoutFilters: string | null,
+];
+
+// Each rule an option brings, on a table that gives every option: one link a rule decides, the
+// view the table reads from it, and the addresses it writes from that view.
+test.each<OptionRule>([
+  [
+    "a sort part of a column the grammar does not name is dropped",
+    "?sort=-z,-b",
+    { ...OPENED, sorting: [{ id: "b", desc: true }] },
+    "?sort=-b",
+    "?sort=-b",
+    null,
+  ],
+  [
+    "a sort that names no column of the grammar reads the default sort",
+    "?sort=-z,y",
+    OPENED,
+    "",
+    "",
+    null,
+  ],
+  ["an address with no sort reads the default sort", "", OPENED, "", "", null],
+  [
+    "`sort=` reads no sort and is written back as `sort=`",
+    "?sort=",
+    { ...OPENED, sorting: [] },
+    "?sort=",
+    "?sort=",
+    null,
+  ],
+  ["the default sort writes nothing", "?sort=a", OPENED, "", "", null],
+  ["a group of a column that does not group reads no group", "?group=a", OPENED, "", "", null],
+  [
+    "a group of a column that groups reads as it is written",
+    "?group=b",
+    { ...OPENED, grouping: ["b"] },
+    "?group=b",
+    "?group=b",
+    null,
+  ],
+  [
+    "a text filter reads its first value as one string",
+    "?f.a=x&f.a=y",
+    { ...OPENED, filters: [{ id: "a", value: "x" }] },
+    "?f.a=x",
+    "?f.a=x",
+    "",
+  ],
+  [
+    "a values filter reads its values in order",
+    "?f.b=y&f.b=x",
+    { ...OPENED, filters: [{ id: "b", value: ["y", "x"] }] },
+    "?f.b=y&f.b=x",
+    "?f.b=y&f.b=x",
+    "",
+  ],
+  [
+    "the filters are read in the order of the columns",
+    "?f.b=y&f.a=x",
+    {
+      ...OPENED,
+      filters: [
+        { id: "a", value: "x" },
+        { id: "b", value: ["y"] },
+      ],
+    },
+    "?f.a=x&f.b=y",
+    "?f.a=x&f.b=y",
+    "",
+  ],
+  [
+    "a named column with no filter reads no filter, and a write removes its f. parameter",
+    "?f.c=1",
+    OPENED,
+    "",
+    "",
+    "",
+  ],
+  [
+    "an f. parameter of a column the grammar does not name stays on every write",
+    "?f.z=1",
+    OPENED,
+    "?f.z=1",
+    "",
+    "?f.z=1",
+  ],
+  [
+    "an empty filter value is not written",
+    "?f.a=&f.b=&f.b=x",
+    {
+      ...OPENED,
+      filters: [
+        { id: "a", value: "" },
+        { id: "b", value: ["", "x"] },
+      ],
+    },
+    "?f.b=x",
+    "?f.b=x",
+    "",
+  ],
+  ["a size outside the page sizes reads the page size", "?size=15", OPENED, "", "", null],
+  [
+    "a size among the page sizes reads as it is written",
+    "?size=20",
+    { ...OPENED, pageSize: 20 },
+    "?size=20",
+    "?size=20",
+    null,
+  ],
+])("%s", (_rule, link, view, rewritten, fromEmpty, cleared) => {
+  expectTableAddress(OPTION_TABLE, link, view, rewritten, fromEmpty, cleared);
+});
+
+/** A link that names something for each rule an option changes: a sort with no column in it, a
+ *  group of a column that does not group, a typed filter with two values, an empty pick, a
+ *  filter of a column that has none and one of a column no grammar names, and a size that no
+ *  list of page sizes offers. */
+const EVERY_RULE = "?sort=-&group=a&f.a=x&f.a=y&f.b=&f.c=1&f.z=2&q=s&page=2&size=15";
+
+/** One option given alone, the fields of the view it reads otherwise than a table that gives
+ *  none, and the address it writes back over `EVERY_RULE`. */
+type OptionAlone = readonly [
+  option: string,
+  options: TableAddressOptions,
+  changed: Partial<TableAddressView>,
+  rewritten: string,
+];
+
+// Each option changes its own rules and no other: the view is the one a table that gives no
+// option reads from the same link, but for the fields that option rules.
+test.each<OptionAlone>([
+  [
+    "columns",
+    { columns: OPTION_COLUMNS },
+    {
+      grouping: [],
+      filters: [
+        { id: "a", value: "x" },
+        { id: "b", value: [""] },
+      ],
+    },
+    "?f.z=2&f.a=x&q=s&page=2&size=15",
+  ],
+  [
+    "defaultSorting",
+    { defaultSorting: BY_A },
+    { sorting: [{ id: "a", desc: false }] },
+    "?group=a&f.a=x&f.a=y&f.b=&f.c=1&f.z=2&q=s&page=2&size=15",
+  ],
+  [
+    "pageSizes",
+    { pageSizes: [10, 20] },
+    { pageSize: 25 },
+    "?group=a&f.a=x&f.a=y&f.b=&f.c=1&f.z=2&q=s&page=2",
+  ],
+])("the option %s alone changes only its own rules", (_option, options, changed, rewritten) => {
+  const grammar = tableAddressGrammar(options);
+  const params = copyAddress(EVERY_RULE);
+  const view = grammar.read(params);
+  expect(view).toEqual({ ...PLAIN_TABLE.read(params), ...changed });
+  expect(addressValues(grammar.write(params, view))).toEqual(addressValues(copyAddress(rewritten)));
 });

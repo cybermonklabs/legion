@@ -70,7 +70,8 @@ function recorded(credential: RequestCredential): {
  * `envoy-send` command keeps every rule a session's own send keeps:
  * - one idempotency key for the message, on every attempt, so the listener stores it at most
  *   once however many attempts reach it;
- * - an attempt that got no answer, a 408 or a 5xx is sent again under that key, after 250 ms;
+ * - an attempt that got no answer, a 408 or a 5xx is sent again under that key, after a uniform
+ *   random wait of 125–250 ms;
  * - a send that may have arrived is told so (`EnvoySendUnconfirmedError`), naming the key that
  *   resends it safely, never "failed": one an attempt of which got no answer, a 5xx or a 408, which
  *   a hop in front of the listener can send after it forwarded the send;

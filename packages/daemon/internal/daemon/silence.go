@@ -208,9 +208,10 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 // its last step, the run's start or the end of the run's last owner-step, whichever is latest),
 // and the run, its place and its count of starts, so a run that starts, or a notice that ends,
 // while the owner stays silent is a silence of its own.
-func ownerSilentEventID(token claim.Token, generation uint64, since time.Time, run record.IssueStepRun) string {
+func ownerSilentEventID(token claim.Token, generation uint64, since time.Time, run record.Run) string {
+	place := run.Ref.Place()
 	return fmt.Sprintf("owner-silent:%s:%d:%s:%s/%s/%d/%d", token, generation, since.UTC().Format(time.RFC3339Nano),
-		run.Place.Task, run.Place.Kind, run.Place.Place, run.Starts)
+		place.Task, place.Kind, place.Place, run.Ref.Starts())
 }
 
 // silenceFact is the fact for a claim past bound whose session's report explains none of its
@@ -220,7 +221,7 @@ func ownerSilentEventID(token claim.Token, generation uint64, since time.Time, r
 // the repair (workerSilentEventID).
 func silenceFact(c *supervise.Claim, bound time.Duration, now time.Time, waits bool) (sweptFact, bool) {
 	last := c.Step.LastStep()
-	fact := intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(), LastStep: last, Bound: bound}
+	fact := intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Claim: c.Token, Generation: c.ServingRun(), LastStep: last, Bound: bound}
 	if !waits {
 		return sweptFact{ID: workerSilentEventID(c.Token, c.Generation, last), Fact: fact}, true
 	}
@@ -261,7 +262,7 @@ func backgroundStalledFact(c *supervise.Claim, bound time.Duration, now time.Tim
 	}
 	return sweptFact{
 		ID: workerBackgroundEventID(c.Token, c.Generation, reported),
-		Fact: intake.WorkerBackgroundStalled{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
+		Fact: intake.WorkerBackgroundStalled{Issue: c.Issue, Role: c.Role, Claim: c.Token, Generation: c.ServingRun(),
 			ReportedAt: reported, Kinds: c.ActivityKinds, Bound: bound},
 	}, true
 }

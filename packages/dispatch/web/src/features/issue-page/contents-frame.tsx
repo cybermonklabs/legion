@@ -109,7 +109,7 @@ export function OutlineSheet({
             <div
               aria-label={CONTROL_LABELS.contents}
               aria-modal="true"
-              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_rgba(0,0,0,0.2)] ${pagePaneBg} ${pageInkText}`}
+              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_var(--color-contents-shadow)] ${pagePaneBg} ${pageInkText}`}
               data-testid="issue-outline-sheet"
               ref={dialog.containerRef}
               role="dialog"
@@ -127,7 +127,10 @@ export function OutlineSheet({
                   {CONTROL_LABELS.close}
                 </button>
               </div>
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              {/* Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+                  Chromium and WebKit do not: -1 takes that stop away, while each entry of the
+                  list still takes the focus by Tab and is scrolled into view. */}
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" tabIndex={-1}>
                 <ContentsChosen.Provider value={() => setOpen(false)}>
                   <ContentsSlot {...slot} />
                 </ContentsChosen.Provider>

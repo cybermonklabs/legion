@@ -5,8 +5,8 @@ import (
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // passMoves is what one admission pass did with the cap's slots, gathered across the whole of
@@ -32,7 +32,12 @@ type passMoves struct {
 
 // give records the slot issue took as an entry of kind, after which the project held inUse.
 func (m *passMoves) give(issue string, kind record.LineKind, inUse int) {
-	m.given = append(m.given, record.SlotGiven{Issue: issue, Kind: kind.String()})
+	m.giveBy(issue, kind.String(), inUse)
+}
+
+// giveBy records the slot issue took by the path kind names.
+func (m *passMoves) giveBy(issue, kind string, inUse int) {
+	m.given = append(m.given, record.SlotGiven{Issue: issue, Kind: kind})
 	m.slots = inUse
 }
 
@@ -64,7 +69,7 @@ func (a *Admission) logPassMoves(ctx context.Context, moves *passMoves) {
 		return
 	}
 	slots, given, taken, passed := moves.slots, moves.given, moves.taken, moves.passed
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.log.Info(PassMovedSlotsLine, "slots", slots, "cap", a.cap, "given", given, "taken", taken, "passed", passed)
 	})
 }

@@ -1,4 +1,5 @@
-/** The priority a sub-issue takes from the nearest issue above it that has one, read in a browser
+/** @stack real
+ *  The priority a sub-issue takes from the nearest issue above it that has one, read in a browser
  *  and by the real `dispatch` command against the real stack (dispatch://INFRA-5793, j-c-stack).
  *
  *  The server decides everything these rows read: it climbs from an issue with no priority of

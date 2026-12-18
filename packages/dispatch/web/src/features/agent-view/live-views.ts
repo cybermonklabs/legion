@@ -17,6 +17,8 @@ import { DEFAULT_PANE_SHARE } from "./workspace-width";
  *  it and hands it back here, and takes it from here when the view wakes. */
 export interface LivePlace {
   readonly id: string;
+  /** The same turn's stored key once known, for a waking view that has no local Send alias. */
+  readonly dispatchTurn?: string;
   /** Its top edge in pixels below the viewport's own top edge; negative once scrolled past. */
   readonly top: number;
 }
@@ -409,6 +411,17 @@ export class LiveViews {
     this.#setDraft(sessionId, { ...draft, pendingAttachments: draft.pendingAttachments + count });
   }
 
+  /** Whether this upload still belongs to an open view with a count to finish. A stale
+   *  settlement must run neither a native append nor the draft writer's append callback. */
+  acceptsAttachment(sessionId: string, target: AttachmentTarget): boolean {
+    return (
+      !this.#ended &&
+      this.#open.includes(sessionId) &&
+      target === this.#targets.get(sessionId) &&
+      this.#drafts.read(sessionId).pendingAttachments > 0
+    );
+  }
+
   /** Clears one pending attachment in the same write that appends its reference, if any. An
    *  upload pressed for an opening of the view that a Close has ended changes no draft. */
   finishAttachment(
@@ -416,9 +429,8 @@ export class LiveViews {
     target: AttachmentTarget,
     append?: (text: string) => string
   ): void {
-    if (target !== this.#targets.get(sessionId)) return;
+    if (!this.acceptsAttachment(sessionId, target)) return;
     const draft = this.#drafts.read(sessionId);
-    if (draft.pendingAttachments === 0) return;
     this.#setDraft(sessionId, {
       ...draft,
       pendingAttachments: draft.pendingAttachments - 1,
@@ -456,7 +468,14 @@ export class LiveViews {
     const held = entry?.place;
     // The same turn at the same offset is where the reader already was, which tells nobody
     // anything: the hook reports the place on every scroll event it answers.
-    if (entry === undefined || (held?.id === place?.id && held?.top === place?.top)) return;
+    if (
+      entry === undefined ||
+      (held?.id === place?.id &&
+        held?.top === place?.top &&
+        held?.dispatchTurn === place?.dispatchTurn)
+    ) {
+      return;
+    }
     entry.place = place;
     this.#notify();
   }

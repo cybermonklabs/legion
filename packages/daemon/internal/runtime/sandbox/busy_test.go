@@ -372,12 +372,19 @@ func TestAWriteTheServerAppliedButAnsweredTimedOutIsLaunchedUncharged(t *testing
 
 // relabelSandbox is a Sandbox an issue's old tree left, Suspended and labelled with that tree, which
 // a launch of the issue in testTree relabels (ensureSandbox); answer answers each relabel patch sent,
-// counted from 1.
+// counted from 1. It already carries the controller's Suspended condition, so the controller
+// stand-in writes no status that moves its resourceVersion during the relabel (reportSuspended),
+// and still makes its pod once the launch sets it Running.
 func relabelSandbox(t *testing.T, answer func(sent int32, a k8stesting.Action) (bool, k8sruntime.Object, error)) (*rig, *atomic.Int32) {
 	t.Helper()
 	name := SandboxName(workerToken)
 	old := map[string]string{labelProject: testProject, labelTree: "LEGION-100", labelIssue: testTree}
-	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-moved", modeSuspended, old)})
+	suspended := sandboxObject(t, name, "uid-moved", modeSuspended, old)
+	suspended.Object["status"] = map[string]any{"conditions": []any{map[string]any{
+		"type": conditionSuspended, "status": string(metav1.ConditionTrue), "reason": "PodTerminated",
+		"lastTransitionTime": rigNow.Format(time.RFC3339), "observedGeneration": suspended.GetGeneration(),
+	}}}
+	g := newRig(t, []k8sruntime.Object{suspended})
 	var sent atomic.Int32
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		if !strings.Contains(string(a.(k8stesting.PatchAction).GetPatch()), labelPatchPath(labelTree)) {
@@ -403,7 +410,7 @@ func TestARelabelTheServerAppliedButAnsweredTimedOutGoesOn(t *testing.T) {
 		if sent > 1 {
 			return true, nil, fenceRefused(SandboxName(workerToken))
 		}
-		if _, _, err := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})(a); err != nil {
+		if _, _, err := applySandboxPatches(generationTracker{g.dyn.Tracker()})(a); err != nil {
 			t.Errorf("apply the relabel: %v", err)
 		}
 		return true, nil, apierrors.NewTimeoutError("the request did not complete in time", 0)
@@ -431,6 +438,66 @@ func TestALastingRefusalOfTheRelabelFailsTheTryAfterOnePatch(t *testing.T) {
 	}
 	if got := sent.Load(); got != 1 {
 		t.Fatalf("the relabel was sent %d times, want once", got)
+	}
+}
+
+// A relabel is fenced to the resourceVersion its launch read, so a write of the Sandbox between
+// that read and the patch, as the controller's status write that reports it Suspended is
+// (reportSuspended), fails the fence's test: the API server refuses the patch (422) and writes
+// nothing, and the launch reads the Sandbox again and relabels it at the version it read now,
+// keeping the Sandbox. The write lands once the launch's read has returned and before its relabel
+// is sent (sandboxHooks.afterGet), on the launch's own goroutine, and stamps the version such a
+// write leaves (setResourceVersion); no controller stand-in runs to write the Sandbox at a moment of
+// its own. The refusal is the rig's answer to the real patch (applySandboxPatches).
+func TestARelabelReadsAgainAfterAConcurrentStatusUpdate(t *testing.T) {
+	t.Parallel()
+	name := SandboxName(workerToken)
+	const written = "rv-status-written"
+	old := map[string]string{labelProject: testProject, labelTree: "LEGION-100", labelIssue: testTree}
+	var g *rig
+	var armed atomic.Bool
+	hooks := &sandboxHooks{
+		beforeDelete: func(string) {},
+		afterGet: func(read string) {
+			if read == name && armed.CompareAndSwap(true, false) {
+				setResourceVersion(g, name, written)
+			}
+		},
+	}
+	g = newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-moved", modeSuspended, old)}, withSandboxHooks(hooks), withoutController())
+	l, err := g.r.prepare(workerSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded := g.sandbox(name).ResourceVersion
+	armed.Store(true)
+	relabelled, err := g.r.ensureSandbox(g.ctx, l)
+	if err != nil {
+		t.Fatalf("relabel a Sandbox written since the launch read it: %v", err)
+	}
+	if armed.Load() {
+		t.Fatal("the launch never read the Sandbox, so nothing wrote it between the read and the relabel")
+	}
+	if relabelled.UID != "uid-moved" || relabelled.Labels[labelTree] != testTree {
+		t.Fatalf("the relabel answered %s labelled for tree %q, want uid-moved labelled for %q", relabelled.UID, relabelled.Labels[labelTree], testTree)
+	}
+	if s := g.sandbox(name); s == nil || s.UID != "uid-moved" || s.Labels[labelTree] != testTree {
+		t.Fatalf("the Sandbox after the relabel = %+v, want uid-moved kept and labelled for tree %s", s, testTree)
+	}
+	if remade := sandboxRemakes(g, name); len(remade) != 0 {
+		t.Fatalf("the relabel sent %v of the Sandbox, want it kept", remade)
+	}
+	var relabels []string
+	for _, w := range g.writes() {
+		if w.resource == "sandboxes" && w.verb == "patch" && w.name == name && strings.Contains(w.patch, labelPatchPath(labelTree)) {
+			relabels = append(relabels, w.patch)
+		}
+	}
+	stale := fmt.Sprintf(`{"op":"test","path":"/metadata/resourceVersion","value":%q}`, seeded)
+	fresh := `{"op":"test","path":"/metadata/resourceVersion","value":"` + written + `"}`
+	if len(relabels) != 2 || !strings.Contains(relabels[0], stale) || !strings.Contains(relabels[1], fresh) {
+		t.Fatalf("relabel patches %q; want two: the first fenced to the version read before the write (%s) and refused, the second fenced to the version read again (%s)",
+			relabels, stale, fresh)
 	}
 }
 

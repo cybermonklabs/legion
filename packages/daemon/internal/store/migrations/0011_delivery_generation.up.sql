@@ -5,6 +5,8 @@
 -- earlier one. The completion a worker reports belongs to the task it was given, so the task
 -- carries the generation and the daemon attributes the completion to it. Zero is an operator's
 -- own task, which belongs to no run.
+--
+-- It carries no way back.
 alter table pending_task_deliveries add column generation bigint not null default 0;
 
 -- A daemon upgraded in place has workers holding tasks delivered before this column existed, and

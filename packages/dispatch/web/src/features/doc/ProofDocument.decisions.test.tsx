@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -14,9 +14,11 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import * as typedBlockDrawing from "./typed-block-drawing";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -128,7 +130,7 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     route_status_reason: null,
     replies: [],
   });
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: "Go.", user: "alice" },
     state: "answered",
@@ -156,10 +158,10 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The block hosts the shared ask card for its indexed row: it names the asker and reads
-    // the thread the Inbox card would.
-    const hosted = await block.findByRole("article", { name: "Urgency: High" });
-    expect(within(hosted).getByText("Architect for CORE-1")).toBeDefined();
+    // The block hosts the shared ask card for its indexed row: it names the asker, in the
+    // block's own header, and reads the thread the Inbox card would.
+    await block.findByRole("article", { name: "Urgency: High" });
+    expect(await block.findByText("Architect for CORE-1")).toBeDefined();
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
     await user.click(block.getByLabelText("Your answer"));
@@ -182,6 +184,69 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     await waitFor(() => expect(section.querySelector("[data-dispatch-ask-pill]")).toBeNull());
   } finally {
     answerAsk.mockRestore();
+    getAsk.mockRestore();
+    view.unmount();
+  }
+});
+
+// A document can hold many decision blocks, and the editor draws a block's view anew whenever it
+// redraws that block: a reference's title in it is drawn, a diagram above it settles. A card holds
+// a question, its options and its thread, so a redraw of another block's view draws no card again.
+test("a decision block's card draws nothing again when another block's view is drawn", async () => {
+  const second: Ask = { ...blockAsk, block_id: "b-2", id: "ask-2" };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["asks", "CORE-1"], [blockAsk, second]);
+  issueAskRows = [blockAsk, second].map((ask) => ({ ...ask, last_reply: null }));
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => ({
+    answers: [],
+    ask: id === second.id ? second : blockAsk,
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: [],
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  }));
+  // Each render of a card reads its block's facts with the ask the server holds for it.
+  const facts = spyOn(typedBlockDrawing, "askBlockFacts");
+  const { editors, sync, view } = renderProofDocument({ queryClient });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("editor missing");
+    const nodeViews = editor.viewProps.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    const first = askNode({ urgency: "high" });
+    act(() => {
+      editor.root.append(construct(first).dom);
+    });
+    const firstBlock = within(
+      editor.root.querySelector<HTMLElement>("section[data-dispatch-ask-block]") ?? editor.root
+    );
+    await firstBlock.findByText("Architect for CORE-1");
+    await waitFor(() => expect(getAsk).toHaveBeenCalledWith(blockAsk.id));
+    const drawsOfFirst = () => facts.mock.calls.filter(([node]) => node === first).length;
+    // The first card has drawn what its reads hold, and nothing draws it again by itself.
+    const settled = drawsOfFirst();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(drawsOfFirst()).toBe(settled);
+
+    act(() => {
+      editor.root.append(construct(askNode({ blockId: "b-2", urgency: "high" })).dom);
+    });
+    await waitFor(() => expect(getAsk).toHaveBeenCalledWith(second.id));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(drawsOfFirst()).toBe(settled);
+  } finally {
+    facts.mockRestore();
     getAsk.mockRestore();
     view.unmount();
   }
@@ -213,7 +278,7 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     route_status_reason: null,
     replies: [],
   });
-  const createComment = spyOn(api, "createComment").mockResolvedValue({
+  const createComment = answerIssueComments().mockResolvedValue({
     anchor: null,
     ask_id: "ask-1",
     author: { id: "alice", kind: "user" },
@@ -250,8 +315,12 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    expect((await block.findByTestId("turn-ask-1")).textContent).toBe("Waiting on you");
-    await user.click(block.getByLabelText("Your answer"));
+    // The reader's own question names no turn: it is waiting on them wherever it is drawn.
+    await block.findByRole("radio", { name: "Ship Release it" });
+    expect(block.queryByTestId("turn-ask-1")).toBeNull();
+    // The decision offers options and none is picked, so the card's action asks back: one press
+    // sends the box as a question back.
+    await user.click(block.getByLabelText("Ask a question back"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
@@ -339,7 +408,7 @@ test("a closed issue's current document shows a withdrawn block's record from it
 });
 
 test("a copy on a saved version that records no answer state finds its source as the live card does", async () => {
-  // The source is on the issue's plan; the issue's asks list carries it under the same block id.
+  // The live text identifies the source. An ask with the same block id is not enough.
   const source: Ask = {
     ...blockAsk,
     answer: {
@@ -353,10 +422,26 @@ test("a copy on a saved version that records no answer state finds its source as
     state: "answered",
   };
   const queryClient = createQueryClient();
-  queryClient.setQueryData(["asks", "CORE-1"], [source]);
-  issueAskRows = [{ ...source, last_reply: null }];
+  const decoy: Ask = {
+    ...blockAsk,
+    block_artifact: { id: "artifact-notes", primary: false, slug: "notes-md" },
+    id: "ask-decoy",
+  };
+  queryClient.setQueryData(["asks", "CORE-1"], [decoy, source]);
+  issueAskRows = [decoy, source].map((ask) => ({ ...ask, last_reply: null }));
+  queryClient.setQueryData(["artifact", "artifact-1", "text"], {
+    asks: [
+      {
+        block_id: "b-1",
+        copied_from: source.id,
+        copied_from_document: "dispatch://CORE-1/artifact/plan",
+        state: "answered",
+      },
+    ],
+    markdown: ':::ask{#b-1 urgency="high" multiple="false"}\nShould we ship?\n:::\n',
+  });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  // A version this release wrote: the copy's opening line records no state and no source.
+  // An older saved version carries no state or source on its opening line.
   queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
@@ -596,7 +681,7 @@ test("a pane's decision block hosts its answer form and tells its host which que
     route_status_reason: null,
     replies: [],
   });
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: null, user: "alice" },
     state: "answered",

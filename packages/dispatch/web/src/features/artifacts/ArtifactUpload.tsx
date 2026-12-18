@@ -246,11 +246,6 @@ export function refreshOwnerArtifacts(
   return queryClient.invalidateQueries({ queryKey: ["agent-artifacts", owner.session] });
 }
 
-/** `text` added to the end of a draft, a space apart from what is already there. */
-export function appendToDraft(draft: string, text: string): string {
-  return `${draft}${draft.length === 0 || /\s$/.test(draft) ? "" : " "}${text}`;
-}
-
 /**
  * What an uploaded file adds to its draft. A picture (a PNG, JPEG, GIF or WebP by the browser's
  * reading of its type, the four kinds the server stores as a picture and a model is shown) is
@@ -288,6 +283,8 @@ export interface DraftUpload<Draft = void> {
   /** Uploads the files a drop holds to `owner`, in place of the drop, and adds their text to
    *  `draft`. */
   drop(event: DragEvent<HTMLElement>, owner: ArtifactOwner, draft: Draft): void;
+  /** Uploads files whose event the host already handled. */
+  take(files: readonly File[], owner: ArtifactOwner, draft: Draft): void;
   /** Uploads the selected files to `owner`, adds their text to `draft`, and resets the picker. */
   selectFiles(event: ChangeEvent<HTMLInputElement>, owner: ArtifactOwner, draft: Draft): void;
   /** Uploads still out. */
@@ -395,6 +392,15 @@ export function useDraftUploadWithCounter<Draft = void>({
       upload.mutate({ base, draft, file, owner, uploadSource });
     }
   };
+  const take = (
+    files: readonly File[],
+    owner: ArtifactOwner,
+    draft: Draft,
+    uploadSource?: UploadSource
+  ) => {
+    upload.forgetUnanswered();
+    void send(files, owner, draft, uploadSource);
+  };
   const receive = (
     files: FileList | null,
     owner: ArtifactOwner,
@@ -402,9 +408,8 @@ export function useDraftUploadWithCounter<Draft = void>({
     uploadSource?: UploadSource
   ): boolean => {
     if (files === null || files.length === 0) return false;
-    upload.forgetUnanswered();
     // Copy the files before a chooser resets or a clipboard or drop event ends.
-    void send([...files], owner, draft, uploadSource);
+    take([...files], owner, draft, uploadSource);
     return true;
   };
   return {
@@ -449,6 +454,7 @@ export function useDraftUploadWithCounter<Draft = void>({
       receive(input.files, owner, draft, DISPATCH_FILE_PICKER_UPLOAD_SOURCE);
       input.value = "";
     },
+    take,
   };
 }
 
@@ -458,9 +464,13 @@ export function useDraftUploadWithCounter<Draft = void>({
  *  draft the refused press went into lives at another owner than the one it shows, where a Retry
  *  would add the file's reference to the wrong message. */
 export function DraftUploadStatus<Draft>({
+  into = "your message",
+  offerRetry = true,
   showRefusal = true,
   upload,
 }: {
+  into?: string;
+  offerRetry?: boolean;
   showRefusal?: boolean;
   upload: DraftUpload<Draft>;
 }): ReactNode {
@@ -477,13 +487,13 @@ export function DraftUploadStatus<Draft>({
             stoppedNote(upload, STOPPED_UPLOAD_WORDS.what, STOPPED_UPLOAD_WORDS.made) ??
             uploadErrorMessage(upload.error)
           }
-          onRetry={upload.retry}
+          onRetry={offerRetry ? upload.retry : undefined}
           retrying={upload.isPending}
         />
       ) : null}
       {upload.madeUnanswered === null ? null : (
         <LandedWithoutAnswer what={`The upload of ${upload.madeUnanswered}`}>
-          Its reference was not added to your message.
+          Its reference was not added to {into}.
         </LandedWithoutAnswer>
       )}
     </>

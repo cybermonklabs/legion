@@ -1,3 +1,6 @@
+/** @stack real each send is a write the server delivers through the fake listener, and the
+ *  outcomes it draws are the server's own deliveries, its broadcast's exclusions and its
+ *  recorder's queued envelope, which only a live server makes */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { BroadcastCreated, Comment, Message, MessageRead } from "../web/src/api/types";
@@ -320,6 +323,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
 
     // Done, and the dialog again from the control: three recipients, one broadcast.
     await dialog.getByRole("button", { name: "Done" }).click();
+    await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
     await newMessage(page).click();
     await pickRecipients(page, [builder.title, checker.title, scribe.title]);
@@ -346,6 +350,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     ]);
     const created = (await (await broadcastWrite.response())?.json()) as BroadcastCreated;
     await dialog.getByRole("button", { name: "Done" }).click();
+    await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
 
     // Each session replies to its own copy, and with no reload the Inbox lists three Agent rows,
@@ -382,6 +387,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     for (const [messageId, reply] of replies) {
       const agentRowOf = inboxList(page).locator(`[data-inbox-row="${agentRowId(messageId)}"]`);
       await agentRowOf.locator("time").first().click();
+      await page.mouse.move(0, 0);
       await expect(agentRowOf).toHaveAttribute("data-inbox-selected", "true");
       await expect(inboxPane(page)).toContainText(reply);
     }
@@ -454,6 +460,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
       );
     }
     await dialog.getByRole("button", { name: "Done" }).click();
+    await page.mouse.move(0, 0);
     const issuePage = await alice.newPage();
     try {
       await issuePage.goto(`/issues/${issue.key}/conversation`);
@@ -498,6 +505,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     expect(writes, `the writes a refused issue comment made:\n${described(writes)}`).toEqual([]);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+    await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
 
     // `n` in a text field is the letter.
@@ -648,6 +656,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     );
     await expect(outcomeOf(page, unknown.session_id)).toContainText("Left out: no live session");
     await dialog.getByRole("button", { name: "Done" }).click();
+    await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
 
     /** Picks the unknown session alone: listed again to be picked (a reseed, since the listener
@@ -693,6 +702,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(queuedOutcome).toContainText(unknown.session_id);
     expect(await queuedOutcome.textContent()).not.toContain("Left out");
     await dialog.getByRole("button", { name: "Done" }).click();
+    await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
 
     // Again, with the page's read of the message answering what Dispatch records where it has no
@@ -722,6 +732,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     expect(failedLabel, "the failed send's outcome").not.toContain("Left out");
     await page.unroute(/\/api\/v1\/messages\/[^/]+$/);
     await dialog.getByRole("button", { name: "Done" }).click();
+    await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
 
     // The same unlisted recipient is mentioned on an issue, not left out of a broadcast.
@@ -761,6 +772,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(failedMention).toContainText(`Failed: ${failure}`);
     await expect(failedMention).not.toContainText(/left out/i);
     await dialog.getByRole("button", { name: "Done" }).click();
+    await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
 
     // Last, 101 sessions from a registry of 101: Send refused in the dialog, and no request.
@@ -932,6 +944,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
 
     // Done gives the focus back to the control.
     await done.click();
+    await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
     expect(
       await holdsFocus(control),
@@ -1051,7 +1064,9 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
     const dialog = composeDialog(page);
     const field = dialog.getByRole("textbox", { name: "Comment" });
     const word = "Check the relay before the release";
-    const note = dialog.getByText(/^Dispatch has not confirmed this message\./);
+    const note = dialog.getByText(
+      /^Dispatch has not confirmed your comment: it may have been posted\./
+    );
     const pending = pendingWrites(page);
     await field.fill(word);
     await dialog.getByRole("button", { exact: true, name: "Send" }).click();

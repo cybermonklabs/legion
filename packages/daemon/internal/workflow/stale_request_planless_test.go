@@ -30,9 +30,9 @@ func walkTodaysLineTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 	}
 }
 
-// A run the release before started has no plan rows, and walks today's line. An architect's
-// sign_off, request_backward_move and retry_or_escalate on such a run are judged again on the
-// record their fact reads, as they are on a run with plan rows
+// A run the release before started with no plan rows receives the default plan at the upgrade.
+// An architect's sign_off, request_backward_move and retry_or_escalate on that run are judged
+// again on the record their fact reads, as they are on an owner's plan
 // (TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads). Between the route's read and the fact,
 // the root can leave and be admitted again with its work back where it stood, and in accepting a
 // move back can send the work back so that accepting starts again in the same generation. Each
@@ -79,19 +79,21 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 			t.Run(request.name+": "+window.name, func(t *testing.T) {
 				pool := migratedPool(t)
 				engine := stepEngine(nil)
-				// LEGION-208 at generation 1 as the release before left it: in reviewing, which the
-				// reviewer's approval ends into accepting, or held from implementing.
+				// The issue-plan way back removes the old run's plan rows; the step-run upgrade
+				// restores today's default plan before the route reads the issue.
 				if request.at == phase.Accepting {
-					stepRoot(t, pool, phase.Reviewing)
+					seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
+					rollForwardWithoutPlan(t, pool, "LEGION-208")
 					move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 				} else {
-					stepRoot(t, pool, phase.Implementing)
+					seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 					holdFrom(t, pool, "LEGION-208", phase.Implementing)
+					rollForwardWithoutPlan(t, pool, "LEGION-208")
 				}
 				by, _, readEntry := treeArchitectsRead(t, pool, engine, "LEGION-208")
 				read := issueOf(t, pool, engine, "LEGION-208")
-				if rows := planRowsOf(t, pool, read.Key); read.Phase != request.at || read.Generation != 1 || rows != [3]int{} {
-					t.Fatalf("premise: the route read %s in %s at generation %d with plan rows %v, want %s at generation 1 with none",
+				if rows := planRowsOf(t, pool, read.Key); read.Phase != request.at || read.Generation != 1 || rows != [3]int{1, 1, len(record.TodaysSteps)} {
+					t.Fatalf("premise: the route read %s in %s at generation %d with plan rows %v, want %s at generation 1 on the upgraded default plan",
 						read.Key, read.Phase, read.Generation, rows, request.at)
 				}
 				fact := request.fact(by, read, readEntry)
@@ -102,7 +104,7 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 				before, standingEntry := standingOf(t, pool, engine, read.Key, planned), openStepOf(t, pool, engine, read.Key)
 				result := applyFacts(t, pool, engine)("request", fact)
 				if window.between == nil {
-					if after := issueOf(t, pool, engine, read.Key); result.Refusal != nil || !request.moved(after) {
+					if after := issueOf(t, pool, engine, read.Key); result.Refusal != nil || !request.moved(after, readOnlyWalk(t, pool, engine, read.Key)) {
 						t.Fatalf("the %s = %+v, and %s stands in %s; want it taken", request.name, result.Refusal, read.Key, after.Phase)
 					}
 					return

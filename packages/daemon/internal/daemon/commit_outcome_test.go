@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -132,6 +133,7 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 	putOutboxIssue(t, direct, record.NewStore(), record.Issue{Key: listedRoot, Tree: listedRoot, Project: "CAPTURE", Title: listedRoot,
 		Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", LastDispatchSeq: 1})
+	seedFixtureRank(t, direct, "CAPTURE", nil, []string{listedRoot}, []string{listedRoot})
 	return &reconcileRig{direct: direct, fault: fault, logged: logged, w: w, listing: listing}
 }
 
@@ -139,7 +141,7 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 // boot, judging the summaries its keep keeps, here every one. The keys it refused, older than an
 // applied fact, are none here: the rig applies no fact.
 func (r *reconcileRig) reconcile(ctx context.Context) error {
-	_, err := r.w.reconcileListing(ctx, r.listing, func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }, false)
+	_, _, err := r.w.reconcileListing(ctx, r.listing, func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }, false, nil)
 	return err
 }
 
@@ -369,7 +371,7 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), direct, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {
-			if err := record.NewStore().PutIssue(context.Background(), tx, record.Issue{
+			if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 				Key: seed.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: seed.key, Tree: seed.key, Phase: phase.Admitted,
 				Generation: 1, Status: "todo", Rank: seed.rank, HandedOver: true, LastDispatchSeq: 1,
 			}); err != nil {
@@ -389,6 +391,8 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	if !admission.Held() {
 		t.Fatal("Held() = false after the reconcile read a record behind Dispatch, want it held")
 	}
+	// Keep the release itself responsible for the grant, even while its commit reply is lost.
+	seedFixtureRank(t, direct, "CAPTURE", nil, []string{"LEGION-HELD", "LEGION-NEXT"}, []string{"LEGION-HELD", "LEGION-NEXT"})
 
 	// The id the hold-release poll gives this reading (pollHoldReleaseWith), so each retry below
 	// is the poll's own retry of the same reading.

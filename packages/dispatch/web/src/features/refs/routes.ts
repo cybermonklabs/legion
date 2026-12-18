@@ -6,17 +6,23 @@
  * page's address imports that module and not this one.
  */
 import { shortSessionId } from "@legion/contracts/actor-label";
+import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
-import { isSessionId, SESSION_ID_PATTERN } from "@legion/contracts/dispatch-text-rules";
+import {
+  isPendingPictureAddress,
+  isSessionId,
+  SESSION_ID_PATTERN,
+} from "@legion/contracts/dispatch-text-rules";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
+import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import type { Artifact } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
-import { INBOX_ROW_TYPES } from "../inbox/list-row";
+import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
 import {
   artifactRoute,
@@ -97,11 +103,18 @@ export type InboxSort = (typeof INBOX_SORTS)[number];
 export const INBOX_GROUP_BYS = [...INBOX_DIMENSIONS, "waiting-on", "none"] as const;
 export type InboxGroupBy = (typeof INBOX_GROUP_BYS)[number];
 
-/** Which of the reader's two lists is shown, the View menu's **Show**: their Inbox - every
- *  undismissed row, read or not - or what they have dismissed out of it. `inbox` is the default
- *  and is left out of the address, where the other is `?show=dismissed`. */
-export const INBOX_SHOWS = ["inbox", "dismissed"] as const;
+/** Which of the reader's two lists is shown: their Inbox - every undismissed row, read or not -
+ *  or Done, the threads they dismissed out of it and the asks they answered or replied to, which
+ *  the Done control in the Inbox's head opens. `inbox` is the default and is left out of the
+ *  address, where the other is `?show=done`. */
+export const INBOX_SHOWS = ["inbox", "done"] as const;
 export type InboxShow = (typeof INBOX_SHOWS)[number];
+
+/** Done's one narrowing of its own, **Answered by** (`?answered_by=`): the answered asks whose
+ *  answer an agent made through a personal token of the reader's that holds `approve` (`agent`),
+ *  and every other answered ask (`you`). Either keeps answered asks alone. */
+export const INBOX_ANSWERED_BY = ["agent", "you"] as const;
+export type InboxAnsweredBy = (typeof INBOX_ANSWERED_BY)[number];
 
 /** The value every filter uses for a row the field says nothing about: an issue with no
  *  priority, a thread with no urgency, a row belonging to no project. */
@@ -121,17 +134,12 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
 > = {
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
-  type: INBOX_ROW_TYPES,
+  type: INBOX_THREAD_TYPES,
   urgency: INBOX_URGENCY_VALUES,
 };
 
-/** The slug of an issue's `decisions.md`, the document its Decisions tab is a view of. */
-export const DECISIONS_DOCUMENT_SLUG = "decisions-md";
-
 const issueKeyOnlyPattern = new RegExp(`^${issueKeyPattern}$`);
 const projectKeyOnlyPattern = new RegExp(`^${projectKeyPattern}$`);
-/** The slug Dispatch gives a document, the one a reference can name. */
-const artifactSlugPattern = "[a-z0-9]+(?:-[a-z0-9]+)*";
 const artifactSlugOnlyPattern = new RegExp(`^${artifactSlugPattern}$`);
 const issueArtifactReferencePattern = new RegExp(
   `^artifact/(${artifactSlugPattern})(?:@v([1-9]\\d*))?$`
@@ -435,14 +443,6 @@ function pageRoutes(
   if (route.kind === "threads") {
     return undefined;
   }
-  // The Decisions tab is a view of the issue's decisions.md, so its page names that document,
-  // whatever its fragment, as the server's `text` and the agent client read the page.
-  if (route.kind === "decisions") {
-    return {
-      block: undefined,
-      page: { key: route.key, kind: "artifact", slug: DECISIONS_DOCUMENT_SLUG },
-    };
-  }
   if ("slug" in route && !artifactSlugOnlyPattern.test(route.slug)) {
     return undefined;
   }
@@ -504,7 +504,8 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   // An issue's tabs are the issue: the grammar lets only `spec`, `artifact/…`, `ask/…`,
   // `comment/…` and `message/…` follow an issue key, so the eight forms this once wrote -
   // verification, plan, steps, activity, children, artifacts, collaborators and the
-  // conversation's `log` - were references the server refused to read.
+  // conversation's `log` - were references the server refused to read. The Decisions tab, whose
+  // `decisions` the server reads as the issue, is written as the issue too.
   if (isPlainIssueRoute(route) || route.kind === "conversation") {
     return issue;
   }
@@ -519,9 +520,6 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   // Threads' pages are the issue too, and no reference names them.
   if (route.kind === "threads") {
     return issue;
-  }
-  if (route.kind === "decisions") {
-    return `${issue}/artifact/${DECISIONS_DOCUMENT_SLUG}`;
   }
   if (route.kind === "artifact") {
     return `${issue}/artifact/${encodeURIComponent(route.slug)}${
@@ -601,7 +599,7 @@ export function referencedArtifact(route: DispatchReferenceRoute): ReferencedArt
  *  which is its file name, and an issue and its spec by the issue's title. A reference that
  *  names a document is titled by that document alone: one its issue does not hold has no title,
  *  never its issue's, which would name a node the reference does not name. The issue page
- *  publishes a whole document's name by this rule (`issue-page/tree-drafts.ts`'s
+ *  publishes a whole document's name by this rule (`issue-page/target-naming.ts`'s
  *  `treeContext`), so a line its batched read feeds names the document as a link to it does. */
 export function issueOrDocumentTitle(
   route: DispatchReferenceRoute | undefined,
@@ -644,6 +642,21 @@ export function pictureReference(attrs: {
   const named = referencedArtifact(route);
   const alt = String(attrs.alt ?? "").trim();
   return { caption: alt === "" ? (named?.slug ?? "") : alt, named, route, source };
+}
+
+export function pendingPictureSpec(attrs: {
+  readonly alt?: unknown;
+  readonly src?: unknown;
+}): DOMOutputSpec | undefined {
+  if (!isPendingPictureAddress(String(attrs.src ?? ""))) return;
+  const alt = String(attrs.alt ?? "").trim();
+  const caption = alt === "" ? "picture" : alt;
+  const name = `Uploading ${caption}`;
+  return [
+    "span",
+    { "data-dispatch-pending-picture": "", role: "img", "aria-label": name },
+    `${name}…`,
+  ];
 }
 
 /** The project document an item with no issue belongs to: what `itemRoute` needs to name that
@@ -737,8 +750,6 @@ export function shortForm(route: DispatchReferenceRoute): string {
       return `${route.key} log`;
     case "handoff":
       return `${route.key} handoff`;
-    case "decisions":
-      return `${route.key} decisions`;
     case "dashboard":
       return `${route.key} dashboard`;
     case "threads":
