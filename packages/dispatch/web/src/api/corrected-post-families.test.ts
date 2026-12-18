@@ -1210,6 +1210,64 @@ const ROWS: readonly WriteRow[] = [
     key: ["references", "to", `dispatch://CORE-1/comment/${POST}#b-b2@v1`],
     kind: "comment",
   },
+  // An issue's Referenced by list read a page at a time (`referencedByPagesQuery`), as both issue
+  // pages draw it: an edge from the comment on its first page, and one from a block of it on its
+  // second.
+  {
+    answer: {
+      pageParams: [0, 20],
+      pages: [
+        {
+          items: [
+            {
+              created_at: "2026-11-19T00:00:00Z",
+              direction: "in",
+              excerpt: { text: OLD_WORDS, text_tree: WORDS_TREE },
+              kind: "mentions",
+              node: { id: POST, kind: "comment" },
+              source_seq: 7,
+            },
+          ],
+          limit: 20,
+          more: true,
+          node: { id: "CORE-1", kind: "issue" },
+          offset: 0,
+          sources: [{ key: `dispatch://OPS-1/comment/${POST}`, nodes: 2 }],
+          total: null,
+        },
+        {
+          items: [
+            {
+              created_at: "2026-11-19T00:00:00Z",
+              direction: "in",
+              excerpt: { block_id: "b2", text: OLD_WORDS },
+              kind: "mentions",
+              node: {
+                block_id: "b2",
+                id: `comment/${POST}#b2`,
+                kind: "block",
+                parent: { id: POST, kind: "comment" },
+              },
+              source_seq: 8,
+            },
+          ],
+          limit: 20,
+          more: false,
+          node: { id: "CORE-1", kind: "issue" },
+          offset: 20,
+          sources: [{ key: `dispatch://OPS-1/comment/${POST}`, nodes: 2 }],
+          total: null,
+        },
+      ],
+    },
+    copies: (answer) => [
+      marksAt(answer, "pages", 0, "items", 0, "node"),
+      marksAt(answer, "pages", 1, "items", 0, "node"),
+    ],
+    family: "referenced-by",
+    key: ["referenced-by", "dispatch://CORE-1", "details"],
+    kind: "comment",
+  },
   // The Artifacts tab's references read (`ReferenceLinkRow`), which names each row's post, or the
   // post of its block, by the head of its words: a comment that links to the issue, and a block
   // of a message the issue links to.
@@ -1302,6 +1360,24 @@ for (const row of ROWS) {
     }
   });
 }
+
+// The count of an issue's Referenced by list (`referencedByCountQuery`) is a number alone, which
+// no correction moves: the family is listed as holding no post, and a correction leaves its answer
+// as the cache holds it.
+test("an edit and a delete leave an issue's Referenced by count as it was, a family listed as holding no post", () => {
+  const client = new QueryClient();
+  const key = ["referenced-by-count", "dispatch://CORE-1", "details"];
+  const count = { count: 2 };
+  client.setQueryData(key, count);
+  markCorrectedPost(client, correction("comment", POST, true));
+  markCorrectedPost(client, POST_DELETES.comment);
+  markCorrectedPost(client, POST_DELETES.message);
+  expect(client.getQueryData<{ count: number }>(key)).toBe(count);
+  expect({
+    listed: Object.hasOwn(NO_POST_FAMILIES, "referenced-by-count"),
+    written: Object.hasOwn(CORRECTED_POST_FAMILIES, "referenced-by-count"),
+  }).toEqual({ listed: true, written: false });
+});
 
 // The issue's references read names the row of the post, or of a block of it, by the head of the
 // post's words: a delete empties that name beside the node's mark, and leaves the row of another
