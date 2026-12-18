@@ -446,7 +446,7 @@ async function settle(driving: Driving, what: string): Promise<void> {
         return same && Date.now() - moved >= QUIET_MS;
       },
       {
-        intervals: [500, 500, 1_000],
+        intervals: [100, 250],
         message: `${what} settled: quiet frames, and the store, live text and rooms unchanged`,
         timeout: remaining(driving, 90_000),
       }

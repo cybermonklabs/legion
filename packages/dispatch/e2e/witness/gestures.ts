@@ -1,8 +1,9 @@
 /** Real input and API producers of the edits in `cases.ts`. A step with several producers tries
  *  them in the table's order on fresh documents and fresh writer contexts, with frames held both
- *  ways. Only its own settled tree can qualify a candidate. The concurrent run then starts from
- *  another fresh copy of the seed; a failed attempt is never its baseline. Each candidate's tree
- *  and reason go into the final witness record, including on an unexercised case. */
+ *  ways, once for each worker and process (`prepareSteps`). Only its own settled tree can qualify
+ *  a candidate. The concurrent run then starts from another fresh copy of the seed; a failed
+ *  attempt is never its baseline. Each candidate's tree and reason go into every witness record
+ *  that takes the qualification, including on an unexercised case. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { EditorView, ProseMirrorNode } from "@legion/proof-editor/testing";
@@ -16,6 +17,7 @@ import {
   editArtifact,
   getArtifact,
 } from "../api";
+import type { DispatchProcess } from "../harness-processes";
 import { documentEditor, paste, placeCaret, selectTextIn } from "../editor";
 import { settledValue } from "../settled";
 import { type Browser, expect, type Locator, type Page, type TestInfo } from "../test";
@@ -554,6 +556,46 @@ function preparedStep(
   };
 }
 
+/** The step `selected` makes, an API producer's on the API's writer, or, where no producer made it,
+ *  a step that throws when run: `fatal` where a trial met an error, otherwise every reason why. */
+function preparedOf(
+  step: WitnessStep,
+  selected: ProducerName | undefined,
+  trials: readonly ProducerTrial[],
+  fatal: unknown
+): PreparedStep {
+  if (selected !== undefined) {
+    const actual = producers[selected].by === "api" ? { ...step, writer: "api" as const } : step;
+    return preparedStep(actual, selected, trials);
+  }
+  return {
+    fallback: false,
+    producer: "none",
+    programmatic: false,
+    run: async () => {
+      if (fatal !== undefined) throw fatal;
+      const reasons = trials.map((trial) => `${trial.producer}: ${trial.why}`).join("; ");
+      throw new Error(`no producer made ${step.writer}'s step: ${reasons}`);
+    },
+    step,
+    trials,
+  };
+}
+
+/** What a worker's qualification of one step on one process found: the producer it selected, or
+ *  none, with every candidate it tried. A case's alone controls hold the case's own step objects,
+ *  so a step is one key for the case's orders and its controls alike. */
+interface Qualified {
+  readonly selected: ProducerName | undefined;
+  readonly trials: readonly ProducerTrial[];
+}
+
+/** Each step this worker qualified, on each process. The candidates' trees depend only on the
+ *  build, the seed and the process, so the first row of a worker that needs a step qualifies it
+ *  and the case's later rows on that worker take its result, the row that tried each candidate
+ *  named in its trial (`madeIn`). A trial that met an error is kept by no row but its own. */
+const qualified = new Map<WitnessStep, Map<DispatchProcess, Qualified>>();
+
 /** Selects the producer in the same order for a case and its single-writer controls. An exception
  *  is a run error, not permission to fall through: only a settled tree that lacks the intended
  *  edit admits the next candidate. Every candidate gets its own seed and context. */
@@ -571,6 +613,13 @@ export async function prepareSteps(
       out.push(preparedStep(step, candidates[0]));
       continue;
     }
+    const process = topology.writers[step.writer];
+    if (process === undefined) throw new Error(`the topology places no ${step.writer}`);
+    const known = qualified.get(step)?.get(process);
+    if (known !== undefined) {
+      out.push(preparedOf(step, known.selected, known.trials, undefined));
+      continue;
+    }
     if (!madeProject) {
       await createProject({ key: "TRY", name: "Producer trials" });
       madeProject = true;
@@ -579,8 +628,6 @@ export async function prepareSteps(
     let selected: ProducerName | undefined;
     let fatal: unknown;
     for (const producer of candidates) {
-      const process = topology.writers[step.writer];
-      if (process === undefined) throw new Error(`the topology places no ${step.writer}`);
       const issue = await createIssue(
         {
           force: true,
@@ -646,23 +693,12 @@ export async function prepareSteps(
       }
       if (selected !== undefined || fatal !== undefined) break;
     }
-    if (selected !== undefined) {
-      const actual = producers[selected].by === "api" ? { ...step, writer: "api" as const } : step;
-      out.push(preparedStep(actual, selected, trials));
-    } else {
-      out.push({
-        fallback: false,
-        producer: "none",
-        programmatic: false,
-        run: async () => {
-          if (fatal !== undefined) throw fatal;
-          const reasons = trials.map((trial) => `${trial.producer}: ${trial.why}`).join("; ");
-          throw new Error(`no producer made ${step.writer}'s step: ${reasons}`);
-        },
-        step,
-        trials,
-      });
+    if (fatal === undefined) {
+      const byProcess = qualified.get(step) ?? new Map<DispatchProcess, Qualified>();
+      byProcess.set(process, { selected, trials });
+      qualified.set(step, byProcess);
     }
+    out.push(preparedOf(step, selected, trials, fatal));
   }
   // A control points at the exact same step object as its case, rather than a copy with a
   // different producer order. This keeps selection tied to the concurrent case it controls.
