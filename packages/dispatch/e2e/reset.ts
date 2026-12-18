@@ -521,6 +521,13 @@ export const processTables = [
   "outbox_kept_expiry_cursor",
 ] as const;
 
+/** The tables of `processTables` whose rows a block's restore keeps as they stand on the stack's
+ *  database (`databaseCopies`): all but `dashboard_assets`, the web build's file contents. A
+ *  server writes those once, when it publishes its build at boot, so a template holds the rows the
+ *  stack's database holds, and moving them took 0.8 to 1.6 s with the other server rows in each
+ *  import that moved them (INFRA-8839 B0's run bj-20261218t201745-3c3c032b-eb77). */
+const restoreKeeps = processTables.filter((table) => table !== "dashboard_assets");
+
 // The reset's delete locks its tables one at a time, in its own order, waiting for each while it
 // holds the ones before it. A transaction that reads two of those tables in another order can
 // close a cycle with it (the Inbox reads asks before comments, the sidebar issues before
@@ -1005,7 +1012,7 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
   const seeded = new Map<string, SeededIds>();
   let copies: DatabaseCopies | undefined;
   const swapped = async (copy: (copies: DatabaseCopies) => Promise<void>): Promise<void> => {
-    copies ??= databaseCopies(harness.databaseUrl());
+    copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps);
     const made = copies;
     await harness.step("quiesce", harness.quiesce);
     await harness.step("hold", harness.hold);
@@ -1026,7 +1033,7 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
       const { template, title } = blockKey(seed);
       const adopted = harness.adopted?.get(template);
       if (!seeded.has(template) && adopted !== undefined) {
-        copies ??= databaseCopies(harness.databaseUrl());
+        copies ??= databaseCopies(harness.databaseUrl(), restoreKeeps);
         await copies.adopt(template);
         seeded.set(template, adopted);
       }

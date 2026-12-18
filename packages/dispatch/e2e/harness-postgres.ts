@@ -38,7 +38,8 @@
  *  directory and starts every server with it preloaded, at the same path, so a row can make the
  *  disk stop answering (e2e/disk-stall.ts). */
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -707,7 +708,12 @@ function sequencesBackTo(sequences: string): string {
 }
 
 /** The copies one worker's blocks take of the database `url` names, which this process's psql
- *  session (`sql`) must be on. */
+ *  session (`sql`) must be on. Each table of `kept` that the database holds keeps its rows through
+ *  a restore as they stand on the database before it: the server's own process rows
+ *  (`processTables`, e2e/reset.ts), which a template holds as they stood when it was made, and a
+ *  restore that put those back rewound the server's registration to the template's, so that its
+ *  next heartbeat found it lapsed and joined the registry again (INFRA-8839 B0's run
+ *  bj-20261218t204036-f56c59fd-aea5: 51 rejoins in its two targets, none at the base). */
 export interface DatabaseCopies {
   /** Copies the database as it stands to a new database `template`, then starts the copy of it
    *  that the next `restore` takes. */
@@ -716,11 +722,11 @@ export interface DatabaseCopies {
    *  it, and no copy of it is started. Each import of a block state into this stack starts from it
    *  (`importBlockTemplate`). */
   snapshot(database: string): Promise<void>;
-  /** Puts the copy of `template` made since the last step in place of the database. Every
-   *  sequence then stands where it stood before, if that is past where the template left it: the
-   *  server keeps the ids it has seen in memory - the event log's relay and horizon read only above
-   *  the last event id they passed - and the reset this replaces never turns a sequence back, so
-   *  neither does this. */
+  /** Puts the copy of `template` made since the last step in place of the database, with the rows
+   *  of `kept` as they stood before. Every sequence then stands where it stood before, if that is
+   *  past where the template left it: the server keeps the ids it has seen in memory - the event
+   *  log's relay and horizon read only above the last event id they passed - and the reset this
+   *  replaces never turns a sequence back, so neither does this. */
   restore(template: string): Promise<void>;
   /** Takes `template`, which a process before this one made in this database's server
    *  (`importBlockTemplate`, or this process's own predecessor on the stack), as one of this
@@ -734,7 +740,8 @@ export interface DatabaseCopies {
   dispose(): Promise<void>;
 }
 
-export function databaseCopies(url: string): DatabaseCopies {
+export function databaseCopies(url: string, kept: readonly string[] = []): DatabaseCopies {
+  for (const table of kept) harnessDatabase(table);
   const { admin, name } = databaseAt(url);
   const next = (template: string): string => harnessDatabase(`${template}_next`);
   const old = (template: string): string => harnessDatabase(`${template}_old`);
@@ -787,6 +794,12 @@ export function databaseCopies(url: string): DatabaseCopies {
     );
     await connect(name);
   };
+  // The tables of `kept` the database holds, read once; and the files their rows wait in while a
+  // restore swaps the databases, which are in two databases no statement reaches both of.
+  let keptHere: Promise<string[]> | undefined;
+  let carried: string | undefined;
+  const keptCounts = (tables: readonly string[]): string =>
+    `select concat_ws(' ', ${tables.map((table) => `(select count(*) from public.${table})`).join(", ")})`;
   return {
     async freeze(template) {
       templates.add(harnessDatabase(template));
@@ -798,6 +811,29 @@ export function databaseCopies(url: string): DatabaseCopies {
       await making;
       await inSession(endServerBackends(name));
       const sequences = await inSession(sequencesNow);
+      keptHere ??= inSession(
+        "select coalesce(string_agg(relname, ',' order by relname), '') from pg_class " +
+          `where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relname = any(array[${kept.map((table) => `'${table}'`).join(", ")}]::text[])`
+      ).then((names) => (names === "" ? [] : names.split(",")));
+      const tables = await keptHere;
+      carried ??=
+        tables.length === 0 ? undefined : mkdtempSync(join(tmpdir(), "dispatch-e2e-kept-"));
+      const file = (table: string): string => join(carried ?? "", table);
+      // Each script's last line is the count of each table's rows, which a load that failed part
+      // way changes: psql runs on past a meta-command that fails, and judges only the last query.
+      const before =
+        tables.length === 0
+          ? ""
+          : (
+              await inSession(
+                [
+                  ...tables.map((table) => `\\copy public.${table} to '${file(table)}'`),
+                  `${keptCounts(tables)};`,
+                ].join("\n")
+              )
+            )
+              .split("\n")
+              .at(-1);
       await connect("postgres");
       await inSession(
         endServerBackends(name),
@@ -805,6 +841,26 @@ export function databaseCopies(url: string): DatabaseCopies {
         `alter database ${next(template)} rename to ${name}`
       );
       await connect(name);
+      if (tables.length > 0) {
+        // The rows go in with no trigger run on them, as `importBlockTemplate` loads its rows.
+        const after = (
+          await inSession(
+            [
+              `set session_replication_role = replica; ${tables.map((table) => `delete from public.${table};`).join(" ")}`,
+              ...tables.map((table) => `\\copy public.${table} from '${file(table)}'`),
+              "reset session_replication_role;",
+              `${keptCounts(tables)};`,
+            ].join("\n")
+          )
+        )
+          .split("\n")
+          .at(-1);
+        if (after !== before) {
+          throw new Error(
+            `The restore of ${template} put back other rows of ${tables.join(", ")} than the database held: ${before} before, ${after} after.`
+          );
+        }
+      }
       await inSession(sequencesBackTo(sequences));
       makeBeside([`drop database ${old(template)}`, ...copyOf(template)]);
     },
@@ -823,6 +879,8 @@ export function databaseCopies(url: string): DatabaseCopies {
       try {
         await making;
       } finally {
+        if (carried !== undefined) rmSync(carried, { force: true, recursive: true });
+        carried = undefined;
         const made = [...templates]
           .filter((template) => !adopted.has(template))
           .flatMap((template) => [next(template), old(template), template]);
@@ -847,13 +905,13 @@ export function databaseCopies(url: string): DatabaseCopies {
 // stop, a copy of the 494 MB data directory, which ext4 cannot reflink, 1.05 s, and a start, which
 // must come before any stack's Dispatch server starts on it).
 //
-// The dump is taken with the stack's own server held off it, as the freeze took it, so it holds
+// A template is taken with the stack's own server held off it, as the freeze took it, so it holds
 // the stack's server-process rows too: its registration, its leases and the builds it published
 // at boot (`processTables`, e2e/reset.ts). Another stack's server reads its own rows, and a copy
 // that held only the seeding server's would leave it unregistered at its next heartbeat, its leases
-// gone, from its first restore on. So each import starts from a copy of the importing stack's own
-// database, taken before any row (`DatabaseCopies.snapshot`), which holds that stack's rows of
-// those tables, and loads the dump's rows of every other table in place of the copy's.
+// gone, from its first restore on. So the dump leaves those tables' rows out, and each import
+// starts from a copy of the importing stack's own database (`DatabaseCopies.snapshot`), which holds
+// that stack's rows of them, and loads the dump's rows of every other table in place of the copy's.
 //
 // Only rows move: the schema is the same migrations' in every stack. A whole restore made the
 // schema again in each import, and then put the importing stack's rows of `processTables`, the web
@@ -883,17 +941,21 @@ function databaseOn(url: string, database: string): string {
   return databaseAt(url).admin.replace(/\/postgres(?=[?#]|$)/u, `/${harnessDatabase(database)}`);
 }
 
-/** Writes the template `template` of the server `url` names to `file`, uncompressed: compressed,
- *  the dump took 2.6 s rather than 0.66 s. */
+/** Writes the rows of the template `template` of the server `url` names to `file`, every table's
+ *  but `processTables`', uncompressed: compressed, a whole dump took 2.6 s rather than 0.66 s. The
+ *  schema stays out, since every stack's is the same migrations' (`importBlockTemplate`). */
 export async function dumpBlockTemplate(
   bin: string,
   url: string,
   template: string,
-  file: string
+  file: string,
+  processTables: readonly string[]
 ): Promise<void> {
   await execFileAsync(join(bin, "pg_dump"), [
     "--format=custom",
     "--compress=0",
+    "--data-only",
+    ...processTables.map((table) => `--exclude-table-data=public.${table}`),
     `--file=${file}`,
     databaseOn(url, template),
   ]);

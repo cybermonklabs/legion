@@ -400,7 +400,7 @@ test.skipIf(!superuser || pgRestore === null)(
         expect(await rows(base, table)).not.toBe(await rows(seeding, table));
       }
       const dump = join(out, "seeding.dump");
-      await dumpBlockTemplate(bin, server, seeding, dump);
+      await dumpBlockTemplate(bin, server, seeding, dump, ["server_processes"]);
       const data = await writeTemplateData(bin, dump, ["server_processes"], join(out, "rows.sql"));
       expect(data.tables).not.toContain('"public"."server_processes"');
       await importBlockTemplate({ base, bin, data, template, url: server });
@@ -428,6 +428,35 @@ test.skipIf(!superuser || pgRestore === null)(
       for (const name of [seeding, importing, base, template, `${template}_next`]) {
         await dropDatabase(server, name);
       }
+    }
+  },
+  copyBound
+);
+
+test.skipIf(!superuser)(
+  "a restore leaves the server-process rows as they stand on the stack's database, not as the template holds them",
+  async () => {
+    calls = [];
+    // A server-process table of `processTables` (e2e/reset.ts): its row is the server's own, and
+    // its heartbeat moves on after the template is made.
+    await sql(
+      "create table server_processes (id text primary key, heartbeat int not null)",
+      "insert into server_processes values ('this server', 1)"
+    );
+    const states = blockStates(harness());
+    try {
+      const seed = corpus({ titles: ["india"] });
+      await states.state(seed);
+      await states.settled();
+      await sql("update server_processes set heartbeat = 2", "update issues set title = 'juliet'");
+      await states.state(seed);
+      expect(await titles()).toBe("india");
+      expect(await sql("select id || ' ' || heartbeat from server_processes")).toBe(
+        "this server 2"
+      );
+    } finally {
+      await states.dispose();
+      await sql("drop table server_processes");
     }
   },
   copyBound

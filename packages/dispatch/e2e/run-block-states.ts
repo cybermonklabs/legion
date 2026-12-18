@@ -137,9 +137,9 @@ interface Imported {
 }
 
 /** `seedRunBlockStates`'s seeds and copies, with `out` the directory of the dumps. Each stack's
- *  seeding process copies its stack's database as the base of the imports into it, then takes
- *  every module and seeds its own share of their states (`ownShare`). The copies of a state start
- *  as soon as its dump is written and each other stack's base is made, while the stacks seed on. */
+ *  seeding process takes every module, seeds its own share of their states (`ownShare`), and
+ *  copies its stack's database as the base of the imports into it. The copies of a state start as
+ *  soon as its dump is written and each other stack's base is made, while the stacks seed on. */
 async function seedAndCopy(
   stacks: readonly Stack[],
   bin: string,
@@ -152,7 +152,7 @@ async function seedAndCopy(
     if (url === undefined) throw new Error(`${named}: stack ${stack.index} has no DATABASE_URL`);
     return url;
   };
-  // Each stack's base, made once its seeding process names it, or exits 0 having made it first.
+  // Each stack's base, made once its seeding process names it, or exits 0 having made it.
   const bases = new Map(stacks.map((stack) => [stack.index, Promise.withResolvers<void>()]));
   for (const base of bases.values()) base.promise.catch(() => undefined);
   const manifest: Record<string, SeededIds> = {};
@@ -213,8 +213,8 @@ async function seedAndCopy(
       `${named}: the seeding process of stack ${unfinished.map((stack) => stack.index).join(", ")} exited 0 before it finished its share of ${modules.join(", ")}; the seeding processes wrote:\n${said.join("\n") || "nothing"}`
     );
   }
-  // Each process made its base before its seeds, and a line of it or of a template that was not
-  // read before its process closed is taken now.
+  // Each process made its base, where its stack imports a state, before it exited; a line of it or
+  // of a template that was not read before its process closed is taken now.
   for (const base of bases.values()) base.resolve();
   for (const file of readdirSync(out).filter((name) => name.endsWith(".json"))) {
     copy(file.slice(0, -".json".length));
@@ -308,12 +308,13 @@ function ownShare(seeds: readonly BlockSeed[], share: number, shares: number): B
   return [...distinct.values()].filter((_, at) => at % shares === share);
 }
 
-/** This module run by Bun as a stack's seeding process (`seedAndCopy`): copies the stack
- *  `TEST_PARALLEL_INDEX` names as its base (`baseTemplate`) and names it on its stdout, then seeds
- *  its share of the states of `modules` (`ownShare`) there, writes each template's dump and its
- *  `Seeded` record to `out` while it seeds the next, names each template on its stdout once both
- *  are written, and last writes `share-<share>.done`. It writes each step's time to stderr, and
- *  where its share is empty, the paths it was started with and the modules. */
+/** This module run by Bun as a stack's seeding process (`seedAndCopy`): seeds its share of the
+ *  states of `modules` (`ownShare`) in the stack `TEST_PARALLEL_INDEX` names, writes each
+ *  template's rows (`dumpBlockTemplate`) and its `Seeded` record to `out` while it seeds the next,
+ *  and names each template on its stdout once both are written. Where another stack seeds a state,
+ *  it copies the stack's database as its base (`baseTemplate`) and names that too. Last it writes
+ *  `share-<share>.done`. It writes each step's time to stderr, and where its share is empty, the
+ *  paths it was started with and the modules. */
 async function seedInThisStack(
   out: string,
   share: number,
@@ -323,19 +324,6 @@ async function seedInThisStack(
   const bin = pgClientDirectory();
   if (bin === undefined) throw new Error(`${named}: no Postgres binaries to dump a template with`);
   const stack = Number(process.env.TEST_PARALLEL_INDEX ?? "0");
-  // The stack's database before any seed, held off its server as a freeze holds it. Each line this
-  // process writes to stdout is written at once, so no exit loses it.
-  const based = Date.now();
-  await api.quiesceDocuments();
-  await api.holdDatabase();
-  try {
-    await databaseCopies(databaseUrl()).snapshot(baseTemplate);
-  } finally {
-    await api.releaseDatabase();
-  }
-  console.error(`${named}: stack ${stack} copied its base in ${Date.now() - based} ms`);
-  writeSync(1, `${baseTemplate}\n`);
-  const states = stackBlockStates(api, (_title, body) => body());
   const seeds: BlockSeed[] = [];
   for (const path of modules) seeds.push(...(await importRunSeeds(path)));
   const own = ownShare(seeds, share, shares);
@@ -344,6 +332,26 @@ async function seedInThisStack(
       `${named}: stack ${stack} has no state to seed: its share ${share} of ${shares} of ${seeds.length} seeds; started as ${process.argv[1]}, this module ${self}, modules ${modules.join(", ")}`
     );
   }
+  // The stack's database, held off its server as a freeze holds it, as the base of each import
+  // into the stack: none where the stack seeds every state, and after its own seeds where it seeds
+  // any, since it then has nothing to import before its own seeds are done. Its rows of every table
+  // but `processTables` are replaced in each import, so they may be a seed's. Each line this
+  // process writes to stdout is written at once, so no exit loses it.
+  const copyBase = async (): Promise<void> => {
+    const based = Date.now();
+    await api.quiesceDocuments();
+    await api.holdDatabase();
+    try {
+      await databaseCopies(databaseUrl()).snapshot(baseTemplate);
+    } finally {
+      await api.releaseDatabase();
+    }
+    console.error(`${named}: stack ${stack} copied its base in ${Date.now() - based} ms`);
+    writeSync(1, `${baseTemplate}\n`);
+  };
+  const imports = new Set(seeds.map((seed) => blockKey(seed).template)).size > own.length;
+  if (imports && own.length === 0) await copyBase();
+  const states = stackBlockStates(api, (_title, body) => body());
   const dumps: Promise<void>[] = [];
   for (const seed of own) {
     const { template, title } = blockKey(seed);
@@ -354,7 +362,13 @@ async function seedInThisStack(
     await states.settled();
     const dumped = (async () => {
       const begun = Date.now();
-      await dumpBlockTemplate(bin, databaseUrl(), template, join(out, `${template}.dump`));
+      await dumpBlockTemplate(
+        bin,
+        databaseUrl(),
+        template,
+        join(out, `${template}.dump`),
+        processTables
+      );
       writeFileSync(join(out, `${template}.json`), JSON.stringify({ ids, stack } satisfies Seeded));
       console.error(`${named}: stack ${stack} dumped ${template} in ${Date.now() - begun} ms`);
       writeSync(1, `${template}\n`);
@@ -362,6 +376,7 @@ async function seedInThisStack(
     dumped.catch(() => undefined);
     dumps.push(dumped);
   }
+  if (imports && own.length > 0) await copyBase();
   await Promise.all(dumps);
   writeFileSync(join(out, `share-${share}.done`), `${dumps.length}\n`);
 }
