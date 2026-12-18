@@ -7,6 +7,7 @@ import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
+import { blockTextScope, EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { firstWordedBlock } from "../refs/tree-fragment";
 import type { IssueTreeReads, NodeChip } from "./issue-tree";
 import { NODE_TYPE_NAMES, NODE_TYPES, type NodeType, PRESET_NAMES } from "./page-words";
@@ -204,7 +205,13 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       if (firstWordedBlock(whole) === undefined) {
         return word === undefined ? undefined : { words: word };
       }
-      return word === undefined ? { tree: whole } : { fallback: word, tree: whole };
+      // api/reference_targets.go blockTrees reads the block whole, unlike its stored name, which
+      // the fallback above reads where the read sent no tree (`blockTextScope`).
+      return {
+        ...(word === undefined ? {} : { fallback: word }),
+        taskComments: blockTextScope(target.text_tree),
+        tree: whole,
+      };
     }
     // Else one of this issue's by the issue read, and another issue's by what the batched read
     // answered for it.
@@ -226,13 +233,15 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
       if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
       // A post is named by its citation (`citing`), so only an ask's words are read: a `#id`
-      // naming the ask reads it by its question.
+      // naming the ask reads it by its question. Its name, and the tree of it the read sends
+      // (`name_tree`), is a head, cut by refs/graph.go resolvedNode.name, not the complete
+      // question.
       if (target.kind !== "ask" && citesPost(route)) return { words: "" };
       const tree = storedTextReading(target.name, target.name_tree, "target-name", target);
-      return tree === undefined ? null : { tree };
+      return tree === undefined ? null : { taskComments: EMPTY_CUT, tree };
     }
     if (target.kind === "issue") {
-      return { tree: titleReading(titles.get(reference) ?? target.name) };
+      return { taskComments: WHOLE_TEXT, tree: titleReading(titles.get(reference) ?? target.name) };
     }
     const words = blockWords(target.name);
     return words === "" ? undefined : { words };
@@ -404,7 +413,7 @@ export function documentReading(
   const chipWord = documentWord(issue, own);
   return title === undefined
     ? { chipWord, words: chipWord }
-    : { chipWord, tree: titleReading(title) };
+    : { chipWord, taskComments: WHOLE_TEXT, tree: titleReading(title) };
 }
 
 /**

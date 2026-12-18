@@ -64,6 +64,7 @@ import {
   type SoftBreaks,
 } from "./markdown-engine";
 import { useLoadedEngine } from "./parsed-references";
+import type { TaskCommentScope } from "./task-comments";
 
 /** The closed set of render-path surfaces whose missing-tree parses this module counts. */
 export type ReadingSurface =
@@ -408,6 +409,10 @@ function sameHeadline(
  * reading made of it, a space, so only a hard break ends that line. `cut` still says only
  * whether the projected words were cut to `max`, and `addresses` holds only the line's own.
  *
+ * `taskComments` says which `<!-- -->` nodes of `tree` are the task form's comment, which the
+ * line reads as nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the
+ * producer's cut scope for a tree or text cut out of one.
+ *
  * `undefined` where neither is given, until the engine has answered (one pre-paint commit once
  * it is loaded on the page, and for a parsed body until the worker's answer lands), and for a
  * tree the schema refuses or an engine that cannot load: the surfaces that show a headline
@@ -416,6 +421,7 @@ function sameHeadline(
 export function useMarkdownHeadline(
   tree: DisplayTree | undefined,
   max: number,
+  taskComments: TaskCommentScope,
   markdown?: string,
   naming: ReferenceNaming = NO_REFERENCE_NAMING,
   firstLine = false
@@ -436,7 +442,9 @@ export function useMarkdownHeadline(
     }
     const fit = (document: ProseMirrorNode | undefined): void => {
       const next =
-        document === undefined ? undefined : headlineOf(document, max, naming, firstLine);
+        document === undefined
+          ? undefined
+          : headlineOf(document, max, naming, firstLine, taskComments);
       // A projection again over facts that change nothing of the line - a name read for a
       // reference it does not hold, a lookup made anew - keeps the headline in hand, so its
       // caller draws nothing again.
@@ -456,6 +464,6 @@ export function useMarkdownHeadline(
         fit(pending ? undefined : parsed);
       }
     );
-  }, [firstLine, markdown, max, naming, tree]);
+  }, [firstLine, markdown, max, naming, taskComments, tree]);
   return headline;
 }

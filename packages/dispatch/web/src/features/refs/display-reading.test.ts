@@ -22,6 +22,7 @@ import * as markdownEngine from "./markdown-engine";
 import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
+import { WHOLE_TEXT } from "./task-comments";
 import { wordsOf } from "./tree-fragment";
 
 interface FakeStoredTextReader {
@@ -600,7 +601,7 @@ test("S22: useMarkdownHeadline short-circuits empty and omitted text, draws vali
 
   try {
     // 1. Empty string with no tree -> EMPTY_HEADLINE, 0 engine loads/draws/parses.
-    const emptyHook = renderHook(() => useMarkdownHeadline(undefined, 80, ""));
+    const emptyHook = renderHook(() => useMarkdownHeadline(undefined, 80, WHOLE_TEXT, ""));
     try {
       expect(emptyHook.result.current).toEqual({
         addresses: [],
@@ -617,7 +618,7 @@ test("S22: useMarkdownHeadline short-circuits empty and omitted text, draws vali
     }
 
     // 2. Omitted markdown with no tree -> undefined, 0 engine loads/draws/parses.
-    const omittedHook = renderHook(() => useMarkdownHeadline(undefined, 80, undefined));
+    const omittedHook = renderHook(() => useMarkdownHeadline(undefined, 80, WHOLE_TEXT, undefined));
     try {
       expect(omittedHook.result.current).toBeUndefined();
       expect(drawSpy).not.toHaveBeenCalled();
@@ -628,7 +629,7 @@ test("S22: useMarkdownHeadline short-circuits empty and omitted text, draws vali
     }
 
     // 3. Valid tree with undefined markdown -> drawWithEngine, 0 parses.
-    const treeOnlyHook = renderHook(() => useMarkdownHeadline(tree, 80, undefined));
+    const treeOnlyHook = renderHook(() => useMarkdownHeadline(tree, 80, WHOLE_TEXT, undefined));
     try {
       await waitFor(() => expect(treeOnlyHook.result.current?.text).toBe("Tree headline words."));
       expect(drawSpy).toHaveBeenCalledTimes(1);
@@ -639,7 +640,9 @@ test("S22: useMarkdownHeadline short-circuits empty and omitted text, draws vali
     }
 
     // 4. Valid tree with markdown -> drawWithEngine, 0 parses.
-    const treeWithMdHook = renderHook(() => useMarkdownHeadline(tree, 80, "Ignored **markdown**."));
+    const treeWithMdHook = renderHook(() =>
+      useMarkdownHeadline(tree, 80, WHOLE_TEXT, "Ignored **markdown**.")
+    );
     try {
       await waitFor(() => expect(treeWithMdHook.result.current?.text).toBe("Tree headline words."));
       expect(drawSpy).toHaveBeenCalledTimes(2);
@@ -650,7 +653,9 @@ test("S22: useMarkdownHeadline short-circuits empty and omitted text, draws vali
     }
 
     // 5. Non-empty markdown with no tree -> renderWithEngine parses it.
-    const mdOnlyHook = renderHook(() => useMarkdownHeadline(undefined, 80, "Parsed **headline**."));
+    const mdOnlyHook = renderHook(() =>
+      useMarkdownHeadline(undefined, 80, WHOLE_TEXT, "Parsed **headline**.")
+    );
     try {
       await waitFor(() => expect(mdOnlyHook.result.current?.text).toBe("Parsed headline."));
       expect(renderSpy).toHaveBeenCalledTimes(1);
@@ -672,7 +677,9 @@ test("S23: switching a pending worker-parsed body to empty clears immediately an
   const longText = `Long **pending** body. ${"word ".repeat(Math.ceil(markdownWorkerThreshold / 5) + 20)}`;
   expect(longText.length).toBeGreaterThan(markdownWorkerThreshold);
 
-  const view = render(withQueries(createElement(MarkdownBody, { markdown: longText })));
+  const view = render(
+    withQueries(createElement(MarkdownBody, { markdown: longText, taskComments: WHOLE_TEXT }))
+  );
   try {
     await worker.waitForRequests(1);
     const bodyEl = view.container.querySelector(".dispatch-markdown");
@@ -681,7 +688,9 @@ test("S23: switching a pending worker-parsed body to empty clears immediately an
 
     const renderSpy = spyOn(markdownEngine, "renderWithEngine");
     try {
-      view.rerender(withQueries(createElement(MarkdownBody, { markdown: "" })));
+      view.rerender(
+        withQueries(createElement(MarkdownBody, { markdown: "", taskComments: WHOLE_TEXT }))
+      );
       expect(bodyEl?.textContent).toBe("");
       expect(bodyEl?.hasAttribute("data-markdown-pending")).toBe(false);
       expect(renderSpy).not.toHaveBeenCalled();
@@ -712,8 +721,10 @@ test("R1: empty stored text starts neither the Markdown engine nor the stored-te
   try {
     expect(status.result.current).toBe("idle");
 
-    const headlineHook = renderHook(() => useMarkdownHeadline(undefined, 80, ""));
-    const bodyView = render(withQueries(createElement(MarkdownBody, { markdown: "" })));
+    const headlineHook = renderHook(() => useMarkdownHeadline(undefined, 80, WHOLE_TEXT, ""));
+    const bodyView = render(
+      withQueries(createElement(MarkdownBody, { markdown: "", taskComments: WHOLE_TEXT }))
+    );
     try {
       expect(headlineHook.result.current?.text).toBe("");
       expect(bodyView.container.textContent).toBe("");
@@ -728,7 +739,7 @@ test("R1: empty stored text starts neither the Markdown engine nor the stored-te
 
     // Now non-empty stored text with no tree starts the engine load (for renderer) and reader load (for words).
     const nonEmptyHeadline = renderHook(() =>
-      useMarkdownHeadline(undefined, 80, "Now **non-empty**.")
+      useMarkdownHeadline(undefined, 80, WHOLE_TEXT, "Now **non-empty**.")
     );
     try {
       expect(renderSpy).toHaveBeenCalledTimes(1);

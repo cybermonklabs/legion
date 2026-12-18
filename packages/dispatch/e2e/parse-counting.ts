@@ -4,8 +4,8 @@
  *
  * How the counter reaches the built page: the dashboard the server serves is a Vite build, so no
  * hook of this suite is inside it. This rewrites every JavaScript asset the browser asks for as
- * it is served (`rewriteScripts`, `e2e/rewrite-scripts.ts`), turning each call of a reader into
- * the same call through a counting property name:
+ * it is served (`context.route`), an `/assets/` file once for the whole worker (`keptRewrites`),
+ * turning each call of a reader into the same call through a counting property name:
  *
  *   engine.parseMarkdown(markdown, softBreaks)  ->  engine[count("display")](markdown, softBreaks)
  *   editor.setMarkdown(markdown)                ->  editor[count("editor")](markdown)
@@ -30,19 +30,21 @@
  * `postMessage` of every worker built from the parse worker's own bundle: zero bodies posted is
  * zero parses in the worker, whether or not that bundle was rewritten too.
  *
- * `rewrittenParseCallSites` is how many call sites of the two engines the rewrite replaced, and
+ * `rewrittenParseCallSites` is how many call sites of the two engines the rewrite replaced in
+ * what a context's pages were served, a kept file's on each serve of it, and
  * `rewrittenStoredReaderCallSites` how many of the stored-text reader: a build that renames them
  * leaves each at zero, so a row that asserts it is above zero cannot pass vacuously.
  *
  * Every `/assets/<file>.js` request each page makes is recorded too (`readScriptRequests`): the
- * route `rewriteScripts` installs (`context.route`) turns the browser's HTTP cache off for the
+ * route `countParses` installs (`context.route`) turns the browser's HTTP cache off for the
  * context, so each page asks for every script it runs, a chunk another page of the context loaded
- * first included. A page that asked for `stored-reading-<hash>.js`, the file Rollup names the
- * dynamically imported reader's chunk, loaded the stored-text reader (`storedReaderRequests`).
+ * first included, even where the worker serves that chunk's rewrite from what it kept. A page
+ * that asked for `stored-reading-<hash>.js`, the file Rollup names the dynamically imported
+ * reader's chunk, loaded the stored-text reader (`storedReaderRequests`).
  */
 import type { BrowserContext, Page } from "@playwright/test";
 
-import { rewriteScripts } from "./rewrite-scripts";
+import { keptRewrites } from "./kept-assets";
 
 /** The parses one page made, by the reader that made them. */
 export interface ParseCounts {
@@ -94,23 +96,26 @@ const prelude =
   "};";
 
 /** `source` with every reader's call site counted, and how many of each kind were rewritten. */
-export function counted(source: string): { code: string; rewritten: RewrittenCallSites } {
-  const rewritten = { display: 0, editor: 0, stored: 0 };
+export function counted(source: string): { code: string; sites: RewrittenCallSites } {
+  const sites = { display: 0, editor: 0, stored: 0 };
   const code = source.replace(
     /\.(parseMarkdown|setMarkdown|storedReading)\(/g,
     (_match, name: keyof typeof readerKinds) => {
       const kind = readerKinds[name];
-      rewritten[kind] += 1;
+      sites[kind] += 1;
       return `[globalThis.__dispatchCountParse("${kind}")](`;
     }
   );
-  const total = rewritten.display + rewritten.editor + rewritten.stored;
-  return { code: total === 0 ? source : `${prelude}\n${code}`, rewritten };
+  const total = sites.display + sites.editor + sites.stored;
+  return { code: total === 0 ? source : `${prelude}\n${code}`, sites };
 }
 
-/** How many call sites of each kind the rewrite has replaced so far in the assets each context
- *  was served. */
-const rewrittenCallSites = new WeakMap<BrowserContext, RewrittenCallSites>();
+/** How many call sites of each kind the rewrite replaced in the assets each context was served. */
+const rewrittenCallSites = new WeakMap<BrowserContext, Record<ReaderKind, number>>();
+
+/** Each script a context's pages ask for, counted: an `/assets/` file once for the whole worker
+ *  and every context that asks for it after the first (`keptRewrites`). */
+const countedAsset = keptRewrites(counted);
 
 /** The `/assets/<file>.js` paths each page of a counted context asked for, in the order asked. */
 const scriptRequests = new WeakMap<Page, string[]>();
@@ -170,12 +175,14 @@ export async function countParses(context: BrowserContext): Promise<void> {
   });
   const sites = { display: 0, editor: 0, stored: 0 };
   rewrittenCallSites.set(context, sites);
-  await rewriteScripts(context, (source) => {
-    const { code, rewritten } = counted(source);
-    sites.display += rewritten.display;
-    sites.editor += rewritten.editor;
-    sites.stored += rewritten.stored;
-    return { code, rewritten: rewritten.display + rewritten.editor + rewritten.stored };
+  await context.route(/\.js(\?|$)/, async (route) => {
+    const asset = await countedAsset(route);
+    // Every serve adds its file's call sites, the kept ones too: the count is of what this
+    // context's pages were served, whichever context's page fetched it first.
+    sites.display += asset.sites.display;
+    sites.editor += asset.sites.editor;
+    sites.stored += asset.sites.stored;
+    await route.fulfill(asset.answer);
   });
 }
 

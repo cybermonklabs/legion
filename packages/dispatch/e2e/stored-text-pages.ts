@@ -19,7 +19,7 @@ import type { IssueTab } from "../web/src/features/refs/page-routes";
 import type { walkRoutes } from "./two-builds-routes";
 
 /** The surfaces of `e2e/parse-count.e2e.ts`, in the order it walks them, each named for the page
- *  or view it opens and what it waits for there. The last eight open pages that draw no stored
+ *  or view it opens and what it waits for there. The last ten open pages that draw no stored
  *  text (the entries marked `drawsNoStoredText` below), so a page misread as one that draws none
  *  and that parses is caught by the counts rather than by reading its view alone. */
 export const storedTextSurfaces = [
@@ -31,7 +31,7 @@ export const storedTextSurfaces = [
   "the search palette",
   "a reference preview",
   "a block reference's card",
-  "the Answers page",
+  "Done",
   "the Replies page",
   "the Agents page",
   "the Broadcasts page",
@@ -72,6 +72,8 @@ export const storedTextSurfaces = [
   "the Settings page",
   "the Delivery timeline",
   "the Pipeline page",
+  "the unsent edits page",
+  "an unsent document's edits",
   "the not-found page",
 ] as const;
 
@@ -148,11 +150,17 @@ const issueViewSurfaces = new Set<StoredTextSurface>(
 /** Each route of `walkRoutes`, by its path as the router writes it. */
 export const storedTextRoutes = {
   "*": { drawsNoStoredText: true, surfaces: ["the not-found page"] },
-  // `/replies` is no route of its own: the router sends it to the Inbox's reply rows
-  // (`app.tsx`'s `<Navigate>`), so the Replies page is the Inbox's, and so is the palette the
-  // walk opens over it.
+  // `/answers` and `/replies` render no page of their own: the router sends each to a view of the
+  // Inbox (`route-data.ts`'s `redirectTo`), Done and the Inbox's reply rows, so Done and the
+  // Replies page are the Inbox's, and so is the palette the walk opens over it.
   "/": {
-    surfaces: ["the Inbox", "the search palette", "the Replies page", "an approval in the Inbox"],
+    surfaces: [
+      "the Inbox",
+      "the search palette",
+      "Done",
+      "the Replies page",
+      "an approval in the Inbox",
+    ],
   },
   "/agents": { surfaces: ["the Agents page"] },
   "/agents/:sessionId/artifacts/:slug": { surfaces: ["an agent's artifact page"] },
@@ -173,7 +181,7 @@ export const storedTextRoutes = {
       "whose view this route draws.",
     surfaces: ["the agent workspace"],
   },
-  "/answers": { surfaces: ["the Answers page"] },
+  "/answers": { surfaces: ["Done"] },
   // It draws `InboxPage`, as `/` does (`app.tsx`; `e2e/review-routes.ts`'s `credentials` entry).
   "/credentials/*": { surfaces: ["the Inbox"] },
   "/credentials/machine": { drawsNoStoredText: true, surfaces: ["the machine login page"] },
@@ -218,5 +226,13 @@ export const storedTextRoutes = {
     surfaces: ["a past version", "a document's current version"],
   },
   "/projects/:key/issues": { surfaces: ["a project's issues board, into an issue preview"] },
+  "/replies": { surfaces: ["the Replies page"] },
   "/settings": { drawsNoStoredText: true, surfaces: ["the Settings page"] },
+  // The edits this browser keeps and cannot send, which Dispatch has not stored: each row's text
+  // is drawn as its characters (`features/kept-edits/KeptEdits.tsx`), and nothing is parsed.
+  "/unsent-edits": { drawsNoStoredText: true, surfaces: ["the unsent edits page"] },
+  "/unsent-edits/:artifactId": {
+    drawsNoStoredText: true,
+    surfaces: ["an unsent document's edits"],
+  },
 } as const satisfies Readonly<Record<(typeof walkRoutes)[number]["path"], PageEntry>>;

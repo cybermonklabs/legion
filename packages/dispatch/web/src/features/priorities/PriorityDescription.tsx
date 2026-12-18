@@ -13,6 +13,7 @@ import { createDoc, type EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
 import { storedTextChoice } from "../refs/display-reading";
+import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import {
   answered,
@@ -128,12 +129,13 @@ function save(held: Held, send: Latest["send"]): void {
 
 /** Draws a text in the editor: from the tree chosen for it (`tree`, decided in the read case by
  *  `features/refs/display-reading.ts`'s `storedTextChoice`), which the editor builds with no
- *  parser of its own, and from its markdown where none is. Throws as `setMarkdown` does, in an
- *  editor that takes edits, for a text holding what this editor may not create yet, and as
- *  `setDocumentJSON` does for a tree holding a node or a mark type this editor has no schema for:
- *  a tree is never held to what the editor may create. */
-function draw(held: Held, markdown: string, tree: DisplayTree | undefined): void {
-  if (tree === undefined) held.handle.setMarkdown(markdown);
+ *  parser of its own, and from its markdown where none is. A text the server sent is a load no
+ *  Undo takes back; one the reader chose (`undoable`) is an edit Undo takes back. Throws as
+ *  `setMarkdown` does, in an editor that takes edits, for a text holding what this editor may not
+ *  create yet, and as `setDocumentJSON` does for a tree holding a node or a mark type this editor
+ *  has no schema for: a tree is never held to what the editor may create. */
+function draw(held: Held, markdown: string, tree: DisplayTree | undefined, undoable = false): void {
+  if (tree === undefined) held.handle.setMarkdown(markdown, { undoable });
   else held.handle.setDocumentJSON(tree as DocumentJSON);
   held.fromTree = tree !== undefined;
 }
@@ -552,7 +554,7 @@ export function PriorityDescription({
       void onSave(text, over, known ?? over);
       return;
     }
-    draw(current, text, undefined);
+    draw(current, text, undefined, true);
     write(current, send, current.handle.getMarkdown(), known ?? current.made);
   };
 
@@ -584,7 +586,9 @@ export function PriorityDescription({
           onClick={followReference}
         >
           <div ref={root} />
-          <DocumentReferences editor={editor} source={undefined} />
+          <ReadTogether waiting={!unreadable}>
+            <DocumentReferences editor={editor} source={undefined} />
+          </ReadTogether>
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
         </div>
       ) : null}

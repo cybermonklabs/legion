@@ -50,6 +50,7 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { DONE, selectRow } from "./inbox-pane";
 import { awaitBlockAsk, HEAD_SHA } from "./issue-layout-seed-support";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { asRecorder } from "./issue-page-v";
@@ -64,8 +65,8 @@ import {
   storedReaderRequests,
 } from "./parse-counting";
 import { sql } from "./psql";
+import { resetDatabase } from "./reset";
 import { searchable } from "./search";
-import { resetDatabase } from "./seed";
 import { type StoredTextSurface, storedTextSurfaces } from "./stored-text-pages";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
@@ -173,6 +174,9 @@ const keeperSessionID = "01a0e0c1-0000-7000-8000-0000000000c6";
 /** The machine `/machines/:machine` is opened on, which no session names. */
 const unknownMachine = "no-such-machine";
 
+/** The document `/unsent-edits/:artifactId` is opened on, of which this browser keeps no row. */
+const unkeptArtifactID = "00000000-0000-4000-8000-000000000000";
+
 /** `markdown` with its marks taken out: the plain words of a seeded passage. Every seed this spec
  *  writes marks a word bold and nothing else. */
 function plain(markdown: string): string {
@@ -181,6 +185,8 @@ function plain(markdown: string): string {
 
 /** What the pages this spec opens were seeded with. */
 interface Seeded {
+  /** The ask alice answered once, whose answer Done draws in the record of its row. */
+  readonly answeredAskID: string;
   /** The approval request's ask, which the Inbox opens by its address. */
   readonly approvalAskID: string;
   readonly broadcastID: string;
@@ -259,11 +265,12 @@ async function seedStoredTexts(): Promise<Seeded> {
   const compass = await createAsk(issue.key, { question: compassQuestion }, session);
   await handAskOn(compass.id, "bob");
   // An ask answered twice, whose options' labels hold markup and a reference, and whose second
-  // answer chose the option holding the palette's word. The Answers page lists both answers with
-  // the labels they chose; the palette's hit for that word says what was chosen; and the ask's
-  // card on the Conversation tab keeps the first answer under "Show 1 earlier answer", drawing
-  // the option it chose from the tree of that label, which the answer carries. The labels name
-  // the issue the ask is on, so no link to the reference preview's target is added to its page.
+  // answer chose the option holding the palette's word. Done's record of the ask lists both
+  // answers with the labels they chose; the palette's hit for that word says what was chosen;
+  // and the ask's card on the Conversation tab keeps the first answer under "Show 1 earlier
+  // answer", drawing the option it chose from the tree of that label, which the answer carries.
+  // The labels name the issue the ask is on, so no link to the reference preview's target is
+  // added to its page.
   const sextant = `The **sextant**, per dispatch://${issue.key}`;
   const astrolabe = `The **${searchTerm}**, as ${issue.key} keeps it`;
   const instrument = await createAsk(
@@ -286,7 +293,7 @@ async function seedStoredTexts(): Promise<Seeded> {
     text: "The **brass** one after all.",
   });
   // A reply alice made to that ask: the Activity tab's line for it quotes the question it
-  // replies to (`replied to “…”`), and the Answers page lists it among her replies.
+  // replies to (`replied to “…”`), and Done's record of the ask lists it among her replies.
   await createComment(issue.key, {
     ask_id: instrument.id,
     body: "Which **mount** does it take?",
@@ -404,7 +411,9 @@ async function seedStoredTexts(): Promise<Seeded> {
     },
     session
   );
-  await answerAsk(await awaitBlockAsk(issue.key, "q-ship"), {
+  // The block ask alice answers once, whose answer Done draws in the record of its row.
+  const answeredAskID = await awaitBlockAsk(issue.key, "q-ship");
+  await answerAsk(answeredAskID, {
     expected_edited_at: null,
     selected: ["Ship"],
     text: "An **answer** of mine.",
@@ -510,6 +519,7 @@ async function seedStoredTexts(): Promise<Seeded> {
   await searchable(searchTerm, "ask", instrument.id);
 
   return {
+    answeredAskID,
     approvalAskID: approval.ask.id,
     broadcastID: broadcast.id,
     commentID: beside.id,
@@ -816,10 +826,13 @@ function surfaces(seeded: Seeded): Surface[] {
       ],
     },
     {
-      name: "the Answers page",
+      name: "Done",
       seeds: [plain("An **answer** of mine.")],
       show: async (page) => {
-        await page.goto("/answers");
+        await page.goto(DONE);
+        // The answer is drawn in the record of the ask its row opens, chosen here rather than
+        // left to the column's own first pick, which is the ask answered last.
+        await selectRow(page, seeded.answeredAskID);
         await expect(bold(page, "answer")).toBeVisible();
       },
       words: async (page) => [await wordsAround(bold(page, "answer"))],
@@ -1310,6 +1323,25 @@ function surfaces(seeded: Seeded): Surface[] {
       "Pipeline",
       async (page) => {
         await expect(page.getByText("Loading pipeline…")).toHaveCount(0);
+      }
+    ),
+    landmarkPage(
+      "the unsent edits page",
+      "/unsent-edits",
+      (page) =>
+        page.getByRole("heading", { level: 1, name: "Unsent edits that could not be sent" }),
+      "Unsent edits that could not be sent"
+    ),
+    // A document this browser keeps no row of: its panel draws nothing under the page's heading
+    // and its link back to the list (`KeptEditsPanel`).
+    landmarkPage(
+      "an unsent document's edits",
+      `/unsent-edits/${unkeptArtifactID}`,
+      (page) =>
+        page.getByRole("heading", { level: 1, name: "Unsent edits that could not be sent" }),
+      "Unsent edits that could not be sent",
+      async (page) => {
+        await expect(page.getByRole("link", { name: "All unsent edits" })).toBeVisible();
       }
     ),
     landmarkPage(

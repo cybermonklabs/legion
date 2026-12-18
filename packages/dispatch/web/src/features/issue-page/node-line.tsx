@@ -8,6 +8,7 @@ import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { usePlainHeadline } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { drawnLine, firstLineOf } from "./first-line";
 import { lineReading, type ParentLine, type TreeNode } from "./issue-tree";
 import { authorText, pageChrome } from "./page-structure";
@@ -60,7 +61,7 @@ export function useNodeLine(
   const { reads, text } = usePlainHeadline(
     "tree" in reading ? reading.tree : parsed,
     parsed === undefined ? undefined : markdown,
-    { firstLine: markdown !== undefined, issue: source?.issue, surface }
+    { firstLine: markdown !== undefined, issue: source?.issue, surface, taskComments: EMPTY_CUT }
   );
   const words = "none" in reading ? "" : text?.text;
   const key = "key" in reading ? reading.key : undefined;

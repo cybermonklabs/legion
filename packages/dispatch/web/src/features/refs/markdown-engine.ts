@@ -34,6 +34,7 @@ import {
   referenceRouteFromHref,
   shortForm,
 } from "./routes";
+import { drawnTree, type TaskCommentScope } from "./task-comments";
 import { readTextReferences, type TextReference, type TextReferenceForm } from "./text-references";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
@@ -828,8 +829,15 @@ export function listItemNumber(order: unknown, index: number, within = ""): stri
  *  `order` and the item's place in it, written before the first words the item holds, wherever
  *  they stand, so `1. Stand the harness up.` keeps its `1.` and `1. - a` reads `1. a`, never a
  *  line of `1.` alone. A link's words name no reference of their own, as a rendered body links
- *  none there, and a link a hard break cuts is read once, as the one link it is (`linkWordsAt`). */
-function plainLines(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedText[] {
+ *  none there, and a link a hard break cuts is read once, as the one link it is (`linkWordsAt`).
+ *  A task form's comment reads as nothing in the tree `drawnTree` answers for this scope.
+ *  Every other HTML value reads as written. */
+function plainLines(
+  doc: ProseMirrorNode,
+  naming: ReferenceNaming,
+  taskComments: TaskCommentScope
+): ProjectedText[] {
+  const drawn = drawnTree(doc, taskComments);
   const lines: ProjectedText[] = [];
   let words = "";
   let references: LineReferences = { addresses: [], named: [] };
@@ -873,7 +881,7 @@ function plainLines(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedTex
       questions ||= named.questions;
     }
   };
-  doc.descendants((node, position, parent, index) => {
+  drawn.descendants((node, position, parent, index) => {
     const link = linkMarkOf(node);
     if (reading !== undefined && link?.eq(reading.link) === true) {
       if (!reading.drawn) {
@@ -923,13 +931,17 @@ function plainLines(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedTex
     }
     return true;
   });
-  breakLine(doc.content.size);
+  breakLine(drawn.content.size);
   return lines;
 }
 
 /** The words a parsed document renders, on one line: its lines (`plainLines`) a space apart. */
-function plainWords(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedText {
-  const lines = plainLines(doc, naming);
+function plainWords(
+  doc: ProseMirrorNode,
+  naming: ReferenceNaming,
+  taskComments: TaskCommentScope
+): ProjectedText {
+  const lines = plainLines(doc, naming, taskComments);
   return {
     addresses: lines.flatMap((line) => line.addresses),
     named: lines.flatMap((line) => line.named),
@@ -943,9 +955,13 @@ function plainWords(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedTex
  *  an image or a break holds no words, since the projection draws neither, so the next line is
  *  read; a line of HTML holds its literal characters, as the projection draws them, so a block
  *  of HTML reads as its first line. */
-function firstLineOf(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedText {
+function firstLineOf(
+  doc: ProseMirrorNode,
+  naming: ReferenceNaming,
+  taskComments: TaskCommentScope
+): ProjectedText {
   return (
-    plainLines(doc, naming).find((line) => line.words.trim() !== "") ?? {
+    plainLines(doc, naming, taskComments).find((line) => line.words.trim() !== "") ?? {
       addresses: [],
       named: [],
       questions: false,
@@ -977,9 +993,12 @@ export function headlineOf(
   document: ProseMirrorNode,
   max: number,
   naming: ReferenceNaming,
-  firstLine: boolean
+  firstLine: boolean,
+  taskComments: TaskCommentScope
 ): MarkdownHeadline {
-  const projected = firstLine ? firstLineOf(document, naming) : plainWords(document, naming);
+  const projected = firstLine
+    ? firstLineOf(document, naming, taskComments)
+    : plainWords(document, naming, taskComments);
   const characters = Array.from(projected.words.replace(/\s+/g, " ").trim());
   const cut = characters.length > max;
   return {
