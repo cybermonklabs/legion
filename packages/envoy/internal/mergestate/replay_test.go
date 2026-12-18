@@ -733,15 +733,12 @@ func (b *memBucket) Update(key string, value []byte, last uint64) (uint64, error
 	return b.revision, nil
 }
 
+// Delete purges key's generations through revision, as KV.Delete's stream purge does: a newer
+// generation stays, and a key that holds none is no error.
 func (b *memBucket) Delete(key string, revision uint64) error {
-	v, ok := b.values[key]
-	if !ok {
-		return nats.ErrKeyNotFound
+	if v, ok := b.values[key]; ok && v.revision <= revision {
+		delete(b.values, key)
 	}
-	if v.revision != revision {
-		return nats.ErrKeyRevisionMismatch
-	}
-	delete(b.values, key)
 	return nil
 }
 

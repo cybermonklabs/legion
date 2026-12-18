@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestReviewDistinctCanonicalRepositoriesDoNotOverwrite(t *testing.T) {
@@ -280,7 +281,7 @@ func TestReviewAmbiguousTopicDiscoveryTellsEveryRepository(t *testing.T) {
 					}
 					reader.Pass(context.Background())
 				}
-				messages, err := w.stream.consumers[session].Fetch(2, nats.MaxWait(time.Second))
+				messages, err := fetchCopies(testwait.Context(t), w.stream.consumers[session], 2)
 				if err != nil || len(messages) != 2 {
 					t.Fatalf("late session %d consumed %d copies, want both repositories: %v", session, len(messages), err)
 				}

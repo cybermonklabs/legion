@@ -322,13 +322,16 @@ the actual model actions first deliver H to S1, then replace it with S2. From th
 TLC explores **every continuation**, including storing S2's copy, with the original fairness
 premises. It does not force a fair infinite delivery schedule. Its ordinary starts
 cover a conflicting head, code before the change, a clean head with one possibly lost base push,
-and unbounded scans. Prefixes avoid re-exploring every ordering of S1's already-tested delivery.
-Deep still explores those orderings from the original initial states.
+unbounded scans, and one head push (`MAX_HEAD=1`), so `told` and `toldCurrent` are checked for a
+second conflicting head of the same pull request: the smallest bound where a new head can happen.
+A copy whose conflict event key carries no head fails `told` there. Prefixes avoid re-exploring
+every ordering of S1's already-tested delivery. Deep still explores those orderings from the
+original initial states.
 
 | Check or case | Fast `ci` | `deep` |
 | --- | --- | --- |
 | Every declared safety property | Unrestricted single-head and single-base cases plus bounded edge-case prefixes | Every original scenario and its original continuation bounds |
-| Both Told forms and all eleven paired assumption controls | Stable-head initial states and reachable S1/S2 frontiers; all continuations | Full deep union; the equivalent current form, with the session-specific late-copy control still paired |
+| Both Told forms and all eleven paired assumption controls | Stable-head initial states, one head push to a second head, and reachable S1/S2 frontiers; all continuations | Full deep union; the equivalent current form, with the session-specific late-copy control still paired |
 | All ten witnesses and all fourteen planted faults | Seeded simulation plus TLC, at the smallest case that reaches or refutes each | Larger seeded simulation plus the full deep TLC union |
 | Canonical names, ambiguous topics, former names, number boundaries, fresh chunk clocks | Guided operational cases, unit tests and real-consumer Go replays | The same checks plus unrestricted namespace continuations |
 | New head and clean/conflicting base changes | Every interleaving within one head-push case or one base-push case | Three heads, three base pushes and the original joint head/base case |
@@ -471,8 +474,10 @@ sent mark with real consumer receipts. `TestRereviewMoveBackMustBecomeReadable` 
 and back to A, both histories and queued keys, and confirmation and publication of a new head.
 `TestRereviewReadinessGapMustRefreshStanding` covers accepted head and base triggers before
 readiness and a restart that receives neither trigger again, through the production readiness
-loop, scans, and `Reader.Pass`. Startup readiness is outside the bounded model; this Go probe
-checks that accepted pre-readiness triggers become retained read obligations. Repository-address
+loop, scans, and `Reader.Pass`. A trigger after readiness must add its own owed read, beside the
+one readiness owes, so a gate that dropped deliveries once the store opened fails it. Startup
+readiness is outside the bounded model; this Go probe checks that accepted pre-readiness triggers
+become retained read obligations. Repository-address
 changes preserve the model's abstract pull-request identity; the migration regressions check
 that abstraction boundary.
 

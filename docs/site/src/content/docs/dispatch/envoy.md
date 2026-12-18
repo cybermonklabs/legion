@@ -74,8 +74,11 @@ left, as GitHub words it, such as `MERGE` where it left by merging. GitHub sends
 the auto-merge actions too. A payload of any other action has no `reason`, and neither does one
 from a listener older than the key.
 
-A session whose interest matches `notifications.github.<owner>.<repo>.pr.<n>.merge_state` (for
-example `pr.<n>.>`) is told when the pull request's head conflicts with its base. The listener does
+A session whose interest names the pull request by its number and matches
+`notifications.github.<owner>.<repo>.pr.<n>.merge_state` (for example `pr.<n>.>` or
+`pr.<n>.merge_state`) is told when the pull request's head conflicts with its base. An interest
+that does not name the number, such as `notifications.github.<owner>.>`, owes no read and is not
+told. The listener does
 not broadcast this event on the GitHub subject: it stores one copy for each subscribed session on
 that session's own consumer, once for each head, from GitHub sources (`source: "github"`). The
 payload (`kind: "merge_state"`) has `repo`, `number`, `url`, `head_sha`, `base_ref`,

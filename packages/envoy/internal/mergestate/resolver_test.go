@@ -8,27 +8,15 @@ import (
 )
 
 type mergeCatalog struct {
-	repositories       []string
-	cachedRepositories []string
-	err                error
-	installationsRead  []int64
-	installationLists  int
+	repositories      []string
+	err               error
+	installationsRead []int64
+	installationLists int
 }
 
-func (c *mergeCatalog) ListInstallations(context.Context) ([]Installation, error) {
-	return []Installation{{ID: 7, AccountLogin: "acme"}, {ID: 8, AccountLogin: "not-acme"}}, c.err
-}
-func (c *mergeCatalog) ListInstallationRepositoriesByID(_ context.Context, id int64) ([]string, error) {
-	c.installationsRead = append(c.installationsRead, id)
-	if c.cachedRepositories != nil {
-		return c.cachedRepositories, c.err
-	}
-	return c.repositories, c.err
-}
-
-func (c *mergeCatalog) ReadInstallations(ctx context.Context) ([]Installation, error) {
+func (c *mergeCatalog) ReadInstallations(context.Context) ([]Installation, error) {
 	c.installationLists++
-	return c.ListInstallations(ctx)
+	return []Installation{{ID: 7, AccountLogin: "acme"}, {ID: 8, AccountLogin: "not-acme"}}, c.err
 }
 
 func (c *mergeCatalog) ReadInstallationRepositoriesByID(_ context.Context, id int64) ([]string, error) {
@@ -84,19 +72,8 @@ func TestMergeStateConfiguredCurrentCaseRetainsCatalogSpelling(t *testing.T) {
 	}
 }
 
-func TestMergeStateDiscoveryDoesNotSettleFromACachedSubset(t *testing.T) {
-	catalog := &mergeCatalog{
-		cachedRepositories: []string{"acme/site_io"},
-		repositories:       []string{"acme/site_io", "acme/site.io"},
-	}
-	matches, err := resolveRepository(context.Background(), catalog, PullRequest{Owner: "acme", Repo: "site_io", Number: "1"})
-	if err != nil || len(matches) != 2 {
-		t.Fatalf("one-shot discovery settled from a cached subset: targets=%v error=%v", matches, err)
-	}
-}
-
 func TestMergeStateDiscoverySharesOneFreshCatalogWithinEachPass(t *testing.T) {
-	catalog := &mergeCatalog{cachedRepositories: []string{"acme/site_io"}, repositories: []string{"acme/site_io", "acme/site.io"}}
+	catalog := &mergeCatalog{repositories: []string{"acme/site_io", "acme/site.io"}}
 	resolve := NewRepositoryResolver(catalog)
 	for _, number := range []string{"1", "2"} {
 		matches, err := resolve(context.Background(), PullRequest{Owner: "acme", Repo: "site_io", Number: number})

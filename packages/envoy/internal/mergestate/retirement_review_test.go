@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func seedRetirementRecord(t *testing.T, listener *Listener, b *memBucket) {
@@ -123,5 +125,56 @@ func TestReviewObservedReopenWinsAgainstClosedCompaction(t *testing.T) {
 	}
 	if r, kept := readRecord(t, b, testPR); !kept || !r.Owed {
 		t.Fatalf("the observed reopen lost its record: kept=%t record=%+v", kept, r)
+	}
+}
+
+// TestReviewDeleteRetainsANewerGenerationOnJetStreamAndInMemory holds KV.Delete, the stream purge
+// that retires a merged record, and the in-memory bucket the other tests use to one rule: a delete
+// removes the generations through its revision, keeps a newer one, and is no error on a key that
+// holds none.
+func TestReviewDeleteRetainsANewerGenerationOnJetStreamAndInMemory(t *testing.T) {
+	_, url := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	if err := Open(t.Context(), client, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		bucket Bucket
+	}{{"jetstream", &Bound{Client: client}}, {"memory", newMemBucket()}} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, key := tc.bucket, Key(testPR)
+			first, err := b.Create(key, []byte(`{"owed":true}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := b.Update(key, []byte(`{"owed":false}`), first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Delete(key, first); err != nil {
+				t.Fatalf("a delete through an older revision: %v, want no error", err)
+			}
+			value, revision, err := b.Get(key)
+			if err != nil || revision != second || string(value) != `{"owed":false}` {
+				t.Fatalf("a delete through revision %d left value=%s revision=%d err=%v, want the newer generation %d", first, value, revision, err, second)
+			}
+			if err := b.Delete(key, second); err != nil {
+				t.Fatalf("a delete through the current revision: %v", err)
+			}
+			if _, _, err := b.Get(key); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatalf("a read after the delete: %v, want %v", err, nats.ErrKeyNotFound)
+			}
+			if err := b.Delete(key, second); err != nil {
+				t.Fatalf("a delete of a key that holds nothing: %v, want no error", err)
+			}
+			if _, err := b.Create(key, []byte(`{}`)); err != nil {
+				t.Fatalf("a create after the delete: %v", err)
+			}
+		})
 	}
 }

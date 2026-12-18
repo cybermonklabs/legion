@@ -154,7 +154,7 @@ func TestTheRecordDecidesOneEventForEachConfirmedHead(t *testing.T) {
 }
 
 // An answer read before a trigger leaves the trigger's read owed; `unknown` waits LadderWait and
-// gives up after UnknownGiveUp in a row; a closed pull request is read no more.
+// keeps the read owed however many come in a row; a closed pull request is read no more.
 func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 	t0 := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 	var r Record

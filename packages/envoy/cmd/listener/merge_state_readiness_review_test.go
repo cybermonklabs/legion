@@ -81,9 +81,24 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				logger := slog.New(slog.NewTextHandler(rereviewReadyLog{cancel: cancel}, nil))
 				gate.run(ctx, listener, func(context.Context) error { return nil }, logger)
 			}
+			retained := func() mergestate.Record {
+				t.Helper()
+				data, _, err := bucket.Get(mergestate.Key(p))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var r mergestate.Record
+				if err := json.Unmarshal(data, &r); err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
 			if readyBeforeTrigger {
 				start()
 			}
+			// Readiness itself owes a read, so a gate that dropped the delivery would still pass the
+			// read count below: the delivery's own trigger is checked by the owed sequence it adds.
+			before := retained().OwedSeq
 			body := map[string]any{"action": "synchronize", "repository": map[string]any{"owner": map[string]any{"login": "acme"}, "name": "widgets"}, "pull_request": map[string]any{"state": "open", "number": float64(7), "head": map[string]any{"sha": "new-head"}, "base": map[string]any{"ref": "main"}}}
 			if tc.event == "push" {
 				body["ref"] = "refs/heads/main"
@@ -93,16 +108,12 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 					t.Fatalf("webhook before or after readiness: %v", err)
 				}
 			}
-			if !readyBeforeTrigger {
-				data, _, err := bucket.Get(mergestate.Key(p))
-				if err != nil {
-					t.Fatal(err)
+			if readyBeforeTrigger {
+				if after := retained().OwedSeq; after != before+1 {
+					t.Fatalf("the ready gate's %s delivery added %d owed reads, want 1: the gate must pass it to the listener", tc.event, after-before)
 				}
-				var retained mergestate.Record
-				if err := json.Unmarshal(data, &retained); err != nil {
-					t.Fatal(err)
-				}
-				if retained.Owed {
+			} else {
+				if retained().Owed {
 					t.Fatal("not-ready adapter unexpectedly recorded the trigger")
 				}
 				start()

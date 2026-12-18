@@ -3,6 +3,7 @@ package mergestate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
@@ -163,7 +165,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 				return fmt.Errorf("delivery trace expects no receipts")
 			}
 			var messages []*nats.Msg
-			messages, err = consumer.Fetch(len(want), nats.MaxWait(time.Second))
+			messages, err = fetchCopies(testwait.Context(t), consumer, len(want))
 			for _, message := range messages {
 				var envelope contracts.Envelope
 				if e := json.Unmarshal(message.Data, &envelope); e != nil {
@@ -203,8 +205,11 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 			if e != nil {
 				return e
 			}
-			for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
+			for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
 				message, e := client.JS().GetMsg(bus.Stream, seq)
+				if errors.Is(e, nats.ErrMsgNotFound) {
+					continue
+				}
 				if e != nil {
 					return e
 				}
@@ -234,4 +239,18 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 		}
 		return nil
 	})
+}
+
+// fetchCopies reads n messages from a pull consumer with waiting pulls bound by ctx, the test's own
+// deadline: a stored copy may reach the consumer's pending count after its publish is acknowledged.
+func fetchCopies(ctx context.Context, consumer *nats.Subscription, n int) ([]*nats.Msg, error) {
+	var messages []*nats.Msg
+	for len(messages) < n {
+		batch, err := consumer.Fetch(n-len(messages), nats.Context(ctx))
+		if err != nil {
+			return messages, err
+		}
+		messages = append(messages, batch...)
+	}
+	return messages, nil
 }

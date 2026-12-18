@@ -311,15 +311,6 @@ func (r *Record) Published(head string, sessions []string) bool {
 	return true
 }
 
-// Copied records that the standing event of head reached session by a copy.
-func (r *Record) Copied(head, session string) bool {
-	if r.Standing == nil || r.Standing.Head != head || slices.Contains(r.Reached, session) {
-		return false
-	}
-	r.recordDelivery(head, session)
-	return true
-}
-
 func (r *Record) queue(e Event, session string) bool {
 	if r.MovedTo != nil || slices.Contains(r.Delivered[e.Head], session) {
 		return false
