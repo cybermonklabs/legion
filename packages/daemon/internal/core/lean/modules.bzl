@@ -224,6 +224,26 @@ MODULES = {
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.SettlePasses",
     ],
+    "Cores.Close": [
+        "Cores.Close.Codec",
+        "Cores.Close.Faults.BrokenTable",
+        "Cores.Close.Faults.DropsUnknown",
+        "Cores.Close.Faults.PersonsClose",
+        "Cores.Close.Faults.ReadBeforeEntry",
+        "Cores.Close.Guarantee",
+        "Cores.Close.Link",
+        "Cores.Close.Strings",
+        "Cores.Close.Types",
+        "Cores.Close.UnicodeTables",
+        "Cores.Close.Wait",
+    ],
+    "Cores.Close.Codec": [
+        "Cores.Close.Types",
+        "Cores.Codec",
+    ],
+    "Cores.Close.Faults.BrokenTable": [
+        "Cores.Close.Strings",
+    ],
     "Cores.Close.Faults.DropsUnknown": [
         "Cores.Close.Guarantee",
     ],
@@ -234,6 +254,11 @@ MODULES = {
         "Cores.Close.Guarantee",
     ],
     "Cores.Close.Guarantee": [
+        "Cores.Close.Wait",
+    ],
+    "Cores.Close.Link": [
+        "Cores.Close.Codec",
+        "Cores.Close.Faults.BrokenTable",
         "Cores.Close.Wait",
     ],
     "Cores.Close.Strings": [
@@ -1024,6 +1049,18 @@ MODULES = {
 
 # Each step entry's lean.modules and lean.archive, and the package of its go.fuzz target.
 ENTRIES = {
+    "close-wait": {
+        "archive": "Cores.Close.Link",
+        "fuzz_package": "packages/daemon/internal/record/leancopy",
+        "modules": [
+            "Cores.Close",
+            "Cores.Close.Codec",
+            "Cores.Close.Faults.DropsUnknown",
+            "Cores.Close.Faults.PersonsClose",
+            "Cores.Close.Faults.ReadBeforeEntry",
+            "Cores.Close.Guarantee",
+        ],
+    },
     "step-daemon": {
         "archive": "Cores.Daemon.WorkflowLink",
         "fuzz_package": "packages/daemon/internal/core/daemon",

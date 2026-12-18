@@ -1,0 +1,136 @@
+{
+  "id": "close-wait",
+  "protocol": "the close's one judge of a merged issue: what its close waits for, from the facts the workflow read, and whether it waits for nothing (record.CloseWaitOf and CloseWait.Done); an issue closes by itself only when every agreed check passed (guarantee 7b)",
+  "owner": "INFRA-6532",
+  "limit": "5m",
+  "code": [
+    "packages/daemon/internal/record/close_wait.go",
+    "packages/daemon/internal/record/record.go",
+    "packages/daemon/internal/record/defects.go",
+    "packages/daemon/internal/record/record_production_checks.go",
+    "packages/daemon/internal/dispatch/types.go",
+    "packages/daemon/internal/ghrepo/",
+    "packages/daemon/internal/ghconfig/bundle.go",
+    "packages/daemon/internal/record/leancopy/",
+    "packages/daemon/internal/core/lean/Cores/Close/",
+    "packages/daemon/internal/core/lean/Cores/Codec.lean",
+    "packages/daemon/internal/core/leancodec/",
+    "packages/daemon/internal/core/leanlink/"
+  ],
+  "lean": {
+    "modules": [
+      "Cores.Close",
+      "Cores.Close.Codec",
+      "Cores.Close.Guarantee",
+      "Cores.Close.Faults.DropsUnknown",
+      "Cores.Close.Faults.ReadBeforeEntry",
+      "Cores.Close.Faults.PersonsClose"
+    ],
+    "archive": "Cores.Close.Link"
+  },
+  "go": {
+    "packages": ["./internal/record/leancopy/..."],
+    "fuzz": {
+      "package": "./internal/record/leancopy",
+      "target": "FuzzCloseWaitAgreesWithLean"
+    }
+  },
+  "theorems": [
+    {
+      "name": "Close.closeFacts_get_put",
+      "module": "Cores.Close.Codec",
+      "test": "TestLean_closeFacts_get_put"
+    },
+    {
+      "name": "Close.closeWait_get_put",
+      "module": "Cores.Close.Codec",
+      "test": "TestLean_closeWait_get_put"
+    },
+    {
+      "name": "Close.closeWaitOf_sound",
+      "module": "Cores.Close.Guarantee",
+      "test": "TestLean_closeWaitOf_sound"
+    },
+    {
+      "name": "Close.every_agreed_check_passed",
+      "module": "Cores.Close.Guarantee",
+      "test": "TestLean_every_agreed_check_passed"
+    },
+    {
+      "name": "Close.manual_close_not_counted",
+      "module": "Cores.Close.Guarantee",
+      "test": "TestLean_manual_close_not_counted"
+    },
+    {
+      "name": "Close.check_reason_answered_by_read",
+      "module": "Cores.Close.Guarantee",
+      "test": "TestLean_check_reason_answered_by_read"
+    }
+  ],
+  "faults": [
+    {
+      "id": "drops-unknown",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.DropsUnknown",
+      "refutes": "Close.closeWaitOf_sound",
+      "witness": "Close.Faults.DropsUnknown.refutes",
+      "test": "TestLean_drops_unknown_refutes",
+      "valid": "Close.Faults.DropsUnknown.control",
+      "valid_test": "TestLean_drops_unknown_control"
+    },
+    {
+      "id": "read-before-entry",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.ReadBeforeEntry",
+      "refutes": "Close.closeWaitOf_sound",
+      "witness": "Close.Faults.ReadBeforeEntry.refutes",
+      "test": "TestLean_read_before_entry_refutes",
+      "valid": "Close.Faults.ReadBeforeEntry.control",
+      "valid_test": "TestLean_read_before_entry_control"
+    },
+    {
+      "id": "persons-close-read",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.PersonsClose",
+      "refutes": "Close.manual_close_not_counted",
+      "witness": "Close.Faults.PersonsClose.refutes_reads_facts_only",
+      "test": "TestLean_persons_close_refutes_reads_facts_only",
+      "valid": "Close.Faults.PersonsClose.control",
+      "valid_test": "TestLean_persons_close_control"
+    },
+    {
+      "id": "persons-close-done",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.PersonsClose",
+      "refutes": "Close.closeWaitOf_sound",
+      "witness": "Close.Faults.PersonsClose.refutes_sound",
+      "test": "TestLean_persons_close_refutes_sound",
+      "valid": "Close.Faults.PersonsClose.control",
+      "valid_test": "TestLean_persons_close_control"
+    },
+    {
+      "id": "go-close-drops-unknown",
+      "kind": "go",
+      "test": "TestCloseWaitAgreesWithLean_PlantedFault/drops_unknown",
+      "refutes": "TestCloseWaitAgreesWithLean"
+    },
+    {
+      "id": "go-runes-broken-lower-table",
+      "kind": "go",
+      "test": "TestRunesAgreeWithLean_PlantedFault/broken_lower_table",
+      "refutes": "TestRunesAgreeWithLean"
+    },
+    {
+      "id": "go-codec-swapped-fields",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/swapped_fields",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-close-facts-issue-done",
+      "kind": "go",
+      "test": "TestCloseFactsFields/control",
+      "refutes": "TestCloseFactsFields"
+    }
+  ]
+}

@@ -14,6 +14,7 @@ Lean proves the core's theorems over the copy.
 - `Cores/Codec.lean`: the byte encoding Go's `internal/core/leancodec` shares, the proof that its reader undoes its writer (`Codec.Wire`), and the marks of the round trip (`Codec.Mark`).
 - `Cores/Core/Link.lean`: the round trip of the leaf's types. The `step-daemon` entry runs the `leancodec` round trips and `leancopy` theorem checks.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
+- `Cores/Close/`: the copy of the close's judge, `record.CloseWaitOf` and `CloseWait.Done` (`Close.Wait`), with the string rules of Go's standard library and of `ghrepo` it reads (`Close.Strings`) over Go's Unicode tables (`Close.UnicodeTables`), and guarantee 7b's statements (`Close.Guarantee`): see the close core, below.
 - `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the targets `<id>_archive`, `<id>_link`, `<id>_test`, `<id>_seeded_test` and `<id>_fuzz_test` of (`step-workflow` gives `step_workflow_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
 - `entries/models/<id>.json`: one file per Lean model that has no Go copy to compare, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `models_test` holds every model's modules built, so a broken proof or `#guard_msgs` line fails it; no model entry at all fails it as UNKNOWN.
 - `entries/harness/harness.json`: the harness every copy links: its `lean.modules`, its `lean.archive` and its `go.packages`, which `harness_test` runs.
@@ -32,6 +33,19 @@ Lean proves the core's theorems over the copy.
 - A planted fault in a rule is a module under `Cores/<Core>/Faults/` holding the faulted definition and a theorem `¬ <theorem>`, proved by a concrete sequence with `decide` or an explicit proof, never `native_decide`.
   A planted fault in Go is a subtest of the comparison that runs it against a faulted step and asserts the first event that differs.
 - The copy is written by structural recursion, so `decide` can evaluate a concrete sequence.
+
+## The close core
+
+The close's judge keeps no state, so `Cores.Close.Link` exports no load and no step: `cores_close_roundtrip` is the codec's round trip, and `cores_close_judge` answers, by its kind, the wait of encoded facts, whether that wait is done, and Go's `unicode.ToLower`, `unicode.ToUpper`, `unicode.SimpleFold` and `unicode.IsSpace` of a span of runes.
+Its Go package is `internal/record/leancopy`, which names both for `leanlink` through `leanlink.Module`'s round trip.
+Its comparison `TestCloseWaitAgreesWithLean` runs named cases and generated facts against `record.CloseWaitOf`; `TestRunesAgreeWithLean` holds the copy's case functions to Go's on every rune, and `TestUnicodeTablesCurrent` holds `Cores/Close/UnicodeTables.lean` to Go's `unicode` package (`-update` writes it again).
+
+The proofs rest on two things nothing here proves:
+
+- Go's decode of the stored read.
+  The copy reads a read's answer as Go's `json.Unmarshal` of `record.CheckRead.Answer` into a `record.CheckReadAnswer` (`leancopy.AnswerOf`), and none where it is empty or does not decode.
+- Dispatch's reader contract, `Close.ListsEveryCheck`: a read's answer lists a check of each check block of the current version of the Verification document.
+  The statement that every agreed check passed (`Close.every_agreed_check_passed`) takes it as a hypothesis.
 
 ## Build and run it
 
