@@ -14,7 +14,11 @@ import (
 // words; Person, whether a person's approval decides it; Refused, why the daemon set aside a review
 // that would otherwise have decided it; Deferred, the stuck notice a technical handoff defers;
 // ToldHead, ToldState and Told, the head and the findings a stuck round of a merge state was told
-// for. The zero value is no decision.
+// for. The fields after Told are S3's (INFRA-6532): the core writes a decision from the review event
+// that gave it (LEGION's Q5), so it names that review (Review, GitHub's review id), the entry of the
+// review run it was given in (Entry) and the base it was given on (Base). Stuck is the told mark of
+// every stuck cause but the merge state's, one `<cause>@<head>` word each (N2; R27: "Legion tells the
+// owner once for each head and cause"). The zero value is no decision.
 type ReviewDecision struct {
 	State     string
 	Head      string
@@ -25,6 +29,31 @@ type ReviewDecision struct {
 	ToldHead  string
 	ToldState string
 	Told      []StuckTold
+	Review    int64
+	Entry     int64
+	Base      string
+	Stuck     []string
+}
+
+// Approval is the one record of the approval of a task's own pull request (INFRA-3570 R13, design
+// rows 12 and 13; LEGION's Q1-Q9; the copy's Approval). It starts where a review that decides a
+// round approves the task's own pull request: Head, Base, Review, Approver (the claim of the step's
+// agent or a person's login), Person and Entry. State is "" while it stands, ApprovalPending while
+// the comparison of a forward merge has no answer, and ApprovalEnded; At is the head it stands or
+// waits at, the approved head or the end of a carry chain (Q7), and Why why it ended. Asked is the
+// episode of the open comparison (Q4). Told is the merger's mark, `<status>@<head>` (A8).
+type Approval struct {
+	Head     string
+	Base     string
+	Review   int64
+	Approver string
+	Person   bool
+	Entry    int64
+	State    string
+	At       string
+	Why      string
+	Asked    int64
+	Told     string
 }
 
 // DeferredStuck is the stuck notice of a round deferred until GitHub decides the head: the pull

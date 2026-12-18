@@ -112,7 +112,12 @@ func (g *codecGen) pullRequest() workflow.PullRequest {
 		HeadChecks: g.text(), Checks: g.text(), ReviewRequests: g.num(), ReviewRequestsRead: g.flag(),
 		NullMergeableReads: g.num(), NullMergeableSince: core.Time(g.num()), StateReadAt: core.Time(g.num()),
 		EvidenceReadAt: core.Time(g.num()), ConflictRead: g.text(), ConflictingHead: g.text(),
-		Decision: g.reviewDecision()}
+		Decision: g.reviewDecision(), Base: g.text(), SeenAt: core.Time(g.num()), SeenID: g.num(), Approval: g.approval()}
+}
+
+func (g *codecGen) approval() workflow.Approval {
+	return workflow.Approval{Head: g.text(), Base: g.text(), Review: g.num(), Approver: g.text(), Person: g.flag(),
+		Entry: g.num(), State: g.text(), At: g.text(), Why: g.text(), Asked: g.num(), Told: g.text()}
 }
 
 func (g *codecGen) mergeForward() workflow.MergeForward {
@@ -132,7 +137,8 @@ func (g *codecGen) push() workflow.Push {
 func (g *codecGen) reviewDecision() workflow.ReviewDecision {
 	return workflow.ReviewDecision{State: g.text(), Head: g.text(), Body: g.text(), Person: g.flag(),
 		Refused: g.text(), Deferred: g.deferredStuck(), ToldHead: g.text(), ToldState: g.text(),
-		Told: codecList(g, (*codecGen).stuckTold)}
+		Told: codecList(g, (*codecGen).stuckTold), Review: g.num(), Entry: g.num(), Base: g.text(),
+		Stuck: codecList(g, (*codecGen).text)}
 }
 
 func (g *codecGen) deferredStuck() workflow.DeferredStuck {
@@ -165,7 +171,7 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag()}
+		PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num)}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -180,7 +186,7 @@ func (g *codecGen) lineStep() workflow.LineStep {
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
-		BeforeWait: g.flag()}
+		BeforeWait: g.flag(), RaisedAt: core.Time(g.num())}
 }
 
 func (g *codecGen) row() workflow.Row {
@@ -231,7 +237,19 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 
 // pullRequestEvent leaves Own zero: the copy's wire carries no Own (INFRA-6532 S1).
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag()}
+	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag(), Cause: g.text(),
+		Review: g.review(), Forward: g.forwardAnswer()}
+}
+
+func (g *codecGen) review() workflow.Review {
+	return workflow.Review{Repo: g.text(), Number: g.num(), ID: g.num(), State: g.text(), Head: g.text(), Base: g.text(),
+		Author: g.text(), CanWrite: g.flag(), ByApp: g.flag(), Claim: g.text(), Entry: g.num(),
+		Submitted: core.Time(g.num()), Body: g.text()}
+}
+
+func (g *codecGen) forwardAnswer() workflow.ForwardAnswer {
+	return workflow.ForwardAnswer{Repo: g.text(), Number: g.num(), From: g.text(), Head: g.text(), Base: g.text(),
+		Read: g.flag(), Carries: g.flag(), Authors: codecList(g, (*codecGen).text)}
 }
 
 func (g *codecGen) report() workflow.Report {
@@ -256,7 +274,8 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
+		Forward: g.forwardAnswer()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -421,6 +440,12 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaiter, leancopy.MarkAgentWaiter)},
 		{"AgentWaitIdentity", codecRoundTrip(leancopy.KindAgentWaitIdentity, (*codecGen).agentWaitIdentity, leancopy.PutAgentWaitIdentity,
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
+		{"Approval", codecRoundTrip(leancopy.KindApproval, (*codecGen).approval, leancopy.PutApproval,
+			leancopy.GetApproval, leancopy.MarkApproval)},
+		{"Review", codecRoundTrip(leancopy.KindReview, (*codecGen).review, leancopy.PutReview,
+			leancopy.GetReview, leancopy.MarkReview)},
+		{"ForwardAnswer", codecRoundTrip(leancopy.KindForwardAnswer, (*codecGen).forwardAnswer, leancopy.PutForwardAnswer,
+			leancopy.GetForwardAnswer, leancopy.MarkForwardAnswer)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

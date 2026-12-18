@@ -23,6 +23,12 @@ const (
 	// DeliverBound: a task is owed to a worker whose session runs, or whose own turn ended with the
 	// task still owed.
 	DeliverBound Bound = "deliver"
+	// ReviewWaitBound: a review round waits on GitHub's merge state (R7's row, 30 minutes; S3, LEGION
+	// 2026-12-18 07:39Z). The round effect names it where the round waits on GitHub.
+	ReviewWaitBound Bound = "review_wait"
+	// ComparisonBound: the comparison of a forward merge has no answer yet (LEGION's Q4: R7's row-3
+	// limit, a row of its own).
+	ComparisonBound Bound = "comparison"
 )
 
 // Open creates the obligation (Kind, Subject, Episode), owed by Owner. Its work limit is the Bound
@@ -44,18 +50,22 @@ const (
 	Started   Outcome = "started"
 	Delivered Outcome = "delivered"
 	Advanced  Outcome = "advanced"
+	// Answered ends a comparison obligation at an answer a read gave (S3).
+	Answered Outcome = "answered"
 )
 
 // ValidOutcome says whether outcome is a work outcome of kind: the kinds the workflow core opens,
-// `start` and `step`. No core in this release opens a `deliver`, `wait` or `notice` obligation, so a
-// Close of any of them is refused like any unknown kind's; each comes back with the core that opens
-// it.
+// `start`, `step` and `comparison` (S3). No core in this release opens a `deliver`, `wait` or `notice`
+// obligation, so a Close of any of them is refused like any unknown kind's; each comes back with the
+// core that opens it.
 func ValidOutcome(kind string, outcome Outcome) bool {
 	switch kind {
 	case "start":
 		return outcome == Started
 	case "step":
 		return outcome == Delivered || outcome == Advanced
+	case "comparison":
+		return outcome == Answered
 	default:
 		return false
 	}

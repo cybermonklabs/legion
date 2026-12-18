@@ -57,6 +57,10 @@ const (
 	KindAgentOccupant
 	KindAgentWaiter
 	KindAgentWaitIdentity
+	// S3's Approval, Review and ForwardAnswer (43 to 45).
+	KindApproval
+	KindReview
+	KindForwardAnswer
 )
 
 func EncodeState(s workflow.State) []byte {
@@ -289,7 +293,10 @@ func PutPullRequest(w *leancodec.Writer, p workflow.PullRequest) {
 	w.String(p.ConflictRead)
 	w.String(p.ConflictingHead)
 	PutReviewDecision(w, p.Decision)
-	putS3PullRequest(w)
+	w.String(p.Base)
+	w.Int64(int64(p.SeenAt))
+	w.Int64(p.SeenID)
+	PutApproval(w, p.Approval)
 }
 
 func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
@@ -300,7 +307,8 @@ func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
 		ReviewRequestsRead: r.Bool(), NullMergeableReads: r.Int64(), NullMergeableSince: core.Time(r.Int64()),
 		StateReadAt: core.Time(r.Int64()), EvidenceReadAt: core.Time(r.Int64()), ConflictRead: r.String(),
 		ConflictingHead: r.String(), Decision: GetReviewDecision(r)}
-	skipS3PullRequest(r)
+	p.Base, p.SeenAt, p.SeenID = r.String(), core.Time(r.Int64()), r.Int64()
+	p.Approval = GetApproval(r)
 	return p
 }
 
@@ -320,7 +328,9 @@ func MarkPullRequest(at int64, p workflow.PullRequest) workflow.PullRequest {
 		StateReadAt:        core.Time(leancodec.MarkInt64(at+20, int64(p.StateReadAt))),
 		EvidenceReadAt:     core.Time(leancodec.MarkInt64(at+21, int64(p.EvidenceReadAt))),
 		ConflictRead:       leancodec.MarkString(at+22, p.ConflictRead),
-		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision)}
+		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision),
+		Base: leancodec.MarkString(at+25, p.Base), SeenAt: core.Time(leancodec.MarkInt64(at+26, int64(p.SeenAt))),
+		SeenID: leancodec.MarkInt64(at+27, p.SeenID), Approval: MarkApproval(at+28, p.Approval)}
 }
 
 func PutMergeForward(w *leancodec.Writer, m workflow.MergeForward) {
@@ -383,15 +393,17 @@ func PutReviewDecision(w *leancodec.Writer, d workflow.ReviewDecision) {
 	w.String(d.ToldHead)
 	w.String(d.ToldState)
 	leancodec.List(w, d.Told, PutStuckTold)
-	putS3Decision(w)
+	w.Int64(d.Review)
+	w.Int64(d.Entry)
+	w.String(d.Base)
+	leancodec.List(w, d.Stuck, (*leancodec.Writer).String)
 }
 
 func GetReviewDecision(r *leancodec.Reader) workflow.ReviewDecision {
-	d := workflow.ReviewDecision{State: r.String(), Head: r.String(), Body: r.String(), Person: r.Bool(),
+	return workflow.ReviewDecision{State: r.String(), Head: r.String(), Body: r.String(), Person: r.Bool(),
 		Refused: r.String(), Deferred: GetDeferredStuck(r), ToldHead: r.String(), ToldState: r.String(),
-		Told: leancodec.ReadList(r, GetStuckTold)}
-	skipS3Decision(r)
-	return d
+		Told: leancodec.ReadList(r, GetStuckTold), Review: r.Int64(), Entry: r.Int64(), Base: r.String(),
+		Stuck: leancodec.ReadList(r, (*leancodec.Reader).String)}
 }
 
 func MarkReviewDecision(at int64, d workflow.ReviewDecision) workflow.ReviewDecision {
@@ -399,7 +411,9 @@ func MarkReviewDecision(at int64, d workflow.ReviewDecision) workflow.ReviewDeci
 		Body: leancodec.MarkString(at+3, d.Body), Person: leancodec.MarkBool(at+4, d.Person),
 		Refused: leancodec.MarkString(at+5, d.Refused), Deferred: MarkDeferredStuck(at+6, d.Deferred),
 		ToldHead: leancodec.MarkString(at+7, d.ToldHead), ToldState: leancodec.MarkString(at+8, d.ToldState),
-		Told: leancodec.MarkList(at+9, d.Told, MarkStuckTold)}
+		Told:   leancodec.MarkList(at+9, d.Told, MarkStuckTold),
+		Review: leancodec.MarkInt64(at+10, d.Review), Entry: leancodec.MarkInt64(at+11, d.Entry),
+		Base: leancodec.MarkString(at+12, d.Base), Stuck: leancodec.MarkList(at+13, d.Stuck, leancodec.MarkString)}
 }
 
 func PutDeferredStuck(w *leancodec.Writer, d workflow.DeferredStuck) {
@@ -512,20 +526,19 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
 	w.Bool(t.PassedHeadOnMain)
-	leancodec.List(w, []int64(nil), (*leancodec.Writer).Int64) // S3's reruns: no Go field yet (s3Placeholders)
+	leancodec.List(w, t.Reruns, (*leancodec.Writer).Int64)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
-	t := workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
+	return workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
 		State: workflow.TaskState(r.String()), Pass: r.Int64(), OwnersRetro: r.Bool(),
 		RetroHeldTold: leancodec.ReadList(r, (*leancodec.Reader).String),
 		Needs:         leancodec.ReadList(r, (*leancodec.Reader).String), PassedHead: r.String(), JoinedHead: r.String(),
 		JoinedInputs: leancodec.ReadList(r, GetInput), JoinAttempt: r.Int64(), Wait: r.String(), JoinBlocked: r.Bool(),
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
-		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool()}
-	_ = leancodec.ReadList(r, (*leancodec.Reader).Int64) // S3's reruns
-	return t
+		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
+		Reruns: leancodec.ReadList(r, (*leancodec.Reader).Int64)}
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {
@@ -543,7 +556,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullMergeForward:        MarkMergeForward(at+18, t.PullMergeForward),
 		PullMergedIntoIssueBase: leancodec.MarkBool(at+19, t.PullMergedIntoIssueBase),
 		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren),
-		PassedHeadOnMain:        leancodec.MarkBool(at+21, t.PassedHeadOnMain)}
+		PassedHeadOnMain:        leancodec.MarkBool(at+21, t.PassedHeadOnMain),
+		Reruns:                  leancodec.MarkList(at+22, t.Reruns, leancodec.MarkInt64)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -596,15 +610,13 @@ func PutRun(w *leancodec.Writer, u workflow.Run) {
 	w.String(string(u.Phase))
 	w.Bool(u.ReviewType)
 	w.Bool(u.BeforeWait)
-	w.Int64(0) // S3's raisedAt: no Go field yet (s3Placeholders)
+	w.Int64(int64(u.RaisedAt))
 }
 
 func GetRun(r *leancodec.Reader) workflow.Run {
-	u := workflow.Run{Task: r.String(), Place: r.Int64(), Role: r.String(), Claim: r.String(), Entry: r.Int64(),
+	return workflow.Run{Task: r.String(), Place: r.Int64(), Role: r.String(), Claim: r.String(), Entry: r.Int64(),
 		MovedBack: r.Bool(), Given: r.Bool(), Reviewed: r.String(), Phase: workflow.Phase(r.String()), ReviewType: r.Bool(),
-		BeforeWait: r.Bool()}
-	r.Int64() // S3's raisedAt
-	return u
+		BeforeWait: r.Bool(), RaisedAt: core.Time(r.Int64())}
 }
 
 func MarkRun(at int64, u workflow.Run) workflow.Run {
@@ -613,7 +625,8 @@ func MarkRun(at int64, u workflow.Run) workflow.Run {
 		Entry: leancodec.MarkInt64(at+5, u.Entry), MovedBack: leancodec.MarkBool(at+6, u.MovedBack),
 		Given: leancodec.MarkBool(at+7, u.Given), Reviewed: leancodec.MarkString(at+8, u.Reviewed),
 		Phase:      workflow.Phase(leancodec.MarkString(at+9, string(u.Phase))),
-		ReviewType: leancodec.MarkBool(at+10, u.ReviewType), BeforeWait: leancodec.MarkBool(at+11, u.BeforeWait)}
+		ReviewType: leancodec.MarkBool(at+10, u.ReviewType), BeforeWait: leancodec.MarkBool(at+11, u.BeforeWait),
+		RaisedAt: core.Time(leancodec.MarkInt64(at+12, int64(u.RaisedAt)))}
 }
 
 func PutRow(w *leancodec.Writer, o workflow.Row) {
@@ -762,22 +775,21 @@ func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)
 	PutPullRequest(w, p.PullRequest)
 	w.Bool(p.Tells)
-	w.String("") // S3's cause: no Go field yet (s3Placeholders)
-	putS3Review(w)
-	putS3ForwardAnswer(w)
+	w.String(p.Cause)
+	PutReview(w, p.Review)
+	PutForwardAnswer(w, p.Forward)
 }
 
 func GetPullRequestEvent(r *leancodec.Reader) workflow.PullRequestEvent {
-	p := workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Tells: r.Bool()}
-	_ = r.String() // S3's cause
-	skipS3Review(r)
-	skipS3ForwardAnswer(r)
-	return p
+	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Tells: r.Bool(), Cause: r.String(),
+		Review: GetReview(r), Forward: GetForwardAnswer(r)}
 }
 
 func MarkPullRequestEvent(at int64, p workflow.PullRequestEvent) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: leancodec.MarkString(at+1, p.Task),
-		PullRequest: MarkPullRequest(at+2, p.PullRequest), Tells: leancodec.MarkBool(at+3, p.Tells)}
+		PullRequest: MarkPullRequest(at+2, p.PullRequest), Tells: leancodec.MarkBool(at+3, p.Tells),
+		Cause: leancodec.MarkString(at+4, p.Cause), Review: MarkReview(at+5, p.Review),
+		Forward: MarkForwardAnswer(at+6, p.Forward)}
 }
 
 func PutReport(w *leancodec.Writer, p workflow.Report) {
@@ -871,16 +883,15 @@ func PutEffect(w *leancodec.Writer, e workflow.Effect) {
 	PutJoin(w, e.Join)
 	PutAgentWaitIdentity(w, e.AgentWait)
 	PutMessage(w, e.Message)
-	putS3ForwardAnswer(w)
+	PutForwardAnswer(w, e.Forward)
 }
 
 func GetEffect(r *leancodec.Reader) workflow.Effect {
-	e := workflow.Effect{ID: core.EffectID(r.Int64()), Kind: workflow.EffectKind(r.String()), Owe: GetOwe(r),
+	return workflow.Effect{ID: core.EffectID(r.Int64()), Kind: workflow.EffectKind(r.String()), Owe: GetOwe(r),
 		Notice: GetNotice(r), Refuse: GetRefusal(r), Open: leancodec.GetOpen(r), Close: leancodec.GetClose(r),
 		Moot: leancodec.GetMoot(r), Step: GetStepRecord(r), Read: GetPullRequestKey(r), Merge: GetPullRequestKey(r), Tell: GetTell(r),
-		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r)}
-	skipS3ForwardAnswer(r)
-	return e
+		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r),
+		Forward: GetForwardAnswer(r)}
 }
 
 func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
@@ -892,7 +903,8 @@ func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
 		Read: MarkPullRequestKey(at+10, e.Read), Merge: MarkPullRequestKey(at+11, e.Merge),
 		Tell: MarkTell(at+12, e.Tell), Late: MarkLateReview(at+13, e.Late),
 		Inputs: MarkReadInputs(at+14, e.Inputs), Join: MarkJoin(at+15, e.Join),
-		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message)}
+		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message),
+		Forward: MarkForwardAnswer(at+18, e.Forward)}
 }
 
 func PutStepRecord(w *leancodec.Writer, s workflow.StepRecord) {
@@ -1211,86 +1223,91 @@ func MarkAgentWaitIdentity(p int64, a workflow.AgentWaitIdentity) workflow.Agent
 		Agent: leancodec.MarkString(p+3, a.Agent), ClaimAgent: leancodec.MarkString(p+4, a.ClaimAgent)}
 }
 
-// s3Placeholders: the Lean copy leads S3 (INFRA-6532, the review round and the approval; LEGION's decisions of
-// 2026-12-17 22:40Z, 23:05Z and 23:31Z), and the Go core gains its fields in LEGION's lane, model first, as the note
-// s3-for-go.md describes. Until then the codec writes each S3 field the Lean types carry as its zero value, in Lean's
-// order after the fields the Go has, and reads it past, so the comparison builds. Marks need no change: each S3 field
-// comes after every field the Go marks.
-
-// putS3Decision writes ReviewDecision's review, entry, base and stuck.
-func putS3Decision(w *leancodec.Writer) {
-	w.Int64(0)
-	w.Int64(0)
-	w.String("")
-	leancodec.List(w, []string(nil), (*leancodec.Writer).String)
+// PutApproval writes the copy's Approval: head, base, review, approver, person, entry, state, at, why,
+// asked and told (S3).
+func PutApproval(w *leancodec.Writer, a workflow.Approval) {
+	w.String(a.Head)
+	w.String(a.Base)
+	w.Int64(a.Review)
+	w.String(a.Approver)
+	w.Bool(a.Person)
+	w.Int64(a.Entry)
+	w.String(a.State)
+	w.String(a.At)
+	w.String(a.Why)
+	w.Int64(a.Asked)
+	w.String(a.Told)
 }
 
-func skipS3Decision(r *leancodec.Reader) {
-	_, _, _ = r.Int64(), r.Int64(), r.String()
-	_ = leancodec.ReadList(r, (*leancodec.Reader).String)
+func GetApproval(r *leancodec.Reader) workflow.Approval {
+	return workflow.Approval{Head: r.String(), Base: r.String(), Review: r.Int64(), Approver: r.String(), Person: r.Bool(),
+		Entry: r.Int64(), State: r.String(), At: r.String(), Why: r.String(), Asked: r.Int64(), Told: r.String()}
 }
 
-// putS3PullRequest writes PullRequest's base, seenAt, seenId and approval (the Lean Approval's head, base, review,
-// approver, person, entry, state, at, why, asked and told).
-func putS3PullRequest(w *leancodec.Writer) {
-	w.String("")
-	w.Int64(0)
-	w.Int64(0)
-	w.String("")
-	w.String("")
-	w.Int64(0)
-	w.String("")
-	w.Bool(false)
-	w.Int64(0)
-	w.String("")
-	w.String("")
-	w.String("")
-	w.Int64(0)
-	w.String("")
+func MarkApproval(at int64, a workflow.Approval) workflow.Approval {
+	return workflow.Approval{Head: leancodec.MarkString(at+1, a.Head), Base: leancodec.MarkString(at+2, a.Base),
+		Review: leancodec.MarkInt64(at+3, a.Review), Approver: leancodec.MarkString(at+4, a.Approver),
+		Person: leancodec.MarkBool(at+5, a.Person), Entry: leancodec.MarkInt64(at+6, a.Entry),
+		State: leancodec.MarkString(at+7, a.State), At: leancodec.MarkString(at+8, a.At),
+		Why: leancodec.MarkString(at+9, a.Why), Asked: leancodec.MarkInt64(at+10, a.Asked),
+		Told: leancodec.MarkString(at+11, a.Told)}
 }
 
-func skipS3PullRequest(r *leancodec.Reader) {
-	_, _, _ = r.String(), r.Int64(), r.Int64()
-	_, _, _, _, _, _, _, _, _, _, _ = r.String(), r.String(), r.Int64(), r.String(), r.Bool(), r.Int64(), r.String(),
-		r.String(), r.String(), r.Int64(), r.String()
+// PutReview writes the copy's Review: repo, number, id, state, head, base, author, canWrite, byApp,
+// claim, entry, submitted and body (S3).
+func PutReview(w *leancodec.Writer, v workflow.Review) {
+	w.String(v.Repo)
+	w.Int64(v.Number)
+	w.Int64(v.ID)
+	w.String(v.State)
+	w.String(v.Head)
+	w.String(v.Base)
+	w.String(v.Author)
+	w.Bool(v.CanWrite)
+	w.Bool(v.ByApp)
+	w.String(v.Claim)
+	w.Int64(v.Entry)
+	w.Int64(int64(v.Submitted))
+	w.String(v.Body)
 }
 
-// putS3Review writes the Lean Review: repo, number, id, state, head, base, author, canWrite, byApp, claim, entry,
-// submitted and body.
-func putS3Review(w *leancodec.Writer) {
-	w.String("")
-	w.Int64(0)
-	w.Int64(0)
-	w.String("")
-	w.String("")
-	w.String("")
-	w.String("")
-	w.Bool(false)
-	w.Bool(false)
-	w.String("")
-	w.Int64(0)
-	w.Int64(0)
-	w.String("")
+func GetReview(r *leancodec.Reader) workflow.Review {
+	return workflow.Review{Repo: r.String(), Number: r.Int64(), ID: r.Int64(), State: r.String(), Head: r.String(),
+		Base: r.String(), Author: r.String(), CanWrite: r.Bool(), ByApp: r.Bool(), Claim: r.String(), Entry: r.Int64(),
+		Submitted: core.Time(r.Int64()), Body: r.String()}
 }
 
-func skipS3Review(r *leancodec.Reader) {
-	_, _, _, _, _, _, _, _, _, _, _, _, _ = r.String(), r.Int64(), r.Int64(), r.String(), r.String(), r.String(),
-		r.String(), r.Bool(), r.Bool(), r.String(), r.Int64(), r.Int64(), r.String()
+func MarkReview(at int64, v workflow.Review) workflow.Review {
+	return workflow.Review{Repo: leancodec.MarkString(at+1, v.Repo), Number: leancodec.MarkInt64(at+2, v.Number),
+		ID: leancodec.MarkInt64(at+3, v.ID), State: leancodec.MarkString(at+4, v.State),
+		Head: leancodec.MarkString(at+5, v.Head), Base: leancodec.MarkString(at+6, v.Base),
+		Author: leancodec.MarkString(at+7, v.Author), CanWrite: leancodec.MarkBool(at+8, v.CanWrite),
+		ByApp: leancodec.MarkBool(at+9, v.ByApp), Claim: leancodec.MarkString(at+10, v.Claim),
+		Entry: leancodec.MarkInt64(at+11, v.Entry), Submitted: core.Time(leancodec.MarkInt64(at+12, int64(v.Submitted))),
+		Body: leancodec.MarkString(at+13, v.Body)}
 }
 
-// putS3ForwardAnswer writes the Lean ForwardAnswer: repo, number, from, head, base, read, carries and authors.
-func putS3ForwardAnswer(w *leancodec.Writer) {
-	w.String("")
-	w.Int64(0)
-	w.String("")
-	w.String("")
-	w.String("")
-	w.Bool(false)
-	w.Bool(false)
-	leancodec.List(w, []string(nil), (*leancodec.Writer).String)
+// PutForwardAnswer writes the copy's ForwardAnswer: repo, number, from, head, base, read, carries and
+// authors (S3).
+func PutForwardAnswer(w *leancodec.Writer, f workflow.ForwardAnswer) {
+	w.String(f.Repo)
+	w.Int64(f.Number)
+	w.String(f.From)
+	w.String(f.Head)
+	w.String(f.Base)
+	w.Bool(f.Read)
+	w.Bool(f.Carries)
+	leancodec.List(w, f.Authors, (*leancodec.Writer).String)
 }
 
-func skipS3ForwardAnswer(r *leancodec.Reader) {
-	_, _, _, _, _, _, _ = r.String(), r.Int64(), r.String(), r.String(), r.String(), r.Bool(), r.Bool()
-	_ = leancodec.ReadList(r, (*leancodec.Reader).String)
+func GetForwardAnswer(r *leancodec.Reader) workflow.ForwardAnswer {
+	return workflow.ForwardAnswer{Repo: r.String(), Number: r.Int64(), From: r.String(), Head: r.String(), Base: r.String(),
+		Read: r.Bool(), Carries: r.Bool(), Authors: leancodec.ReadList(r, (*leancodec.Reader).String)}
+}
+
+func MarkForwardAnswer(at int64, f workflow.ForwardAnswer) workflow.ForwardAnswer {
+	return workflow.ForwardAnswer{Repo: leancodec.MarkString(at+1, f.Repo), Number: leancodec.MarkInt64(at+2, f.Number),
+		From: leancodec.MarkString(at+3, f.From), Head: leancodec.MarkString(at+4, f.Head),
+		Base: leancodec.MarkString(at+5, f.Base), Read: leancodec.MarkBool(at+6, f.Read),
+		Carries: leancodec.MarkBool(at+7, f.Carries), Authors: leancodec.MarkList(at+8, f.Authors, leancodec.MarkString)}
 }

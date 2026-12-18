@@ -142,6 +142,13 @@ type PullRequest struct {
 	ConflictRead       string
 	ConflictingHead    string
 	Decision           ReviewDecision
+	// S3: the base branch (A5(b)), the newest deciding review the round consumed, by GitHub's order
+	// (SeenAt, then SeenID; R27: "Of two reviews that decide one run, the later one decides"), and
+	// the own pull request's approval.
+	Base     string
+	SeenAt   core.Time
+	SeenID   int64
+	Approval Approval
 }
 
 type Task struct {
@@ -170,6 +177,11 @@ type Task struct {
 	// engine's ancestry read: R7's second way onto main, a person's merge outside the task's own pull request (LEGION's
 	// decisions of 2026-12-18 00:51Z and 03:00Z, INFRA-6532; the copy's Task.passedHeadOnMain). The loader sets it.
 	PassedHeadOnMain bool
+	// Reruns is S3's: the places of the task's steps whose pass went stale with its approval, in line
+	// order, each to run again in place while the task stands at its merge (INFRA-3570 R13; R24: "in
+	// order, so that no step starts before the steps before it passed again"; LEGION's Q2, Q3, Q9 and
+	// points 1-4 of 2026-12-17 23:31Z). The first runs.
+	Reruns []int64
 }
 
 type LineStep struct {
@@ -197,6 +209,10 @@ type Run struct {
 
 	ReviewType bool
 	BeforeWait bool
+	// RaisedAt is S3's: when the run's entry was raised, runner time; 0 where the record holds none.
+	// A person's review submitted more than ten seconds before it is of an earlier run (R27, "A
+	// review of an earlier run").
+	RaisedAt core.Time
 }
 
 type Row struct {
@@ -422,11 +438,55 @@ const EventPullRequest EventKind = "pull_request"
 
 // PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
 // handler's write of the record. It names no Own: the core derives whether the pull request is the
-// task's own from State.PullRequest (ownPullRequest).
+// task's own from State.PullRequest (ownPullRequest). S3 widens it to "a pull request of task T
+// changed as the round reads it": Cause names the fact ("" for the implementing gate's own event;
+// CauseReview and CauseForward carry Review and Forward; any other word is a change of the pull
+// request the event carries, which names the notice it causes).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
 	Tells       bool
+	Cause       string
+	Review      Review
+	Forward     ForwardAnswer
+}
+
+// Review is one review event of a pull request, as the engine decodes it and decides nothing of it
+// (LEGION's Q5; the copy's Review): the pull request, GitHub's review id, its state (approved,
+// changes_requested, commented or dismissed), the head it was given at (the head the daemon posted
+// it at for the review App, GitHub's commit_id for a person), the base, its author, whether that
+// author has write access, whether the review App wrote it, the claim and entry the daemon's
+// submission record names (none for a person's), GitHub's submission time and its body.
+type Review struct {
+	Repo      string
+	Number    int64
+	ID        int64
+	State     string
+	Head      string
+	Base      string
+	Author    string
+	CanWrite  bool
+	ByApp     bool
+	Claim     string
+	Entry     int64
+	Submitted core.Time
+	Body      string
+}
+
+// ForwardAnswer is the comparison of a forward merge (INFRA-3570 R13, design row 12; the copy's
+// ForwardAnswer), asked from the approved head From to Head on Base. An ask carries no answer; an
+// answer says whether a read answered (Read), whether every commit the base lacks is a forward merge
+// (Carries), and who wrote each of those commits, an agent's claim from its trailer or a person's
+// login (Authors; LEGION's Q1 and N7).
+type ForwardAnswer struct {
+	Repo    string
+	Number  int64
+	From    string
+	Head    string
+	Base    string
+	Read    bool
+	Carries bool
+	Authors []string
 }
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
@@ -465,6 +525,34 @@ const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
 
+// EffectReadForward has the carrier ask the comparison of a forward merge (Effect.Forward, an ask:
+// Read false): one Dispatch read, whose answer comes back as a pull_request event with CauseForward
+// (S3; LEGION's Q4). The core opens the comparison obligation beside it.
+const EffectReadForward EffectKind = "read_forward"
+
+// The causes of a widened pull_request event the round reads by name (S3): a review event, a
+// comparison's answer, and a merge-state read. Any other cause is a change of the pull request.
+const (
+	CauseReview     = "review"
+	CauseForward    = "forward"
+	CauseMergeState = "merge_state"
+)
+
+// The states of an Approval beside the "" of one that stands (S3, A4 and A5).
+const (
+	ApprovalPending = "pending"
+	ApprovalEnded   = "ended"
+)
+
+// HeadChecksConcluded is the head checks' word for checks that concluded (S3: a confirmed conflict
+// whose head checks concluded ends a deferred technical read).
+const HeadChecksConcluded = "concluded"
+
+// answerSkew bounds the clocks of a person's review and of the run it answers, in milliseconds: a
+// review submitted more than this before its run's entry was raised is of an earlier run (S3; R27,
+// "A review of an earlier run").
+const answerSkew core.Time = 10000
+
 // EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
@@ -495,6 +583,8 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	// Forward is the comparison a read_forward effect asks (S3).
+	Forward ForwardAnswer
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -590,8 +680,14 @@ type Refusal struct {
 // (agent_wait.go). Outcomes and withdrawals come from the shared leaf.
 const ObligationStep = "step"
 
-// OpenedKinds is every obligation kind this core opens: the step obligation of an owed task and the
-// start obligation of a busy agent's held start. The composed step holds each until the core closes
-// or withdraws it, so each needs a production event that ends it (the adapter's closing-event check,
-// corerun/workflowcore TestEveryKindTheCoreOpensHasAProductionCloser).
-var OpenedKinds = []string{ObligationStep, "start"}
+// ObligationComparison is the obligation of the comparison of a forward merge (S3, LEGION's Q4):
+// opened with read_forward, closed answered at an answer a read gave, mooted at a newer ask or a new
+// approval (entry superseded) and when the approval ends (no longer wanted).
+const ObligationComparison = "comparison"
+
+// OpenedKinds is every obligation kind this core opens: the step obligation of an owed task, the
+// start obligation of a busy agent's held start, and the comparison of a forward merge. The composed
+// step holds each until the core closes or withdraws it, so each needs a production event that ends
+// it (the adapter's closing-event check, corerun/workflowcore
+// TestEveryKindTheCoreOpensHasAProductionCloser).
+var OpenedKinds = []string{ObligationStep, "start", ObligationComparison}
