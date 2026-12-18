@@ -6,7 +6,6 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
-import { UNNAMED_AGENT } from "./AgentName";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText } from "./plain-text";
@@ -137,7 +136,7 @@ test("a message reference reads as its citation, as a comment's does", async () 
 
   try {
     const link = await within(view.container).findByRole("link");
-    await waitFor(() => expect(link.textContent).toBe(`CORE-1 · message by ${UNNAMED_AGENT}`));
+    await waitFor(() => expect(link.textContent).toBe("CORE-1 · message by session:planner…"));
   } finally {
     view.unmount();
   }
@@ -352,7 +351,7 @@ test("a reference to an edited message marks it as edited, and one to a standing
     const paragraph = (id: string) =>
       view.container.querySelector(`a[data-dispatch-ref$="${id}"]`)?.closest("p")?.textContent ??
       "";
-    const citation = `CORE-1 · message by ${UNNAMED_AGENT}`;
+    const citation = "CORE-1 · message by session:planner…";
     await waitFor(() => expect(paragraph(EDITED_MESSAGE)).toBe(`see ${citation} · edited`));
     await waitFor(() => expect(paragraph(standing)).toBe(`and ${citation}`));
   } finally {
@@ -407,7 +406,7 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
     // The link appears once the prefix resolves, and the paint that draws it replaces the
     // element, so the anchor is read from the container each time rather than held.
     const link = () => view.container.querySelector("a");
-    await waitFor(() => expect(link()?.textContent).toBe(`CORE-1 · question by ${UNNAMED_AGENT}`));
+    await waitFor(() => expect(link()?.textContent).toBe("CORE-1 · question by session:planner…"));
     expect(link()?.getAttribute("data-dispatch-ref")).toBe(whole);
     expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/ask/2a7f1c90");
     expect(getAsk).toHaveBeenCalledWith(ASK_ID);

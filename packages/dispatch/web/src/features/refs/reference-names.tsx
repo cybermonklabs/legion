@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 import type { Actor, DisplayTree } from "../../api/types";
-import { type AgentText, actorLabelText, actorShownText } from "./AgentName";
+import { type AgentText, actorLabelText } from "./AgentName";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import { type CitedPost, citedPostName, citesPost } from "./post-citation";
 import type { PostDeletion } from "./post-marks";
@@ -95,11 +95,7 @@ export function linkTitleMax(route: DispatchReferenceRoute | undefined): number 
  *  `rowReferenceNames`), from the facts the store hands on beside each name
  *  (`KnownReferences.cited`). */
 const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
-  // A post's author stands in the reference's own title, which a reader reads: a session
-  // nothing names is the one word for it there, never its address (`actorShownText`; the
-  // design's Part 2, 9.2 row 4). `label` keeps `main`'s spelling, since it names the actor of
-  // a delete in a line a reader takes as text.
-  author: (actor) => (actor === undefined ? "" : actorShownText(actor)),
+  author: (actor) => (actor === undefined ? "" : actorLabelText(actor)),
   label: actorLabelText,
 };
 

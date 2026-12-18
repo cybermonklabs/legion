@@ -81,7 +81,7 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue/text-marks";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine, PRIORITY_TRIGGER_AFTER_CHIP } from "../priorities/IssuePriorityLine";
-import { AgentName, actorShownText, useAgentText } from "../refs/AgentName";
+import { AgentName, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -1957,17 +1957,14 @@ test("author names a session by its title and never by its short id", async () =
       expect(outside.container.querySelector(`[data-agent-state="running"]`)).not.toBeNull()
     );
     await settleReads();
-    // An author is text a reader is shown, outside as inside: a session nothing names is the
-    // unnamed agent's word, never its short id, while `label` keeps that id (root R9, R22).
     for (const [name, actor] of actors) {
       const row = caseOf(outside, `author: ${name}`);
       const author = row.querySelector("[data-author]")?.textContent;
       if (actor === undefined) {
         expect(author).toBe("");
       } else {
-        const label = row.querySelector("[data-label]")?.textContent ?? "";
-        expect(author).toBe(label.startsWith("session:") ? actorShownText(actor) : label);
-        expect(author).not.toContain("session:");
+        expect(author).toBe(row.querySelector("[data-label]")?.textContent ?? "");
+        expect(author).not.toBe("");
       }
     }
     // Outside, `main`'s short id names the session nothing names, in `label`, `sessionText`, the

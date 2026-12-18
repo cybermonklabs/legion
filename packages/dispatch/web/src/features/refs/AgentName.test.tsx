@@ -9,7 +9,14 @@ import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
-import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
+import {
+  AgentName,
+  AskResolutionLine,
+  actorLabelText,
+  askResolutionParts,
+  UNNAMED_AGENT,
+  useAgentText,
+} from "./AgentName";
 import {
   agentNode,
   FullListReader,
@@ -572,15 +579,14 @@ test("the text API names agents by the titles the client holds and fetches nothi
   const { view } = renderWith(<Texts />, client);
   try {
     await act(async () => {});
-    // A word that opens with an emoji, a flag or a skin-toned emoji names no initial while the
-    // name holds a word of letters (`agentInitials`); a name of emoji alone keeps its first two
-    // graphemes whole, and a decomposed accent stays on its letter.
+    // By default an initial is the first grapheme of a word, as on `main`: an emoji, a flag, a
+    // skin-toned emoji and a decomposed accent each stay whole (`agentInitials`).
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Planner Bot (for alice)",
       "PB",
-      "RP",
-      "PO",
-      "GT",
+      "🚀R",
+      "🇫🇷P",
+      "👍🏽G",
       "🇫🇷👍🏽",
       "E\u0301R",
       "session:01234567…",
@@ -593,12 +599,11 @@ test("the text API names agents by the titles the client holds and fetches nothi
   }
 });
 
-// Step 9's review, visual issue a #12: a Conversation avatar drew "\uFFFD4" and "\uFFFDA",
-// because the initials took the first UTF-16 unit of a title that starts with an emoji and cut
-// the surrogate pair in half (`dashboard-481-new-1440x900.png`, `dashboard-6366-new-*`). The
-// initials are read by grapheme, and an emoji names no initial where the title holds a word
-// that does.
-test("an emoji at the head of a session's title draws no broken glyph in its initials", async () => {
+/** The initials `useAgentText` gives, with `options`, a session titled "🦉 ARCH: the ledger's
+ *  cutover" and one titled "🦉🐝". Read by grapheme, neither draws the replacement character nor
+ *  a lone surrogate, which a first UTF-16 unit of an emoji would (step 9's review, visual issue
+ *  a #12). */
+async function owlInitials(options?: { passOverEmoji?: boolean }): Promise<string[]> {
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const client = newClient();
   const emojiOnly = "fedcba0987654321";
@@ -610,8 +615,8 @@ test("an emoji at the head of a session's title draws no broken glyph in its ini
     const text = useAgentText(LISTED_ID, emojiOnly);
     return (
       <ul>
-        <li>{text.initials({ id: LISTED_ID, kind: "session" })}</li>
-        <li>{text.initials({ id: emojiOnly, kind: "session" })}</li>
+        <li>{text.initials({ id: LISTED_ID, kind: "session" }, options)}</li>
+        <li>{text.initials({ id: emojiOnly, kind: "session" }, options)}</li>
       </ul>
     );
   }
@@ -619,17 +624,91 @@ test("an emoji at the head of a session's title draws no broken glyph in its ini
   try {
     await act(async () => {});
     const drawn = screen.getAllByRole("listitem").map((item) => item.textContent ?? "");
-    // The emoji is passed over where a word of letters follows it, and the whole grapheme
-    // stands where the title is emoji alone; neither draws the replacement character nor a
-    // lone surrogate.
-    expect(drawn).toEqual(["AT", "🦉"]);
     for (const initials of drawn) {
       expect(initials, `${initials} holds a broken glyph`).not.toMatch(/[\uFFFD\uD800-\uDFFF]/u);
     }
+    return drawn;
   } finally {
     view.unmount();
     agents.mockRestore();
   }
+}
+
+test("by default an emoji at the head of a session's title is its first initial, whole, as on main", async () => {
+  expect(await owlInitials()).toEqual(["🦉A", "🦉"]);
+});
+
+// A host that asks for it (`passOverEmoji`) names no initial by an emoji: the emoji is passed
+// over where a word of letters follows it, and stands whole where the title is emoji alone.
+test("passOverEmoji takes an avatar's initials from the words of letters after a leading emoji", async () => {
+  expect(await owlInitials({ passOverEmoji: true })).toEqual(["AT", "🦉"]);
+});
+
+const UNTITLED_ID = "0123456789abcdef";
+
+/** How a session nothing names is named, with the host's `unnamedAs` where given: as `author`,
+ *  `label` and `actorLabelText` spell it, beside a titled session's `author`, and as `AgentName`
+ *  draws it, with its tooltip. */
+async function untitledNames(
+  unnamedAs?: string
+): Promise<{ drawn: string | null; texts: string[]; tooltip: string | null }> {
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([listed(LISTED_ID, "Planner")])
+  );
+  const untitled: Actor = { id: UNTITLED_ID, kind: "session" };
+  const titled: Actor = { id: LISTED_ID, kind: "session" };
+  function Texts(): ReactNode {
+    const text = useAgentText(untitled, titled);
+    return (
+      <ul>
+        <li>{text.author(untitled, unnamedAs)}</li>
+        <li>{text.label(untitled, unnamedAs)}</li>
+        <li>{actorLabelText(untitled, unnamedAs)}</li>
+        <li>{text.author(titled, unnamedAs)}</li>
+      </ul>
+    );
+  }
+  const { view } = renderWith(
+    <>
+      <Texts />
+      <AgentName actor={titled} />
+      <AgentName actor={untitled} unnamedAs={unnamedAs} />
+    </>
+  );
+  try {
+    await waitFor(() =>
+      expect(agentNode(view.container, LISTED_ID).getAttribute("data-agent-state")).toBe("running")
+    );
+    const name = agentNode(view.container, UNTITLED_ID);
+    return {
+      drawn: name.textContent,
+      texts: screen.getAllByRole("listitem").map((item) => item.textContent ?? ""),
+      tooltip: name.getAttribute("title"),
+    };
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+}
+
+// Outside the new issue page a session nothing names keeps `main`'s short id, in text and in its
+// drawn name, wherever its host gives no word for it.
+test("by default a session nothing names is its short id in text and in its drawn name, as on main", async () => {
+  expect(await untitledNames()).toEqual({
+    drawn: "session:01234567…",
+    texts: ["session:01234567…", "session:01234567…", "session:01234567…", "Planner"],
+    tooltip: UNTITLED_ID,
+  });
+});
+
+// A host that gives `unnamedAs` (`UNNAMED_AGENT`) names such a session by that word, in its text
+// and its drawn name, whose tooltip keeps the whole id; a session with a title keeps its title.
+test("unnamedAs names a session nothing names by the host's word in text and in its drawn name", async () => {
+  expect(await untitledNames(UNNAMED_AGENT)).toEqual({
+    drawn: "An agent",
+    texts: ["An agent", "An agent", "An agent", "Planner"],
+    tooltip: UNTITLED_ID,
+  });
 });
 
 // The writer-name repair (plan v78; the triage's item 25): a session title that ends in an issue

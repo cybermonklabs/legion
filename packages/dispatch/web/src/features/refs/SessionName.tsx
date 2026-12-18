@@ -627,7 +627,7 @@ export function SessionAgentName({
       }`}
       data-agent-name={sessionId}
       data-agent-state={state}
-      title={tooltips && shortId ? sessionId : undefined}
+      title={tooltips && drawn.name === shortSessionId(sessionId) ? sessionId : undefined}
       {...(fallbackMark === undefined ? page?.authorText : undefined)}
     >
       {markAfterName ? null : mark}

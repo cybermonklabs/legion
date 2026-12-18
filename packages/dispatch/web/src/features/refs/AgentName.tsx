@@ -192,14 +192,15 @@ export function AgentName(props: AgentNameProps): ReactNode {
 
 /** A Conversation avatar's initials: the first grapheme of each of the first two words of an
  *  agent's name (never its attribution), so an emoji, a flag or an accented letter stays whole.
- *  A title that starts with an emoji ("🦉 ARCH: …") is a UTF-16 surrogate pair, and taking its
- *  first unit cut the pair in half, which a browser draws as "\uFFFD" (step 9's review, visual
- *  issue a #12). An emoji names no initial either, so a word that begins with no letter and no
- *  digit is passed over while the name holds one that does; a name of emoji alone keeps its
- *  first two whole. */
-function agentInitials(name: string): string {
+ *  With `passOverEmoji` an emoji names no initial: a word that begins with no letter and no digit
+ *  is passed over while the name holds one that does ("🦉 ARCH: …" is "AT", where it is "🦉A"
+ *  without), and a name of emoji alone keeps its first two whole. Off by default, so every avatar
+ *  of `main` keeps its initials. */
+function agentInitials(name: string, passOverEmoji: boolean): string {
   const words = name.split(/\s+/).filter(Boolean);
-  const lettered = words.filter((word) => /[\p{L}\p{N}]/u.test(firstGrapheme(word)));
+  const lettered = passOverEmoji
+    ? words.filter((word) => /[\p{L}\p{N}]/u.test(firstGrapheme(word)))
+    : [];
   return (lettered.length > 0 ? lettered : words)
     .slice(0, 2)
     .map((part) => firstGrapheme(part).toUpperCase())
@@ -221,9 +222,10 @@ export interface AgentText {
    *  Inside `NoTooltips`: a session as `sessionShown` names it there (by its registry title, else
    *  the title stamped on its write, else the page's word for an agent nothing names, and never by
    *  its short id); a person by their login, with an act made through a session named by what it
-   *  is; and the page's words for no actor. Everywhere else: an actor as `label` names it, and no
+   *  is; and the page's words for no actor. Everywhere else: an actor as `label` names it, a
+   *  session nothing names by `unnamedAs` where the caller gives it (`UNNAMED_AGENT`), and no
    *  actor as "". */
-  author(actor: Actor | undefined): string;
+  author(actor: Actor | undefined, unnamedAs?: string): string;
   /** The full label: name plus ` (for <owner>)` / ` (as ns/name)`. The name is `main`'s on every
    *  surface (`resolveAgent`): inside `NoTooltips` too, a session nothing names is its short id,
    *  not the page's word that `AgentName` draws there. A caller that draws a card hands
@@ -243,8 +245,9 @@ export interface AgentText {
    *  title, else `storedTitle`, else the page's word for an agent nothing names, and never its
    *  short id. Never for text that is stored or sent: that is `sessionText`. */
   sessionShown(sessionId: string, storedTitle: string | undefined): string;
-  /** The Conversation avatar's initials (`agentInitials`). */
-  initials(actor: Actor): string;
+  /** The Conversation avatar's initials (`agentInitials`), passing over a leading emoji where the
+   *  caller asks for it (`passOverEmoji`). */
+  initials(actor: Actor, options?: { passOverEmoji?: boolean }): string;
   /** Whether `actor` is a session nothing names: no registry title and none stamped on its
    *  write, so `label` would spell it `session:<8>…`, an address that names nobody. A byline's
    *  avatar draws the neutral agent glyph for one rather than the first letter of that address
@@ -257,25 +260,25 @@ export interface AgentText {
  * `useAgentText` spells before the registry has answered, or with no registry. A person by login,
  * with the agent an act was made through; a session by the title stamped on its write, else its
  * short id (`session:<8>…`); and the attribution after either. Where the registry lists a session
- * under a title, `label` names it by that title and this does not.
+ * under a title, `label` names it by that title and this does not. Where the caller gives
+ * `unnamedAs`, a session nothing names is that word in place of its short id (`UNNAMED_AGENT`).
  */
-export function actorLabelText(actor: Actor): string {
-  return labelText({ actor }, NO_TITLES);
+export function actorLabelText(actor: Actor, unnamedAs?: string): string {
+  return orUnnamed(actor, labelText({ actor }, NO_TITLES), unnamedAs);
 }
 
-/** The one word every surface names a session nothing names by, in place of its short id
- *  `session:<8>…`, which names nobody (the design's Part 2, 9.2 row 4; root R22). The ask
- *  card's own word list reads it from here (`ask-body/ask-body-words.ts`), so the card's
- *  byline, a settled record's line and a reference's title all say it. */
+/** The word for a session nothing names, in place of its short id `session:<8>…`, which names
+ *  nobody (the design's Part 2, 9.2 row 4; root R22), where a host asks for it: the `unnamedAs`
+ *  of `AgentName`, `AskResolutionLine`, `AgentText.label` and `author`, and `actorLabelText`.
+ *  Without it every surface keeps `main`'s short id. */
 export const UNNAMED_AGENT = "An agent";
 
-/** `actorLabelText` with a word for a session nothing names (`UNNAMED_AGENT`), for text a
- *  reader is shown rather than text that is stored or sent: a reference's own title reads
- *  the issue key followed by " · comment by An agent" and never the session's address
- *  (`refs/reference-names.tsx`; `doc-boot-test-envs-390x844-whole-36.png`). */
-export function actorShownText(actor: Actor): string {
-  const text = actorLabelText(actor);
-  return isSessionActor(actor) && namesNobody(actor.id, text) ? UNNAMED_AGENT : text;
+/** `text`, a label of `actor`, or `unnamedAs` in its place where the caller gives one and
+ *  `actor` is a session nothing names. */
+function orUnnamed(actor: Actor, text: string, unnamedAs: string | undefined): string {
+  return unnamedAs !== undefined && isSessionActor(actor) && namesNobody(actor.id, text)
+    ? unnamedAs
+    : text;
 }
 
 /** `AgentText.author` inside `NoTooltips`: a session as `drawnSessionName` names it there, a
@@ -367,13 +370,16 @@ export function useAgentText(...sources: readonly [unknown, ...unknown[]]): Agen
     return {
       cached,
       generation: name,
-      author: (actor: Actor | undefined) => {
+      author: (actor: Actor | undefined, unnamedAs?: string) => {
         if (actor !== undefined) nameRef({ actor });
-        return cached.author(actor);
+        return cached.author(actor, unnamedAs);
       },
-      initials: (actor: Actor) => {
+      initials: (actor: Actor, options?: { passOverEmoji?: boolean }) => {
         nameRef({ actor });
-        return agentInitials(resolveAgent({ actor }, registry).name);
+        return agentInitials(
+          resolveAgent({ actor }, registry).name,
+          options?.passOverEmoji === true
+        );
       },
       label: (actor: Actor, unnamedAs?: string) => {
         nameRef({ actor });
@@ -408,18 +414,14 @@ export function useCachedAgentText(): AgentText["cached"] {
 function useCachedLabels(registry: RegistryTitles): AgentText["cached"] {
   const page = usePageWords();
   return useMemo<AgentText["cached"]>(() => {
-    const named = (actor: Actor, unnamedAs?: string) => {
-      const text = labelText({ actor }, registry);
-      return unnamedAs !== undefined && isSessionActor(actor) && namesNobody(actor.id, text)
-        ? unnamedAs
-        : text;
-    };
+    const named = (actor: Actor, unnamedAs?: string) =>
+      orUnnamed(actor, labelText({ actor }, registry), unnamedAs);
     return {
-      author: (actor) =>
+      author: (actor, unnamedAs) =>
         page === null
           ? actor === undefined
             ? ""
-            : named(actor, UNNAMED_AGENT)
+            : named(actor, unnamedAs)
           : authorName(actor, registry, page),
       label: named,
       sessionShown: (sessionId, storedTitle) =>
