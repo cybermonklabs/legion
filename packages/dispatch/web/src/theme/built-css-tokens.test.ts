@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { linkedStylesheets, rootTokenNames } from "./built-css-tokens";
+import { collectClassTokens } from "./class-strings";
 import * as classes from "./classes";
-import { collectClassTokens } from "./classes-in-build-css";
 
 /** The excerpts of one `bun run build:web` that `check:classes` reads the whole of: each file's
  *  header comment says what it holds. */

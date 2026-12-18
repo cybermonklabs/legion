@@ -145,10 +145,12 @@ export function dependencies(
       if (/\.(?:[cm]?js|tsx?)$/.test(argument.text)) result.push(`./${argument.text}`);
     }
     // A file URL in e2e can name a child process (read-back and proxy cases). Spec URLs such as
-    // harness-real-broker's selection sentinel are not loaded as modules by their caller.
+    // harness-real-broker's selection sentinel are not loaded as modules by their caller. In a unit
+    // closure (`runtimeOnly`) a module URL anywhere is followed too: `new Worker(new URL(...))`
+    // loads that module and its imports into the test's process.
     if (
       !path.endsWith("/playwright.config.ts") &&
-      path.includes("/e2e/") &&
+      (path.includes("/e2e/") || runtimeOnly) &&
       ts.isNewExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === "URL"
@@ -162,6 +164,31 @@ export function dependencies(
         !/\.(?:e2e|spec)\.ts$/.test(argument.text)
       )
         result.push(argument.text);
+    }
+    // In a unit closure, a module named by `join`/`resolve` of `import.meta.dir` with literals
+    // alone (a script the module runs as a process of its own, as temporary-directories.ts runs
+    // remove-trees.ts) is followed as an import is.
+    if (
+      runtimeOnly &&
+      ts.isCallExpression(node) &&
+      node.arguments.length > 1 &&
+      ((ts.isIdentifier(node.expression) && ["join", "resolve"].includes(node.expression.text)) ||
+        (ts.isPropertyAccessExpression(node.expression) &&
+          ["join", "resolve"].includes(node.expression.name.text)))
+    ) {
+      const [base, ...rest] = node.arguments;
+      const parts = rest.map((part) =>
+        ts.isStringLiteral(part) || ts.isNoSubstitutionTemplateLiteral(part) ? part.text : undefined
+      );
+      if (
+        base !== undefined &&
+        ts.isPropertyAccessExpression(base) &&
+        ["dir", "dirname"].includes(base.name.text) &&
+        ts.isMetaProperty(base.expression) &&
+        parts.every((part) => part !== undefined) &&
+        /\.(?:[cm]?js|tsx?)$/.test(parts[parts.length - 1] as string)
+      )
+        result.push(`./${(parts as string[]).join("/")}`);
     }
     // Playwright config loads setup, teardown and reporters by file path, not imports.
     if (
@@ -441,10 +468,70 @@ export function harnessModules(e2e: string): string[] {
   return [...modules].map((path) => relative(dirname(e2e), path)).sort();
 }
 
-/** A call that reads a file, lists a directory or starts a process: a module that makes one may
- *  read what its imports do not name, so a unit closure holds it only with declared reads. */
+/** A call that reads a file, lists a directory or starts a process, or an import of the module
+ *  that offers such calls (so a renamed `readFileSync` counts): a module that makes one may read
+ *  what its imports do not name, so a unit closure holds it only with declared reads. */
 export const READS_FILES =
-  /\b(?:readFileSync|readdirSync|readFile|readdir|statSync|lstatSync|existsSync|cpSync|copyFileSync|createReadStream|spawnSync|execSync|execFileSync|spawn|execFile)\s*\(|\bBun\.(?:file|spawn|spawnSync|\$)\b|\bnew\s+Glob\s*\(/;
+  /\b(?:readFileSync|readdirSync|readFile|readdir|statSync|lstatSync|existsSync|cpSync|copyFileSync|createReadStream|spawnSync|execSync|execFileSync|spawn|execFile)\s*\(|\bBun\.(?:file|spawn|spawnSync|\$)\b|\bnew\s+Glob\s*\(|\bfrom\s+["'](?:node:)?(?:fs|fs\/promises|child_process)["']|\brequire\(\s*["'](?:node:)?(?:fs|fs\/promises|child_process)["']\s*\)/;
+
+/** The files a module names by a path its text fixes, absolute: `new URL("<path>",
+ *  import.meta.url)` that names no module (a module URL is walked, as an import), and
+ *  `join`/`resolve` of `import.meta.dir` (or `dirname`) with string literals alone. A unit
+ *  closure holds such a file only where the module's declared reads or the closure name it. */
+export function literalReads(source: string, path: string): string[] {
+  const file = ts.createSourceFile(
+    path,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  );
+  const here = dirname(path);
+  const found: string[] = [];
+  const isMetaDir = (node: TypeScript.Node): boolean =>
+    ts.isPropertyAccessExpression(node) &&
+    ["dir", "dirname"].includes(node.name.text) &&
+    ts.isMetaProperty(node.expression) &&
+    node.expression.name.text === "meta";
+  const isMetaUrl = (node: TypeScript.Node | undefined): boolean =>
+    node !== undefined &&
+    ts.isPropertyAccessExpression(node) &&
+    node.name.text === "url" &&
+    ts.isMetaProperty(node.expression) &&
+    node.expression.name.text === "meta";
+  const literal = (node: TypeScript.Node): string | undefined =>
+    ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node.text : undefined;
+  function visit(node: TypeScript.Node): void {
+    if (
+      ts.isNewExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "URL" &&
+      node.arguments?.length === 2 &&
+      isMetaUrl(node.arguments[1])
+    ) {
+      const named = literal(node.arguments[0]!);
+      if (named !== undefined && !/\.(?:[cm]?[jt]sx?)$/.test(named)) found.push(join(here, named));
+    }
+    if (
+      ts.isCallExpression(node) &&
+      node.arguments.length > 1 &&
+      isMetaDir(node.arguments[0]!) &&
+      ((ts.isIdentifier(node.expression) && ["join", "resolve"].includes(node.expression.text)) ||
+        (ts.isPropertyAccessExpression(node.expression) &&
+          ["join", "resolve"].includes(node.expression.name.text)))
+    ) {
+      const parts = node.arguments.slice(1).map(literal);
+      if (parts.every((part) => part !== undefined)) {
+        const named = join(here, ...(parts as string[]));
+        // A module so named is walked, as an import is (dependencies).
+        if (!/\.(?:[cm]?[jt]sx?)$/.test(named)) found.push(named);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  return found;
+}
 
 /** What e2e/import-closure.bzl asks of its action, in the JSON file it writes. */
 export interface ClosureRequest {
@@ -514,6 +601,35 @@ export function groupInputs(request: ClosureRequest, root: string, read: Read): 
         `these modules of the closure call a file or process API and have no entry in web/test-reads.bzl:\n  ${undeclared
           .map((path) => relative(packageDir, path))
           .join("\n  ")}`
+      );
+    }
+    // Each file a module names by a fixed path is one its declared reads (or the closure) hold:
+    // a declared reader that gains a read of another file fails here, rather than running on a
+    // key that does not hold the file.
+    const inClosure = new Set(closure);
+    const unread: string[] = [];
+    for (const path of closure) {
+      if (!/\.(?:[cm]?[jt]sx?)$/.test(path)) continue;
+      const declared = request.reads[relative(packageDir, path)] ?? [];
+      for (const named of literalReads(read(path) ?? "", path)) {
+        const file = relative(root, named);
+        // A directory (the root among them) is the module's own read only where its own entry
+        // names files under it: a module that lists or walks the directory names all of them
+        // (WEB_LANE), one that roots fixed paths there names those files (web/test-reads.bzl).
+        const under = file === "" ? "" : `${file}/`;
+        if (
+          inClosure.has(named) ||
+          declared.some(
+            (entry) => entry === file || file.startsWith(`${entry}/`) || entry.startsWith(under)
+          )
+        )
+          continue;
+        unread.push(`${relative(packageDir, path)} reads ${file}`);
+      }
+    }
+    if (unread.length > 0) {
+      throw new Error(
+        `these reads by a fixed path are not among the module's reads in web/test-reads.bzl:\n  ${unread.join("\n  ")}`
       );
     }
   } else {

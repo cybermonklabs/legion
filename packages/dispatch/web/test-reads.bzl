@@ -21,6 +21,13 @@ WEB_READS = {
     "../test-fixtures/src/host-tools.ts": [],
     "../test-fixtures/src/row-clock.ts": [],
     "../test-fixtures/src/temporary-directories.ts": [],
+    # Removes the temporary trees its arguments name.
+    "../test-fixtures/src/remove-trees.ts": [],
+    # Writes only: a temporary tree of its own, or the trace file DRAFTS_TRACE names when set.
+    "web/src/__tests__/asset-sizes.test.ts": [],
+    "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
+    # Lists only the directory its caller names: in its test, a temporary tree.
+    "web/src/asset-sizes.ts": [],
     # Tailwind's theme sheet, out of the install.
     "web/src/theme/raw-color-pattern.ts": [],
     # The preload's colour tokens, and the modules that read the same sheet.
@@ -28,7 +35,6 @@ WEB_READS = {
     "web/src/features/delivery/lib/colorScale.test.ts": _STYLES,
     "web/src/features/doc/requirement-marks.test.tsx": _STYLES,
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
-    "web/src/theme/classes-in-build-css.ts": _STYLES,
     "web/src/theme/color-tokens.test.ts": _STYLES,
     "web/src/theme/css-source.test.ts": _STYLES,
     "web/src/theme/page-colours.test.ts": _STYLES,
@@ -56,6 +62,7 @@ WEB_READS = {
     "../envoy-client/test/approval-readers.ts": WEB_LANE,
     "web/src/__tests__/act-warnings.test.ts": WEB_LANE,
     "web/src/__tests__/clone-gate.test.ts": WEB_LANE,
+    "web/src/__tests__/composer-census/composer-census.test.ts": WEB_LANE,
     "web/src/__tests__/composer-census/program.ts": WEB_LANE,
     "web/src/__tests__/composer-census/test-titles.ts": WEB_LANE,
     "web/src/precompressed-assets.test.ts": WEB_LANE,
@@ -63,7 +70,6 @@ WEB_READS = {
     "web/src/__tests__/route-schema.ts": WEB_LANE,
     "web/src/api/answers-read-compat.test.ts": WEB_LANE,
     "web/src/api/corrected-post-families.test.ts": WEB_LANE,
-    "web/src/asset-sizes-in-build.ts": WEB_LANE,
     "web/src/components/AnchoredPanel.test.tsx": WEB_LANE,
     "web/src/components/control-bar-pages.test.ts": WEB_LANE,
     "web/src/components/one-definition.test.ts": WEB_LANE,

@@ -304,3 +304,74 @@ test("a unit group refuses a module that reads files with no declared reads", ()
     "web/reads.ts"
   );
 });
+
+test("a unit group walks the module a worker URL names, and that module's imports", () => {
+  const withWorker: Record<string, string> = {
+    ...unit,
+    "p/web/a.test.ts": `import './engine';`,
+    "p/web/engine.ts": `import type { Job } from './parse.worker';
+      new Worker(new URL("./parse.worker.ts", import.meta.url));`,
+    "p/web/parse.worker.ts": `import { rule } from './rule'; export type Job = 1;`,
+    "p/web/rule.ts": "export const rule = 1;",
+  };
+  expect(groupInputs(unitRequest, "/", (path) => withWorker[relative("/", path)])).toEqual([
+    "p/web/a.test.ts",
+    "p/web/engine.ts",
+    "p/web/parse.worker.ts",
+    "p/web/preload.ts",
+    "p/web/rule.ts",
+  ]);
+  // Without the URL rule (a browser group's walk of a module outside e2e/), the worker is no edge.
+  expect(dependencies(withWorker["p/web/engine.ts"]!, "/p/web/engine.ts", false, false)).toEqual([
+    "./parse.worker",
+  ]);
+});
+
+test("a unit group walks the script a module runs by import.meta.dir and literals, and its imports", () => {
+  const withChild: Record<string, string> = {
+    ...unit,
+    "p/web/a.test.ts": `import './spawner';`,
+    "p/web/spawner.ts": `import { join } from "node:path";
+      const SCRIPT = join(import.meta.dir, "child.ts"); Bun.spawnSync([process.execPath, SCRIPT]);`,
+    "p/web/child.ts": `import { helper } from './helper'; helper();`,
+    "p/web/helper.ts": "export function helper() {}",
+  };
+  const request = { ...unitRequest, readers: ["web/spawner.ts"], reads: { "web/spawner.ts": [] } };
+  expect(groupInputs(request, "/", (path) => withChild[relative("/", path)])).toEqual([
+    "p/web/a.test.ts",
+    "p/web/child.ts",
+    "p/web/helper.ts",
+    "p/web/preload.ts",
+    "p/web/spawner.ts",
+  ]);
+});
+
+test("a declared reader that reads a file its declared reads do not name by a fixed path fails, naming both", () => {
+  const more = (source: string) => (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? source : readUnit(path);
+  const extra = `import { readFileSync } from "node:fs"; readFileSync("fixture.json");
+    readFileSync(new URL("./b.json", import.meta.url));`;
+  expect(() => groupInputs(unitRequest, "/", more(extra))).toThrow(
+    "web/reads.ts reads p/web/b.json"
+  );
+  const joined = `import { readFileSync } from "node:fs";
+    readFileSync(join(import.meta.dir, "fixtures", "c.json"));`;
+  expect(() => groupInputs(unitRequest, "/", more(joined))).toThrow(
+    "web/reads.ts reads p/web/fixtures/c.json"
+  );
+  // Declared, the same read passes and its file joins the inputs.
+  const declared = {
+    ...unitRequest,
+    reads: { "web/reads.ts": ["p/web/fixture.json", "p/web/b.json"] },
+  };
+  expect(groupInputs(declared, "/", more(extra))).toContain("p/web/b.json");
+});
+
+test("a unit group refuses a module that imports the file-system module under another name, undeclared", () => {
+  const aliased = `import { readFileSync as rf } from "node:fs"; rf("fixture.json");`;
+  const read = (path: string) =>
+    relative("/", path) === "p/web/reads.ts" ? aliased : readUnit(path);
+  expect(() => groupInputs({ ...unitRequest, readers: [], reads: {} }, "/", read)).toThrow(
+    "web/reads.ts"
+  );
+});
