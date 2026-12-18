@@ -1020,13 +1020,14 @@ class Carry {
    * Appends `text`'s characters to `members`, live and deleted alike, each with its look from the
    * format items before it: one visible before the transaction, inserted by it, or removed by the
    * page and still in `formats`. A format item's key is certain only where it is the replacer's
-   * and stood there before the transaction, or the page removed it: she had it when she copied.
-   * The page's own, which it may have set unseen, any other writer's, one the transaction
-   * inserted, which her own later edit may have removed before she copied, and one deleted earlier
-   * that `formats` does not name leave that key uncertain. A collected item takes its content from
-   * the log: a format item from `formats`, a character from its entry; any other is a character
-   * wildcard, after which, since it may have been a format item, every key of the text is
-   * uncertain. Answers false for other content.
+   * and stood there before the transaction, or the page removed it, and this transaction did not
+   * delete it: she had it when she copied. The page's own, which it may have set unseen, any other
+   * writer's, one the transaction inserted, which her own later edit may have removed before she
+   * copied, one the transaction deleted, which her own edit before the copy may have removed in
+   * the same frame, and one deleted earlier that `formats` does not name leave that key
+   * uncertain. A collected item takes its content from the log: a format item from `formats`, a
+   * character from its entry; any other is a character wildcard, after which, since it may have
+   * been a format item, every key of the text is uncertain. Answers false for other content.
    */
   private textMembers(
     text: Y.XmlText,
@@ -1059,7 +1060,9 @@ class Carry {
       const { content } = item;
       const { client, clock } = item.id;
       if (content instanceof Y.ContentFormat) {
-        const counted = this.visibleBefore(item) || formats.has(`${client}:${clock}`);
+        const counted =
+          (this.visibleBefore(item) || formats.has(`${client}:${clock}`)) &&
+          !Y.isDeleted(this.transaction.deleteSet, item.id);
         set(content.key, content.value, counted && client === replacer);
       } else if (content instanceof Y.ContentString) {
         const earlier = !this.fresh(item) && !this.visibleBefore(item);
@@ -1081,7 +1084,8 @@ class Carry {
           const format = formats.get(`${client}:${at}`);
           const entry = entries.get(`${client}:${at}`);
           if (format !== undefined) {
-            set(format.key, format.value, client === replacer);
+            const removedNow = Y.isDeleted(this.transaction.deleteSet, Y.createID(client, at));
+            set(format.key, format.value, client === replacer && !removedNow);
           } else if (entry !== undefined) {
             members.push({ client, clock: at, key: entry.content, ...lookHere() });
           } else {
@@ -1513,8 +1517,9 @@ class Carry {
    * later, readable even where a later edit deleted them, so a format item written later, or one
    * of another writer than `replacer`, which sets marks by place, never stands for the copy's.
    * After one of the replacer's fresh items that came in collected, which may have been her
-   * format item of any key, a key no readable format item of hers sets again takes its live value:
-   * her later edit wrote it there in place of the one that came collected.
+   * format item of any key, only the keys a readable format item of hers sets again are known: the
+   * live value of any other may be her later edit's, another writer's, or the absence of hers that
+   * another writer deleted.
    */
   private targetText(
     text: Y.XmlText,
@@ -1526,17 +1531,19 @@ class Carry {
     const current = new Map<string, unknown>();
     let marks = marksKey({});
     const own = new Map<string, unknown>();
-    let readable: Set<string> | undefined;
-    let copyMarks: string | undefined;
-    const copyLook = (): string => {
-      if (copyMarks !== undefined) return copyMarks;
+    let known: Set<string> | undefined;
+    let copyLook: Pick<TargetToken, "copyMarks" | "known"> | undefined;
+    const lookOfCopy = (): Pick<TargetToken, "copyMarks" | "known"> => {
+      if (copyLook !== undefined) return copyLook;
       const values: Record<string, unknown> = {};
-      for (const key of new Set([...own.keys(), ...current.keys()])) {
-        const value = readable === undefined || readable.has(key) ? own.get(key) : current.get(key);
-        if (value !== undefined && value !== null) values[key] = value;
+      for (const [key, value] of own) {
+        if ((known === undefined || known.has(key)) && value !== null) values[key] = value;
       }
-      copyMarks = marksKey(values);
-      return copyMarks;
+      copyLook = {
+        copyMarks: marksKey(values),
+        ...(known === undefined ? {} : { known: [...known] }),
+      };
+      return copyLook;
     };
     for (let item = text._start; item !== null; item = item.right) {
       carryWork.walked += 1;
@@ -1550,9 +1557,9 @@ class Carry {
         const value: unknown = content.value;
         if (copied) {
           own.set(content.key, value);
-          readable?.add(content.key);
+          known?.add(content.key);
         }
-        copyMarks = undefined;
+        copyLook = undefined;
         if (!live) continue;
         if (value === null) current.delete(content.key);
         else current.set(content.key, value);
@@ -1571,15 +1578,15 @@ class Carry {
             live,
             marks,
             offset,
-            ...(copied ? { copyMarks: copyLook() } : {}),
+            ...(copied ? lookOfCopy() : {}),
           });
           at += character.length;
           if (live) offset += character.length;
         }
       } else if (content instanceof Y.ContentDeleted) {
         if (fresh && client === replacer) {
-          readable = new Set();
-          copyMarks = undefined;
+          known = new Set();
+          copyLook = undefined;
         }
         for (let at = 0; at < content.len; at++) {
           tokens.push({ client, clock: clock + at, fresh, key: WILDCARD, length: 1, live, offset });
@@ -1700,8 +1707,10 @@ class Carry {
    * The page's own characters and inline nodes of `unit` above the boundary that the alignment
    * left unmatched, each run placed after the counterpart of the nearest matched one to its left.
    * A character the page's Undo put back where it had deleted a logged one is not carried where
-   * the update holds a spare equal one, in content and marks, that no token matched and no
-   * delete takes: the replacer's copy of the one it puts back, which the Undo placed elsewhere.
+   * the update holds a spare equal one, in content and marks, that no token matched, no delete
+   * takes and the replacer did not write after its copy (`later`): the replacer's copy of the one
+   * it puts back, which the Undo placed elsewhere. A letter written after the copy is no copy,
+   * though y-prosemirror's diff can give it the copied letter's look.
    * Nor is a character whose marks name its author, where such a spare stands anywhere in the
    * update: the replacer copied it, and the alignment paired the letters around it otherwise.
    * Without an authorship mark, a spare equal to it can be another writer's letter, so it is
@@ -1730,8 +1739,9 @@ class Carry {
         const taken = new Set(unit.matches);
         const deleted = new Set(unit.deletes.map(({ id }) => `${id.client}:${id.clock}`));
         spare = new Set();
-        for (const [at, { client, clock, fresh, live }] of unit.targetTokens.entries()) {
-          if (taken.has(at) || !live || !fresh || client !== unit.replacer) continue;
+        for (const [at, { client, clock, fresh, later, live }] of unit.targetTokens.entries()) {
+          if (taken.has(at) || !live || !fresh || client !== unit.replacer || later === true)
+            continue;
           if (!deleted.has(`${client}:${clock}`)) spare.add(at);
         }
       }
@@ -1983,11 +1993,12 @@ function pastFormats(doc: Y.Doc, id: Y.ID | null, step: -1 | 1): ItemId | null {
 }
 
 /**
- * Whether `item`'s writer wrote it before an item of its own already there, its right origin
- * naming one of a lower clock: after its copy, where the replacer typed into the copy it wrote.
+ * Whether `item`'s writer wrote it before an item already there that it did not write with it,
+ * after its copy, where the replacer typed into the copy it wrote: its right origin names one of
+ * its own of a lower clock, or another client's, which came into that copy only after it.
  */
 function writtenLater({ id, rightOrigin }: Y.Item): boolean {
-  return rightOrigin !== null && rightOrigin.client === id.client && rightOrigin.clock < id.clock;
+  return rightOrigin !== null && (rightOrigin.client !== id.client || rightOrigin.clock < id.clock);
 }
 
 /**

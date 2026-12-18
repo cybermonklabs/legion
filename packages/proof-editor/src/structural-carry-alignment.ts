@@ -66,8 +66,8 @@ export interface TargetToken {
   readonly fresh: boolean;
   readonly marks?: string;
   /**
-   * Whether its writer wrote it before an item of its own already there: after its copy, where
-   * the replacer typed into the copy it had written.
+   * Whether its writer wrote it before an item of its own already there, or before another
+   * client's: after its copy, where the replacer typed into the copy it had written.
    */
   readonly later?: boolean;
   /**
@@ -75,6 +75,11 @@ export interface TargetToken {
    * `marks`: a format item written later, or by another writer, sets marks on the copy by place.
    */
   readonly copyMarks?: string;
+  /**
+   * Where one of the replacer's fresh items before it came in collected: the keys a readable
+   * format item of hers set again since, the only ones whose value in the copy is known.
+   */
+  readonly known?: readonly string[];
 }
 
 /**
@@ -111,12 +116,13 @@ export interface LoggedPlace {
 
 /**
  * A placed logged character that explained nothing, by its item, and the rule that refused it:
- * an equal character around its place, its window's count, or a window the copy's order does not
- * decide (`pairsInOrder`).
+ * an equal character around its place, its window's count, an equal token of the replacer's in
+ * its window whose look the copy wrote is not known (`TargetToken.known`), or a window the copy's
+ * order does not decide (`pairsInOrder`).
  */
 export interface Refusal {
   readonly id: ItemId;
-  readonly rule: "around" | "count" | "order";
+  readonly rule: "around" | "count" | "look" | "order";
 }
 
 /**
@@ -188,7 +194,8 @@ export interface UnitOrder {
  * with the logged one that explains it and
  * its index in `target`, and puts in `refused`, where given, each placed logged character that
  * explains nothing because a character around its place equals it, because its window's
- * candidates number otherwise than the logged characters sharing it, or because the copy's order
+ * candidates number otherwise than the logged characters sharing it, because an equal token of
+ * the replacer's there has a look the copy wrote that is not known, or because the copy's order
  * does not decide its window.
  * A candidate's marks are compared, exactly, as the copy wrote them (`TargetToken.copyMarks`).
  * Where a character of the replacer's own among the `members` between the window's matched
@@ -292,6 +299,10 @@ export function explainLogged<Logged extends LoggedPlace>(
     const { content, marks } = character;
     const start = Math.max(lo, 0);
     const around = unit.slice(start, hi + 1);
+    // An equal letter in other marks that the alignment matched in its own look took no copy of
+    // the logged letter: were its look and that copy's swapped by y-prosemirror's diff, deleting
+    // the token left in the logged look leaves its look standing at that place, so the document
+    // reads the same.
     const uncertain = around.some(
       (token, at) =>
         token.key === content &&
@@ -366,14 +377,19 @@ export function explainLogged<Logged extends LoggedPlace>(
       }
     }
     const candidates: number[] = [];
-    for (let at = from; at < to; at++) {
+    let unsure = false;
+    for (let at = from; at < to && !unsure; at++) {
       const token = target[at];
       if (used[at] === 1 || !token.live || !token.fresh || token.client !== replacer) continue;
       if (token.later === true || token.key !== content) continue;
+      // Nothing readable tells its look in the copy: it may copy the logged character whatever its
+      // live look, so no token there is certainly the copy.
+      unsure = token.known !== undefined;
       if ((token.copyMarks ?? token.marks) === marks) candidates.push(at);
     }
-    if (candidates.length !== sharing.length) {
-      for (const { id } of sharing) refused?.push({ id, rule: "count" });
+    if (unsure || candidates.length !== sharing.length) {
+      const rule = unsure ? "look" : "count";
+      for (const { id } of sharing) refused?.push({ id, rule });
       continue;
     }
     for (const [rank, at] of candidates.entries()) explain(sharing[rank], at);
@@ -447,8 +463,8 @@ function pairsInOrder(
 
 /**
  * Whether `token`'s marks as the copy wrote them (`TargetToken.copyMarks`) equal `marks`, every
- * format key holding the same value but those `unknown` names. Undefined `marks` match any.
- * `read` parses a marks string, as often as the caller lets it.
+ * format key holding the same value but those `unknown` names and those not `TargetToken.known`.
+ * Undefined `marks` match any. `read` parses a marks string, as often as the caller lets it.
  */
 function sameLook(
   token: TargetToken,
@@ -458,11 +474,12 @@ function sameLook(
 ): boolean {
   if (marks === undefined) return true;
   const copied = token.copyMarks ?? token.marks ?? "{}";
-  if (unknown === undefined) return copied === marks;
+  const { known } = token;
+  if (unknown === undefined && known === undefined) return copied === marks;
   const ours = read(copied);
   const theirs = read(marks);
   for (const name of new Set([...Object.keys(ours), ...Object.keys(theirs)])) {
-    if (unknown.includes(name)) continue;
+    if (unknown?.includes(name) === true || known?.includes(name) === false) continue;
     if (JSON.stringify(ours[name]) !== JSON.stringify(theirs[name])) return false;
   }
   return true;
