@@ -8,16 +8,21 @@
 # runs with its patch applied alone, and the patch is taken back. A row bites where the run fails,
 # every listed file:line is seen, and each failing test's first file:line is a listed one. With the
 # arguments <shard> <shards>, it runs the rows whose line number, less one, modulo <shards> is
-# <shard>. It prints one ROW line per row and a SUMMARY line, and exits 1 unless every row bites.
+# <shard>; with row ids as its arguments, it runs those rows. It prints one ROW line per row and a
+# SUMMARY line, and exits 1 unless every row bites.
 set -u
 root=$(git rev-parse --show-toplevel)
 cd "$root" || exit 2
 out=${TMPDIR:-/work/tmp}/mutants
 mkdir -p "$out"
 rows=mutants/rows.tsv
-shard=${1:-0}
-shards=${2:-1}
-selected=$(awk -F'\t' -v s="$shard" -v n="$shards" 'NF && (NR - 1) % n == s' "$rows")
+if [[ ${1:-0} =~ ^[0-9]+$ ]]; then
+	scope="shard ${1:-0} of ${2:-1}"
+	selected=$(awk -F'\t' -v s="${1:-0}" -v n="${2:-1}" 'NF && (NR - 1) % n == s' "$rows")
+else
+	scope="rows $*"
+	selected=$(awk -F'\t' -v ids=" $* " 'NF && index(ids, " " $1 " ")' "$rows")
+fi
 
 # names is each test name a -run pattern of the form ^Name$ or ^(Name|Name)$ names, one a line.
 names() {
@@ -92,5 +97,5 @@ while IFS=$'\t' read -r id pkg pattern timeout expect; do
 done <<<"$selected"
 
 total=$(grep -c . <<<"$selected")
-echo "SUMMARY shard $shard of $shards: $bit of $total rows bite; not biting:${missed:- none}"
+echo "SUMMARY $scope: $bit of $total rows bite; not biting:${missed:- none}"
 [ -z "$missed" ]
