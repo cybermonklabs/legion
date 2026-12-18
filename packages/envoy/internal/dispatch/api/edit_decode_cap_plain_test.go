@@ -125,13 +125,15 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 }
 
 // editHistoryBelowDecodeCap is the history of a document that was rewritten as whole versions, as
-// uploads write them, until the next version would pass the decode cap: each version keeps the
-// first two paragraphs and writes 4,096 others, and the live state keeps every item the versions
-// before it deleted. It is one update of one client, as compaction folds such rows, with a margin
-// left under the cap that is less than what one more version adds.
+// uploads write them, until the next version would pass the decode cap (docs.MaxUpdateItems): each
+// version keeps the first two paragraphs and writes 4,096 others, and the live state keeps every
+// item the versions before it deleted. It is one update of one client, as compaction folds such
+// rows, with a margin left under the cap that is less than what one more version adds. docs'
+// tests build the same history (historyBelowDecodeCap), which this package cannot import.
 func editHistoryBelowDecodeCap(t *testing.T, editable string) []byte {
 	t.Helper()
-	const capItems, margin = 1 << 20, 64
+	const margin = 64
+	capItems := uint64(docs.MaxUpdateItems())
 	writer := crdt.New(crdt.WithClientID(7))
 	fragment := writer.GetXmlFragment("prosemirror")
 	var tree *pmdoc.Node
@@ -149,13 +151,9 @@ func editHistoryBelowDecodeCap(t *testing.T, editable string) []byte {
 	}
 	items := func(update []byte) uint64 {
 		t.Helper()
-		decoder := encoding.NewDecoder(update)
-		if clients, err := decoder.ReadVarUint(); err != nil || clients != 1 {
-			t.Fatalf("the history names %d clients (%v), want one", clients, err)
-		}
-		count, err := decoder.ReadVarUint()
-		if err != nil {
-			t.Fatalf("read the history's item count: %v", err)
+		count, ok := docs.UpdateItems(update)
+		if !ok {
+			t.Fatal("the history names more than one client")
 		}
 		return count
 	}

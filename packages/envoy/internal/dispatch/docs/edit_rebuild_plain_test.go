@@ -17,18 +17,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	editHistoryClient = 7
-	editKept          = "Kept paragraph."
-	editBefore        = "Editable paragraph."
-	editAfter         = "Revised paragraph."
+	editKept   = "Kept paragraph."
+	editBefore = "Editable paragraph."
+	editAfter  = "Revised paragraph."
 )
 
 // An edit past the decode cap rebuilds only after every process can say no room is held. The
@@ -220,8 +217,8 @@ func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string
 	if err != nil {
 		t.Fatalf("read the document's retired clients: %v", err)
 	}
-	if _, listed := retired[editHistoryClient]; !listed {
-		t.Fatalf("the document's retired clients are %v, want the replaced history's client %d among them", retired, editHistoryClient)
+	if _, listed := retired[capHistoryClient]; !listed {
+		t.Fatalf("the document's retired clients are %v, want the replaced history's client %d among them", retired, capHistoryClient)
 	}
 }
 
@@ -234,52 +231,9 @@ var editHistory struct {
 
 func appendEditHistory(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	editHistory.once.Do(func() { editHistory.stored = buildEditHistory(t) })
+	editHistory.once.Do(func() { editHistory.stored = historyBelowDecodeCap(t, editKept+"\n\n"+editBefore) })
 	if editHistory.stored == nil {
 		t.Fatal("building the shared edit history failed")
 	}
 	appendUpdates(t, NewPgVersioned(service.store), artifactID, editHistory.stored)
-}
-
-// As in the upload fixture, the first two versions establish how many items each replacement
-// adds. Leave room for the comment and its margin record, but less than one more version.
-func buildEditHistory(t *testing.T) []byte {
-	t.Helper()
-	const margin = 64
-	writer := crdt.New(crdt.WithClientID(editHistoryClient))
-	fragment := writer.GetXmlFragment(fragmentName)
-	var tree *pmdoc.Node
-	write := func(index int) {
-		t.Helper()
-		markdown := editKept + "\n\n" + editBefore + "\n\n" + strings.Repeat(string('a'+rune(index%26))+"\n\n", 4096)
-		next, err := pmdoc.ParseForWrite(markdown, tree)
-		if err != nil {
-			t.Fatalf("parse version %d: %v", index+1, err)
-		}
-		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
-			t.Fatalf("write version %d: %v", index+1, err)
-		}
-		tree = next
-	}
-	items := func(update []byte) uint64 {
-		t.Helper()
-		count, ok := updateItems(update)
-		if !ok {
-			t.Fatal("the history does not encode a single client's items")
-		}
-		return count
-	}
-	write(0)
-	first := items(crdt.EncodeStateAsUpdateV1(writer, nil))
-	write(1)
-	added := items(crdt.EncodeStateAsUpdateV1(writer, nil)) - first
-	versions := 1 + int((maxUpdateItems-margin-first)/added)
-	for index := 2; index < versions; index++ {
-		write(index)
-	}
-	stored := crdt.EncodeStateAsUpdateV1(writer, nil)
-	if count := items(stored); count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
-		t.Fatalf("%d versions left %d items, %d each, want the history within one version of %d items", versions, count, added, maxUpdateItems-margin)
-	}
-	return stored
 }
