@@ -473,7 +473,7 @@ def _selected_pairs(query_set, pairs):
 
 def _grade(judge, artifacts, items, queries, candidates, stored, gateway, workers, *, inputs, query_set=None):
     local, judgments, token = inputs
-    rows = _merge_judgments(_selected_pairs(query_set, local), _selected_pairs(query_set, judgments))
+    rows = _selected_pairs(query_set, _merge_judgments(local, judgments))
     # A later run retries an unjudged pair, but not a grade or a model refusal.
     missing = [pair for pair in candidates if pair not in stored and (pair not in rows or not _answered(rows[pair]))]
 
@@ -526,7 +526,7 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway, worker
         if isinstance(failure, GatewayUnavailable):
             raise ScoreRefused(f"{failure}; {graded} grades written to {judge.filename}") from None
         raise failure
-    rows = _merge_judgments(_selected_pairs(query_set, local), _selected_pairs(query_set, judgments))
+    rows = _selected_pairs(query_set, _merge_judgments(local, judgments))
     grades = _judgment_grades(rows, stored)
     unjudged = _pair_reasons(rows, candidates, stored, judge.model, "unjudged")
     refused = _pair_reasons(rows, candidates, stored, judge.model, "refused")
@@ -547,13 +547,13 @@ def read_known_grades(query_set, setup):
     else:
         local, saved, _ = setup.inputs[model]
         judge = Judge(model, setup.prompt)
-        rows = _merge_judgments(_selected_pairs(query_set, local), _selected_pairs(query_set, saved))
+        rows = _selected_pairs(query_set, _merge_judgments(local, saved))
         judge_id = judge.id
     original = pool_grades(query_set) if setup.set_judge else {}
     grades = _judgment_grades(rows, original)
     unjudged = _pair_reasons(rows, rows, original, model, "unjudged")
     refused = _pair_reasons(rows, rows, original, model, "refused")
-    sample = _selected_pairs(query_set, setup.sample)
+    sample = setup.sample
     if not sample:
         pool = original if setup.set_judge else pool_grades(query_set)
         if setup.second_uses_pool:
@@ -573,7 +573,7 @@ def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=
     use_stored = setup.set_judge
     original = pool_grades(query_set)
     judge = Judge(setup.model, setup.prompt)
-    sample = _selected_pairs(query_set, setup.sample)
+    sample = setup.sample
     candidates = _selected_pairs(query_set, candidates)
     queries = {query.id: query for query in query_set.queries}
     if not use_stored:
