@@ -2,9 +2,9 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -105,19 +104,44 @@ func leaveDetachPending(t *testing.T, store *Store, name string) {
 	}
 }
 
-// A partition's bound reads as the catalog writes it: the legacy partition's from MINVALUE, a
-// version's from N to N+1.
+// A row no partition covers is told from a CHECK violation by the error's fields, not its words:
+// Postgres refuses the first with 23514 naming text_trees and no constraint, and the second with
+// 23514 naming a partition and the constraint. The CHECK constraint here is named so that its
+// violation's message reads "no partition of relation", which a test of the message would take for
+// the routing error; messages are also translated under lc_messages.
+func TestARowNoPartitionCoversIsToldFromACheckViolationByItsFields(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	if _, err := store.Pool.Exec(ctx, `alter table public.text_trees add constraint "no partition of relation" check (mode <> 9)`); err != nil {
+		t.Fatal(err)
+	}
+	_, checkErr := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('check'), 9, 12, '\x7b7d')`)
+	if !isSQLState(checkErr, "23514") {
+		t.Fatalf("control: an insert that breaks the CHECK constraint answered %v, want 23514", checkErr)
+	}
+	if isNoTextTreePartition(checkErr) {
+		t.Errorf("a CHECK violation (%v) was taken for a row no partition covers", checkErr)
+	}
+	_, routingErr := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('routing'), 0, 13, '\x7b7d')`)
+	if !isNoTextTreePartition(routingErr) {
+		t.Errorf("an insert at version 13, which no partition covers, answered %v, which was not taken for one", routingErr)
+	}
+}
+
+// A partition's bound reads as the catalog writes it: the legacy partition's from MINVALUE, below
+// every version, and a version's from N to N+1.
 func TestTextTreePartitionBoundsParse(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		bound    string
-		from     *int
-		to       int
+		from, to int
 		refusing bool
 	}{
-		{bound: "FOR VALUES FROM (MINVALUE) TO (11)", to: 11},
-		{bound: "FOR VALUES FROM (11) TO (12)", from: new(11), to: 12},
-		{bound: "FOR VALUES FROM (-3) TO (1)", from: new(-3), to: 1},
+		{bound: "FOR VALUES FROM (MINVALUE) TO (11)", from: math.MinInt, to: 11},
+		{bound: "FOR VALUES FROM (11) TO (12)", from: 11, to: 12},
+		{bound: "FOR VALUES FROM (-3) TO (1)", from: -3, to: 1},
 		{bound: "DEFAULT", refusing: true},
 		{bound: "FOR VALUES FROM (11) TO (MAXVALUE)", refusing: true},
 		{bound: "FOR VALUES IN (11)", refusing: true},
@@ -125,7 +149,7 @@ func TestTextTreePartitionBoundsParse(t *testing.T) {
 		from, to, err := parseTextTreePartitionBound(row.bound)
 		if row.refusing {
 			if err == nil {
-				t.Errorf("%q parsed as from %v to %d, want a refusal", row.bound, from, to)
+				t.Errorf("%q parsed as from %d to %d, want a refusal", row.bound, from, to)
 			}
 			continue
 		}
@@ -133,8 +157,8 @@ func TestTextTreePartitionBoundsParse(t *testing.T) {
 			t.Errorf("%q: %v", row.bound, err)
 			continue
 		}
-		if (from == nil) != (row.from == nil) || (from != nil && *from != *row.from) || to != row.to {
-			t.Errorf("%q parsed as from %v to %d, want from %v to %d", row.bound, from, to, row.from, row.to)
+		if from != row.from || to != row.to {
+			t.Errorf("%q parsed as from %d to %d, want from %d to %d", row.bound, from, to, row.from, row.to)
 		}
 	}
 }
@@ -158,7 +182,7 @@ func TestAnEnsureMakesOnePartitionForItsVersion(t *testing.T) {
 	if names := partitionNames(after); !slices.Equal(names, []string{"text_trees_legacy", "text_trees_v12"}) {
 		t.Fatalf("after ensuring versions 12, 12 and 0 text_trees holds partitions %v, want text_trees_legacy and text_trees_v12", names)
 	}
-	if p := after[1]; p.From == nil || *p.From != 12 || p.To != 13 || p.DetachPending {
+	if p := after[1]; p.From != 12 || p.To != 13 || p.DetachPending {
 		t.Errorf("text_trees_v12 is %+v, want from 12 to 13, attached", p)
 	}
 	insertTextTrees(t, store, 12, 1, "v12")
@@ -187,7 +211,7 @@ func TestAnEnsureMakesOnePartitionForItsVersion(t *testing.T) {
 }
 
 // The pool Open returns - production's - keeps the versions it has made the partition of, and its
-// display tree fill's pool shares that set: a second EnsureTextTreePartitionOnce of a version on
+// display tree fill's pool shares that set: a second ensureTextTreePartitionOnce of a version on
 // either reads nothing and takes no key. Another process holds textTreePartitionLockKey while they
 // run, so an ensure that took the key again would wait out textTreeEnsureLockTimeout and fail with
 // 55P03. The control is a full ensure of the same version beside the same holder, which waits for
@@ -197,7 +221,7 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	const version = 41
-	if err := EnsureTextTreePartitionOnce(ctx, store.Pool, version); err != nil {
+	if err := ensureTextTreePartitionOnce(ctx, store.Pool, version); err != nil {
 		t.Fatalf("ensure version %d: %v", version, err)
 	}
 	fill, err := store.Pool.TextTrees()
@@ -217,14 +241,14 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 			t.Errorf("give the partition key back: %v", err)
 		}
 	}()
-	if err := EnsureTextTreePartition(ctx, store.Pool, version); !IsLockTimeout(err) {
+	if err := EnsureTextTreePartition(ctx, store.Pool, version); !IsLockNotAvailable(err) {
 		t.Fatalf("control: a full ensure beside the key's holder answered %v, want 55P03", err)
 	}
 	for _, ensured := range []struct {
 		name string
 		pool *Pool
 	}{{"the pool Open returned", store.Pool}, {"its display tree fill's pool", fill}} {
-		if err := EnsureTextTreePartitionOnce(ctx, ensured.pool, version); err != nil {
+		if err := ensureTextTreePartitionOnce(ctx, ensured.pool, version); err != nil {
 			t.Errorf("%s ensured version %d again, taking the partition key: %v", ensured.name, version, err)
 		}
 	}
@@ -403,7 +427,7 @@ func TestAPassThatEndsBetweenTheDetachAndTheDropLeavesATableTheNextPassDrops(t *
 	}
 	// The pass that ends after its detach: the detach is the pass's own step.
 	for _, name := range []string{"text_trees_v9", "text_trees_v11"} {
-		if err := detachTextTreePartition(ctx, store.Pool, name); err != nil {
+		if err := detachTextTreePartition(ctx, store.Pool, name, detachConcurrently); err != nil {
 			t.Fatalf("detach %s: %v", name, err)
 		}
 	}
@@ -438,7 +462,7 @@ func TestAnEnsureOfAVersionAStandaloneTableNamesDropsItAndMakesThePartition(t *t
 	store := openTestStore(t)
 	ensure(t, store, 12)
 	insertTextTrees(t, store, 12, 3, "before the detach")
-	if err := detachTextTreePartition(ctx, store.Pool, "text_trees_v12"); err != nil {
+	if err := detachTextTreePartition(ctx, store.Pool, "text_trees_v12", detachConcurrently); err != nil {
 		t.Fatalf("detach text_trees_v12: %v", err)
 	}
 	var standalone uint32
@@ -448,7 +472,7 @@ func TestAnEnsureOfAVersionAStandaloneTableNamesDropsItAndMakesThePartition(t *t
 
 	ensure(t, store, 12)
 	p := partitionNamed(t, store, "text_trees_v12")
-	if p.DetachPending || p.From == nil || *p.From != 12 || p.To != 13 {
+	if p.DetachPending || p.From != 12 || p.To != 13 {
 		t.Errorf("text_trees_v12 is %+v after the ensure, want it attached from 12 to 13", p)
 	}
 	var attached uint32
@@ -473,7 +497,7 @@ func TestADetachOfATableNoLongerAPartitionIsNoError(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `alter table public.text_trees detach partition public.text_trees_v12`); err != nil {
 		t.Fatal(err)
 	}
-	if err := detachTextTreePartition(ctx, store.Pool, "text_trees_v12"); err != nil {
+	if err := detachTextTreePartition(ctx, store.Pool, "text_trees_v12", detachConcurrently); err != nil {
 		t.Errorf("a detach of the already detached text_trees_v12 answered %v, want nil", err)
 	}
 }
@@ -609,7 +633,7 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 
 	// The baseline: the same shapes, empty - a standalone table, a pending detach, and a detach -
 	// and the legacy partition.
-	if err := detachTextTreePartition(ctx, retention, "text_trees_v3"); err != nil {
+	if err := detachTextTreePartition(ctx, retention, "text_trees_v3", detachConcurrently); err != nil {
 		t.Fatalf("detach text_trees_v3: %v", err)
 	}
 	leaveDetachPending(t, store, "text_trees_v4")
@@ -635,7 +659,7 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 	// The detach reads no row: the partition's counters stand still across it.
 	v7 := tableOID("text_trees_v7")
 	beforeDetach := readTableReads(t, store.Pool, v7)
-	if err := detachTextTreePartition(ctx, retention, "text_trees_v7"); err != nil {
+	if err := detachTextTreePartition(ctx, retention, "text_trees_v7", detachConcurrently); err != nil {
 		t.Fatalf("detach text_trees_v7: %v", err)
 	}
 	flushTableStats(t, retention)
@@ -708,70 +732,5 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the guarded drop ran past its context")
-	}
-}
-
-// explainJSON is the plan of statement on store's database, with settings set locally first: one
-// "Plan" node of EXPLAIN (FORMAT JSON).
-func explainJSON(t *testing.T, store *Store, statement string, settings ...string) json.RawMessage {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, `set local `+setting); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, `explain (format json) `+statement).Scan(&raw); err != nil {
-		t.Fatalf("explain %s: %v", statement, err)
-	}
-	return explaintest.OnePlan(t, raw)
-}
-
-// The fallback's read of the two newest versions reads each partition holding rows through its copy
-// of text_trees_by_version, not its heap: a partition of a production version holds millions of
-// rows. The control is the same read with index scans off, which reads the heap.
-func TestTheNewestVersionsAreReadThroughEachPartitionsVersionIndex(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openTestStore(t)
-	ensure(t, store, 9)
-	ensure(t, store, 10)
-	insertTextTrees(t, store, 9, 5000, "seed")
-	insertTextTrees(t, store, 10, 5000, "seed")
-	if _, err := store.Pool.Exec(ctx, `analyze public.text_trees`); err != nil {
-		t.Fatal(err)
-	}
-	statement := newestTextTreeVersionsQuery(readPartitions(t, store))
-	readsByIndex := func(plan json.RawMessage) bool {
-		for _, table := range []string{"text_trees_v9", "text_trees_v10"} {
-			if explaintest.SeqScansRelation(t, plan, table) {
-				return false
-			}
-		}
-		for _, scan := range explaintest.IndexScans(t, plan) {
-			if (scan.Relation == "text_trees_v9" || scan.Relation == "text_trees_v10") && !strings.HasSuffix(scan.Index, "_version_idx") {
-				return false
-			}
-		}
-		return true
-	}
-	if plan := explainJSON(t, store, statement, `enable_indexscan = off`, `enable_indexonlyscan = off`, `enable_bitmapscan = off`); readsByIndex(plan) {
-		t.Fatalf("control: with index scans off the read still passes the check:\n%s", explaintest.Outline(t, plan))
-	}
-	if plan := explainJSON(t, store, statement); !readsByIndex(plan) {
-		t.Errorf("the read of the newest versions reads a partition's heap or another index:\n%s", explaintest.Outline(t, plan))
-	}
-	versions, err := NewestTextTreeVersions(ctx, store.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(versions, []int{10, 9}) {
-		t.Errorf("the newest versions are %v, want [10 9]", versions)
 	}
 }

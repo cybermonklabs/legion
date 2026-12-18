@@ -667,6 +667,71 @@ func seedTrees(t *testing.T, database *store.Store, version, count int) {
 	}
 }
 
+// The retention bound's fallback reads the two newest versions through text_trees, the parent,
+// and its copy of text_trees_by_version: every read of a partition in the bound's plan is an Index
+// Only Scan, and no Seq Scan or Sort reads one, so a partition of millions of rows costs the bound a
+// few index entries. The control is the same plan with index scans off, which the check refuses.
+func TestTheRetentionBoundReadsEachPartitionThroughItsVersionIndex(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	for _, version := range []int{now - 2, now - 1, now} {
+		seedTrees(t, database, version, 3000)
+	}
+	seed(t, database, `analyze public.text_trees`)
+	plan := func(settings ...string) json.RawMessage {
+		t.Helper()
+		tx, err := fill.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		for _, setting := range settings {
+			if _, err := tx.Exec(ctx, `set local `+setting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, `explain (format json) `+retainBoundQuery, now, "current", store.OwnerLockLegacyWindow.Seconds()).Scan(&raw); err != nil {
+			t.Fatalf("explain the retention bound: %v", err)
+		}
+		return explaintest.OnePlan(t, raw)
+	}
+	// readsByIndex is the reason a plan fails the check, or "" where every read of a partition is an
+	// Index Only Scan under no Seq Scan or Sort, and there is at least one.
+	readsByIndex := func(plan json.RawMessage) string {
+		nodes := explaintest.Nodes(t, plan)
+		partition := func(node explaintest.Node) bool { return strings.HasPrefix(node.Relation, "text_trees_") }
+		reads := 0
+		for index, node := range nodes {
+			if partition(node) {
+				if node.Type != "Index Only Scan" {
+					return fmt.Sprintf("%s reads %s", node.Type, node.Relation)
+				}
+				reads++
+			}
+			if node.Type != "Sort" && node.Type != "Seq Scan" {
+				continue
+			}
+			for _, under := range explaintest.Subtree(nodes, index) {
+				if partition(nodes[under]) {
+					return fmt.Sprintf("a %s reads %s", node.Type, nodes[under].Relation)
+				}
+			}
+		}
+		if reads == 0 {
+			return "the plan reads no partition of text_trees"
+		}
+		return ""
+	}
+	if control := plan(`enable_indexonlyscan = off`, `enable_indexscan = off`, `enable_bitmapscan = off`); readsByIndex(control) == "" {
+		t.Fatalf("control: with index scans off the plan still passes the check:\n%s", explaintest.Outline(t, control))
+	}
+	if bound := plan(); readsByIndex(bound) != "" {
+		t.Errorf("the retention bound's plan fails the check (%s):\n%s", readsByIndex(bound), explaintest.Outline(t, bound))
+	}
+}
+
 // The retention drops the partitions of the versions below its bound - the empty legacy partition
 // a database migrated from empty holds, and those of now-3 and now-2 - and keeps the build
 // versions' partitions, deleting no row of text_trees, and then deletes the cursors of the versions
@@ -680,8 +745,7 @@ func TestTheRetentionDropsThePartitionsBelowItsBoundAndKeepsTheBuildVersions(t *
 	seedTrees(t, database, now-1, 4)
 	seedTrees(t, database, now, 3)
 	seed(t, database, fmt.Sprintf(`insert into text_tree_builds (build_commit, version) values ('previous', %d)`, now-1))
-	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
-	fill, tracer := tracedFill(t, database, fake, 100*time.Millisecond)
+	fill, tracer := tracedFill(t, database, nil, 0)
 
 	done, err := retain(ctx, fill, now, "current")
 	if err != nil {

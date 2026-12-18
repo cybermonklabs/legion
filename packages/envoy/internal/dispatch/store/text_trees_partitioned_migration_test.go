@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"testing"
 )
 
@@ -156,7 +157,7 @@ func TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands(t *tes
 	if err != nil {
 		t.Fatalf("read the partitions of text_trees: %v", err)
 	}
-	if len(partitions) != 1 || partitions[0].Name != "text_trees_legacy" || partitions[0].From != nil || partitions[0].To != 11 || partitions[0].DetachPending {
+	if len(partitions) != 1 || partitions[0].Name != "text_trees_legacy" || partitions[0].From != math.MinInt || partitions[0].To != 11 || partitions[0].DetachPending {
 		t.Errorf("the partitions of text_trees after %d are %+v, want text_trees_legacy alone, from minvalue to 11", textTreesPartitionedVersion, partitions)
 	}
 	var legacyOID uint32
@@ -185,7 +186,7 @@ func TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands(t *tes
 		}
 	}
 	_, err = store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`)
-	if !IsNoTextTreePartition(err) {
+	if !isNoTextTreePartition(err) {
 		t.Errorf("a store at version 11, which no partition covers, answered %v, want 23514 no partition of relation", err)
 	}
 }

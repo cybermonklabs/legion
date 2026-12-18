@@ -40,7 +40,7 @@ func (s *Store) FillMeaningVectorsBatch(ctx context.Context) (MeaningVectorsFill
 	if err := s.Pool.QueryRow(ctx, `select written, done, paused from public.meaning_vectors_fill_batch(200)`).
 		Scan(&result.Written, &result.Done, &result.Paused); err != nil {
 		var pgErr *pgconn.PgError
-		if isLockNotAvailable(err) {
+		if IsLockNotAvailable(err) {
 			return result, fmt.Errorf("%w: %w", ErrMeaningVectorsFillPaused, err)
 		}
 		if errors.As(err, &pgErr) && pgErr.Code == "P0002" {

@@ -95,7 +95,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	began := time.Now()
 	err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, window)
 	took := time.Since(began)
-	if !store.IsLockTimeout(err) {
+	if !store.IsLockNotAvailable(err) {
 		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout 55P03", err)
 	}
 	if took < window || took > window+5*time.Second {

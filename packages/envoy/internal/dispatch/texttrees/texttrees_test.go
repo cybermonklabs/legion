@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -425,8 +426,8 @@ func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
 	}
 }
 
-// noPartitionInserts counts the inserts into text_trees that Postgres refused because no partition
-// covered a row (23514) on the pool it traces.
+// noPartitionInserts counts the statements on the pool it traces that Postgres refused because no
+// partition of text_trees covered a row: 23514 naming text_trees and no constraint.
 type noPartitionInserts struct {
 	mu    sync.Mutex
 	count int
@@ -437,7 +438,8 @@ func (n *noPartitionInserts) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _
 }
 
 func (n *noPartitionInserts) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if store.IsNoTextTreePartition(data.Err) {
+	var pgErr *pgconn.PgError
+	if errors.As(data.Err, &pgErr) && pgErr.Code == "23514" && pgErr.TableName == "text_trees" && pgErr.ConstraintName == "" {
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		n.count++

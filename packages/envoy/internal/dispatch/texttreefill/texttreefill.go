@@ -798,47 +798,37 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 // the version of the build that served before it, the most recently started other build recorded
 // in text_tree_builds (not $2): a rolling deploy runs both builds at once, and a rollback starts
 // the older build again. While that build is not known, the bound keeps the two newest table
-// versions as well ($4, tableFallback): no other build is recorded, as on the first release that
-// records builds; or the most recently started other build is one recordUnknownBuilds recorded with
-// no version, a release that does not record itself, as after a rollback to one. It keeps them too
-// while the newest fleet-wide announcement of another build names a build of unknown version: a
-// rollback writes no new announcement when the latest already names it, and this build's own later
+// versions as well: no other build is recorded, as on the first release that records builds; or
+// the most recently started other build is one recordUnknownBuilds recorded with no version, a
+// release that does not record itself, as after a rollback to one. It keeps them too while the
+// newest fleet-wide announcement of another build names a build of unknown version: a rollback
+// writes no new announcement when the latest already names it, and this build's own later
 // announcement must not make that predecessor known.
 // The same fallback holds while a process of an unknown build is in the fleet ($3, as in
 // recordUnknownBuildsQuery), even one that started before the build that served last. A read that
-// misses a dropped tree parses and stores it again. The bound never rises above this build's version.
+// misses a deleted tree parses and stores it again. The bound never rises above this build's version.
 const retainBoundQuery = `
+	with fallback as (
+	  select coalesce(
+	    (select max(version) from text_trees where version < (select max(version) from text_trees)),
+	    (select max(version) from text_trees),
+	    $1::integer) as version)
 	select least($1::integer,
 	  coalesce(
 	    (select version from text_tree_builds where build_commit <> $2 order by last_started desc, build_commit desc limit 1),
-	    $4::integer),
+	    fallback.version),
 	  case when exists (
 	    select from server_processes p
 	     where p.heartbeat_at > now() - make_interval(secs => $3)
 	       and not exists (select from text_tree_builds b where b.build_commit = p.commit and b.version is not null))
-	  then $4::integer end,
+	  then fallback.version end,
 	  case when (
 	    select b.version is null from server_build_announcements a
 	    left join text_tree_builds b on b.build_commit = a.commit
 	    where a.commit <> $2
 	    order by a.seq desc limit 1)
-	  then $4::integer end)`
-
-// tableFallback is retainBoundQuery's fallback, the two newest versions text_trees holds: the second
-// newest, or the newest where it holds one, or version where it holds none. It reads them per
-// partition through each one's version index (store.NewestTextTreeVersions), so a partition with no
-// row - the next version's, which a boot makes before any row exists - counts as no version, as no
-// row counted as one when the table was not partitioned.
-func tableFallback(ctx context.Context, fill *store.Pool, version int) (int, error) {
-	newest, err := store.NewestTextTreeVersions(ctx, fill)
-	if err != nil {
-		return 0, err
-	}
-	if len(newest) == 0 {
-		return version, nil
-	}
-	return newest[len(newest)-1], nil
-}
+	  then fallback.version end)
+	  from fallback`
 
 // retainCursorsQuery deletes the cursor of each version below $1, which no running build reads. A
 // version's rows in the legacy partition stay until the bound passes the legacy partition's upper
@@ -863,15 +853,11 @@ func retain(ctx context.Context, fill *store.Pool, version int, commit string) (
 	if err := recordUnknownBuilds(ctx, fill); err != nil {
 		return done, err
 	}
-	fallback, err := tableFallback(ctx, fill, version)
-	if err != nil {
-		return done, fmt.Errorf("read the two newest display tree versions: %w", err)
-	}
-	if err := fill.QueryRow(ctx, retainBoundQuery, version, commit, store.OwnerLockLegacyWindow.Seconds(), fallback).Scan(&done.keptFrom); err != nil {
+	if err := fill.QueryRow(ctx, retainBoundQuery, version, commit, store.OwnerLockLegacyWindow.Seconds()).Scan(&done.keptFrom); err != nil {
 		return done, fmt.Errorf("read the oldest display tree version to keep: %w", err)
 	}
-	done.dropped, done.skipped, err = store.DropTextTreePartitionsBelow(ctx, fill, done.keptFrom)
-	if err != nil {
+	var err error
+	if done.dropped, done.skipped, err = store.DropTextTreePartitionsBelow(ctx, fill, done.keptFrom); err != nil {
 		return done, fmt.Errorf("drop the display tree partitions below version %d: %w", done.keptFrom, err)
 	}
 	tag, err := fill.Exec(ctx, retainCursorsQuery, done.keptFrom)

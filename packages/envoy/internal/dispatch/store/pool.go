@@ -77,7 +77,7 @@ type Pool struct {
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
 	// ensuredTextTreeVersions is the display-tree versions this database is known to have a
-	// partition of text_trees for (EnsureTextTreePartitionOnce), made on first use and guarded by mu
+	// partition of text_trees for (InsertTextTrees), made on first use and guarded by mu
 	// (textTreeVersions), so every way of building a Pool - Open, NewPool, a literal - has one. The
 	// pool TextTrees wraps shares it, so it is one set per database a process opens, not one per
 	// wrapper.

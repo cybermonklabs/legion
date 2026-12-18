@@ -279,7 +279,7 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 	deadline := time.Now().Add(within)
 	for {
 		err := store.EnsureTextTreePartition(ctx, pool, version)
-		if err == nil || !store.IsLockTimeout(err) || !time.Now().Before(deadline) {
+		if err == nil || !store.IsLockNotAvailable(err) || !time.Now().Before(deadline) {
 			return err
 		}
 		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))

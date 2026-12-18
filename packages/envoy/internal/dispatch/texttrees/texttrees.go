@@ -175,11 +175,10 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 // only at higher ones, so neither waits on the other in a cycle
 // (TestOverlappingStoresInOppositeOrdersBothLand).
 //
-// text_trees is partitioned by version, and a row no partition covers is refused (23514), so
-// before its first store at a version the pool's set of ensured versions does not hold, it makes
-// the version's partition (store.EnsureTextTreePartitionOnce): in production the boot has made it,
-// so that is one catalog read per database. An insert that still finds no partition - retention
-// dropped it since - forgets the version, makes the partition again and is sent once more.
+// text_trees is partitioned by version, and a row no partition covers is refused, so the insert
+// runs through store.InsertTextTrees, which makes the version's partition before the pool's first
+// store at it - in production the boot has made it, so that is one catalog read per database - and
+// makes it again and inserts once more where retention dropped it since.
 func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	if t.pool == nil {
 		return errNoPool
@@ -205,18 +204,10 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 		return nil
 	}
 	version := pmdoc.DisplayTreeVersionNow()
-	if err := store.EnsureTextTreePartitionOnce(ctx, t.pool, version); err != nil {
-		return fmt.Errorf("store %d display trees: %w", len(sums), err)
-	}
-	_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
-	if store.IsNoTextTreePartition(err) {
-		store.ForgetTextTreePartition(t.pool, version)
-		if err := store.EnsureTextTreePartitionOnce(ctx, t.pool, version); err != nil {
-			return fmt.Errorf("store %d display trees: %w", len(sums), err)
-		}
-		_, err = t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
-	}
-	if err != nil {
+	if err := store.InsertTextTrees(ctx, t.pool, version, func(ctx context.Context) error {
+		_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
+		return err
+	}); err != nil {
 		return fmt.Errorf("store %d display trees: %w", len(sums), err)
 	}
 	return nil
