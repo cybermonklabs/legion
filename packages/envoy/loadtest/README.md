@@ -5330,7 +5330,7 @@ R1 names the groups of long transactions, R2 bounds each transaction at 5 s, and
 long transactions in the server's own log. `c-cause-named` and `c-short-transactions` name that
 specification's checks.
 
-#### Buffered storage in PostgreSQL's own container (plan v27)
+### Buffered storage in PostgreSQL's own container (plan v27)
 
 Counted runs use buffered I/O in both arms. `debug_io_direct` is a diagnosis only and never
 counts. A counted window must read no faster per block than production's 0.687 ms; the existing
@@ -5375,7 +5375,7 @@ reads them: PostgreSQL 18's own values, `io_method` worker, `io_workers` 3, `eff
 documentation lists; `postgres-settings.json` records them. The Job limit is computed, in MiB, as,
 at 384 MiB of `shared_buffers`:
 
-```
+```text
 shared_buffers                                       384
 other shared memory allowance                         256
 active working memory: (16 clients + 8 background)
@@ -6035,7 +6035,6 @@ operator observer patch; it contains no cause fix. Both arms restore the same re
 run on the same machine as `match-resources` reads `resources.json`, keep postgres-settings.json
 byte-identical, and record every patch/file digest.
 
-
 A run is a production-sized seed and a load of at least 10 minutes, so it runs in a `builds-linux`
 Job, never in an issue pod. The Job needs PostgreSQL 18 with pgvector, `btree_gin`,
 `pg_stat_statements`, `auto_explain` and `pg_buffercache` (all three contrib modules ship in
@@ -6567,7 +6566,6 @@ These reads give 826,517.847622 ms / 1,203,127 block reads = about 0.687 ms per 
 The first read of the earlier pair lacked identity fields and is not part of this pair.
 An invalid or missing pair cannot support a head pass. Confirm `track_io_timing` was on throughout
 production's interval from the source evidence; counters alone do not establish that setting.
-
 
 ### The lock-wait phase
 
@@ -7787,7 +7785,7 @@ The emulation covers fixes in Dispatch's code or migrated schema that need no Cl
 extension or procedure, including HNSW insert limits and the `document_search` GIN setting.
 It is not an observed Cloud SQL failover or a promoted streaming standby.
 Cloud SQL describes synchronous replication to persistent disks in both zones
-(https://docs.cloud.google.com/sql/docs/postgres/high-availability).
+(<https://docs.cloud.google.com/sql/docs/postgres/high-availability>).
 Both cases judge every transaction of Dispatch's server, the search by meaning and the keyword-only
 search among them, under the role's 5 s `transaction_timeout`, as every other window is judged
 (Verification v34, c-cold-index): the owner withdrew the 2.5 s failover margin and directed
@@ -7823,9 +7821,9 @@ the caches after a start (`store.RunCacheReplay`, `DISPATCH_CACHE_REPLAY`, on by
 pool's ping before a hand-out and its retry of reads a failover cuts are its own code
 (`internal/dispatch/store/failover.go`). Cloud SQL offers no flag for pg_prewarm's automatic
 prewarm, which needs the library in `shared_preload_libraries`
-(https://cloud.google.com/sql/docs/postgres/flags), and supports the extension's `pg_prewarm`
-function (https://cloud.google.com/sql/docs/postgres/extensions;
-https://www.postgresql.org/docs/current/pgprewarm.html). So the recipe runs no autoprewarm and
+(<https://cloud.google.com/sql/docs/postgres/flags>), and supports the extension's `pg_prewarm`
+function (<https://cloud.google.com/sql/docs/postgres/extensions>;
+<https://www.postgresql.org/docs/current/pgprewarm.html>). So the recipe runs no autoprewarm and
 calls no `pg_prewarm` of its own, and sets nothing for the pool or the retry. `drive` creates the
 extension in the run's copy as the administrative role before the first boot, since on Cloud SQL
 the Dispatch login, a member of `cloudsqlsuperuser`, creates it itself and on plain PostgreSQL
@@ -8326,7 +8324,6 @@ temporary `.live.ndjson` journal beside its gzip.
 Retry selection consumes only new complete lines and uses the same pause predicate as final
 analysis; the journals are removed when the samplers close their raw gzip files.
 
-
 A sample is one prepared statement, planned once and generic (`plan_cache_mode`), on one
 connection. The samples' spacing bounds every transaction the analysis judges, and in the smoke
 drives it widened with the work on the Job's four CPUs: a minute's
@@ -8380,7 +8377,6 @@ lock-wait drive requires that drive to run again.
 The analysis regression also supplies a 900 ms lock query while activity answers stay 50 ms apart:
 activity coverage remains complete, and transactions without a placed id retain their longest
 activity lifetime upper bound.
-
 
 ### The analysis
 

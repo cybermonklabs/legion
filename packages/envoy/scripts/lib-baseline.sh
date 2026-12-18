@@ -183,7 +183,7 @@
 
 set -euo pipefail
 
-# shellcheck source-path=SCRIPTDIR source=../../dispatch/e2e/acceptance/lib.sh
+# shellcheck source-path=SCRIPTDIR source=../../dispatch/e2e/acceptance/lib.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "${BASH_SOURCE[0]}")/../../dispatch/e2e/acceptance/lib.sh"
 
 # The caller's usage stands; this one is for the --selftest run, which has no caller.
