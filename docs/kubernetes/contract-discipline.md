@@ -152,6 +152,9 @@ When the agent runs no step, including after its review step in accepting, mergi
 Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
 It does so for every role told `LEGION_REVIEW_HEAD`, which the runtime tells review roles alone; it reads that variable, not its `--role` flag, which names the agent's pod slot and may differ when an agent is numbered or runs another role's step.
 It fetches each commit by its full ID with the role's own GitHub credential helper, never by a branch, so the last head of a pull request whose branch was deleted when it merged still reaches the store.
+It fetches from the repository of the pull request under review, which the launch supplies as `LEGION_REVIEW_REPOSITORY`: an issue's pull request can be of another repository than the issue's, and only its own repository holds its commits.
+When a role is given a head, role-init requires that repository and refuses the launch if it is missing.
+Under `git_base_url` that repository must be mirrored at the base, as the issue's own repository is.
 After verification, role-init writes the workspace path and both full commit IDs to the pod's `roles` log:
 `role-init: recorded review commits verified in <dir>: head <head>, base <base>` (`prepareReviewObjects`, `internal/launcher/roleinit_linux.go`).
 A refused preparation writes no success line.

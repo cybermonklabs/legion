@@ -257,9 +257,9 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		"LEGION-201": {State: api.WhyWaiting,
 			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
 				"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank. " +
-				"It waits on LEGION-900, which is not done."},
+				"It waits on LEGION-900, which has not finished."},
 		"LEGION-110": {State: api.WhyBlocked,
-			Reason: "It waits on LEGION-900 and LEGION-901, which are not done."},
+			Reason: "It waits on LEGION-900 and LEGION-901, which have not finished."},
 		"LEGION-300": {State: api.WhyBlocked,
 			Reason: "Its own first phase waits for the open issues below it: LEGION-301, LEGION-302 and LEGION-303."},
 		"LEGION-301": {State: api.WhyBlocked,
@@ -271,7 +271,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		// its own would tell a reader it would.
 		"LEGION-601": {State: api.WhyBlocked,
 			Reason: "Its own first phase waits for the open issues below it: LEGION-602 and LEGION-603. " +
-				"It waits on LEGION-900, which is not done."},
+				"It waits on LEGION-900, which has not finished."},
 		"LEGION-401": {State: api.WhyUnlisted,
 			Reason: "The design gate of its tree stands shut: LEGION-401 waits for a person's approval of each gated " +
 				"step's document at its current version, and the daemon starts no issue of that tree until it opens."},

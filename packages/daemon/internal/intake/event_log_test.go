@@ -5,12 +5,13 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The walk gives the log's issue events (issue.created, issue.updated and issue.closed) in the
-// log's order, each with its sequence, type, actor kind, status and labels, and passes over every
-// other event. A loop that stops early leaves the later events undecoded, so an event the walk
-// cannot decode after the stop is no error.
+// log's order, each with its sequence, type, time, actor kind, status and labels, and passes over
+// every other event. A loop that stops early leaves the later events undecoded, so an event the
+// walk cannot decode after the stop is no error.
 func TestWalkIssueEventsGivesEachIssueEventAndPassesOverTheRest(t *testing.T) {
 	t.Parallel()
 	events := []json.RawMessage{
@@ -27,10 +28,11 @@ func TestWalkIssueEventsGivesEachIssueEventAndPassesOverTheRest(t *testing.T) {
 		}
 		got = append(got, event)
 	}
+	at := func(second int) time.Time { return time.Date(2026, time.October, 14, 17, 0, second, 0, time.UTC) }
 	want := []issueEvent{
-		{Seq: 1, Type: "issue.created", ActorKind: "user", Status: "triage", Labels: []string{}},
-		{Seq: 3, Type: "issue.updated", ActorKind: "session", Status: "triage", Labels: []string{"legion"}},
-		{Seq: 5, Type: "issue.closed", ActorKind: "user", Status: "done", Labels: []string{"legion"}},
+		{Seq: 1, Type: "issue.created", CreatedAt: at(1), ActorKind: "user", Status: "triage", Labels: []string{}},
+		{Seq: 3, Type: "issue.updated", CreatedAt: at(3), ActorKind: "session", Status: "triage", Labels: []string{"legion"}},
+		{Seq: 5, Type: "issue.closed", CreatedAt: at(5), ActorKind: "user", Status: "done", Labels: []string{"legion"}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("walkIssueEvents gave %#v, want %#v", got, want)

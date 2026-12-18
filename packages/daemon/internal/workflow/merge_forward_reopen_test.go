@@ -261,9 +261,6 @@ func TestAnAskRowsEndRecordsItsLaunchOnlyWhereItWasDeliveredToTheAskItsOwn(t *te
 	}
 }
 
-// A reopen at a head pushed while closed records the merge forward landing, as a synchronize
-// would. It keeps the rest of the ask and sends the merger the landing. No new review is due
-// after approval. A reopen that drops the ask loses the landing and the merger's message.
 func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 	t.Parallel()
 	for _, planned := range []bool{false, true} {
@@ -274,12 +271,17 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 			// task of today's plan (plan.DefaultTask), which the seed of an issue with no plan of its
 			// own writes.
 			task := plan.DefaultTask
+			reviewer := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Entry: 1,
+				Decision: &record.ReviewDecision{State: "approved", Head: conflictHead}}
 			if planned {
 				pool = plannedConflictIssue(t, phase.Merging, settledGreen("lint"), "implementer", "tester", "reviewer")
 				task = "a"
+				reviewer.StepTask, reviewer.StepPlace = "a", 3
 			} else {
 				pool = seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 			}
+			reviewer.Claim = seededClaim(t, claim.RoleReviewer)
+			seedPhase(t, pool, reviewer)
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			wantOwed(t, pool, "after the merger's ask", claim.RoleMerger)
 			pr := recordedPR(t, pool, "LEGION-208")
@@ -301,23 +303,40 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 			wantAsk := asked
 			wantAsk.Landed = forwardHead
 			read := reopened.ForwardRead
+			wantDecision := *reviewer.Decision
+			wantDecision.MergeHold = forwardHead
+			if got := phaseRowOf(t, pool, claim.RoleReviewer).Decision; !reflect.DeepEqual(got, &wantDecision) {
+				t.Fatalf("the reopened approval = %+v, want pending %+v", got, wantDecision)
+			}
+			if got := issuePhase(t, pool); got != phase.Merging {
+				t.Fatalf("the reopen left the task in %s, want merging while the comparison is pending", got)
+			}
 			if read == nil || read.ID == "" {
 				t.Fatalf("after the reopen at %s the record's forward read is %+v, want a pending forward-merge read", forwardHead, read)
 			}
 			wantRead := record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{
-				ID: read.ID, Generation: 1, Task: task, Repo: "sjawhar/legion", Number: 42, BaseBranch: "main", Head: forwardHead,
+				ID: read.ID, Generation: 1, Task: task, Repo: "sjawhar/legion", Number: 42, BaseBranch: "main", From: conflictHead, Head: forwardHead,
 			}}
 			if !reflect.DeepEqual(*read, wantRead) {
 				t.Errorf("after the reopen at %s the record's forward read is %+v, want %+v", forwardHead, read, wantRead)
 			}
 			var queuedReads []record.ForwardMergeRead
+			var holds []record.OutboxPayload
 			for _, payload := range payloadsSince(t, pool, mark) {
 				if queued, ok := payload.(record.ForwardMergeRead); ok {
 					queuedReads = append(queuedReads, queued)
 				}
+				if message, ok := payload.(record.RoleMessage); ok {
+					holds = append(holds, message)
+				}
 			}
 			if !reflect.DeepEqual(queuedReads, []record.ForwardMergeRead{read.ForwardMergeRead}) {
 				t.Fatalf("the reopen queued forward reads %+v, want its pending read %+v", queuedReads, read.ForwardMergeRead)
+			}
+			// The reviewer row's MergeHold, above, says the approval is pending; the merger is told
+			// once. A test reads whom the daemon told, never the words (docs/testing).
+			if got := withoutBodies(holds); !reflect.DeepEqual(got, []record.OutboxPayload{record.RoleMessage{Role: "legion-legion-legion-208-merger"}}) {
+				t.Fatalf("the reopen told %#v, want one message to the merger", holds)
 			}
 			if !forwardReadOwed(t, pool, read.ForwardMergeRead) {
 				t.Error("the reopened pull request's pending forward-merge read is not owed")
@@ -332,20 +351,28 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 			}
 			wantOwed(t, pool, "after the reopen", "")
 
+			// Dispatch cannot read the comparison: the answer is not recorded, the read is queued
+			// again and stays owed, and the approval reads pending, so the merger keeps its hold and
+			// the task stays in merging (R13).
 			answer := dispatch.ForwardMergeAnswer{Read: false, To: forwardHead, Reason: "no authoritative approved head"}
 			mark = lastOutboxID(t, pool)
 			applyRefusingNothing(t, pool, readsAfter(21*time.Minute), intake.ForwardMergeComputed{
 				Issue: "LEGION-208", Read: read.ForwardMergeRead, Answer: answer,
 			})
-			wantRead.Answer = &answer
-			if stored := recordedPR(t, pool, "LEGION-208").ForwardRead; stored == nil || !reflect.DeepEqual(*stored, wantRead) {
-				t.Fatalf("the reopened forward-merge read = %+v, want its computed answer recorded as %+v", stored, wantRead)
+			again := recordedPR(t, pool, "LEGION-208").ForwardRead
+			if again == nil || again.Answer != nil || again.ID == read.ID || again.Attempt != 1 || !forwardReadOwed(t, pool, again.ForwardMergeRead) {
+				t.Fatalf("after an unread answer the forward read = %+v, want a new owed read of attempt 1", again)
 			}
-			if forwardReadOwed(t, pool, read.ForwardMergeRead) {
-				t.Error("the reopened pull request still owes its answered forward-merge read")
+			for _, payload := range payloadsSince(t, pool, mark) {
+				if message, ok := payload.(record.RoleMessage); ok {
+					t.Fatalf("the unread comparison told %#v, want the merger's hold to stand with no new message", message)
+				}
 			}
-			if payloads := payloadsSince(t, pool, mark); len(payloads) != 0 {
-				t.Fatalf("the reopened forward-merge answer queued %#v, want no outbox row", payloads)
+			if decision := phaseRowOf(t, pool, claim.RoleReviewer).Decision; decision != nil && decision.EndedReason != "" {
+				t.Fatalf("the unread comparison ended the approval: %+v", decision)
+			}
+			if got := issuePhase(t, pool); got != phase.Merging {
+				t.Fatalf("the unread comparison left the task in %s, want merging", got)
 			}
 		})
 	}

@@ -1135,9 +1135,9 @@ export function createLegionTool(deps: {
         "during the wait); it also refuses it while an issue beneath it is still in the workflow and not in verifying " +
         "(SIGNOFF_CHILD_IN_WORKFLOW, naming each one), since a parent is accepted only once no issue beneath it is still in the " +
         "workflow and not in verifying. Parent acceptance requires its own qualifying evidence, with a tested base commit " +
-        "proven to contain every needed child's merge. Follow the architect prompt's acceptance procedure for insufficient " +
-        "parent evidence: it defines the tester, reviewer and integration-only implementation routes, and who independently " +
-        "decides the checks. It also covers a parent that already merged and each check's current placement rules. " +
+        "proven to contain every needed child's merge. Where that evidence is missing, obtain it yourself or through a " +
+        "subagent you dispatch, and move no work back for it, as the architect prompt's acceptance procedure says; that " +
+        "procedure also covers a parent that already merged and each check's current placement rules. " +
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
@@ -1148,7 +1148,7 @@ export function createLegionTool(deps: {
         "For a fold, name the carrier in the reason: the issue that carries the work. " +
         "Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
         "dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-        "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
+        "Done starts those issues (so does a merge of the child's work, in a project with blocker_merge_ends_wait on), and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
         "Before done on a running child, have its worker push the work that the carrier needs. " +
         "Done stops workers the close does not keep. " +
         "It keeps the agent and session of a retro it starts or finds open. " +

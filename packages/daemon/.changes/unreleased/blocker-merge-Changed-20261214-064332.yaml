@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  With the new project setting `blocker_merge_ends_wait` on, an issue that Dispatch lists as blocked
+  by another issue can start once that blocker's work has merged, not only once the blocker is
+  `done`. The setting is off by default, so a wait ends at `done` as before, and the daemon makes
+  no read for a blocker's merge. Turn it on in a project only after the deploy cutover has run
+  there (the one-time call that removes each `blocked_by` link a deploy wait held), and remove it
+  before a rollback: a daemon from before this release refuses the key. The blocker's work has merged when none of its
+  pull requests is open and at least one merged into the default branch of the repository it
+  targets, after the blocker was last reopened from `done`. Its pull requests are Dispatch's pull
+  request of the issue, the pull-request links on the issue, and the pull requests the daemon
+  records for the issue's task branches. Until the blocker is `done`, an unread pull request or
+  attribution holds the wait. Until the waiting issue starts, a new pull request or a reopen of the
+  blocker holds it again; the admission pass that starts or resumes an issue past a merged blocker
+  records that, and then neither takes its slot. The daemon judges a blocker it runs from its own
+  pull request records and Dispatch's events, and reads any other blocker's pull requests on the
+  controller turn, so the wait ends within one `controller_wake_interval_seconds` of the merge. An
+  issue that started past a merged blocker keeps its slot through that blocker's later pull
+  requests and reopens. When a blocker the issue started past in `done` leaves `done`, the daemon
+  reads whether its work merged while the issue stood past it, and the issue keeps its slot only if
+  it had; while that read has not succeeded, the issue gives its slot back. The store migration
+  `20261214041717_blocker_merges` adds five tables, `blocker_merges`, `blocker_tracks`,
+  `blocker_acceptances`, `blocker_cuts` and `repository_default_branches`, and an index on the
+  blockers of the daemon's copy of Dispatch's issues.
+time: 2026-12-14T06:43:32Z
+custom:
+    Issue: INFRA-3570

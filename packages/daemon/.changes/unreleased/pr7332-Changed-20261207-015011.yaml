@@ -16,8 +16,8 @@ body: |-
   head with the same deciding job and sign gets no entry again: the merger posts a comment whose
   first line starts `Merge queue entry not entered again at <head> for removal <id>:` and tells its
   architect once. An entry that GitHub keeps `UNMERGEABLE` on a failed merge group is reported and
-  not taken out, since a later passing group can still merge it; a clean entry kept `UNMERGEABLE`
-  with no merge group still gets one entry again for each head. For a queued entry,
+  not taken out, since a later passing group can still merge it; the merger's prompt keeps a
+  clean entry kept `UNMERGEABLE` with no merge group in the queue. For a queued entry,
   `mergeStateStatus` `DIRTY` or a merge-forward message alone takes nothing out: the merger first
   tests the head on the tip of the base with `git merge-tree`, and a clean merge keeps the entry in
   the queue. A closed design gate no longer takes a queued entry out or stops a merge already at

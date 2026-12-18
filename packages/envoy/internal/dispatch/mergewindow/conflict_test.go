@@ -264,6 +264,88 @@ func TestForwardMergeOnly(t *testing.T) {
 	})
 }
 
+// TestAMergeOfABaseCommitTheTaskHoldsCarriesNothing reads both carry rules for a two-parent
+// commit whose base parent the other parent already holds: #14's head merged with main, which
+// #14 branched from, in either order, with #14's tree. Such a commit merges nothing, so neither
+// rule carries an approval across it, alone or after a real merge of the base. A real merge of a
+// base commit whose changes leave the tree as it was, an empty commit on the base, still carries:
+// what decides is the ancestry the base parent adds, not the tree.
+func TestAMergeOfABaseCommitTheTaskHoldsCarriesNothing(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	task, main := o.SHA("p14"), o.SHA("main")
+	base := o.Commit(t, work, main, "base", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
+	empty := mergeWithEdits(t, o, work, base, nil, "an empty commit on the base", base)
+	forward := mergeOn(t, o, work, task, base, "merge main")
+	nothing := mergeWithEdits(t, o, work, task, nil, "merge main, which #14 holds", task, main)
+	nothingBaseFirst := mergeWithEdits(t, o, work, task, nil, "merge main, which #14 holds, base first", main, task)
+	nothingAfterForward := mergeWithEdits(t, o, work, forward, nil, "merge main again", forward, main)
+	sameTree := mergeWithEdits(t, o, work, forward, nil, "merge the empty commit on the base", forward, empty)
+	handler := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	for _, tc := range []struct {
+		name    string
+		pair    conflicts.ForwardMergePair
+		carries bool
+	}{
+		{name: "a merge of a base commit the task holds", pair: conflicts.ForwardMergePair{From: task, To: nothing}},
+		{name: "the same, base parent first", pair: conflicts.ForwardMergePair{From: task, To: nothingBaseFirst}},
+		{name: "a real merge of the base, then a merge of a base commit the head holds", pair: conflicts.ForwardMergePair{From: task, To: nothingAfterForward}},
+		{name: "control: a real merge of the base", pair: conflicts.ForwardMergePair{From: task, To: forward}, carries: true},
+		{name: "control: a real merge of a base commit that leaves the tree as it was", pair: conflicts.ForwardMergePair{From: forward, To: sameTree}, carries: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := conflicts.NewClient(server.URL, server.Client()).ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: empty, Pairs: []conflicts.ForwardMergePair{tc.pair}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := conflicts.ForwardMergeAnswer{Pair: tc.pair, ForwardMergeOnly: tc.carries, BaseMergesOnly: tc.carries, ConflictMerges: []string{}}
+			if len(r.Answers) != 1 || !reflect.DeepEqual(r.Answers[0], want) {
+				t.Fatalf("got %+v, want %+v", r.Answers, want)
+			}
+		})
+	}
+}
+
+func TestAConflictResolutionCarriesOnlyWithoutOtherFileChanges(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	start := o.Commit(t, work, o.SHA("main"), "three files", map[string]string{
+		"a.go": "base\n", "b.go": "unchanged\n", "c.go": "old main\n",
+	})
+	head := o.Commit(t, work, start, "task changes a", map[string]string{"a.go": "task\n"})
+	base := o.Commit(t, work, start, "main changes a and c", map[string]string{"a.go": "main\n", "c.go": "new main\n"})
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(server.Close)
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		carries bool
+	}{
+		{name: "only the conflicted file differs", files: map[string]string{"a.go": "resolved\n", "c.go": "new main\n"}, carries: true},
+		{name: "an extra change to b.go", files: map[string]string{"a.go": "resolved\n", "b.go": "extra edit\n", "c.go": "new main\n"}},
+		{name: "main's change to c.go is dropped", files: map[string]string{"a.go": "resolved\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: the cases write through the same Git worktree.
+			merge := mergeWithEdits(t, o, work, head, tc.files, tc.name, head, base)
+			pair := conflicts.ForwardMergePair{From: head, To: merge}
+			response, err := conflicts.NewClient(server.URL, server.Client()).ForwardMerges(t.Context(),
+				conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{pair}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := conflicts.ForwardMergeAnswer{Pair: pair, BaseMergesOnly: tc.carries, ConflictMerges: []string{merge}}
+			if len(response.Answers) != 1 || !reflect.DeepEqual(response.Answers[0], want) {
+				t.Fatalf("carry across the conflict resolution = %+v, want %+v", response.Answers, want)
+			}
+		})
+	}
+}
+
 // TestStackedQuestions asks about stacks: Below is the head of the lower layer, L1, and Head the
 // head of the upper layer, L2. Protected is never in the stack.
 func TestStackedQuestions(t *testing.T) {

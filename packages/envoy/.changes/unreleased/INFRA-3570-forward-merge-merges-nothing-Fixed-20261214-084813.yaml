@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The conflict worker's forward-merge proof no longer carries an approval across a two-parent commit whose base parent the other parent already holds. Such a commit merges nothing, so `forward_merge_only` and `base_merges_only` are both false for it, in the forward-merge read and in the merge window's approval carry.
+  The base parent must add ancestry the other parent lacks. A real merge of the base still carries, even where its tree is unchanged.
+time: 2026-12-14T08:48:13Z
+custom:
+    Issue: INFRA-3570

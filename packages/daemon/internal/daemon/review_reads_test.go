@@ -191,17 +191,6 @@ func reviewerDecision(t *testing.T, pool *store.Pool) (string, int) {
 	return state, rounds
 }
 
-// A review whose pull_request_review webhook never reached the daemon still decides its round: the
-// per-issue read reads the pull request's reviews and applies the newest the workflow would let
-// decide, as the webhook would have, ordered by when it was submitted rather than where GitHub
-// lists it. The reviewer completed its round first, as when a delivery is lost: before the
-// pass, the round sits in reviewing with its decision unread on GitHub. The review App's own
-// review decides the head its Legion footer names; a person's listed review decides nothing,
-// whatever permission GitHub gives the account, since the commit_id the list answers with is
-// GitHub's own and moves with the pull request (workflow's refusesRound,
-// dispatch://INFRA-1557). A comment, a dismissed review and a pending draft decide nothing, as
-// they decide nothing by webhook. A round held from reviewing records the decision for the retry
-// to end it on.
 func TestAReviewWhoseWebhookNeverArrivedDecidesItsRoundOnTheRead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -724,10 +713,13 @@ func TestTheReadJudgesAReviewThatWaitedForTheReviewersSessionAgain(t *testing.T)
 // force push put it back, so the head the record holds now is a head it held before the review
 // was written. GitHub gives that review the pull request's current commit_id
 // (dispatch://INFRA-1557), which is that same head, and the review's own Legion footer names the
-// head it really read - the one the force push threw away. The read passes that review over and
-// applies nothing, so the issue stays in reviewing and the reviewer's row holds neither a
-// decision nor a refusal; an approval whose footer names the head the record holds decides the
-// round through the same read, whatever commit_id GitHub lists it under.
+// head it really read - the one the force push threw away. The record held that head, so the
+// approval is taken there and waits on the read of the commits since it (workflow's
+// readApprovalBehind), which alone says whether the head the record holds only merges the base
+// forward onto it: the issue stays in reviewing, the reviewer's row holds the approval of the
+// thrown-away head, and the read of the move from it to the head the record holds is pending. An
+// approval whose footer names the head the record holds decides the round through the same read,
+// whatever commit_id GitHub lists it under, and queues no read.
 func TestAListedApprovalDecidesOnTheHeadItsFooterNamesAcrossAForcePush(t *testing.T) {
 	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -737,8 +729,9 @@ func TestAListedApprovalDecidesOnTheHeadItsFooterNamesAcrossAForcePush(t *testin
 		want     phase.Phase
 		decision string
 		refused  string
+		forward  bool
 	}{
-		{name: "the footer names the head the force push threw away", footer: pushedHead, want: phase.Reviewing},
+		{name: "the footer names the head the force push threw away", footer: pushedHead, want: phase.Reviewing, decision: "approved", forward: true},
 		{name: "the footer names the head the record holds", footer: captureHead, want: phase.Accepting, decision: "approved"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -771,6 +764,10 @@ func TestAListedApprovalDecidesOnTheHeadItsFooterNamesAcrossAForcePush(t *testin
 			}
 			if state != tc.decision || refused != tc.refused {
 				t.Fatalf("the reviewer's row records the decision %q refused as %q, want %q and %q", state, refused, tc.decision, tc.refused)
+			}
+			fr := pr.ForwardRead
+			if pending := fr != nil && fr.Answer == nil && fr.From == pushedHead && fr.Head == captureHead; pending != tc.forward {
+				t.Fatalf("the forward read is %+v, want one pending from %s to %s: %t", fr, pushedHead, captureHead, tc.forward)
 			}
 		})
 	}

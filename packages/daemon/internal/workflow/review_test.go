@@ -795,19 +795,6 @@ func issuePhase(t *testing.T, pool *pgxpool.Pool) phase.Phase {
 // decide the round (refusesRound).
 var stepHeads = map[string]string{"head": headOne, "head-2": headTwo, "head-3": headThree}
 
-// An approval is of the code the head it names carries, and stands only for that head: any push
-// may change code, so a push since the approved head leaves the approval standing for nothing,
-// whichever of the approval, the new head and its push is processed first, and a push still on its
-// way from the approved head keeps the round open until its head arrives. The review event moves
-// the issue as it lands (dispatch://INFRA-714/spec R1), so an approval that stands ends the round
-// there and a push after it finds the issue already in accepting, while a second deciding review,
-// however it is ordered, finds the phase the first sent the issue to and decides nothing. Deciding
-// reviews are ordered by when they were submitted, then by GitHub's review id, so the newest one
-// submitted decides; a review without a submission time is ordered by id against any other. A pull
-// request recorded before the daemon kept its pushes has none, so only an approval of its current
-// head stands. Only the review App's reviews and those of an account with write access to the
-// repository decide anything: an outsider's approval neither overrides the reviewer's request for
-// changes nor, delivered first, makes it look old.
 func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -823,27 +810,34 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 	}{
 		{name: "a new head whose push never arrives", steps: []string{"sync", "approve head", "green", "complete"}, want: phase.Reviewing},
 		{name: "a push, then the approval of the head before it", steps: []string{"sync", "push", "green", "approve head", "complete"}, want: phase.Reviewing},
-		{name: "the approval of the head, then a push: the round had already ended", steps: []string{"approve head", "sync", "push", "green", "complete"}, want: phase.Accepting},
+		// Past the review a push ends the approval. With no base recorded no read can say whether
+		// its commits only merge the base, so nothing shows the work changed: the task holds where
+		// it stands, and the owner is told the approval ended (R13). With a base, Dispatch's answer
+		// decides (TestAnApprovalThatEndedInPlaceIsReadForwardAtTheNextMergeOfTheBase).
+		{name: "the approval of the head, then a push ends it", steps: []string{"approve head", "sync", "push", "green", "complete"}, want: phase.Accepting, told: "ended: the head is not approved"},
 		{name: "a comment between a push and its new head", steps: []string{"push", "approve head", "comment", "sync", "green", "complete"}, want: phase.Reviewing},
 		{name: "a push whose new head has not arrived", steps: []string{"push", "approve head", "complete"}, want: phase.Reviewing},
 		{name: "the round ends on its approval of the head before a push arrives", steps: []string{"approve head", "complete", "push", "green head"}, want: phase.Accepting, unsettled: true},
 		{name: "a push that does not say which head it replaced", steps: []string{"push unplaced", "approve head", "complete"}, want: phase.Reviewing},
 		{name: "a request for changes written after the approval, delivered first", steps: []string{"cr head id=12", "approve head id=11", "complete"}, want: phase.Implementing},
-		{name: "a request for changes written after the approval, delivered after it moved the issue", steps: []string{"approve head id=11", "cr head id=12", "complete"}, want: phase.Accepting},
+		{name: "a request for changes written after the approval, delivered after it moved the issue", steps: []string{"approve head id=11", "cr head id=12", "complete"}, want: phase.Implementing},
 		{name: "a comment written after a request for changes, delivered first", steps: []string{"comment id=12", "cr head id=11", "complete"}, want: phase.Implementing},
 		{name: "a comment written after an approval, delivered first", steps: []string{"comment id=12", "approve head id=11", "complete"}, want: phase.Accepting},
 		{name: "the reviewer's approval written after its request for changes, which moved the issue first", steps: []string{"cr head id=11", "approve head id=12", "complete"}, want: phase.Implementing},
 		{name: "an outsider's approval written after the reviewer's request for changes", steps: []string{"cr head id=11", "approve head id=12 by=outsider", "complete"}, want: phase.Implementing},
 		{name: "an outsider's approval written after the reviewer's request for changes, delivered first", steps: []string{"approve head id=12 by=outsider", "cr head id=11", "complete"}, want: phase.Implementing},
 		{name: "an outsider's approval the only review of the round", steps: []string{"approve head id=12 by=outsider", "complete"}, want: phase.Reviewing, told: "no review that decides it"},
-		{name: "a request for changes by an account with write access, delivered after the approval moved the issue", steps: []string{"approve head id=11", "cr head id=12 by=writer", "complete"}, want: phase.Accepting},
+		{name: "a request for changes by an account with write access, delivered after the approval moved the issue", steps: []string{"approve head id=11", "cr head id=12 by=writer", "complete"}, want: phase.Implementing},
 		{name: "an approval by an account with write access, delivered after the request for changes moved the issue", steps: []string{"cr head id=11", "approve head id=12 by=writer", "complete"}, want: phase.Implementing},
-		{name: "a draft's request for changes submitted after a one-step approval that moved the issue", steps: []string{"approve head id=101 at=2", "cr head id=100 at=3", "complete"}, want: phase.Accepting},
+		{name: "a draft's request for changes submitted after a one-step approval that moved the issue", steps: []string{"approve head id=101 at=2", "cr head id=100 at=3", "complete"}, want: phase.Implementing},
 		{name: "a draft's request for changes submitted after a one-step approval, delivered first", steps: []string{"cr head id=100 at=3", "approve head id=101 at=2", "complete"}, want: phase.Implementing},
 		{name: "a draft's approval submitted after a request for changes that moved the issue", steps: []string{"cr head id=101 at=2", "approve head id=100 at=3", "complete"}, want: phase.Implementing},
 		{name: "an untimed request for changes, then an older approval redelivered with a time", steps: []string{"cr head id=12", "approve head id=11 at=2", "complete"}, want: phase.Implementing},
-		{name: "a timed approval, then a newer untimed request for changes", steps: []string{"approve head id=11 at=2", "cr head id=12", "complete"}, want: phase.Accepting},
-		{name: "an approval, a push, then the new head's own pending settlement and its green", steps: []string{"sync", "push", "approve head", "cancelled", "complete", "rerun green"}, want: phase.Reviewing, unsettled: true, told: "no review that decides it"},
+		{name: "a timed approval, then a newer untimed request for changes", steps: []string{"approve head id=11 at=2", "cr head id=12", "complete"}, want: phase.Implementing},
+		// The approval of the head the push left is taken at that head, and with no base recorded
+		// nothing reads whether the new head only merges the base forward onto it, so it is set
+		// aside: the round is stuck on an approval of other code, not on no decision.
+		{name: "an approval, a push, then the new head's own pending settlement and its green", steps: []string{"sync", "push", "approve head", "cancelled", "complete", "rerun green"}, want: phase.Reviewing, unsettled: true, told: "which does not approve head " + headTwo},
 		{name: "the checks of a head a push replaced", steps: []string{"sync", "push", "approve head", "green head", "complete"}, want: phase.Reviewing, unsettled: true},
 		{name: "a late settlement of a head a push replaced leaves the head's own", steps: []string{"sync", "push", "green", "red head", "read head-2", "approve", "complete"}, want: phase.Accepting, unsettled: true},
 		{name: "recorded before the chain: an approval of the current head", steps: []string{"approve head", "complete"}, want: phase.Accepting},
@@ -1032,10 +1026,7 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	}
 }
 
-// A review that arrives once the round has ended - in accepting, after the approval moved the issue on
-// - decides nothing and counts no round: the rounds and the pull request's blocked notice belong
-// to the round that was open.
-func TestAReviewOutsideReviewingRecordsNoRound(t *testing.T) {
+func TestALaterChangesRequestEndsTheApprovalWithoutCountingAReviewRound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -1057,8 +1048,8 @@ func TestAReviewOutsideReviewingRecordsNoRound(t *testing.T) {
 		State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("too late", headOne)}, engine); err != nil {
 		t.Fatalf("apply the late review: %v", err)
 	}
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the late review the issue is in %s, want accepting", got)
+	if got := issuePhase(t, pool); got != phase.Implementing {
+		t.Fatalf("after the later changes request the issue is in %s, want implementing", got)
 	}
 	if got := implementerRounds(t, pool); got != before {
 		t.Fatalf("the implementer's rounds went from %d to %d on a review outside reviewing", before, got)
@@ -1549,8 +1540,10 @@ func TestARoundItsApprovalCannotEndTellsTheArchitect(t *testing.T) {
 // arrival whether or not the head's push is known yet: any push may change code, so the decision
 // must now be of the new head, and the architect is told once that the round is stuck there. The
 // push, arriving on either side of its head, leaves the round stuck the same way and tells nothing
-// more, and so does an approval of the head the push replaced, which the footer rule sets aside
-// where it stands (refusesRound): the round is stuck in the way it was already told.
+// more. An approval of the head the push replaced is taken at the head it names (L24: whether it
+// stands at the new head is the read of the commits since it), and where nothing reads those
+// commits - this pull request records no base - it is set aside, which is a new way the round is
+// stuck, and the architect is told once that the approval is of other code.
 // Both orders tell the same notices.
 func TestAHeadArrivingReasksAStuckRoundInEitherOrder(t *testing.T) {
 	t.Parallel()
@@ -1565,13 +1558,14 @@ func TestAHeadArrivingReasksAStuckRoundInEitherOrder(t *testing.T) {
 	push := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"}
 	// told is each review-stuck notice in the order written: the fact that wrote it, and what its
 	// reason names.
-	told := []record.Notice{{Summary: byCompletion, Reason: "APPROVE of head " + headOne + " or"}, {Summary: byPush, Reason: "APPROVE of head " + headTwo + " or"}}
+	told := []record.Notice{{Summary: byCompletion, Reason: "APPROVE of head " + headOne + " or"}, {Summary: byPush, Reason: "APPROVE of head " + headTwo + " or"},
+		{Summary: byOtherReview, Reason: "the reviewer approved " + headOne + " on pull request sjawhar/legion#42, which does not approve head " + headTwo}}
 	for _, tc := range []struct {
 		name  string
 		steps []step
 	}{
-		{name: "the head before its push", steps: []step{{complete, 1}, {sync, 2}, {push, 2}, {approve, 2}}},
-		{name: "the push before its head", steps: []step{{complete, 1}, {push, 1}, {sync, 2}, {approve, 2}}},
+		{name: "the head before its push", steps: []step{{complete, 1}, {sync, 2}, {push, 2}, {approve, 3}}},
+		{name: "the push before its head", steps: []step{{complete, 1}, {push, 1}, {sync, 2}, {approve, 3}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

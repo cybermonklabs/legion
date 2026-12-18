@@ -146,7 +146,7 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: link it to that sibling before you release it, and Legion holds it until the sibling is `done`.
+A child may wait on a sibling's merge in the same repository: link it to that sibling before you release it, and Legion holds it until the sibling is `done`, or, in a project with `blocker_merge_ends_wait` on, until the sibling's work has merged into the default branch.
 Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files the child, or with `dispatch issue blocker add` for a child that exists.
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
@@ -175,13 +175,12 @@ pull request merged during the wait, with a task that names the children that me
 the wait. A merge into another issue's branch is no merge of the parent or of a child here. The
 return asks for no merge of the base into its branch, which takes its base under the
 rules of any other pull request.
-Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
+Parent checking uses the pushed parent head merged with the needed base tip in a private checkout.
 That scratch merge is pushed nowhere.
 Each parent result records the original parent head and identifies the tested base commit.
 The architect verifies that the base contains every child merge that check needs.
 A child's own pass is not parent evidence.
-The architect's parent-evidence procedure sends insufficient evidence to a preceding tester, else a preceding reviewer.
-With neither preceding role, implementation only integrates the required base, and the architect independently decides the checks afterward.
+Where that evidence is missing, or its base lacks a needed child merge, the architect obtains it itself or through a subagent it dispatches, and moves no work back for it.
 The scratch evidence merge creates no general trigger to merge the base onto the issue branch.
 If the parent already merged, no backward move is needed merely for its last round.
 Independent evidence must still satisfy each check's current placement rules.
@@ -391,14 +390,22 @@ On a new run, that hold is before both the merge and the retro.
 At release, a parent with a live binding takes its slot before the merger's start can be claimed.
 On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
-A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
-blocked by an issue that is not `done`, or whose own first phase waits on an open child under
-it, holds no admission slot.
-The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
+A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows blocked by an unfinished issue, or whose own first phase waits on an open child under it, holds no admission slot.
+A blocker is unfinished until it reaches `done`.
+In a project with `blocker_merge_ends_wait` on, a blocker is also finished once it has merged its work: none of its pull requests is open, and one of them merged into the default branch of its repository after the blocker last left `done`.
+The setting is off by default.
+Turn it on in a project only after the deploy cutover has run there: the one-time call that removes each `blocked_by` link a deploy wait held, so no wait the deploy still owns ends at a merge.
+A daemon from before this release refuses the key, so a rollback removes it first.
+With the setting on, once a started issue has seen its blocker's work merged, a later pull request or reopen of that blocker takes no slot from it.
+When a blocker that a started issue started past in `done` leaves `done`, the daemon then reads whether the blocker's work merged while the issue stood past it, before it acts on the change where it can.
+If it did, the issue keeps its slot; if it did not, the issue gives its slot back; if the read fails, the issue gives its slot back until a later read shows the merge.
+A pull request that GitHub does not serve, or one in a repository the App is not installed on, counts as no merge.
+When a wait takes a started issue's slot back, the daemon puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
 When the daemon sees the wait end, the issue can take a free slot again.
 It waits behind earlier bands and ahead of the new starts in its own band.
-The daemon sees a blocker in the same project close as a live event.
-It sees a blocker in another project close only at its periodic turn's re-read:
+The daemon sees a blocker whose pull requests it records merge, and a blocker in the same project
+close, as a live event.
+It sees any other blocker merge or close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 Three started issues keep their slot although a wait
@@ -406,7 +413,7 @@ names them: a root in `awaiting_person`; a root at `admitted` whose design gate 
 opened, whose architect is writing the design; and a root that arrived from another tree
 carrying the row it held there, which the line starts whatever its links say.
 Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
-a `blocked_by` link to an issue that is not `done`, in another project or in this one, run by a
+a `blocked_by` link to an unfinished issue, in another project or in this one, run by a
 Legion tree or by none, or an open child the daemon has released into the tree and runs.
 A wait on an open child the architect filed and has not released is not one, because releasing
 that child is the tree's own work.
@@ -654,10 +661,12 @@ Legion uses GitHub's own review mechanisms rather than labels:
   own word for the code it read, and a person's review, which carries no footer, decides by its
   webhook alone. A person's approval ends the round only once the reviewer has completed its round:
   an agent can approve on a person's account, so until the completion a review the reviewer
-  submits decides the round instead. An approval counts for the head it names and no
-  other, since any push may change code, and a push on its way from that head leaves the approval
-  undecided until the new head arrives; anything else sets it aside, and only an approval of the
-  head itself or a request for changes ends the round. An approval does not end it on its own:
+  submits decides the round instead. An approval counts for the head it names, and for a later head
+  whose every commit over it is a forward merge of the base: the daemon asks Dispatch to prove that
+  from the approved head to the new one, and the round waits for the answer. Any other push may
+  change code, so a push on its way from that head leaves the approval undecided until the new head
+  arrives; anything else sets it aside, and only an approval of the head itself, an approval carried
+  to it, or a request for changes ends the round. An approval does not end it on its own:
   the round ends once the record reaches the approved head and GitHub reports that head one the
   issue may advance on. A head GitHub holds blocked leaves the issue in `reviewing` while a check of
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
@@ -699,12 +708,12 @@ Legion uses GitHub's own review mechanisms rather than labels:
   When no merge is needed, the task goes on at that head. Approval ends the review round.
   If no merge request is open, the daemon tells the phase's worker or owning architect about
   the conflict once per credited launch. It can retry a first delivery with no named holder.
-  Where every step of the task has run, in `accepting` with no step of its task after the
-  acceptance, or in `retro` on a run from before the retro moved beside the merge, the merge comes
-  next, so the conflict waits there whatever the base requires, and the daemon acts once the issue
-  enters `merging`.
-  When it acts, the issue keeps its phase and takes no admission slot for the merge. Before
-  `merging` the agent of the task's implementation step (the implementer on the default steps) is
+  After the task's last step of the type review that the owner does not run (on the default
+  steps, from `accepting` on), the merge of the base is the merger's: the conflict waits there
+  whatever the base requires, nobody else is asked to merge it, and the daemon asks the merger once
+  the issue enters `merging`. A merge that only merges the base moves nothing back.
+  When it acts, the issue keeps its phase and takes no admission slot for the merge. Before that
+  review the agent of the task's implementation step (the implementer on the default steps) is
   asked on its role topic to merge the base forward in the issue workspace and push, with no
   handoff and no completion for it, and the reviewer or the role of the deployment or of the
   issue's plan holding the phase (at `step`) is told to stop writing the workspace and not to
@@ -716,13 +725,16 @@ Legion uses GitHub's own review mechanisms rather than labels:
   naming the phase the issue stays in and the role asked. At the task's implementation step only
   its agent is told. A parent that waits in `awaiting_children` is asked nothing, and once it is
   back in a phase this rule reads it as any other issue.
-  When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
-  completion of the phase the issue stands in that names the replaced head, or that names no head,
-  is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
-  phase the issue has already left is recorded or refused as the next item says. A merge forward after the reviewer's
-  approval asks no new review: in `accepting` the architect reads the head the merge left and signs
-  it off, and in `merging` the merger merges that head once the checks the repository requires
-  pass. A reviewer step still to come reviews the new head when it runs.
+  When the merge lands, the phase's worker is told both heads and goes on at the new one.
+  A completion of the phase the issue stands in at the replaced head is taken where Dispatch's comparison of the two heads shows the merge only merged the base, so a pass at the head before it counts at the head after it; Legion asks that comparison when the merge lands.
+  Otherwise, and for a completion that names no head, it is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head.
+  A completion at a head an earlier merge forward replaced is always refused.
+  A completion of a phase the issue has already left is recorded or refused as the next item says. A merge forward after the reviewer's
+  approval asks no new review where Dispatch's comparison shows it only merged the base: the approval carries to the head the
+  merge left, and in `merging` the merger merges that head once the daemon says the approval stands and the checks the
+  repository requires pass. A merge that does more is changed work: the approval ends, and the task returns to the step of
+  its type that judges it, so the tester and the reviewer run again at the new head before the merge. A reviewer step still
+  to come reviews the new head when it runs.
 - **A completion behind its phase entry.** A move the role's completion did not make — a
   reviewer's own request for changes, which ends the round before the reviewer completes — keeps that role's
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
@@ -856,12 +868,19 @@ other run, or while the merger cannot read it, the merger merges nothing, sends 
 waits; the window's success reaches it as a CI settlement. A pull request already in the merge
 queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
-also tells the architect which review is missing. Nothing holds the head that merges to the head a
-reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
-The merger's own merge of the base, below, is no exception: its new head needs no new review, and
-the merger merges it once the checks the repository requires pass. Where the base's own rules
-require an approving review and drop an approval on a push, or require an approval of the last
-push, the merger asks the reviewer for that approval and merges once it is given.
+also tells the architect which review is missing. The merger merges only a head at which the
+daemon says the approval stands: the approved head itself, or a head a merge of the base left where
+Dispatch's comparison shows the commits since the approved head only merge the base. The merger's
+own merge of the base, below, is no exception: where it only merges the base, its new head needs no
+new review, and the merger merges it once the daemon says the approval stands there and the checks
+the repository requires pass; where it does more, no approval stands, and the task's steps run
+again before the merge. Where the base's rules dismiss approvals on a push, GitHub's dismissal of
+the approval after the merger's push ends it: the merge waits, and the owner is told that only a
+new run of the review step can approve the head. Where the base's rules require an approval of the
+last push, the merger asks the reviewer for that approval only once the daemon says the approval
+stands at that head, and merges once it is given: that approval meets GitHub's rule, and it lifts
+no hold of the daemon's. A review given at the merge outside a run of the review step approves
+nothing in Legion.
 
 When a merge fails, the decision is the merger's, on GitHub's own answer: wait for what GitHub
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
@@ -884,8 +903,9 @@ sides keep their intent, adapts the change in that merge commit where the base c
 uses, posts the merge's comment and pushes. It records each `before_merge` result at the new head
 itself: it runs again what the merge can reach, carries each other pass with its reason, and asks
 no other role for a result. The daemon asks it when two reads find the head conflicting, and asks
-no new review of the head the merge leaves: the merger merges that head
-once the checks the repository requires pass. For a pull request in the merge queue, neither that
+no new review of the head the merge leaves where Dispatch's comparison shows the merge only merged
+the base: the merger merges that head once the daemon says the approval stands there and the checks
+the repository requires pass. For a pull request in the merge queue, neither that
 ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which
 can lag behind the base: the merger first tests the head on the tip of the base with
 `git merge-tree`. A clean merge keeps the entry in the queue, and the merger pushes nothing.
@@ -949,19 +969,18 @@ queue merges every entry ahead of a group that passes (`HEADGREEN` grouping), a 
 can still merge the entry, and a dequeue would lose that merge and make GitHub build every group
 behind it again. A removal that GitHub makes later is handled as above. A failed `merge-window`
 there is the merge window's verdict, not a check that failed: it takes nothing out. A head with no
-merge group that conflicts only with the merge group of an entry
-ahead: the merger makes no forward merge and keeps its entry in the queue while that entry is
-queued; once no entry ahead conflicts and its entry is still `UNMERGEABLE` with no merge group, it
-takes the entry out and queues the same head once more, the head's one further enqueue. Where the
-head has used that enqueue already, the merger keeps the entry in the queue and tells the
-architect once. An entry with a merge group that merges cleanly onto the base and on which no
-required check other than `merge-window` failed has no cause the merger can find: it keeps the
-entry in the queue and tells the architect once. `git merge-tree` exits 1 both for a conflict and
-for a revision it cannot read, so the merger counts a conflict only where the first line it prints
-is a tree id. A fetch or any other read that fails decides nothing until
-the next read. The merger records each removal it makes, and the further enqueue, in a comment on
-the issue whose first line starts `Merge queue entry UNMERGEABLE at <head>:`, and a removal that
-such a comment records is its own act, not a person's dequeue. The daemon adds no read, wake or
+merge group whose tree merges cleanly onto the base, such as one that conflicts only with the
+merge group of an entry ahead, is a retained entry: the merger makes no forward merge, leaves the
+entry in the queue at its head, reports to its architect that the entry stays `UNMERGEABLE` with
+no merge group, naming the pull request or head and the base commit, and ends its turn, both
+before and after the entries ahead leave. As for an entry whose merge group's checks still run,
+it neither takes the entry out nor enters the same head again, pushes nothing and moves nothing
+back: an entry entered again goes to the back of the queue. An entry
+with a merge group that merges cleanly onto the base and on which no required check other than
+`merge-window` failed has no cause the merger can find: it keeps the entry in the queue and tells
+the architect once. `git merge-tree` exits 1 both for a conflict and for a revision it cannot
+read, so the merger counts a conflict only where the first line it prints is a tree id. A fetch or
+any other read that fails decides nothing until the next read. The daemon adds no read, wake or
 timer for it.
 
 The daemon's own reading of the merged pull request, by GitHub's webhook or by its own read,

@@ -312,19 +312,14 @@ func blockedReason(cycle string, wait record.ChildWait, links []string) string {
 	return linkReason(links)
 }
 
-// linkReason is the clause that names the Dispatch issues an issue waits on that are not done:
-// the whole sentence of the link fill of `blocked`, and the last clause of a member of the line
-// a link holds as well (whyStates). The relative clause agrees with the list, so one issue reads
-// `which is not done`. An empty list renders nothing: an issue whose blockers this pass cannot
-// name is served no sentence naming none.
 func linkReason(waitsOn []string) string {
 	switch len(waitsOn) {
 	case 0:
 		return ""
 	case 1:
-		return fmt.Sprintf("It waits on %s, which is not done.", waitsOn[0])
+		return fmt.Sprintf("It waits on %s, which has not finished.", waitsOn[0])
 	}
-	return fmt.Sprintf("It waits on %s, which are not done.", englishIssues(waitsOn))
+	return fmt.Sprintf("It waits on %s, which have not finished.", englishIssues(waitsOn))
 }
 
 // atWorkInSlotlessPhase says whether an issue is working where its rule keeps no slot for it.

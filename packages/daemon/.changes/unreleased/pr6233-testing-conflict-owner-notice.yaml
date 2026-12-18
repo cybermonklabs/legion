@@ -21,8 +21,7 @@ body: |-
     read, and a running or unread check rollup do not decide. If no read decides, the first
     entry sweep at or after 30 minutes from completion tells the architect.
     A backward move counts and can fire `work_back` hooks unless the head has an open merge
-    request that was not withdrawn. The review-round cap skips a request for changes only in that
-    case.
+    request that was not withdrawn.
     Migration `20261129140936_pull_request_conflict_notice` adds `pull_requests.conflict_notice`.
     Before a rollback, stop every daemon of the database and run the way back in that migration's
     header. It deletes the queued conflict notices, drops the column and deletes the version row.

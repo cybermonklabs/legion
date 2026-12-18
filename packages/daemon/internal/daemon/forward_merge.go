@@ -15,9 +15,10 @@ import (
 )
 
 // forwardMergeRead closes its read-only transaction before asking Dispatch. A remote failure,
-// including an older Dispatch without the route, is an answer of not read and completes the row.
-// Only local record/fact failures retry through the ordinary outbox mechanism. The delivery's
-// event identity makes applying an answer idempotent if recording the row's finish fails.
+// including an older Dispatch without the route, is an answer of not read and completes the row:
+// the approval it would carry stays at its own head. Only local record/fact failures retry through
+// the ordinary outbox mechanism. The delivery's event identity makes applying an answer idempotent
+// if recording the row's finish fails.
 func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead) error {
 	var current bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -32,15 +33,8 @@ func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, pay
 			"pullRequest", payload.Number, "read", payload.ID, "head", payload.Head)
 		return nil
 	}
-	answer := dispatch.ForwardMergeAnswer{From: payload.From, To: payload.Head}
-	switch {
-	case payload.From == "":
-		answer.Reason = "the current reviewer row holds no authoritative approved head"
-	case payload.BaseBranch == "":
-		answer.Reason = "the pull request holds no base branch"
-	case r.dispatch == nil:
-		answer.Reason = "the forward-merge read has no Dispatch client"
-	default:
+	answer := dispatch.ForwardMergeAnswer{From: payload.From, To: payload.Head, Reason: "the forward-merge read has no Dispatch client"}
+	if r.dispatch != nil {
 		got, err := r.dispatch.ForwardMerges(ctx, payload.Repo, payload.BaseBranch, payload.From, payload.Head)
 		if err != nil {
 			answer.Reason = storetext.FarSideError(err.Error())

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An approval that GitHub took before a forward merge of the base now carries even when the daemon applies the merge's head first.
+  The review App's approval of a head that the pull request held before its current head is now accepted at that head, where before it was refused. The same holds for a person's approval delivered with an earlier commit.
+  Either approval queues the read of the commits since that head. The round waits for that read and ends as it would have if the approval had come first.
+  An approval of a head that the record never held is still refused.
+time: 2026-12-14T09:12:50Z
+custom:
+    Issue: INFRA-3570

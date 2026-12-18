@@ -187,6 +187,12 @@
     "project": {
       "type": "string"
     },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePullRequest"
+      },
+      "type": "array"
+    },
     "rank": {
       "type": "string"
     },

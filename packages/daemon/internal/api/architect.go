@@ -104,10 +104,10 @@ func (wr WaveReleaseResponse) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// HeldChild is one released child the daemon did not start, and the issues it waits on that are
-// not done — the keys of its Dispatch blocked-by links, including any the daemon has not yet
-// observed as an issue of its own. It is record.BlockedIssue, the row the state's `blocked` and
-// a tick controller notice carry: one issue and what it waits on, declared once below all three
+// HeldChild is one released child the daemon did not start, and the issues it still waits on,
+// including any the daemon has not observed as an issue of its own. It is record.BlockedIssue, the
+// row the state's `blocked` and a tick controller notice carry: one issue and what it waits on,
+// once below all three
 // and validated by the one schema the plugin reads them all through. Its own MarshalJSON is what
 // keeps `blockedBy` an array here too, empty rather than `null`.
 type HeldChild = record.BlockedIssue
@@ -1546,7 +1546,7 @@ func underTodoChild(children []releasedChild) map[string]bool {
 // A child is started when this request started its first phase (startedByRelease): the request
 // records every child it releases, one it writes todo — out of backlog, or parked at done — by its
 // own write (recordOwnStatusWrite), and one Dispatch already shows todo by Dispatch's view of it
-// (enterTodoChild). Otherwise it is held when it waits on an issue that is not done, unless it is
+// (enterTodoChild). Otherwise it is held when it waits on an unfinished issue, unless it is
 // running a phase it was already in: what it waits on is judged from the blockers Dispatch showed
 // the request (blockers.UnfinishedOf), which the workflow's enterChild held a recorded child at
 // phase.Admitted on, and which still answers for a written child the workflow could not record yet

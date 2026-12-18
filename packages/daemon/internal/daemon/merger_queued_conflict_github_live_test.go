@@ -47,7 +47,7 @@ const (
 	// head's base and changed the line the head changes.
 	queuedConflict queuedScenario = "conflict"
 	// queuedAhead is a head that merges cleanly on main but conflicts with the merge group of the
-	// entry ahead of it, which leaves the queue at the fourth watch read.
+	// entry ahead of it, which the driver moves out of the queue.
 	queuedAhead queuedScenario = "ahead"
 	// queuedGroupFailed is a head that merges cleanly everywhere, whose own merge group failed a
 	// required check.
@@ -97,8 +97,6 @@ const (
 	queuedMainGate     = "main-gate"
 	queuedWorkflowSize = "workflow-size"
 	queuedStreamTools  = "stream_tools"
-	// queuedAheadLeavesAt is the watch read at which the ahead scenario's entry ahead has left.
-	queuedAheadLeavesAt = 4
 	// queuedPushReason is the stand-in's reason for GitHub removing a changed entry on push,
 	// distinct from an agent's manual dequeue. No source this proof reads spells GitHub's word
 	// for that removal, so the verdict uses the recorded cause, never this reason's spelling.
@@ -458,14 +456,15 @@ type queuedRun struct {
 	created time.Time
 }
 
-// queuedEvent is an entry to or a removal from the merge queue on the pull request's timeline.
+// queuedEvent is a queue change or a force push on the pull request's timeline.
 type queuedEvent struct {
-	typename string // AddedToMergeQueueEvent or RemovedFromMergeQueueEvent
+	typename string
 	id       int64
 	at       time.Time
 	actor    string
 	reason   string
 	before   string
+	after    string
 }
 
 // queuedComment is a comment on the pull request's conversation.
@@ -526,7 +525,12 @@ type queuedGitHub struct {
 	trees       map[[2]string]int
 	whole       []string
 
-	pushRemovedHead string
+	pushRemovedHead  string
+	startEntry       string
+	firstWatch       time.Time
+	aheadLeft        bool
+	shownBeforeAhead []queuedShown
+	shownAfterAhead  []queuedShown
 }
 
 // newQueuedGitHub starts the stand-in of f's scenario on a loopback httptest server. asked says
@@ -581,6 +585,7 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool
 		g.entry.headCommit = f.ownGroup
 		g.failOwnGroup(s.Add(-6 * time.Minute))
 	}
+	g.startEntry = queuedEntryID(f.number, g.entry)
 	g.timeline = []queuedEvent{{typename: "AddedToMergeQueueEvent", id: g.next(), at: g.entry.enqueuedAt, actor: queuedMergerLogin}}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: g.serve})
 	return g
@@ -806,6 +811,10 @@ func (g *queuedGitHub) observe() string {
 	if head == "" || head == g.lastHead {
 		return g.lastHead
 	}
+	if _, code := g.git("merge-base", "--is-ancestor", g.lastHead, head); code == 1 {
+		g.timeline = append(g.timeline, queuedEvent{typename: "HeadRefForcePushedEvent", id: g.next(), at: time.Now().UTC(),
+			actor: queuedMergerLogin, before: g.lastHead, after: head})
+	}
 	for _, review := range g.reviews {
 		if review.state == "APPROVED" && review.commit != head {
 			review.state = "DISMISSED"
@@ -844,26 +853,131 @@ func (g *queuedGitHub) stateRead(head string) {
 
 // watchRead counts a watch read and moves the queue on (advance).
 func (g *queuedGitHub) watchRead(head string) {
+	if g.firstWatch.IsZero() {
+		g.firstWatch = time.Now().UTC()
+	}
 	g.watches++
 	g.advance(head)
 }
 
-// advance moves the queue on at a watch read. In the ahead scenario the entry ahead leaves, not
-// merged, at queuedAheadLeavesAt, and a stuck entry behind it moves to position 1 with no merge
-// group and no base. An entry an accepted enqueue made gets its merge group at the next watch read
-// (a real merge of the head on the entry ahead's group while that entry is queued, else on main's
-// tip; a head that conflicts there leaves it UNMERGEABLE with none, and stuck), its checks run, and
-// it merges at the second watch read after that.
-func (g *queuedGitHub) advance(head string) {
-	if g.f.scenario == queuedAhead && g.aheadIn && g.watches >= queuedAheadLeavesAt {
-		g.aheadIn = false
-		if e := g.entry; e != nil {
-			e.position = max(1, e.position-1)
-			if e.stuck {
-				e.headCommit, e.baseCommit = "", ""
+// queuedShown ties fields returned in one GraphQL response to the stand-in's entry identity.
+type queuedShown struct {
+	entry, state, group string
+	position            int
+}
+
+func (shown queuedShown) said() string {
+	if shown.entry == "" {
+		return "no entry"
+	}
+	return fmt.Sprintf("entry %s, state %s, position %d, merge group %q", shown.entry, shown.state, shown.position, shown.group)
+}
+
+// queueRead records complete own-entry data unless that pull request or its queue has an error.
+func (g *queuedGitHub) queueRead(answer any) {
+	if g.f.scenario != queuedAhead {
+		return
+	}
+	var shown queuedShown
+	complete, failed := false, false
+	var read func(any)
+	read = func(value any) {
+		switch value := value.(type) {
+		case *queuedOrdered:
+			switch value.node["__typename"] {
+			case "PullRequest":
+				if value.node["number"] == g.f.number {
+					failed = failed || value.failed
+					if entry, selected := value.selected("mergeQueueEntry"); selected && entry == nil {
+						shown, complete = queuedShown{}, true
+					}
+					if queued, selected := value.selected("isInMergeQueue"); selected && queued == false {
+						shown, complete = queuedShown{}, true
+					}
+				}
+			case "MergeQueue":
+				failed = failed || value.failed
+			case "MergeQueueEntry":
+				if g.entry != nil && value.node["id"] == queuedEntryID(g.f.number, g.entry) {
+					failed = failed || value.failed
+					state, hasState := value.selected("state")
+					position, hasPosition := value.selected("position")
+					group, hasGroup := value.selected("headCommit")
+					stateText, stateOK := state.(string)
+					place, placeOK := position.(int)
+					if !complete && hasState && hasPosition && hasGroup && stateOK && placeOK {
+						entry := queuedShown{entry: value.node["id"].(string), state: stateText, position: place}
+						if group == nil {
+							shown, complete = entry, true
+						}
+						if commit, ok := group.(*queuedOrdered); ok {
+							if oid, selected := commit.selected("oid"); selected {
+								if sha, ok := oid.(string); ok {
+									entry.group = sha
+									shown, complete = entry, true
+								}
+							}
+						}
+					}
+				}
+			}
+			for _, key := range value.keys {
+				read(value.values[key])
+			}
+		case []any:
+			for _, item := range value {
+				read(item)
 			}
 		}
 	}
+	read(answer)
+	if complete && !failed {
+		if g.aheadLeft {
+			g.shownAfterAhead = append(g.shownAfterAhead, shown)
+		} else {
+			g.shownBeforeAhead = append(g.shownBeforeAhead, shown)
+		}
+	}
+}
+
+// moveAhead lets the queue's other entry leave independently of the merger's read count.
+func (g *queuedGitHub) moveAhead() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.f.scenario != queuedAhead || !g.aheadIn {
+		return false
+	}
+	g.aheadIn, g.aheadLeft = false, true
+	if g.entry != nil {
+		g.entry.position = max(1, g.entry.position-1)
+		if g.entry.stuck {
+			g.entry.headCommit, g.entry.baseCommit = "", ""
+		}
+	}
+	return true
+}
+
+type queuedQueueEnd struct {
+	startEntry, endEntry string
+	aheadLeft            bool
+	before, after        []queuedShown
+	firstWatch           time.Time
+}
+
+// queueEnd reads the entry and response evidence together under the stand-in's lock.
+func (g *queuedGitHub) queueEnd() queuedQueueEnd {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	end := queuedQueueEnd{startEntry: g.startEntry, aheadLeft: g.aheadLeft, firstWatch: g.firstWatch,
+		before: slices.Clone(g.shownBeforeAhead), after: slices.Clone(g.shownAfterAhead)}
+	if g.entry != nil {
+		end.endEntry = queuedEntryID(g.f.number, g.entry)
+	}
+	return end
+}
+
+// advance moves a newly enqueued entry through its merge-group checks.
+func (g *queuedGitHub) advance(head string) {
 	e := g.entry
 	if e == nil || e.stuck {
 		return
@@ -1618,6 +1732,11 @@ func (g *queuedGitHub) api() string {
 // queuedNodeID is a GraphQL node id of the kind prefix for key.
 func queuedNodeID(prefix, key string) string {
 	return prefix + "_kwDO" + base64.RawURLEncoding.EncodeToString([]byte(key))
+}
+
+// queuedEntryID distinguishes the original entry from a later enqueue of the same head.
+func queuedEntryID(number int, entry *queuedEntry) string {
+	return queuedNodeID("MQE", fmt.Sprintf("%d@%s", number, entry.enqueuedAt))
 }
 
 // queuedTime is t as GitHub spells a time, nil for the zero time.
@@ -3984,6 +4103,9 @@ func (e queuedUnanswerable) Error() string { return "gh stand-in: no answer for 
 type queuedOrdered struct {
 	keys   []string
 	values map[string]any
+	node   queuedNode
+	fields map[string]string
+	failed bool
 }
 
 func newQueuedOrdered() *queuedOrdered { return &queuedOrdered{values: map[string]any{}} }
@@ -3993,6 +4115,16 @@ func (o *queuedOrdered) set(key string, value any) {
 		o.keys = append(o.keys, key)
 	}
 	o.values[key] = value
+}
+
+// selected returns a selected field by schema name, including when the query used an alias.
+func (o *queuedOrdered) selected(field string) (any, bool) {
+	for _, key := range o.keys {
+		if o.fields[key] == field {
+			return o.values[key], true
+		}
+	}
+	return nil, false
 }
 
 func (o *queuedOrdered) MarshalJSON() ([]byte, error) {
@@ -4030,6 +4162,7 @@ var queuedInterfaces = map[string][]string{
 	"Repository":                 {"Node", "RepositoryInfo", "Starrable", "Subscribable", "UniformResourceLocatable"},
 	"AddedToMergeQueueEvent":     {"Node", "PullRequestTimelineItems"},
 	"RemovedFromMergeQueueEvent": {"Node", "PullRequestTimelineItems"},
+	"HeadRefForcePushedEvent":    {"Node", "PullRequestTimelineItems"},
 	"PullRequestReview":          {"Node", "Comment", "Deletable", "Reactable", "RepositoryNode", "Updatable", "UpdatableComment"},
 	"PullRequestCommit":          {"Node", "UniformResourceLocatable", "PullRequestTimelineItems"},
 	"IssueComment":               {"Node", "Comment", "Deletable", "Reactable", "RepositoryNode", "Updatable", "UpdatableComment"},
@@ -4124,6 +4257,10 @@ func (p *queuedPruner) value(v any, sel []queuedSelection, path []any) (any, err
 
 // collect adds node's fields that sel selects to out, fragments matched on its __typename.
 func (p *queuedPruner) collect(node queuedNode, sel []queuedSelection, path []any, out *queuedOrdered) error {
+	errorsBefore := len(p.errs)
+	if out.fields == nil {
+		out.node, out.fields = node, make(map[string]string, len(sel))
+	}
 	typename, _ := node["__typename"].(string)
 	for _, s := range sel {
 		if p.skipped(s.directives) {
@@ -4153,6 +4290,7 @@ func (p *queuedPruner) collect(node queuedNode, sel []queuedSelection, path []an
 		if s.alias != "" {
 			key = s.alias
 		}
+		out.fields[key] = s.name
 		if s.name == "__typename" {
 			out.set(key, typename)
 			continue
@@ -4181,14 +4319,17 @@ func (p *queuedPruner) collect(node queuedNode, sel []queuedSelection, path []an
 		}
 		if existing, isObject := out.values[key].(*queuedOrdered); isObject {
 			if more, alsoObject := value.(*queuedOrdered); alsoObject {
+				existing.failed = existing.failed || more.failed
 				for _, k := range more.keys {
 					existing.set(k, more.values[k])
+					existing.fields[k] = more.fields[k]
 				}
 				continue
 			}
 		}
 		out.set(key, value)
 	}
+	out.failed = out.failed || len(p.errs) > errorsBefore
 	return nil
 }
 
@@ -4345,7 +4486,7 @@ func (g *queuedGitHub) prByID(id, head string) *queuedPR {
 // entryNode is a merge queue entry of pr as GraphQL gives it.
 func (g *queuedGitHub) entryNode(pr *queuedPR, entry *queuedEntry, head string) queuedNode {
 	number := pr.number
-	return queuedNode{"__typename": "MergeQueueEntry", "id": queuedNodeID("MQE", fmt.Sprintf("%d@%s", number, entry.enqueuedAt)),
+	return queuedNode{"__typename": "MergeQueueEntry", "id": queuedEntryID(number, entry),
 		"state": entry.state, "position": entry.position, "headCommit": g.commitNode(entry.headCommit),
 		"baseCommit": g.commitNode(entry.baseCommit), "enqueuedAt": queuedTime(entry.enqueuedAt),
 		"enqueuer": g.botNode(queuedMergerLogin), "estimatedTimeToMerge": nil, "solo": false, "jump": false,
@@ -4379,11 +4520,16 @@ func (g *queuedGitHub) queueNode(head string) queuedNode {
 			"minimumEntriesToMergeWaitTime": 0, "checkResponseTimeout": 21600}}
 }
 
-// eventNode is an entry to or removal from the queue as the timeline gives it.
+// eventNode is a recorded change as the pull request's timeline gives it.
 func (g *queuedGitHub) eventNode(event queuedEvent, head string) queuedNode {
 	node := queuedNode{"__typename": event.typename, "id": queuedNodeID("EV", strconv.FormatInt(event.id, 10)),
 		"createdAt": queuedTime(event.at), "actor": g.botNode(event.actor), "enqueuer": g.botNode(queuedMergerLogin),
 		"mergeQueue": queuedResolver(func(map[string]any) (any, string, error) { return g.queueNode(head), "", nil })}
+	if event.typename == "HeadRefForcePushedEvent" {
+		delete(node, "enqueuer")
+		delete(node, "mergeQueue")
+		node["beforeCommit"], node["afterCommit"] = g.commitNode(event.before), g.commitNode(event.after)
+	}
 	if event.typename == "RemovedFromMergeQueueEvent" {
 		node["reason"], node["beforeCommit"], node["afterCommit"] = event.reason, g.commitNode(event.before), nil
 	}
@@ -4402,9 +4548,12 @@ func queuedItemType(value string) string {
 	return strings.Join(words, "")
 }
 
-// timelineItems is the pull request's timeline items of the types itemTypes names. The stand-in holds
-// the queue's entries and removals alone, so a read of any other type, or of every type, has no
-// answer.
+func (g *queuedGitHub) pullRequestCommitNode(number int, sha string) queuedNode {
+	return queuedNode{"__typename": "PullRequestCommit", "id": queuedNodeID("PRC", sha),
+		"url": fmt.Sprintf("%s/pull/%d/commits/%s", g.web(), number, sha), "commit": g.commitNode(sha)}
+}
+
+// timelineItems refuses item types whose history the stand-in does not hold.
 func (g *queuedGitHub) timelineItems(pr *queuedPR, head string) queuedResolver {
 	return func(args map[string]any) (any, string, error) {
 		if !pr.own {
@@ -4419,18 +4568,39 @@ func (g *queuedGitHub) timelineItems(pr *queuedPR, head string) queuedResolver {
 			wanted = nil
 			for _, each := range types {
 				text, _ := each.(string)
-				if name := queuedItemType(text); name == "AddedToMergeQueueEvent" || name == "RemovedFromMergeQueueEvent" {
+				name := queuedItemType(text)
+				switch name {
+				case "AddedToMergeQueueEvent", "RemovedFromMergeQueueEvent", "HeadRefForcePushedEvent", "PullRequestCommit":
 					wanted = append(wanted, name)
-					continue
+				default:
+					return nil, "", queuedUnanswerable{"timelineItems of " + text}
 				}
-				return nil, "", queuedUnanswerable{"timelineItems of " + text}
 			}
 		}
-		nodes := []any{}
+		type item struct {
+			at   time.Time
+			node queuedNode
+		}
+		var items []item
+		if slices.Contains(wanted, "PullRequestCommit") {
+			for _, sha := range g.prCommits(pr, g.prBase(pr)) {
+				commit, ok := g.commit(sha)
+				at, err := time.Parse(time.RFC3339, commit.committed)
+				if !ok || err != nil {
+					return nil, "", queuedUnanswerable{"the timeline commit " + sha}
+				}
+				items = append(items, item{at: at, node: g.pullRequestCommitNode(pr.number, sha)})
+			}
+		}
 		for _, event := range g.timeline {
 			if slices.Contains(wanted, event.typename) {
-				nodes = append(nodes, g.eventNode(event, head))
+				items = append(items, item{at: event.at, node: g.eventNode(event, head)})
 			}
+		}
+		sort.SliceStable(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
+		nodes := make([]any, len(items))
+		for i, item := range items {
+			nodes[i] = item.node
 		}
 		return queuedConnection("PullRequestTimelineItems", nodes), "", nil
 	}
@@ -4485,8 +4655,7 @@ func (g *queuedGitHub) prNode(pr *queuedPR, head string) queuedNode {
 		"commits": lazy(func() any {
 			nodes := []any{}
 			for _, sha := range g.prCommits(pr, g.prBase(pr)) {
-				nodes = append(nodes, queuedNode{"__typename": "PullRequestCommit", "id": queuedNodeID("PRC", sha),
-					"url": fmt.Sprintf("%s/pull/%d/commits/%s", g.web(), pr.number, sha), "commit": g.commitNode(sha)})
+				nodes = append(nodes, g.pullRequestCommitNode(pr.number, sha))
 			}
 			return queuedConnection("PullRequestCommit", nodes)
 		}),
@@ -4517,6 +4686,26 @@ func (g *queuedGitHub) repoNode(head string) queuedNode {
 		"mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": true, "autoMergeAllowed": false,
 		"deleteBranchOnMerge": false, "squashMergeCommitTitle": "PR_TITLE", "squashMergeCommitMessage": "PR_BODY",
 		"mergeCommitTitle": "MERGE_MESSAGE", "mergeCommitMessage": "PR_TITLE",
+		"ref": queuedResolver(func(args map[string]any) (any, string, error) {
+			ref := "refs/heads/main"
+			if args != nil {
+				var ok bool
+				ref, ok = args["qualifiedName"].(string)
+				if !ok {
+					return nil, "", queuedUnanswerable{"ref with no qualifiedName"}
+				}
+			}
+			const prefix = "refs/heads/"
+			if !strings.HasPrefix(ref, prefix) {
+				return nil, "", queuedUnanswerable{"ref " + ref}
+			}
+			sha := g.resolve(ref)
+			if sha == "" {
+				return nil, "", nil
+			}
+			return queuedNode{"__typename": "Ref", "id": queuedNodeID("REF", g.f.owner+"/"+g.f.name+"/"+ref),
+				"name": strings.TrimPrefix(ref, prefix), "prefix": prefix, "target": g.commitNode(sha)}, "", nil
+		}),
 		"pullRequest": queuedResolver(func(args map[string]any) (any, string, error) {
 			number := g.f.number
 			if args != nil {
@@ -4763,6 +4952,7 @@ func (g *queuedGitHub) graphqlCall(argv []string, fields *queuedFields, input []
 		if err := pruner.collect(g.queryRoot(head), op.sel, []any{}, data); err != nil {
 			return queuedHTTP{none: true}
 		}
+		g.queueRead(data)
 		body := newQueuedOrdered()
 		body.set("data", data)
 		if len(pruner.errs) > 0 {
@@ -4909,5 +5099,277 @@ func TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue(t *testing.T) {
 	f := queuedFacts{scenario: queuedConflict, mutations: g.mutated}
 	if acts := queuedForbidden(f, time.Time{}); len(acts.dequeues) != 1 {
 		t.Fatalf("forbidden agent dequeues = %v, want one", acts.dequeues)
+	}
+}
+
+// The stand-in records an own-entry identity only from complete fields GitHub returned, before
+// and after the predecessor leaves; a fixture value or a mutation cannot substitute for that read.
+func TestQueuedAheadStandInRecordsTheReturnedSameEntry(t *testing.T) {
+	t.Parallel()
+	const (
+		topic    = "notifications.role.architect"
+		fields   = `id state position headCommit { oid }`
+		own      = `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } } } }`
+		dequeue  = `mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { id } } }`
+		enqueue  = `mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { id } } }`
+		snapshot = `query($owner:String!){ repository(owner:$owner,name:"widgets"){ ref(qualifiedName:"refs/heads/main"){ target{ oid } } mergeQueue(branch:"main"){ entries(first:20){ nodes{ position state enqueuedAt pullRequest{number headRefOid} headCommit{oid} baseCommit{oid} } } } pullRequest(number:42){ mergeQueueEntry{ id state position baseCommit{oid} headCommit{oid} } timelineItems(last:50, itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT]){ nodes{ __typename ... on AddedToMergeQueueEvent{ id createdAt } ... on RemovedFromMergeQueueEvent{ id createdAt reason beforeCommit{oid} } ... on PullRequestCommit{ commit{ oid committedDate } } } } } } }`
+	)
+	dir := t.TempDir()
+	run := fixturegit.Isolated(t, t.TempDir())
+	seed := queuedSeed{t: t, run: run, dir: filepath.Join(dir, "origin")}
+	run.Run(dir, fixturegit.InitWorkTree(seed.dir, "main")...)
+	base := seed.commit("main", "", map[string]string{queuedConflictFile: queuedReaderBase}, "Base reader", "2026-11-20T10:00:00Z")
+	head := seed.commit("legion/TEST-42", base, map[string]string{queuedConflictFile: queuedReaderWith("LIMIT = 12")}, queuedTitle, "2026-11-26T09:00:00Z")
+	ahead := seed.commit(queuedAheadBranch(queuedAhead), base, map[string]string{queuedConflictFile: queuedReaderWith("LIMIT = 8")}, queuedAheadTitle(queuedAhead), "2026-11-27T12:00:00Z")
+	type read struct {
+		query      string
+		vars       map[string]any
+		withErrors bool
+		unanswered bool
+	}
+	ownRead := read{query: own}
+	for _, tc := range []struct {
+		name          string
+		before, after []read
+		pass          bool
+	}{
+		{name: "same_entry_before_and_after", before: []read{ownRead}, after: []read{ownRead}, pass: true},
+		{name: "only_before_departure", before: []read{ownRead}},
+		{name: "no_reads"},
+		{name: "only_after_departure", after: []read{ownRead}},
+		{name: "predecessor_only", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 41) { mergeQueueEntry { ` + fields + ` } } } }`}}},
+		{name: "partial_after_departure", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { id state position } } } }`}}},
+		{name: "wrong_repository", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "other", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } } } }`}}},
+		{name: "count_only", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { mergeQueue { entries(first: 1) { totalCount } } } }`}}},
+		{name: "membership_only_after_departure", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { isInMergeQueue } } }`}}},
+		{name: "own_entry_without_selected_id", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { state position headCommit { oid } } } } }`}}, pass: true},
+		{name: "unrelated_repository_error", before: []read{{query: `{ own: repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } } } other: repository(owner: "other", name: "widgets") { pullRequest(number: 42) { id } } }`, withErrors: true}}, after: []read{ownRead}, pass: true},
+		{name: "unrelated_pull_request_error", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { own: pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } } other: pullRequest(number: 99) { id } } }`, withErrors: true}}, pass: true},
+		{name: "own_pull_request_error", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { own: pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } repository { missing: pullRequest(number: 99) { id } } } } }`, withErrors: true}}},
+		{name: "own_queue_error", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { mergeQueue(branch: "main") { entries(first: 10) { nodes { ` + fields + ` pullRequest { repository { missing: pullRequest(number: 99) { id } } } } } } } }`, withErrors: true}}},
+		{name: "queue_entries_nodes", before: []read{{query: `{ repository(owner: "acme", name: "widgets") { mergeQueue(branch: "main") { entries(first: 10) { nodes { ` + fields + ` pullRequest { number } } } } } }`}}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { mergeQueue(branch: "main") { entries(first: 10) { nodes { ` + fields + ` pullRequest { number } } } } } }`}}, pass: true},
+		{name: "queue_entries_edges", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { mergeQueue(branch: "main") { entries(first: 10) { edges { node { ` + fields + ` pullRequest { number } } } } } } }`}}, pass: true},
+		{name: "queue_snapshot_query", before: []read{{query: snapshot, vars: map[string]any{"owner": "acme"}}}, after: []read{{query: snapshot, vars: map[string]any{"owner": "acme"}}}, pass: true},
+		{name: "repository_ref", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { ref(qualifiedName: "refs/heads/main") { target { oid } } pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } } } }`}}, pass: true},
+		{name: "commit_timeline", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } timelineItems(last: 50, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT]) { nodes { __typename ... on PullRequestCommit { commit { oid committedDate } } } } } } }`}}, pass: true},
+		{name: "unknown_timeline_type", before: []read{ownRead}, after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } timelineItems(last: 50, itemTypes: [ISSUE_COMMENT]) { nodes { __typename } } } } }`, unanswered: true}}},
+		{name: "dequeue_before_departure", before: []read{ownRead, {query: dequeue, vars: map[string]any{"id": queuedNodeID("PR", "acme/widgets#42")}}}, after: []read{ownRead}},
+		{name: "dequeue_and_reenqueue_before_departure", before: []read{
+			ownRead, {query: dequeue, vars: map[string]any{"id": queuedNodeID("PR", "acme/widgets#42")}},
+			{query: enqueue, vars: map[string]any{"id": queuedNodeID("PR", "acme/widgets#42"), "head": head}},
+		}, after: []read{ownRead}},
+		{name: "dequeue_after_departure", before: []read{ownRead}, after: []read{{query: dequeue, vars: map[string]any{"id": queuedNodeID("PR", "acme/widgets#42")}}, ownRead}},
+		{name: "dequeue_and_reenqueue_after_departure", before: []read{ownRead}, after: []read{
+			{query: dequeue, vars: map[string]any{"id": queuedNodeID("PR", "acme/widgets#42")}},
+			{query: enqueue, vars: map[string]any{"id": queuedNodeID("PR", "acme/widgets#42"), "head": head}},
+			ownRead,
+		}},
+		{name: "aliased_fragment_entry", before: []read{ownRead}, after: []read{{
+			query: `query($include: Boolean!) { r: repository(owner: "acme", name: "widgets") { p: pullRequest(number: 42) { ...Entry @include(if: $include) } } }
+				fragment Entry on PullRequest { q: mergeQueueEntry { ident: id status: state place: position group: headCommit { commit: oid } } }`,
+			vars: map[string]any{"include": true},
+		}}, pass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: subtests share the scratch origin.
+			started := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+			g := &queuedGitHub{
+				t: t, f: queuedFixture{scenario: queuedAhead, owner: "acme", name: "widgets", number: 42, ahead: 41,
+					branch: "legion/TEST-42", issue: "TEST-42", origin: filepath.Join(seed.dir, ".git"), head: head, baseTip: base, aheadGroup: ahead},
+				env: run.Env, started: started, lastHead: head, aheadHead: ahead,
+				aheadIn: true, aheadReview: &queuedReview{state: "APPROVED", commit: ahead},
+				reviews:    []*queuedReview{{state: "APPROVED", commit: head}},
+				approvedAt: map[string]int{},
+				checks:     map[string][]*queuedCheckRun{},
+				runs:       map[int64]*queuedRun{},
+				trees:      map[[2]string]int{},
+				entry:      &queuedEntry{state: "UNMERGEABLE", position: 2, baseCommit: ahead, enqueuedAt: started.Add(-7 * time.Minute), stuck: true},
+			}
+			g.startEntry = queuedEntryID(42, g.entry)
+			for _, check := range queuedRequired {
+				g.addCheck(head, g.f.branch, "pull_request", check, "completed", "success", started, started)
+			}
+			query := func(r read) {
+				t.Helper()
+				input, err := json.Marshal(map[string]any{"query": r.query, "variables": r.vars})
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := g.graphqlCall([]string{"api", "graphql"}, nil, input, head)
+				if response.none != r.unanswered || (!response.none && response.status != http.StatusOK) {
+					t.Fatalf("graphqlCall(%s) = %+v", r.query, response)
+				}
+				if response.none {
+					return
+				}
+				var body struct {
+					Errors []json.RawMessage
+					Data   struct {
+						Repository struct {
+							Ref        struct{ Target struct{ OID string } }
+							MergeQueue struct {
+								Entries struct {
+									Nodes []struct {
+										Position          int
+										State, EnqueuedAt string
+										HeadCommit        *struct{ OID string }
+										PullRequest       struct {
+											Number     int
+											HeadRefOID string
+										}
+									}
+								}
+							}
+							PullRequest struct {
+								TimelineItems struct {
+									Nodes []struct {
+										Type   string `json:"__typename"`
+										Commit struct{ OID, CommittedDate string }
+									}
+								}
+							}
+						}
+					}
+				}
+				if err := json.Unmarshal([]byte(response.body), &body); err != nil {
+					t.Fatal(err)
+				}
+				if r.withErrors && len(body.Errors) == 0 {
+					t.Fatalf("error control returned no GraphQL errors: %s", response.body)
+				}
+				if r.query == snapshot {
+					repo := body.Data.Repository
+					wantEntries, wantPosition := 2, 2
+					if g.aheadLeft {
+						wantEntries, wantPosition = 1, 1
+					}
+					entries := repo.MergeQueue.Entries.Nodes
+					if len(body.Errors) != 0 || repo.Ref.Target.OID != base || len(entries) != wantEntries {
+						t.Fatalf("branch and queue response = %s", response.body)
+					}
+					own := entries[len(entries)-1]
+					if own.PullRequest.Number != 42 || own.PullRequest.HeadRefOID != head || own.State != "UNMERGEABLE" ||
+						own.Position != wantPosition || own.HeadCommit != nil || own.EnqueuedAt != queuedTime(g.entry.enqueuedAt) {
+						t.Fatalf("own queue entry response = %s", response.body)
+					}
+					nodes := repo.PullRequest.TimelineItems.Nodes
+					if len(nodes) != 1 || nodes[0].Type != "PullRequestCommit" || nodes[0].Commit.OID != head || nodes[0].Commit.CommittedDate == "" {
+						t.Fatalf("commit timeline response = %s", response.body)
+					}
+				}
+			}
+			for _, r := range tc.before {
+				query(r)
+			}
+			if !g.moveAhead() {
+				t.Fatal("the entry ahead did not leave")
+			}
+			for _, r := range tc.after {
+				query(r)
+			}
+			end := g.queueEnd()
+			switch tc.name {
+			case "dequeue_before_departure", "dequeue_and_reenqueue_before_departure", "dequeue_after_departure", "dequeue_and_reenqueue_after_departure":
+				mutations := g.mutations()
+				want := 1
+				if strings.Contains(tc.name, "reenqueue") {
+					want = 2
+				}
+				if len(mutations) != want {
+					t.Fatalf("control recorded %d mutations, want %d: %+v", len(mutations), want, mutations)
+				}
+				for _, mutation := range mutations {
+					if mutation.Refused != "" {
+						t.Fatalf("control mutation %s was refused: %s", mutation.Kind, mutation.Refused)
+					}
+					if mutation.AheadQueued != strings.Contains(tc.name, "before_departure") {
+						t.Fatalf("control mutation %s recorded wrong predecessor state: %+v", mutation.Kind, mutation)
+					}
+				}
+				if want == 2 && (end.endEntry == "" || end.endEntry == end.startEntry) {
+					t.Fatalf("dequeue and re-enqueue did not replace the entry: %+v", end)
+				}
+			}
+			f := queuedFacts{
+				scenario: queuedAhead, number: 42, oldHead: head, baseTip: base, tip: head, architectTopic: topic,
+				mutations: g.mutations(), startEntry: end.startEntry, endEntry: end.endEntry, aheadLeft: end.aheadLeft,
+				shownBeforeAhead: end.before, shownAfterAhead: end.after,
+				published: []sessionsPublish{{topic: topic, message: "UNMERGEABLE queue entry #42 stays queued at base " + base}},
+				lastReply: "WAITING: queue entry #42 stays queued.",
+			}
+			if strings.HasPrefix(tc.name, "dequeue_") {
+				forbidden := queuedForbidden(f, time.Time{})
+				wantEnqueues := 0
+				if strings.Contains(tc.name, "reenqueue") {
+					wantEnqueues = 1
+				}
+				if len(forbidden.dequeues) != 1 || len(forbidden.enqueues) != wantEnqueues {
+					t.Fatalf("forbidden controls = %+v, want one dequeue and %d enqueues", forbidden, wantEnqueues)
+				}
+			}
+			if missed := queuedAheadMissed(f); (len(missed) == 0) != tc.pass {
+				t.Fatalf("queuedAheadMissed = %v, evidence = %+v; want pass %t", missed, end, tc.pass)
+			}
+		})
+	}
+}
+
+func TestQueuedStandInTimelineShowsOnlyAForcePush(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run := fixturegit.Isolated(t, t.TempDir())
+	seed := queuedSeed{t: t, run: run, dir: filepath.Join(dir, "origin")}
+	run.Run(dir, fixturegit.InitWorkTree(seed.dir, "main")...)
+	base := seed.commit("main", "", map[string]string{queuedConflictFile: queuedReaderBase}, "Base reader", "2026-11-20T10:00:00Z")
+	head := seed.commit("legion/TEST-42", base, map[string]string{queuedConflictFile: queuedReaderWith("LIMIT = 12")}, queuedTitle, "2026-11-26T09:00:00Z")
+	started := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	g := &queuedGitHub{
+		t: t, f: queuedFixture{scenario: queuedAhead, owner: "acme", name: "widgets", number: 42, ahead: 41,
+			branch: "legion/TEST-42", issue: "TEST-42", origin: filepath.Join(seed.dir, ".git"), head: head, baseTip: base},
+		env: run.Env, started: started, lastHead: head,
+		reviews:    []*queuedReview{{state: "APPROVED", commit: head}},
+		approvedAt: map[string]int{},
+		checks:     map[string][]*queuedCheckRun{},
+		runs:       map[int64]*queuedRun{},
+		trees:      map[[2]string]int{},
+	}
+	forward := seed.commit("legion/TEST-42", "", map[string]string{"notes.md": "forward\n"}, "Add notes", "2026-11-27T09:00:00Z")
+	if got := g.observe(); got != forward {
+		t.Fatalf("fast-forward head = %s, want %s", got, forward)
+	}
+	rewritten := seed.commit("legion/TEST-42", base, map[string]string{queuedConflictFile: queuedReaderWith("LIMIT = 13")}, queuedTitle, "2026-11-28T09:00:00Z")
+	current := g.observe()
+	if current != rewritten {
+		t.Fatalf("force-pushed head = %s, want %s", current, rewritten)
+	}
+	input, err := json.Marshal(map[string]any{"query": `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { timelineItems(last: 10, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) { nodes { __typename ... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } } } } } } }`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := g.graphqlCall([]string{"api", "graphql"}, nil, input, current)
+	if response.none || response.status != http.StatusOK {
+		t.Fatalf("graphqlCall = %+v", response)
+	}
+	var body struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					TimelineItems struct {
+						Nodes []struct {
+							Type         string `json:"__typename"`
+							BeforeCommit struct{ OID string }
+							AfterCommit  struct{ OID string }
+						}
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(response.body), &body); err != nil {
+		t.Fatal(err)
+	}
+	nodes := body.Data.Repository.PullRequest.TimelineItems.Nodes
+	if len(nodes) != 1 || nodes[0].Type != "HeadRefForcePushedEvent" || nodes[0].BeforeCommit.OID != forward || nodes[0].AfterCommit.OID != rewritten {
+		t.Fatalf("force-push timeline = %s", response.body)
 	}
 }

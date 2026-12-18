@@ -31,18 +31,23 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// notOnMainVersions is every migration a database main migrated before the step runs merged never
-// ran, in the order the upgrade applies them: this one; 20261210084214_legacy_reviewer_runs, which
-// reads the rows this one makes; and 20261215102522_plan_run_generation_bounds, which replaces the
-// generation check this one writes on step_starts, so it cannot apply before this one. A test of
-// that main's order migrates every other embedded migration first, and the upgrade then applies
-// these, as the daemon that merges them does.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion}
+// blockerMergesVersion is the version of 20261214041717_blocker_merges, which adds the tables of
+// what the daemon knows of each blocker's merge.
+const blockerMergesVersion = 20261214041717
 
-// notOnMain says whether migration is one a database main migrated before the step runs merged
-// never ran (notOnMainVersions).
-func notOnMain(migration migrations.Migration) bool {
-	return slices.Contains(notOnMainVersions, migration.Version)
+// upgradeVersions is every migration a test of main's order leaves out of the database it migrates
+// as main's, so the upgrade it then runs applies it, in the order of their stamps, as the daemon
+// that merges them does: this one, which main's database meets after 20261208143936_step_commits,
+// out of the order of their stamps; 20261210084214_legacy_reviewer_runs, which reads the rows this
+// one makes; 20261214041717_blocker_merges; and 20261215102522_plan_run_generation_bounds, which
+// replaces the generation check this one writes on step_starts, so it cannot apply before this
+// one. No database main migrated
+// before the step runs merged ran any of them.
+var upgradeVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, blockerMergesVersion, generationBoundsVersion}
+
+// upgradeApplies says whether migration is one of upgradeVersions.
+func upgradeApplies(migration migrations.Migration) bool {
+	return slices.Contains(upgradeVersions, migration.Version)
 }
 
 // stepRunsKey is the columns of the primary key of step_starts, in order.
@@ -431,12 +436,12 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 // task's branch, as the record chooses it (record's ownOnBranch over pickOwnRow), in the order a
 // fresh database applies it, by its stamp before the step commits, and in the order main's database
 // does, every migration main ran recorded first and then this one with the migrations above it that
-// main never ran either (notOnMainVersions). Of the pull requests of
-// stepRunsPullRequestsBefore, every run of the acme/widgets issue names acme/widgets#44, the lowest of its
-// repository's open rows onto the default branch, never the linked acme/gadgets#3 of another
-// repository on the same branch name, the closed #39 or #40 onto a base of its own; every run of
-// the acme/gadgets issue names acme/gadgets#11, the merge, never the linked acme/widgets#5, the closed #10 or
-// #12, which opened after that merge.
+// main never ran either (upgradeVersions). Of the pull requests of stepRunsPullRequestsBefore, every
+// run of the acme/widgets issue names acme/widgets#44, the lowest of its repository's open rows
+// onto the default branch, never the linked acme/gadgets#3 of another repository on the same
+// branch name, the closed #39 or #40 onto a base of its own; every run of the acme/gadgets issue
+// names acme/gadgets#11, the merge, never the linked acme/widgets#5, the closed #10 or #12, which
+// opened after that merge.
 // Each reader of a run's pull request reads that one: the stored run, PullRequestOfRun and
 // PullRequestRowOfRun. Then #44 closes and acme/widgets#45 opens onto the default branch in its
 // place: the open implementer's run names #45, and the ended planner's run keeps #44.
@@ -467,13 +472,11 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 			return len(all) - from
 		}},
 		{"main's database, every migration main ran recorded", func(t *testing.T, store *Store) int {
-			mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
+			mains := slices.DeleteFunc(slices.Clone(all), upgradeApplies)
 			if _, err := store.migrate(ctx, mains); err != nil {
-				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
+				t.Fatalf("migrate as main did, every migration but %v: %v", upgradeVersions, err)
 			}
-			// This one, the legacy reviewer runs, which read its rows, and the generation bounds,
-			// which replace its check (notOnMainVersions).
-			return len(notOnMainVersions)
+			return len(upgradeVersions)
 		}},
 	} {
 		t.Run(order.name, func(t *testing.T) {

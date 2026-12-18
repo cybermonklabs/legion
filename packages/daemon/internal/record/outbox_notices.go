@@ -580,9 +580,9 @@ func (u UpdateStalled) MarshalJSON() ([]byte, error) {
 }
 
 // BlockedIssue is one issue Legion waits on another issue for and the issues it waits on that are
-// not done, in the order Dispatch lists them (blockers.Unfinished): a root admission skips, a
-// child the workflow holds at `admitted`, or a started issue that gave its admission slot back
-// for the wait. It lives here, below both readers, so the tick notice
+// unfinished, neither done nor merged, in the order Dispatch lists them (blockers.Unfinished): a
+// root admission skips, a child the workflow holds at `admitted`, or a started issue that gave its
+// admission slot back for the wait. It lives here, below both readers, so the tick notice
 // above and the state's `blocked` (api.BlockedIssue, an alias of this type) carry one shape
 // rather than two that could drift.
 type BlockedIssue struct {
