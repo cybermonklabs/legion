@@ -2842,8 +2842,10 @@ func wantKinds(t *testing.T, what string, effects []workflow.Effect, want ...wor
 }
 
 // caseAttesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed
-// at heads a1 and b1, each head proved; c needs both, implements nothing, and runs its testing step,
-// which attests them, its join of attempt 1 holding older heads; d implements and needs a.
+// at heads a1 and b1, each head proved by a read that stands (ReadComparedKnown, the inputs it compared
+// none: main's #9982 row 2, under which a read stands only where the loader knows what it compared); c
+// needs both, implements nothing, and runs its testing step, which attests them, its join of attempt 1
+// holding older heads; d implements and needs a.
 func caseAttesting() workflow.State {
 	impl := func(claim string) []workflow.LineStep {
 		return []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true}}
@@ -2852,9 +2854,9 @@ func caseAttesting() workflow.State {
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "c1", Number: 12, Task: "c"}, MovedAt: 100,
 		Tasks: []workflow.Task{
 			{ID: "a", Line: impl("LEG-7/impl-a"), At: 1, State: workflow.TaskPassed, PassedHead: "a1", JoinedHead: "a1",
-				JoinedInputs: []workflow.Input{{Key: "head:a", Head: "a1"}}},
+				JoinedInputs: []workflow.Input{{Key: "head:a", Head: "a1"}}, ReadComparedKnown: true},
 			{ID: "b", Line: impl("LEG-7/impl-b"), At: 1, State: workflow.TaskPassed, PassedHead: "b1", JoinedHead: "b1",
-				JoinedInputs: []workflow.Input{{Key: "head:b", Head: "b1"}}},
+				JoinedInputs: []workflow.Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true},
 			{ID: "c", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true}},
 				At: 1, State: workflow.TaskRunning, Needs: []string{"a", "b"}, JoinedHead: "c0",
 				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
