@@ -64,7 +64,10 @@ type verdictTimeRecord struct {
 	Decisions         []journalRow       `json:"decisions"`
 	LabelWrites       []labelWrite       `json:"label_writes"`
 	DesignGateChanges []designGateChange `json:"design_gate_changes"`
-	Events            []dispatchEvent    `json:"events"`
+	// WorkflowChanges are the day's writes of issues' plans and acceptance runs, which append no
+	// event.
+	WorkflowChanges []workflowChange `json:"workflow_changes"`
+	Events          []dispatchEvent  `json:"events"`
 	// IssuePulls is the pull request GET /api/v2/issues/{key} names for each issue a Dispatch
 	// event of the day names, null where it names none.
 	IssuePulls      map[string]*issuePull `json:"issue_pulls"`
@@ -106,6 +109,13 @@ type labelWrite struct {
 
 type designGateChange struct {
 	ID        int64     `json:"id"`
+	Issue     string    `json:"issue"`
+	ChangedAt time.Time `json:"changed_at"`
+}
+
+type workflowChange struct {
+	Node      string    `json:"node"`
+	Kind      string    `json:"kind"`
 	Issue     string    `json:"issue"`
 	ChangedAt time.Time `json:"changed_at"`
 }
@@ -220,6 +230,9 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 		return err
 	}
 	if r.DesignGateChanges, err = dispatchList[designGateChange](ctx, c, "design-gate-changes", url.Values{"day": {r.Day}}, "changes"); err != nil {
+		return err
+	}
+	if r.WorkflowChanges, err = dispatchList[workflowChange](ctx, c, "workflow-changes", url.Values{"day": {r.Day}}, "changes"); err != nil {
 		return err
 	}
 	if r.StagingsStarted, err = dispatchList[stagingSpan](ctx, c, "merge-bot/staging", verdictDayQuery(r.Repo, day), "stagings"); err != nil {
@@ -345,6 +358,9 @@ func (r *verdictTimeRecord) namedIssues() []string {
 		issues = append(issues, event.issues()...)
 	}
 	for _, change := range r.DesignGateChanges {
+		issues = append(issues, change.Issue)
+	}
+	for _, change := range r.WorkflowChanges {
 		issues = append(issues, change.Issue)
 	}
 	slices.Sort(issues)
@@ -605,6 +621,9 @@ type sourceEvent struct {
 	source, kind, sourceID, head string
 	number                       int
 	at                           time.Time
+	// lag is how long after at the journal's own clock may stamp the event's row, for a source
+	// whose time is stamped before the write that the journal's trigger sees.
+	lag time.Duration
 }
 
 func (e sourceEvent) String() string {
@@ -660,10 +679,12 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		used[i] = true
 		row := r.Decisions[i]
 		// A Dispatch row takes its time from its source: the trigger copies the event's
-		// created_at, the change's changed_at, or the staging's started_at or ended_at. A row whose
-		// time differs from its source's took it from another clock, which the failure names where
-		// it is a GitHub event's time of the same pull request.
-		if event.source == "dispatch" && !row.EventAt.Equal(event.at) {
+		// created_at, the change's changed_at, or the staging's started_at or ended_at. A
+		// workflow write's row takes the trigger's clock, a moment after the handler stamped the
+		// write, so it may lie up to lag after its source. A row timed otherwise took its time from
+		// another clock, which the failure names where it is a GitHub event's time of the same pull
+		// request.
+		if lag := row.EventAt.Sub(event.at); event.source == "dispatch" && (lag < 0 || lag > event.lag) {
 			out.fail("%s", clockFault(event, row, events))
 		}
 		if row.DecidedAt == nil {
@@ -702,7 +723,7 @@ func (r *verdictTimeRecord) unread() []string {
 		read bool
 	}{
 		{"decision journal", r.Decisions != nil}, {"label writes", r.LabelWrites != nil},
-		{"design-gate changes", r.DesignGateChanges != nil}, {"event log", r.Events != nil},
+		{"design-gate changes", r.DesignGateChanges != nil}, {"workflow changes", r.WorkflowChanges != nil}, {"event log", r.Events != nil},
 		{"issue pull requests", r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
 		{"stagings by end day", r.StagingsEnded != nil}, {"repository activity", r.Activity != nil},
 		{"branch rules", r.BranchRules != nil}, {"pull requests", r.PullRequests != nil},
@@ -783,17 +804,18 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 
 // dispatchEvents are the day's changes Dispatch records, each for every open pull request it
 // names, as the journal's triggers write them: a change of rank, issue link or result from the
-// event log, a design-gate change, and a bot group's start and end for each member. It also
-// names each issue whose pull request the record did not read.
+// event log, a result from a write of an issue's plan or acceptance run, a design-gate change, and
+// a bot group's start and end for each member. It also names each issue whose pull request the
+// record did not read.
 func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) ([]sourceEvent, []string) {
 	inDay := func(t time.Time) bool { return !t.Before(day) && t.Before(end) }
 	var events []sourceEvent
 	var unread []string
-	on := func(kind, id string, numbers []int, at time.Time) {
+	on := func(kind, id string, numbers []int, at time.Time, lag time.Duration) {
 		slices.Sort(numbers)
 		for _, number := range slices.Compact(numbers) {
 			if p := pulls[number]; p != nil && p.open(at) {
-				events = append(events, sourceEvent{source: "dispatch", kind: kind, sourceID: id, head: p.headAt(pushes[number], at), number: number, at: at})
+				events = append(events, sourceEvent{source: "dispatch", kind: kind, sourceID: id, head: p.headAt(pushes[number], at), number: number, at: at, lag: lag})
 			}
 		}
 	}
@@ -819,12 +841,17 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			numbers = []int{e.Payload.Number}
 		}
 		for _, kind := range kinds {
-			on(kind, strconv.FormatInt(e.ID, 10), numbers, e.CreatedAt)
+			on(kind, strconv.FormatInt(e.ID, 10), numbers, e.CreatedAt, 0)
 		}
 	}
 	for _, change := range r.DesignGateChanges {
 		if inDay(change.ChangedAt) {
-			on("design_gate", strconv.FormatInt(change.ID, 10), pullsOf(change.Issue), change.ChangedAt)
+			on("design_gate", strconv.FormatInt(change.ID, 10), pullsOf(change.Issue), change.ChangedAt, 0)
+		}
+	}
+	for _, change := range r.WorkflowChanges {
+		if inDay(change.ChangedAt) {
+			on("result", change.Node, pullsOf(change.Issue), change.ChangedAt, verdictJoinSlack)
 		}
 	}
 	group := func(kind string, staging stagingSpan, at time.Time) {
