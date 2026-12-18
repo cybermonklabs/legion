@@ -13,8 +13,10 @@ import type { HarnessListener } from "../harness-listeners";
 import { type Stack, startStacks, stopStacks } from "../harness-pool";
 import { stacksVariable } from "../harness-ports";
 import type { DispatchProcess } from "../harness-processes";
+import { startHarness } from "../harness-start";
 import {
   controlPortVariable,
+  killProcess,
   restoreProcesses,
   startProcess,
   stopProcess,
@@ -75,6 +77,7 @@ const fd = Number(process.env.DISPATCH_LISTEN_FD);
 const port = Number(process.env.DISPATCH_PORT);
 const name = process.env.STANDIN_NAME ?? "unknown";
 const webDist = process.env.DISPATCH_E2E_SERVER_WEB_DIST ?? null;
+const settleDelay = process.env.DISPATCH_TEST_SETTLE_DELAY ?? null;
 const healthGate = process.env.STANDIN_HEALTH_GATE ?? "";
 const healthChecked = process.env.STANDIN_HEALTH_CHECKED ?? "";
 const termSeen = process.env.STANDIN_TERM_SEEN ?? "";
@@ -101,7 +104,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ name, pid: process.pid, port, webDist }));
+  res.end(JSON.stringify({ name, pid: process.pid, port, settleDelay, webDist }));
 });
 
 let stopping = false;
@@ -158,6 +161,8 @@ interface StandInInfo {
   readonly pid: number;
   readonly port: number;
   readonly webDist: string | null;
+  /** The `DISPATCH_TEST_SETTLE_DELAY` the stand-in was started with, as run-server.sh reads it. */
+  readonly settleDelay: string | null;
 }
 
 async function infoFrom(proxyPort: string, target: DispatchProcess): Promise<StandInInfo> {
@@ -265,6 +270,63 @@ test(
       if (existsSync(workDir) && !existsSync(termRelease)) {
         writeFileSync(termRelease, "release\n");
       }
+    }
+  },
+  rowLimit("short")
+);
+
+test(
+  "kill sends SIGKILL without SIGTERM, waits for exit, and leaves the process restorable",
+  async () => {
+    const workDir = makeWorkDir();
+    const termSeen = join(workDir, "term-seen.json");
+    // The harness itself rather than the pool's stack, so the row holds the harness's own
+    // `firstExit()`, which an exit nobody asked for rejects, and its process control, which the
+    // stack's control server runs `/kill` through.
+    const harness = await startHarness({
+      listeners: twoProcessStandIns({ a: { STANDIN_TERM_SEEN: termSeen } }),
+    });
+    let reported: string | undefined;
+    harness.firstExit().catch((error: Error) => {
+      reported = error.message;
+    });
+    try {
+      const control = harness.processControl;
+      if (control === undefined) throw new Error("the two stand-ins started no process control");
+      const proxyPort = harness.env.DISPATCH_E2E_PORT;
+      const before = await infoFrom(proxyPort, "a");
+      expect(before.name).toBe("a");
+      expect(processAlive(before.pid)).toBe(true);
+      const killed = harness.processes.find((entry) => entry.listener.key === "dispatchA");
+      expect(killed?.child.pid).toBe(before.pid);
+
+      await control.kill("a");
+      expect(processAlive(before.pid)).toBe(false);
+      expect(killed?.child.signalCode).toBe("SIGKILL");
+      expect(existsSync(termSeen)).toBe(false);
+      expect((await infoFrom(proxyPort, "a")).name).toBe("b");
+      // The Supervisor reads an exit before `killOne` returns from it, so a report would be here.
+      expect(reported).toBeUndefined();
+
+      // Killing an already stopped process is safe, and restore keeps its original socket.
+      await control.kill("a");
+      await control.restore();
+      const restored = await infoFrom(proxyPort, "a");
+      expect(restored.name).toBe("a");
+      expect(restored.port).toBe(before.port);
+      expect(restored.pid).not.toBe(before.pid);
+      expect(reported).toBeUndefined();
+
+      // The same promise rejects for an exit nobody asked for, so its silence above is not a
+      // dead watch.
+      process.kill(restored.pid, "SIGKILL");
+      await eventually(
+        "the harness to report the unexpected exit of restored Dispatch A",
+        () => reported !== undefined
+      );
+      expect(reported).toBe("Dispatch A exited SIGKILL while the harness was up");
+    } finally {
+      await harness.stop();
     }
   },
   rowLimit("short")
@@ -404,6 +466,40 @@ test(
 );
 
 test(
+  "start runs a process on a settle delay of its own, and restore puts back the run's",
+  async () => {
+    const stack = await bootControlStack({ a: { DISPATCH_TEST_SETTLE_DELAY: "250ms" } });
+    const proxyPort = stack.env.DISPATCH_E2E_PORT;
+    const initialA = await infoFrom(proxyPort, "a");
+    const initialB = await infoFrom(proxyPort, "b");
+    expect(initialA.settleDelay).toBe("250ms");
+
+    // A runs, so the start stops it and starts it again on the delay it names, as a Go duration.
+    await startProcess("a", { settleDelayMs: 300_000 });
+    const overriddenA = await infoFrom(proxyPort, "a");
+    expect(overriddenA.pid).not.toBe(initialA.pid);
+    expect(overriddenA.settleDelay).toBe("300000ms");
+    expect(overriddenA.webDist).toBeNull();
+    expect((await infoFrom(proxyPort, "b")).pid).toBe(initialB.pid);
+
+    // The same start again finds A already on that delay and leaves it running.
+    await startProcess("a", { settleDelayMs: 300_000 });
+    expect((await infoFrom(proxyPort, "a")).pid).toBe(overriddenA.pid);
+
+    await restoreProcesses();
+    const restoredA = await infoFrom(proxyPort, "a");
+    expect(restoredA.pid).not.toBe(overriddenA.pid);
+    expect(restoredA.settleDelay).toBe("250ms");
+    expect((await infoFrom(proxyPort, "b")).pid).toBe(initialB.pid);
+
+    // Calling restore when both already run as given does nothing (same pids stay up).
+    await restoreProcesses();
+    expect((await infoFrom(proxyPort, "a")).pid).toBe(restoredA.pid);
+  },
+  rowLimit("short")
+);
+
+test(
   "the run's teardown stops a process started again",
   async () => {
     const stack = await bootControlStack();
@@ -437,6 +533,14 @@ test(
     expect(badProcessStart.status).toBe(400);
     expect(await badProcessStart.text()).toContain("z");
 
+    const badProcessKill = await fetch(`${controlUrl}/kill/c`, { method: "POST" });
+    expect(badProcessKill.status).toBe(400);
+    expect(await badProcessKill.text()).toContain("c");
+
+    const killBody = await fetch(`${controlUrl}/kill/a`, { body: "{}", method: "POST" });
+    expect(killBody.status).toBe(400);
+    expect(await killBody.text()).toContain("takes no request body");
+
     const badPath = await fetch(`${controlUrl}/unknown`, { method: "POST" });
     expect(badPath.status).toBe(400);
     expect(await badPath.text()).toContain("/unknown");
@@ -465,11 +569,24 @@ test(
     expect(extraField.status).toBe(400);
     expect(await extraField.text()).toContain("extra");
 
+    for (const settleDelayMs of ["250ms", null, 0, -1, 1.5, 9_223_372_036_855]) {
+      const badSettleDelay = await fetch(`${controlUrl}/start/a`, {
+        body: JSON.stringify({ settleDelayMs }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      expect(badSettleDelay.status).toBe(400);
+      expect(await badSettleDelay.text()).toBe(
+        `POST /start/a field settleDelayMs must be a whole number of milliseconds from 1 to 9223372036854, not ${JSON.stringify(settleDelayMs)}.`
+      );
+    }
+
     // With no control port (reuse mode or one-process mode), helpers refuse with a sentence saying why.
     delete process.env[stacksVariable];
     delete process.env[controlPortVariable];
     process.env.DISPATCH_E2E_REUSE_SERVERS = "1";
     await expect(stopProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
+    await expect(killProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
     await expect(startProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
     await expect(restoreProcesses()).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
 

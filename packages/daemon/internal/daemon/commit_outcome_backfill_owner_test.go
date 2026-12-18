@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -36,7 +37,7 @@ func newLaterRig(t *testing.T) *laterRig {
 	direct, faulted, fault := faultedPools(t)
 	if _, err := direct.Exec(context.Background(), `insert into issues
 		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-REVIEW', 'LEGION-REVIEW', 'LEGION', 'review', 'planning', 1, 'in_progress', 'A', 1)`); err != nil {
+		values ('LEGION-REVIEW', 'LEGION-REVIEW', 'LEGION', 'review', 'admitted', 1, 'in_progress', 'A', 1)`); err != nil {
 		t.Fatalf("seed the record: %v", err)
 	}
 	github := newRepositoryGitHub(t, "main")
@@ -45,7 +46,7 @@ func newLaterRig(t *testing.T) *laterRig {
 	r := &laterRig{direct: direct, fault: fault, logs: logs}
 	r.w = &workflowRuntime{pool: faulted, records: projectRecords{Store: record.NewStore(), project: "LEGION"},
 		dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-REVIEW", ResolvedRepo: "acme/widgets"}}},
-		dispatchProject: "LEGION", stateDir: t.TempDir(), repositories: newRepositories("LEGION", ghrepo.Renames{}),
+		dispatchProject: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
 		heardWake:       make(chan struct{}, 1), liveWake: make(chan struct{}, 16), log: log,
 		setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
@@ -107,7 +108,7 @@ func backfillLaterUnknown(t *testing.T) {
 		t.Errorf("the backfill whose outcome the store cannot say = nil, want its warning")
 	}
 	testdb.Met(t, fired)
-	if !strings.Contains(r.logs.String(), store.ErrCommitOutcomeUnknown.Error()) {
+	if !strings.Contains(r.logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
 		t.Errorf("the backfill's warning names no unknown outcome: %q", r.logs.String())
 	}
 	if !r.w.backfillPending.Load() {

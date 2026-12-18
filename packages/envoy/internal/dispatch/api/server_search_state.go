@@ -9,11 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverSearchState holds search and related-item state shared by the server's handlers.
+// serverSearchState holds search, related-item and reference-read state shared by the server's
+// handlers.
 type serverSearchState struct {
 	// searchLogKey is the key a search's request line hashes its request under
 	// (searchRequestKey): 32 bytes from crypto/rand that register makes once, kept here and never
@@ -36,6 +38,13 @@ type serverSearchState struct {
 	// runs nothing. Only a test sets it: it is how a case fails a search after runSearch answered,
 	// to read that the search's record names that failure and the handler's whole time.
 	beforeSearchAskStates func(ctx context.Context) error
+	// searchScanned is handed each answer runMeaningSearch scans, as scanSearchRows gives it,
+	// before anything stamps or decorates its results, and copies what it keeps, since the route
+	// goes on to write those results in place; nil, which every server the deployment builds
+	// leaves it, hands it to nothing. Only a test sets it: it is how a case reads the rows the
+	// route's own meaning statement answered, which the routed answer no longer shows once it is
+	// stamped, decorated and has fields left out.
+	searchScanned func(displaymodel.SearchResponse)
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots
@@ -91,6 +100,13 @@ type serverSearchState struct {
 	// place under the id a create will write, as a refusal whose insert landed but whose answer the
 	// server never read.
 	nearCopyRowID func() string
+	// referencesBound overrides the bound an issue's references read runs under
+	// (referencesClosureAllowance); zero, which every server the deployment builds leaves it,
+	// means referencesClosureBound. Only a test sets it: a test server that sets
+	// none runs under testReferencesClosureBound (testServerOptions' referencesBound), so a read a
+	// loaded machine slows is not refused, and a test of the bound itself passes
+	// referencesClosureBound.
+	referencesBound time.Duration
 	// searchFallbackBudget overrides the keyword fallback's allowance for a search of the present.
 	// Zero, which every server the deployment builds leaves it, keeps searchTimeoutFallbackBudget
 	// after a meaning timeout with no hedge (searchFallbackAllowance), or the remaining time until
@@ -100,16 +116,29 @@ type serverSearchState struct {
 	// A search at a cut keeps its own share of the bound instead (searchBoundsAtACut), which
 	// searchCutKeywordBudget overrides.
 	searchFallbackBudget time.Duration
-	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
-	// statement and keyword fallback (searchBoundsAtACut); zero keeps searchStatementBound.
-	// Only a test sets it.
-	cutStatementBound time.Duration
-	// searchCutKeywordBudget overrides the part of that bound a search at a cut keeps for the
+	// slotWait overrides how long an interactive search waits in line for a meaning slot
+	// (meaningSlotWaitBound); zero, which every server the deployment builds leaves it, means
+	// meaningSlotWait. Only a test sets it: a row that must see a search take a slot that comes
+	// free, or leave the line when its client leaves, gives it pastTheRun, and a row of a busy
+	// search gives it a short wait it holds every slot through (search_busy_test.go), so none is a
+	// race against 2 s of wall clock.
+	slotWait time.Duration
+	// searchBound overrides the bound each regular search statement runs under
+	// (statementBound); zero, which every server the deployment builds leaves it, means
+	// SearchStatementBound. Only a test sets it (endSearchStatementsAt), so a statement the test
+	// holds is ended at a bound of its own rather than at production's fifteen seconds, on that
+	// test's server alone and on no server of the tests beside it.
+	searchBound time.Duration
+	// searchCutKeywordBudget overrides the part of the bound a search at a cut keeps for the
 	// keyword statement its meaning timeout falls back to (searchBoundsAtACut); zero, which every
-	// server the deployment builds leaves it, keeps searchKeywordBudgetAtACut. Only a test sets it,
-	// so a row that needs the fallback to finish need not race the wall clock. A test that wrote
-	// searchKeywordBudgetAtACut instead would change the budget under every test beside it.
+	// server the deployment builds leaves it, means searchKeywordBudgetAtACut. Only a test sets
+	// it, beside searchBound (splitSearchStatementsAtACut), so a row that needs the fallback to
+	// finish need not race the wall clock.
 	searchCutKeywordBudget time.Duration
+	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
+	// statement and keyword fallback (searchBoundsAtACut); zero keeps statementBound().
+	// Only a test sets it, independently of the regular searchBound.
+	cutStatementBound time.Duration
 	// termStats is the per-project term-statistics refreshes a related-item check started
 	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
 	termStats singleflight.Group

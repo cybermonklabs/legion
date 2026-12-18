@@ -76,7 +76,7 @@ func (p *deliveryRankProof) linkDuringRead() {
 		}
 		p.note("legion state shows N2 first in P1 at %s; Dispatch read X at sequence %d", readAt, reread.ReadSet.Issues[x.Key])
 	}
-	// Even if the stale answer was accepted, free the slot to see which issue starts.
+	// Even if the stale answer stood as current, free the slot to see which issue starts.
 	a.free(holder, "backlog")
 	winner := a.wait("a candidate to take the freed slot", func(s api.State) bool {
 		active := holders(s)
@@ -87,7 +87,7 @@ func (p *deliveryRankProof) linkDuringRead() {
 		p.t.Fatalf("N1 takes the freed slot: %s", n1.Key)
 	}
 	if !readAt.After(stale.ReadAt) {
-		p.t.Fatalf("the held pre-link answer was accepted at %s", readAt)
+		p.t.Fatalf("the held pre-link answer stood as current at %s", readAt)
 	}
 	awaitDispatchStatus(p.t, a.baseURL, n2.Key, "in_progress")
 	p.note("N2 takes the freed slot; Dispatch shows %s in_progress", n2.Key)
@@ -128,20 +128,21 @@ func (p *deliveryRankProof) holderDuringRead() {
 		p.t.Fatalf("slots at %s after releasing the held answer at %s: %+v, want %+v", readAt, stale.ReadAt, slots, want)
 	}
 	if !readAt.After(stale.ReadAt) {
-		p.t.Fatalf("A accepted the held answer at %s instead of reading again", readAt)
+		p.t.Fatalf("A took the held answer at %s as current instead of reading again", readAt)
 	}
 	reread := p.rankAt(proxy, readAt)
 	if seq := reread.ReadSet.Issues[g.Key]; seq < moved.LastSeq {
 		p.t.Fatalf("Dispatch reread %s at sequence %d, before the move at %d", g.Key, seq, moved.LastSeq)
 	}
-	p.note("A read again at %s after discarding the answer at %s", readAt, stale.ReadAt)
+	p.note("A read again at %s after the answer read at %s went stale", readAt, stale.ReadAt)
 	p.checkHolderSlots(a, n1.Key, 0, g.Key)
 }
 
 // waitingDuringRead is c-unread's waiting step: a prerequisite finishes while the answer read for
 // the issues that waited for a slot before is held, so one more issue waits for a slot. The daemon
-// must discard that answer and read again before the slots line names the new first waiter. A
-// second hold keeps the reread back, so the state shows why the held answer was discarded.
+// takes that answer, which still ranks the line, but counts no holders below the first waiting
+// issue from it, and reads again before the slots line names the new first waiter. A second hold
+// keeps the reread back, so the state shows the held answer taken without that count.
 func (p *deliveryRankProof) waitingDuringRead() {
 	board := p.board()
 	a := board.project("A", rankBoard, 1)
@@ -175,37 +176,35 @@ func (p *deliveryRankProof) waitingDuringRead() {
 		return blockedBy(s, n1.Key) == nil && slices.Contains(s.Admission.Waiting, n1.Key) &&
 			s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
 	})
-	heldReason := during.Admission.Rank.Unread.Reason
-	if heldReason == record.RankReasonWaitingChanged {
-		p.t.Fatalf("the rank state reads %q before the held answer is released", heldReason)
+	if readAt := during.Admission.Rank.ReadAt; readAt == nil || !readAt.Before(stale.ReadAt) {
+		p.t.Fatalf("the rank state reads a decision at %v before the held answer read at %s is released", readAt, stale.ReadAt)
 	}
-	p.note("A committed %s done at sequence %d before releasing the answer; rank unread while held: %q", prereq.Key, done.LastSeq, heldReason)
+	p.note("A committed %s done at sequence %d before releasing the answer; rank unread while held: %q",
+		prereq.Key, done.LastSeq, during.Admission.Rank.Unread.Reason)
 	next := proxy.hold(p.t)
 	held.open()
 
-	outcome := a.wait("A to take or discard the held answer", func(s api.State) bool {
+	outcome := a.wait("A to take the held answer", func(s api.State) bool {
 		rank := s.Admission.Rank
-		return rank != nil && (rank.Unread == nil && rank.ReadAt != nil && !rank.ReadAt.Before(stale.ReadAt) ||
-			rank.Unread != nil && rank.Unread.Reason != heldReason)
+		return rank != nil && rank.ReadAt != nil && !rank.ReadAt.Before(stale.ReadAt)
 	})
-	if rank := outcome.Admission.Rank; rank.Unread == nil {
-		slots := outcome.Admission.Slots
-		if slots == nil {
-			p.t.Fatalf("A took the answer read at %s, before %s finished, and serves no slots reading", stale.ReadAt, prereq.Key)
-		}
-		p.t.Fatalf("A took the answer read at %s, before %s finished: slots line %q, belowFirstWaiting %+v",
+	slots := outcome.Admission.Slots
+	if slots == nil {
+		p.t.Fatalf("A took the answer read at %s, before %s finished, and serves no slots reading", stale.ReadAt, prereq.Key)
+	}
+	if slots.BelowFirstWaiting != nil {
+		p.t.Fatalf("A counts holders below the first waiting issue from the answer read at %s, before %s finished: slots line %q, belowFirstWaiting %+v",
 			stale.ReadAt, prereq.Key, slots.Line, slots.BelowFirstWaiting)
-	} else if rank.Unread.Reason != record.RankReasonWaitingChanged {
-		p.t.Fatalf("A discarded the held answer with %q, want %q", rank.Unread.Reason, record.RankReasonWaitingChanged)
 	}
 	reread := p.rankDecision(p.snapshot(next, n1.Key, n2.Key))
 	if reread.First != n1.Key || !belowFirst(reread, g.Key) || !reread.ReadAt.After(stale.ReadAt) {
 		p.t.Fatalf("reread at %s names first %q and holders %+v, want %s first and %s below it", reread.ReadAt, reread.First, reread.Holders, n1.Key, g.Key)
 	}
-	p.note("A discarded the answer read at %s (%q) and read again at %s", stale.ReadAt, record.RankReasonWaitingChanged, reread.ReadAt)
+	p.note("A took the answer read at %s with no count of the holders below the first waiting issue (%q) and read again at %s",
+		stale.ReadAt, slots.Line, reread.ReadAt)
 	next.open()
 
-	a.wait("a current answer after the discard", func(s api.State) bool {
+	a.wait("a current answer after the reread", func(s api.State) bool {
 		return rankCurrent(s, rankBoard, n1.Key, n2.Key) && s.Admission.Rank.ReadAt.After(stale.ReadAt)
 	})
 	if rank := p.rankFromCLI(a); rank.Unread != nil || rank.ReadAt == nil || !rank.ReadAt.After(stale.ReadAt) {

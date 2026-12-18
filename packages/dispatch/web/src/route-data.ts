@@ -49,8 +49,17 @@ export const ROUTES = [
   {
     id: "answers",
     paths: ["/answers"],
-    module: "features/answers/AnswersPage.tsx",
-    component: "AnswersPage",
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
+    load: "eager",
+    redirectTo: "/?show=done",
+    screen: "inbox",
+  },
+  {
+    id: "unsent-edits",
+    paths: ["/unsent-edits", "/unsent-edits/:artifactId"],
+    module: "features/kept-edits/KeptEditsPage.tsx",
+    component: "KeptEditsPage",
     load: "lazy",
   },
   {
@@ -59,9 +68,10 @@ export const ROUTES = [
     module: "route-redirect.tsx",
     component: "RouteRedirect",
     load: "eager",
-    redirectTo: "/?type=reply",
-    // The Replies page is the Inbox's Reply rows now, and an old link lands on them. Its screen
-    // is the Inbox's, so its visit keeps the start the Inbox is timed from (`visitStart`).
+    redirectTo: "/?type=comment%2Cmessage",
+    // The Replies page is the Inbox's comment and message threads now, and an old link lands on
+    // them. Its screen is the Inbox's, so its visit keeps the start the Inbox is timed from
+    // (`visitStart`).
     screen: "inbox",
   },
   {

@@ -1,0 +1,43 @@
+# Test fixtures architecture
+
+`@legion/test-fixtures` is a private workspace package of the helpers the Bun tests of the other TypeScript packages share.
+`bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads; these helpers are how a test waits, makes scratch state and leaves nothing behind.
+The rules they serve are in `docs/testing/`, indexed by `docs/testing.md`; this package has no `AGENTS.md`.
+
+## Parts
+
+- Waits: the one wait of the Bun tests, the deadline every wait ends by, the row-deadline preload that sets it, and the waits for a row on Bun's fake clock.
+
+- Scratch state: temporary directories, a test's own PostgreSQL database, environment restores, ports, sockets and the host programs a test runs.
+
+Its `package.json`'s `exports` lists the modules a test of another package may import.
+
+## Invariants
+
+- A test waits for a fact through the shared wait, or the fake-clock wait on Bun's fake clock, and gives it no duration.
+  Each wait ends at its row's deadline, which the command's one guard and the row-deadline preload set, so the wait's own failure, naming what it waited for, prints before Bun's timeout ends the row.
+
+- A test that writes to PostgreSQL makes a database of its own, never using the one the environment names: that is the server's shared database, which other test binaries, files and pod roles write too.
+
+- Apart from the preloads, no module here registers a test hook in its module body; a helper that needs hooks registers them where the test calls it.
+  Bun evaluates an imported module once per process, so a hook in a module body would take the scope of whichever file imported it first.
+
+- This package imports only its own modules, `node:`, `bun:` and `bun`, and depends on no workspace package.
+  Each other TypeScript package directly under `packages/` depends on it as a devDependency, so an import of one of them here would make a dependency cycle.
+
+- No shipped code imports it: it is private, and no package lists it among its runtime dependencies.
+
+## Build and deploy
+
+It is not built or released; other packages' test commands load it from the workspace.
+Its own suite is `bun run test`; "A Bun test waits for its fact, and its command sets its one guard" in `docs/testing/` says why the guard sits on the command line.
+
+## Where to start
+
+- `src/wait.ts`: the one wait of the Bun tests.
+
+- `docs/testing/bun-tests.md`: the rules the scratch-state helpers serve.
+
+## Component notes
+
+No note in `.dispatch/architecture/` at the repository root describes this package.

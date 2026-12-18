@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -155,7 +154,7 @@ const duplicateKeyLexemesQuery = `select array(select l.lexeme from unnest(to_ts
 // Every such lexeme is dropped from the picked terms before the gate scores anything, so neither
 // the score nor its denominator counts one, and neither does duplicateMinTerms. `issues.search`
 // holds the issue's own key, so `infra-431` is a lexeme with the rarest weight in the project,
-// and `skill://dispatch-first` tells a filer to cite the nearest issue it ruled out, so a new
+// and `skill://using-dispatch` tells a filer to cite the nearest issue it ruled out, so a new
 // spec routinely holds the key of the issue most like it: left in, that one citation would hand
 // the cited issue the heaviest term of the query and the gate would refuse the create for citing
 // its neighbour. Postgres parses `infra-431` into the compound and its two parts, so the
@@ -431,11 +430,11 @@ func (s *server) duplicateGate(
 	case nearCopyBoundHit(err) || errors.Is(err, context.Canceled):
 		// The read ran out of its bound, or the create's own request went away under it, which
 		// answers nobody anything.
-		slog.Warn("dispatch: the near-copy check did not answer within its bound",
+		s.log().Warn("dispatch: the near-copy check did not answer within its bound",
 			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
 		return duplicateGateResult{NotMade: nearCopyNotMadeBound, ReadMS: readMS, ReadStage: stage}
 	}
-	slog.Error("dispatch: the near-copy check failed",
+	s.log().Error("dispatch: the near-copy check failed",
 		"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
 	return duplicateGateResult{NotMade: nearCopyNotMadeFailed, ReadMS: readMS, ReadStage: stage}
 }

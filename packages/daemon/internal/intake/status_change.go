@@ -35,6 +35,20 @@ type StatusChange struct {
 	WriteID string
 }
 
+// Person is the Dispatch user who made the change, by the rule the decoder names its event's
+// author by (DispatchIssue.PersonActor), "" where no person did.
+func (c StatusChange) Person() string {
+	return personOf(c.Actor)
+}
+
+// personOf is the person actor names as an event's author: only a user actor with an id is one.
+func personOf(actor dispatch.Actor) string {
+	if actor.Person() && actor.ID != "" {
+		return actor.ID
+	}
+	return ""
+}
+
 // StatusChangeOf reads one event of an issue's Dispatch event log, as dispatch.Client.EventsAfter
 // serves it. The outbox reads the events after a set-back's sequence with it, so that the set-back
 // never writes over a later status change. Only a status change counts for that check: a comment,
@@ -104,7 +118,8 @@ func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, 
 // (StatusChange.Seq) is above upTo: what the log holds past upTo is not the status a listing at
 // upTo shows. Every event after the change it answers, up to upTo, changed no status: a comment, a
 // message, or an issue.updated of another field. The boot listing's preparation asks it whose
-// write the status a listing shows is, by the change's WriteID and Seq.
+// write the status a listing shows is, by the change's WriteID and Seq, and who made it, by its
+// DaemonActor.
 //
 // An event it cannot read (StatusChangeOf) at or below upTo is an error, since a change after it
 // is unknown: a *dispatch.EventLogError that names the event's place in the page and its sequence,
