@@ -34,7 +34,7 @@ import (
 // under, with an acknowledgement reply of `$JS.ACK.`, which nats.go reads the record's metadata
 // from, and sends its heartbeats and flow control on the consumer's deliver subject, an inbox
 // nats.go made for it, `_INBOX.<id>`; nats.go takes the replies to its requests on
-// `_INBOX.<id>.<token>` (nats.go v1.55.0 nats.go, NewInbox and initNewResp). So the relay drops a
+// `_INBOX.<id>.<token>` (nats.go v1.56.1-0.20261214110948-3817e088bf1f nats.go, NewInbox and initNewResp). So the relay drops a
 // MSG or an HMSG whose reply is a `$JS.ACK.` subject or whose subject is an `_INBOX.` subject of two
 // tokens. It returns the URL a client connects to it on, which is target's with the relay's
 // address.
@@ -212,12 +212,13 @@ func (c *observeDoneCtx) Done() <-chan struct{} {
 
 // natsGoModule, natsGoVersion and natsFirstHeartbeatCheck name the nats.go dependency version and
 // when nats.go first checks an ordered consumer's idle heartbeats after its create: two 5 s
-// heartbeat intervals (nats.go v1.55.0 js.go, orderedHeartbeatsInterval and hbcThresh). A check
+// heartbeat intervals (nats.go v1.56.1-0.20261214110948-3817e088bf1f js.go,
+// orderedHeartbeatsInterval and hbcThresh, unchanged since v1.55.0). A check
 // that heard nothing makes the consumer again from the record after the last one delivered, which
 // is the stream's first sequence for a read that delivered none.
 const (
 	natsGoModule            = "github.com/nats-io/nats.go"
-	natsGoVersion           = "v1.55.0"
+	natsGoVersion           = "v1.56.1-0.20261214110948-3817e088bf1f"
 	natsFirstHeartbeatCheck = 10 * time.Second
 )
 

@@ -5906,8 +5906,11 @@ below 2 s moves it earlier). Measured on the hub's image of that time (nats-serv
 under an authorization timeout of 5 s, an answer after 3.5 s failed the client at 2.1 s. The
 TypeScript client the plugins use (nats.js 2.29.3) waits that PING out: on nats-server 2.15.1 it
 was admitted on answers at 1.0 s and 1.8 s under the default timeout and at 3.5 s under 5 s, while
-nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 still rejects an
-unexpected first protocol response during connection initialization (`nats.go:2942-3306`). So the
+nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 and v1.56.0 still
+reject an unexpected first protocol response during connection initialization (v1.55.0
+`nats.go:2942-3306`). The nats.go this repository pins, v1.56.1-0.20261214110948-3817e088bf1f,
+answers a PING that comes before the CONNECT's answer and keeps waiting (nats-io/nats.go#2301),
+but a Go client built on an earlier nats.go still fails at about 2 s. So the
 1.5 s budget is the Go client's. Without a callout the text is byte for byte what it was before callouts existed. With a
 `noAuthUser`, `no_auth_user` follows the authorization block, naming that user's key.
 
