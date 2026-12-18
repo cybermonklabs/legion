@@ -2689,7 +2689,6 @@ GROUPS = [
         "TestRateReadingIsOneJSONLine",
         "TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails",
         "TestRateReadingRefusesAReadingThatSpansTwoRateWindows",
-        "TestRateReadingRejectsConflictingWindows",
         "TestRateReadingWritesALineForEachHeldInstallationOfARefusedList",
         "TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun",
         "TestReadmissionWaitsForTheOperatorToResumeTheClaimsItSuspended",
