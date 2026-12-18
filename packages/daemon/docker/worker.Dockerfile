@@ -749,11 +749,17 @@ RUN set -eu; \
     }; \
     asset() { printf 'https://github.com/%s/releases/download/%s/%s' "$1" "$2" "$3"; }; \
     t=/tmp/tools; mkdir -p "$t" /opt/omp /opt/tools; \
-    fetch omp "$omp_arg" "$omp_want" "$(asset "$omp_repo" "$omp_tag" "omp-${omp_tag}-linux-${omp_arch}.tar.gz")" "$t/omp.tar.gz"; \
+    if [ "$TARGETARCH" = arm64 ]; then \
+      echo "tools: THROWAWAY PROOF BRANCH, never merged: the arm64 Oh My Pi is upstream can1357/oh-my-pi v18.18.6's omp-linux-arm64, not the fork's" >&2; \
+      fetch omp OMP_ARM64_SHA256 aa9d69380f7ded098bcd3d8023a67edcc8fc3cc0529360a98dededc21cfa101b "$(asset can1357/oh-my-pi v18.18.6 omp-linux-arm64)" "$t/omp-bin"; \
+      install -D -m 0755 "$t/omp-bin" /opt/omp/bin/omp; \
+    else \
+      fetch omp "$omp_arg" "$omp_want" "$(asset "$omp_repo" "$omp_tag" "omp-${omp_tag}-linux-${omp_arch}.tar.gz")" "$t/omp.tar.gz"; \
+      tar -xzf "$t/omp.tar.gz" -C /opt/omp --strip-components=1 --no-same-owner; \
+    fi; \
     fetch jj "$jj_arg" "$jj_want" "$(asset "$jj_repo" "$jj_tag" "jj-${jj_tag}-${jj_arch}-unknown-linux-musl.tar.gz")" "$t/jj.tar.gz"; \
     fetch gh "$gh_arg" "$gh_want" "$(asset cli/cli "v${gh_version}" "gh_${gh_version}_linux_${gh_arch}.tar.gz")" "$t/gh.tar.gz"; \
     fetch gh-stack "$stack_arg" "$stack_want" "$(asset "$stack_repo" "v${stack_version}" "linux-${gh_arch}")" "$t/gh-stack"; \
-    tar -xzf "$t/omp.tar.gz" -C /opt/omp --strip-components=1 --no-same-owner; \
     tar -xzf "$t/jj.tar.gz" -C "$t" --no-same-owner ./jj; \
     tar -xzf "$t/gh.tar.gz" -C "$t" --no-same-owner "gh_${gh_version}_linux_${gh_arch}/bin/gh"; \
     install -m 0755 "$t/jj" /opt/tools/jj; \
