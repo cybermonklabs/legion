@@ -35,14 +35,15 @@ A reused result's time, like its retained `test.log` and `test.xml`, describes a
 Keep run, shard and attempt apart when you compare results: a sharded or retried target has one result for each.
 A missing time is missing evidence, not zero.
 The time covers the test action alone, not its compilation, its wait for a runner or the whole leg.
-Read `ordinary/`: a scheduled run's artifact also holds `fresh/`, its run from nothing, which a pull request's artifact does not hold.
+Read `ordinary/`: a leg's artifact also holds `fresh/`, its run from nothing, when a scheduled run or a dispatch with `daily-comparison` ran that leg's daily set.
 
 ## A CPU profile
 
 Run one package by hand, on a development machine or another runner, and select the test to diagnose.
 Run it in the package's Go module, such as `packages/daemon` or `packages/envoy`, and start each service the test needs.
-A test that needs Postgres reads its server from `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` or `BROKER_TEST_DATABASE_URL`, and CI sets all three to one server (`bazel/go/services.bzl`), so set all three.
+In CI, a test target that names `services = ["postgres"]` gets one server through `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` (`bazel/go/services.bzl`), so set all three to one server.
 [The server `LEGION_TEST_PG_DSN` names](the-server-legion_test_pg_dsn-names.md) says how to start that server on a development machine.
+The session client's owned-server proofs start their own Postgres servers and read none of the three.
 
 ```sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-profile.XXXXXX")
