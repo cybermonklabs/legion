@@ -17,8 +17,11 @@ import (
 // searchBM25ConditionCandidateLimit and the gate at that limit, each kind's condition-first rows to
 // one past searchBM25ConditionCutoff and their answer at that cut-off, and on the wide path the first
 // searchBM25RescoreDepth of each kind's scan scored from text. The depths are whole numbers of one
-// type, so a build that passed one in another's place would compile: the cut-off and the candidate
-// limit swapped would have each kind read and text-score up to 5,001 rows.
+// type, so a build that passed one in another's place would compile. The cut-off and the candidate
+// limit swapped throughout would let a condition of more than 100 candidates no condition-first
+// rows, a cost and not a wrong answer; swapped at the candidates' CTE alone, the candidates would
+// stop at 101 while the gate passed up to the limit, and each kind would read its rows from a list
+// cut short and answer wrong.
 //
 // Control: the reads built with the cut-off and the candidate limit swapped fail the check.
 func TestTheReadsTheServerBuildsHoldEachDepthWhereItBelongs(t *testing.T) {
