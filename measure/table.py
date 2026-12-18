@@ -21,7 +21,6 @@ import sys
 API = "packages/envoy/internal/dispatch/api"
 FIRST = [API, "packages/envoy/internal/dispatch/legionfacts", "packages/envoy/internal/dispatch/store"]
 OUTCOME = re.compile(r"^(//\S+)\s+(PASSED|FAILED|FLAKY|TIMEOUT|NO STATUS)(?: in (?:\d+ out of \d+ in )?([\d.]+)s)?")
-TEMPLATE_CLONE = "into test database from a template"
 
 
 def outcomes(path):
@@ -87,8 +86,8 @@ class Sum:
         line = t["storetest_clones_line"]
         if line:
             m = re.search(r"n=(\d+) .*?create_s=([\d.]+)", line)
-            got = t["clones"].get(TEMPLATE_CLONE, {"count": 0, "seconds": 0.0})
-            self.cross.append((label.split(":")[1], int(m.group(1)), float(m.group(2)), got["count"], got["seconds"]))
+            made = t["storetest_made"]
+            self.cross.append((label.split(":")[1], int(m.group(1)), float(m.group(2)), made["count"], made["seconds"]))
 
 
 def secs(total, untimed):
@@ -104,10 +103,8 @@ def cells(name, rule, s):
     if s.not_read:
         notes.append("not read: " + "; ".join(s.not_read))
     for target, n, create_s, got_n, got_s in s.cross:
-        if n != got_n or abs(create_s - got_s) >= 0.05:
-            notes.append(f"{target}: storetest n={n} create_s={create_s:.3f}, log {got_n} clones {got_s:.3f} s")
-        else:
-            notes.append(f"{target}: storetest n={n} matches")
+        verdict = "count matches" if n == got_n else f"count differs by {got_n - n:+d}"
+        notes.append(f"{target}: storetest n={n} create_s={create_s:.3f}; log {got_n} dispatch_test_ databases in {got_s:.3f} s ({verdict})")
     if s.n["failed"]:
         notes.append(f"{s.n['failed']} failed statements counted in their buckets")
     tests = str(s.n["tests"]) + (f" ({s.n['tests_fail']} failed)" if s.n["tests_fail"] else "")

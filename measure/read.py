@@ -34,8 +34,13 @@ shared server (shared-server/*), an entry is the binary its application_name nam
 target's label (its last 63 bytes); psql's entries are the Job's own (the image's start, the
 runner's read-back, this branch's log copy); any other name is unattributed.
 
-A statement that fails logs its error and no duration, so it is in no bucket; each server's count
-of ERROR entries is listed beside it.
+A statement that fails logs its error and no duration. Under log_statement=all its start is logged
+too, so its seconds are the error's time less the start's on the same backend; without a logged
+start it is counted and not timed. A failed statement lands in the bucket its text names.
+
+storetest_made counts the databases named dispatch_test_* that a CREATE DATABASE made (a clone or
+a copy of template1), the names Dispatch's storetest gives each test's database, for the
+cross-check with its "storetest clones" line.
 
 A checkpoint whose logged cause holds neither time, wal, shutdown nor end-of-recovery is requested.
 It is joined to each CREATE DATABASE, DROP DATABASE or CHECKPOINT whose execution window, its log
@@ -196,6 +201,7 @@ class Row:
         self.clone_seconds = collections.Counter()
         self.failed = collections.defaultdict(lambda: [0, 0.0, 0])  # bucket -> [count, timed seconds, untimed count]
         self.seed_helpers = None
+        self.storetest_made = [0, 0.0]
 
     def add(self, start, end, bucket, phase, ms):
         b = self.buckets[bucket]
@@ -211,6 +217,7 @@ class Row:
             "servers": self.servers,
             "tests": self.tests,
             "storetest_clones_line": self.clones_line,
+            "storetest_made": {"count": self.storetest_made[0], "seconds": round(self.storetest_made[1], 3)},
             "clones": {k: {"count": n, "seconds": round(self.clone_seconds[k], 3)} for k, n in self.clones.items()},
             "buckets": {k: {"entries": v[0], "statements": v[1], "seconds": round(v[2], 3)} for k, v in sorted(self.buckets.items())},
             "checkpoints": {"requested": self.requested, "requested_by": dict(self.requested_by),
@@ -368,6 +375,11 @@ def read_log(path, resolver, shapes, shape_all):
             continue
         row.add(start, end, bucket, phase, ms)
         seen[id(row)] = row
+        if bucket in ("clone", "create") and phase in STATEMENT_PHASES:
+            made = re.match(r'\s*create\s+database\s+"?([A-Za-z0-9_]+)', text, re.I)
+            if made and made.group(1).startswith("dispatch_test_"):
+                row.storetest_made[0] += 1
+                row.storetest_made[1] += ms / 1000
         if bucket == "clone" and phase in STATEMENT_PHASES:
             m = CLONE_NAMES.match(text)
             into, source = (m.group(1), m.group(2)) if m else ("?", "?")
