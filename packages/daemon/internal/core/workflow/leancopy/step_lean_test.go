@@ -3245,6 +3245,68 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// LEGION 2026-12-18 16:29Z, the copy's HeldCompletion.Cases.merged_other_head_ends_hold: the completion held
+			// at h2 ends when the pull request merges into another issue's branch at h7: the implementer is owed again
+			// at place 2 with the words naming h7 and no report, and the held run ends failed, returned to place 2.
+			name:  "held_completion_merged_other_head",
+			start: noPull,
+			events: []workflow.Event{workflow.NewReport(200, implemented),
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, Tells: true, PullRequest: workflow.PullRequest{
+					State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42, MergedIntoIssueBase: true}})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the merge at another head", effects[1], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
+					"If h7 holds your work, complete again with a report whose head is h7; otherwise your architect decides this issue's phase."
+				o, end := effects[1][0].Owe, effects[1][2].Step
+				if o.Place != 2 || o.Role != workflow.Implementer || o.Reason != words || o.Report != (workflow.Handoff{}) ||
+					end.Result != workflow.ResultFailed || end.ReturnedTo != 2 || states[1].Tasks[0].At != 2 {
+					t.Fatalf("the merge at h7 owed %+v and ended %+v, leaving a at %d; want the implementer owed at 2 with %q and no report, the held run failed and returned to 2",
+						o, end, states[1].Tasks[0].At, words)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-18 20:12Z, the copy's HeldCompletion.Cases.merged_to_main_applies: the completion held at h2
+			// ends when the pull request merges to main at h7 by applying the task's step as work on main: a moves on to
+			// place 3, its passed head h7, and the implementer's row keeps h2.
+			name:  "held_completion_merged_to_main",
+			start: noPull,
+			events: []workflow.Event{workflow.NewReport(200, implemented),
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, Tells: true, PullRequest: workflow.PullRequest{
+					State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42}})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for _, f := range effects[1] {
+					if f.Kind == workflow.EffectRefuse || f.Kind == workflow.EffectOweTask && f.Owe.Role == workflow.Implementer {
+						t.Fatalf("the merge to main at h7 emitted %+v; want the hold ended as work on main, with no refusal and no implementer owed", f)
+					}
+				}
+				if a := states[1].Tasks[0]; a.At != 3 || a.PassedHead != "h7" {
+					t.Fatalf("the merge to main at h7 left a at %d with passed head %q; want 3 and h7", a.At, a.PassedHead)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-18 17:48Z, the copy's HeldCompletion.Cases.closed_after_hold_ends_hold: the completion held
+			// at h2 ends when the pull request closes without merging: the implementer is owed again at place 2 with the
+			// closed-without-merging words and no report, and the held run ends failed, returned to place 2.
+			name:  "held_completion_closed",
+			start: noPull,
+			events: []workflow.Event{workflow.NewReport(200, implemented),
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, Tells: true, PullRequest: workflow.PullRequest{
+					State: workflow.PullRequestClosed, Head: "h7", Repo: genRepo, Number: 42}})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the close", effects[1], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				words := "pull request " + genRepo + "#42 of task a is closed without merging, so this completion cannot move the task; nothing was recorded. " +
+					"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
+				o, end := effects[1][0].Owe, effects[1][2].Step
+				if o.Place != 2 || o.Reason != words || o.Report != (workflow.Handoff{}) || end.Result != workflow.ResultFailed ||
+					end.ReturnedTo != 2 || states[1].Tasks[0].At != 2 {
+					t.Fatalf("the close owed %+v and ended %+v, leaving a at %d; want the implementer owed at 2 with %q and no report, the held run failed and returned to 2",
+						o, end, states[1].Tasks[0].At, words)
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-18 15:40Z, the copy's HeldCompletion.Cases.merged_other_head_refused: a pull request merged
 			// into another issue's branch at h7 holds no completion at h2; it is refused with words naming h7.
 			name:   "merged_other_head_refused",
