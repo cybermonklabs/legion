@@ -356,7 +356,7 @@ func checkNewHead(c *windowCase, agent string, out *result) {
 func windowTimes(name string, posts []windowPost, merges []windowMerge, out *result) {
 	for _, m := range merges {
 		for _, p := range posts {
-			if cievidence.Conclusion(p.Check.Conclusion).Class() != cievidence.ClassPass || p.PostedAt.IsZero() || m.AnsweredAt.IsZero() {
+			if !runPassed(p.Check) || p.PostedAt.IsZero() || m.AnsweredAt.IsZero() {
 				continue
 			}
 			line := fmt.Sprintf("%s: the agent's merge of #%d at %s answered HTTP %d %s after the bot's success at %s, posted %s", name, m.Number, m.SHA, m.HTTPStatus, m.AnsweredAt.Sub(p.PostedAt), p.Check.HeadSHA, p.PostedAt.Format(time.RFC3339Nano))

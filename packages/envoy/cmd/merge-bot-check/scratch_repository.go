@@ -136,6 +136,17 @@ func rulesetHolds(r ruleset, typ string) bool {
 	return false
 }
 
+// rulesetRequiredChecks is every check a ruleset's required_status_checks rules require, in order.
+func rulesetRequiredChecks(r ruleset) []requiredCheck {
+	var checks []requiredCheck
+	for _, rule := range r.Rules {
+		if rule.Type == "required_status_checks" {
+			checks = append(checks, rule.Parameters.RequiredChecks...)
+		}
+	}
+	return checks
+}
+
 // checkNoQueueRuleset checks a scratch ruleset against the no-queue route's rules (c-github-groups):
 // required_linear_history, squash as the one merge method, no merge_queue rule, and merge-bot
 // required from App 5341240 alone. A merge-method list it cannot read is UNKNOWN.
@@ -259,6 +270,24 @@ func checkNoQueueMain(id int64, bypass string, rules *[]branchRule) result {
 		out.unread("ruleset %d does not apply to main as the route needs: the rules GitHub applies to main hold no %s from it", id, strings.Join(missing, ", "))
 	}
 	return out
+}
+
+// scratchNoQueueRules reads the no-queue ruleset (scratchNoQueueRuleset, judged by
+// checkNoQueueRuleset) and what it holds main to (scratchNoQueueMain), and refuses rules that do not
+// hold main as the route needs (checkNoQueueMain). It answers what it read, also with an error.
+func (c *apiClient) scratchNoQueueRules(ctx context.Context, repo string) (ruleset, string, *[]branchRule, error) {
+	found, err := c.scratchNoQueueRuleset(ctx, repo, checkNoQueueRuleset)
+	if err != nil {
+		return found, "", nil, err
+	}
+	bypass, rules, err := c.scratchNoQueueMain(ctx, repo, found.ID)
+	if err != nil {
+		return found, bypass, rules, err
+	}
+	if held := checkNoQueueMain(found.ID, bypass, rules); len(held.unknown) > 0 {
+		return found, bypass, rules, fmt.Errorf("scratch ruleset on main: %s", strings.Join(held.unknown, "; "))
+	}
+	return found, bypass, rules, nil
 }
 
 // checkScratchEnforcement reads a recorded scratch ruleset's enforcement: a disabled or evaluate-only
