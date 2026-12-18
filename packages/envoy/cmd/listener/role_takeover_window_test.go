@@ -34,15 +34,17 @@ func TestATakeoverCopyEndsOneWindowAfterItsMessageWasFirstKept(t *testing.T) {
 	}
 	events := make([]string, len(rows))
 	keptAt := make([]time.Time, len(rows))
+	sequences := make([]uint64, len(rows))
 	for i, r := range rows {
 		frame := listenerCopy(role, r.sender, "a frame a walk forwarded, its message first kept "+r.keptAgo.String()+" before")
 		keptAt[i] = now.Add(-r.keptAgo)
 		millis := keptAt[i].UnixMilli()
 		frame.KeptAt = &millis
-		if _, err := keepTakenRoleFrame(rig.ctx, cfg, role, frame, uint64(i+1), bus.Keep{}); err != nil {
+		ack, err := keepTakenRoleFrame(rig.ctx, cfg, role, frame, uint64(i+1), bus.Keep{})
+		if err != nil {
 			t.Fatalf("copy the frame of %s to role %s's kept lane: %v", r.sender, role, err)
 		}
-		events[i] = frame.EventID
+		events[i], sequences[i] = frame.EventID, ack.Sequence
 	}
 	rig.holdClock(now.Add(15 * time.Minute))
 	rig.sweep()
@@ -52,8 +54,8 @@ func TestATakeoverCopyEndsOneWindowAfterItsMessageWasFirstKept(t *testing.T) {
 			if len(letters) != 0 {
 				t.Errorf("the copy first kept %s before was dead-lettered %+v a quarter of an hour after its copy, want it kept: its hour has not ended", r.keptAgo, letters)
 			}
-			if held := rig.copyOf(role, events[i]); held.item.EventID != events[i] {
-				t.Errorf("role %s's lane no longer holds the copy first kept %s before, want it kept", role, r.keptAgo)
+			if cursor := rig.cursor(role); cursor.Kept >= sequences[i] {
+				t.Errorf("role %s's cursor is at %d, at or past %d, the copy first kept %s before, want that copy still kept: its hour has not ended", role, cursor.Kept, sequences[i], r.keptAgo)
 			}
 			continue
 		}
