@@ -33,6 +33,9 @@ export PATH="$bin:$PATH"
 # As each CI leg does before its tests: main's history and the release tags, without their files,
 # which the two-build targets read for the previous release.
 .github/scripts/fetch-main-history.sh 2>&1 | tee -a "$out/run.txt" || echo "history fetch failed" | tee -a "$out/run.txt"
+# As each CI leg's prepare step does (ci-leg.sh cmd_prepare): the checkout's node_modules, which
+# the two-build targets' CLI bundle reads.
+bun install --frozen-lockfile --ignore-scripts 2>&1 | tail -3 | tee -a "$out/run.txt" || echo "bun install failed" | tee -a "$out/run.txt"
 
 bazel=(bazel --output_user_root=/work/bazel-root)
 status=0
