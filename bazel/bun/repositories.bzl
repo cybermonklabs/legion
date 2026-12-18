@@ -12,6 +12,12 @@ bun_cache: the Bun install cache of a project of its own, from the same frozen, 
   install over its package.json and bun.lock, for a program that runs `bun install
   --frozen-lockfile` itself: with BUN_INSTALL_CACHE_DIR naming a copy of this cache, that install
   reads no registry, and Bun checks each package against the lock's sha512 integrity.
+
+bun_install and bun_cache run each Bun command through bazel/bun/no-user-config.sh, which starts
+it with an empty environment but for HOME, XDG_CONFIG_HOME and XDG_CACHE_HOME, all a directory of
+the repository's own, its install cache and the client's proxy settings, so no user's .bunfig.toml,
+.npmrc, BUN_OPTIONS or BASH_ENV changes what an install writes; each rule fails by name where Bun
+exits 0 and writes nothing.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
@@ -102,6 +108,25 @@ def _copy(rctx, base, path):
     """Copies a file under base into the repository, byte for byte, and watches it."""
     rctx.file(path, rctx.read(base.get_child(path)), executable = False, legacy_utf8 = False)
 
+# The variables of the client's that reach a Bun command of these rules: only the proxy settings,
+# which decide whether the registry answers, not what an install writes, since Bun checks each
+# package against the lock's sha512 integrity.
+_PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"]
+
+def _bun(rctx, args, home, cache, timeout):
+    """Runs the declared Bun with args through bazel/bun/no-user-config.sh, executed directly, whose
+    first line starts it with an empty environment: HOME, XDG_CONFIG_HOME and XDG_CACHE_HOME are
+    all home, a directory of this repository's own, its install cache is cache, and nothing else of
+    the client's environment but the proxy settings reaches the command, so no user's .bunfig.toml,
+    .npmrc or BASH_ENV changes what it writes."""
+    passed = ["%s=%s" % (name, rctx.getenv(name)) for name in _PROXY_VARIABLES if rctx.getenv(name) != None]
+    return rctx.execute(
+        [rctx.path(rctx.attr._no_user_config), str(home), "BUN_INSTALL_CACHE_DIR=" + str(cache), "DO_NOT_TRACK=1"] +
+        passed + ["--", rctx.path(rctx.attr.bun)] + args,
+        timeout = timeout,
+        quiet = False,
+    )
+
 def _bun_install_impl(rctx):
     # The manifest's own directory: the workspace's root, or a project of its own below it.
     base = rctx.path(rctx.attr.package_json).dirname
@@ -129,30 +154,14 @@ def _bun_install_impl(rctx):
     # no path outside Bazel holds a byte of it.
     cache = rctx.path(".bun-cache")
     home = rctx.path(".home")
-    result = rctx.execute(
-        [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts"],
-        timeout = 1800,
-        quiet = False,
-        environment = {
-            "BUN_INSTALL_CACHE_DIR": str(cache),
-            "DO_NOT_TRACK": "1",
-            "HOME": str(home),
-        },
-    )
+    result = _bun(rctx, ["install", "--frozen-lockfile", "--ignore-scripts"], home, cache, 1800)
     if result.return_code != 0:
         fail("bun install failed:\n" + result.stdout + result.stderr)
+    if not rctx.path("node_modules").exists:
+        fail("bun install exited 0 and wrote no node_modules:\n" + result.stdout + result.stderr)
 
     # Only this fresh private install may be finalized; readers and publishers never repair it.
-    result = rctx.execute(
-        [rctx.path(rctx.attr.bun), rctx.path(rctx.attr._cyclic_bin_finalizer), str(rctx.path("."))],
-        timeout = 180,
-        quiet = False,
-        environment = {
-            "BUN_INSTALL_CACHE_DIR": str(cache),
-            "DO_NOT_TRACK": "1",
-            "HOME": str(home),
-        },
-    )
+    result = _bun(rctx, [str(rctx.path(rctx.attr._cyclic_bin_finalizer)), str(rctx.path("."))], home, cache, 180)
     if result.return_code != 0:
         fail("bun cyclic-bin finalization failed:\n" + result.stdout + result.stderr)
     rctx.delete(cache)
@@ -179,31 +188,19 @@ bun_install = repository_rule(
         "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
         "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest: //:package.json for the workspace."),
         "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
+        "_no_user_config": attr.label(default = "//bazel/bun:no-user-config.sh", allow_single_file = True),
     },
     doc = "A project's frozen, script-free install, with missing cyclic dependency bins finalized.",
 )
 
 def _bun_cache_impl(rctx):
     # The project's two files at this repository's root, its install there with a cache and a HOME
-    # of this repository's own; the install, the files and HOME are deleted after it, and the
-    # cache is kept. XDG_CONFIG_HOME is that HOME too: Bun reads a global .bunfig.toml there before
-    # $HOME, so a user's [install.cache] setting cannot turn the cache off.
+    # of this repository's own (_bun); the install, the files and HOME are deleted after it, and
+    # the cache is kept.
     base = rctx.path(rctx.attr.package_json).dirname
     for path in ["bun.lock", "package.json"]:
         _copy(rctx, base, path)
-    home = rctx.path(".home")
-    result = rctx.execute(
-        [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts"],
-        timeout = 600,
-        quiet = False,
-        environment = {
-            "BUN_INSTALL_CACHE_DIR": str(rctx.path("cache")),
-            "DO_NOT_TRACK": "1",
-            "HOME": str(home),
-            "XDG_CACHE_HOME": str(home),
-            "XDG_CONFIG_HOME": str(home),
-        },
-    )
+    result = _bun(rctx, ["install", "--frozen-lockfile", "--ignore-scripts"], rctx.path(".home"), rctx.path("cache"), 600)
     if result.return_code != 0:
         fail("bun_cache: bun install failed:\n" + result.stdout + result.stderr)
     if not rctx.path("cache").exists:
@@ -238,6 +235,7 @@ bun_cache = repository_rule(
     attrs = {
         "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
         "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest, beside its bun.lock."),
+        "_no_user_config": attr.label(default = "//bazel/bun:no-user-config.sh", allow_single_file = True),
     },
     doc = "The Bun install cache of a project's frozen, script-free install.",
 )

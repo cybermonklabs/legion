@@ -1,3 +1,4 @@
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":defs.bzl", "bun_test")
 
 exports_files(
@@ -70,6 +71,27 @@ bun_test(
     data = ["runner.sh"],
     install = False,
     script = None,
+)
+
+# no-user-config.sh, which every Bun command of repositories.bzl's rules runs through, against a
+# planted user who turns the install cache off on each route a caller's environment can carry to
+# Bun: a .bunfig.toml in HOME and XDG_CONFIG_HOME, BUN_OPTIONS=--config, an .npmrc that
+# NPM_CONFIG_USERCONFIG names, and a BASH_ENV startup file (no-user-config.test.sh says what each
+# case holds). In the sandbox, with no registry, the frozen install of tsbridge's bun.lock from its
+# declared cache (carry_typescript) fails as that user on each route alone, and passes through the
+# script inside the user's whole environment.
+tool_harness_test(
+    name = "no_user_config_test",
+    src = "no-user-config.test.sh",
+    data = [
+        "no-user-config.sh",
+        "//tools/moves/internal/tsbridge:bun.lock",
+        "//tools/moves/internal/tsbridge:package.json",
+    ],
+    tools = [
+        "bun",
+        "carry_typescript",
+    ],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
