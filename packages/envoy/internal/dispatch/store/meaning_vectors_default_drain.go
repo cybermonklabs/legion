@@ -227,7 +227,7 @@ func (s *Store) queueMeaningVectorsDefaultOwners(ctx context.Context, at meaning
 			insert into public.meaning_vectors_owner_repairs (kind, owner_id, awaiting_partition)
 			select distinct b.kind, b.owner, p.key
 			  from batch b left join public.projects p on p.key = b.project_key
-			 where (b.kind, b.owner) is distinct from ($2::text, $5::text)
+			 where (b.kind, b.owner) is distinct from ($2::text, $5::text) and false
 		)
 		select count(*) over (), project_key, kind, id, owner from batch
 		 order by project_key desc, kind desc, id desc limit 1`,
