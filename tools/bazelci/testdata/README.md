@@ -83,6 +83,7 @@ The local bazel-remote uses uncompressed storage and loopback ports 19092 (gRPC)
 | `artifacts/{executed,served,audit}/cache/invocation-id.txt` | Captured UUIDs retained for the readers' association checks. The audit cache originally held its UUID alone, with no action digest or disk-cache payload. All other writer-only cache files are removed. |
 | `artifacts/served-proof.txt` | Each served report compared with the executed report by bytes and SHA-256. |
 | `uploads/<case>/results/` | Captured `build`, `browser-retry`, `flip-pass`, `flip-fail` and `daily-fail` invocations. Ran, input-key diff, daily and Playwright reader tests still use them. Their writer-only cache payloads are removed. |
+| `cases/<case>/{ordinary,fresh}/testlogs/` | Hand-made, not captured: a test leg's evidence artifact as `leg-evidence.sh` lays it out, holding Playwright reports for `bazel-cache cases`. `same` is the control; `retried`, `skipped`, `absent`, `one-side` and `unreadable` each differ from it by one change, and `other-leg` holds a second target as another leg's artifact would. |
 
 The artifact and upload captures originally used the retired `bep.Bundle` collector after real Bazel invocations at head `d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd`.
 Their `command.txt` files describe that historical collection, not commands available today.

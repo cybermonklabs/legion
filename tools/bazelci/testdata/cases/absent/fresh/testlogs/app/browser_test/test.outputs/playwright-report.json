@@ -1,0 +1,42 @@
+{
+  "config": {},
+  "suites": [
+    {
+      "title": "chat.e2e.ts",
+      "file": "chat.e2e.ts",
+      "specs": [
+        {
+          "title": "opens the chat",
+          "file": "chat.e2e.ts",
+          "tests": [
+            { "projectName": "chromium", "status": "expected", "results": [{ "status": "passed", "retry": 0 }] }
+          ]
+        }
+      ],
+      "suites": [
+        {
+          "title": "the composer",
+          "file": "chat.e2e.ts",
+          "specs": [
+            {
+              "title": "sends a message",
+              "file": "chat.e2e.ts",
+              "tests": [
+                { "projectName": "chromium", "status": "expected", "results": [{ "status": "passed", "retry": 0 }] },
+                { "projectName": "firefox", "status": "expected", "results": [{ "status": "passed", "retry": 0 }] }
+              ]
+            },
+            {
+              "title": "is skipped on mobile",
+              "file": "chat.e2e.ts",
+              "tests": [
+                { "projectName": "chromium", "status": "skipped", "results": [{ "status": "skipped", "retry": 0 }] }
+              ]
+            }
+          ],
+          "suites": []
+        }
+      ]
+    }
+  ]
+}
