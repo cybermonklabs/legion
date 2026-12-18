@@ -17,7 +17,10 @@ go_library(
 go_analysis_test(
     name = "keyedwrite_test",
     srcs = ["keyedwrite_test.go"],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # A census test stats each module file or package directory the analyzer's data names.
+        "//packages/envoy:go_tree",  # keep
+    ],
     deps = [
         ":keyedwrite",
         "//packages/envoy/internal/lint/internal/linttest",

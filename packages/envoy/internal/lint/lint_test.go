@@ -173,7 +173,7 @@ func TestEveryAnalyzerHasAViolationAndAnAllowedForm(t *testing.T) {
 		dir := filepath.Join(analyzer.Name, "testdata")
 		var wants, allowed int
 		err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || !entry.Type().IsRegular() {
+			if err != nil || entry.IsDir() {
 				return err
 			}
 			text, err := os.ReadFile(path)

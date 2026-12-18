@@ -15,7 +15,10 @@ go_library(
 go_analysis_test(
     name = "ownerlocks_test",
     srcs = ["ownerlocks_test.go"],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # A census test stats each module file or package directory the analyzer's data names.
+        "//packages/envoy:go_tree",  # keep
+    ],
     deps = [
         ":ownerlocks",
         "@org_golang_x_tools//go/analysis/analysistest",

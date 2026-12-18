@@ -472,7 +472,7 @@ func Count(dir string) (map[string]int, error) {
 				}
 				return nil
 			}
-			if !entry.Type().IsRegular() || !strings.HasSuffix(base, ".go") || strings.HasPrefix(base, ".") || strings.HasPrefix(base, "_") {
+			if !strings.HasSuffix(base, ".go") || strings.HasPrefix(base, ".") || strings.HasPrefix(base, "_") {
 				return nil
 			}
 			relative, err := filepath.Rel(dir, name)

@@ -180,7 +180,7 @@ func TestEveryCensusPackageHasATest(t *testing.T) {
 			continue
 		}
 		if !slices.ContainsFunc(files, func(file fs.DirEntry) bool {
-			return file.Type().IsRegular() && strings.HasSuffix(file.Name(), "_test.go")
+			return !file.IsDir() && strings.HasSuffix(file.Name(), "_test.go")
 		}) {
 			t.Errorf("%s names %s, whose directory holds no _test.go file", census.census, census.path)
 		}

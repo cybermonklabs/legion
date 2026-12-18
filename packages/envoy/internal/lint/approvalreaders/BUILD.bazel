@@ -15,7 +15,10 @@ go_library(
 go_analysis_test(
     name = "approvalreaders_test",
     srcs = ["approvalreaders_test.go"],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # A census test stats each module file or package directory the analyzer's data names.
+        "//packages/envoy:go_tree",  # keep
+    ],
     embed = [":approvalreaders"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",

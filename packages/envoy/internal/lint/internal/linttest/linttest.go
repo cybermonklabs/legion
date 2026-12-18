@@ -253,7 +253,7 @@ func RequirePackages(t *testing.T, paths ...string) {
 			continue
 		}
 		if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
-			return entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".go") && !strings.HasSuffix(entry.Name(), "_test.go")
+			return !entry.IsDir() && strings.HasSuffix(entry.Name(), ".go") && !strings.HasSuffix(entry.Name(), "_test.go")
 		}) {
 			t.Errorf("the rule reads %s, whose directory holds no non-test Go file", path)
 		}

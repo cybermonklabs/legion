@@ -18,7 +18,10 @@ go_analysis_test(
         "errorbody_test.go",
         "packages_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # A census test stats each module file or package directory the analyzer's data names.
+        "//packages/envoy:go_tree",  # keep
+    ],
     embed = [":errorbody"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
