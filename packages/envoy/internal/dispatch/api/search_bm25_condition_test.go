@@ -110,15 +110,16 @@ func namedComments(read searchBM25Read, names map[string]string) []string {
 
 // bm25ConditionRun is what a plan of a bm25 read holds and ran of one kind's body list
 // (searchBM25ConditionFirst): whether it holds the kind's condition-first CTE (condition_<kind>);
-// the bitmap heap scans of search_items in that CTE whose every bitmap index scan reads
-// searchItemsSearchIndex, and how many times they ran; every other read of search_items or bitmap
-// index scan in it, outside the subplans of its filters; how many times the read answered those rows,
-// the CTE's scan outside the InitPlans that count them; and how many times the ordered scan of
-// the kind's own bm25 index ran. Run counts are 0 in a plan explained without ANALYZE.
+// the reads of search_items by ctid in that CTE (Tid Scan), the kind's rows of the condition's
+// candidates (searchBM25CandidatesOf), and how many times they ran; every other read of
+// search_items or bitmap index scan in it, outside the subplans of its filters; how many times the
+// read answered those rows, the CTE's scan outside the InitPlans that count them; and how many
+// times the ordered scan of the kind's own bm25 index ran. Run counts are 0 in a plan explained
+// without ANALYZE.
 type bm25ConditionRun struct {
 	cte                        bool
-	ginScans                   int
-	ginRuns, answered, scanned float64
+	tidScans                   int
+	tidRuns, answered, scanned float64
 	other                      []string
 }
 
@@ -147,11 +148,11 @@ func bm25ConditionRuns(t testing.TB, plan json.RawMessage) map[string]bm25Condit
 						continue
 					}
 					switch {
-					case read.Type == "Bitmap Index Scan" && read.Index != searchItemsSearchIndex:
+					case read.Type == "Bitmap Index Scan":
 						run.other = append(run.other, read.String())
-					case read.Relation == "search_items" && read.Type == "Bitmap Heap Scan":
-						run.ginScans++
-						run.ginRuns += read.Loops
+					case read.Relation == "search_items" && read.Type == "Tid Scan":
+						run.tidScans++
+						run.tidRuns += read.Loops
 					case read.Relation == "search_items":
 						run.other = append(run.other, read.String())
 					}
@@ -168,8 +169,8 @@ func bm25ConditionRuns(t testing.TB, plan json.RawMessage) map[string]bm25Condit
 }
 
 // requireConditionFirstBodies holds an analyzed plan of a bm25 read to answering the body
-// candidates of each kind of kinds from its condition-first rows: read through the GIN index alone
-// and answered, with the ordered scan of the kind's own bm25 index never run.
+// candidates of each kind of kinds from its condition-first rows: read by ctid from the condition's
+// candidates alone and answered, with the ordered scan of the kind's own bm25 index never run.
 func requireConditionFirstBodies(tb testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
 	tb.Helper()
 	runs := bm25ConditionRuns(tb, plan)
@@ -178,10 +179,10 @@ func requireConditionFirstBodies(tb testing.TB, name string, plan json.RawMessag
 			continue
 		}
 		run := runs[kind]
-		if !run.cte || run.ginScans != 1 || run.ginRuns < 1 || len(run.other) > 0 || run.answered < 1 || run.scanned != 0 {
-			tb.Errorf("%s: %s's condition-first rows (CTE held %v) read through %s by %d scans run %v times, by other reads %v, "+
-				"answered %v times, and its ordered scan of %s run %v times; want them read through the GIN index alone and "+
-				"answered, and no ordered scan:\n%s", name, kind, run.cte, searchItemsSearchIndex, run.ginScans, run.ginRuns, run.other,
+		if !run.cte || run.tidScans != 1 || run.tidRuns < 1 || len(run.other) > 0 || run.answered < 1 || run.scanned != 0 {
+			tb.Errorf("%s: %s's condition-first rows (CTE held %v) read by ctid by %d scans run %v times, by other reads %v, "+
+				"answered %v times, and its ordered scan of %s run %v times; want them read by ctid alone and "+
+				"answered, and no ordered scan:\n%s", name, kind, run.cte, run.tidScans, run.tidRuns, run.other,
 				run.answered, searchBM25KindIndex(kind), run.scanned, explaintest.Outline(tb, plan))
 		}
 	}
@@ -242,7 +243,7 @@ func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 		t.Errorf("the read's body list is %v, want every comment that meets the phrase, scored from its text: %v", got, want)
 	}
 
-	control, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25RescoreDepth, 0)
+	control, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25RescoreDepth, 0, searchBM25ConditionCandidateLimit)
 	controlPlan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", control, path, parameters)
 	explaintest.RequireControlFails(t, "the read with the cut-off at 0", "the control",
 		"a read that answered each kind from its condition-first rows from one that scanned the kind's index in score order",
@@ -271,9 +272,9 @@ func TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan(t *testing.T)
 	parameters := conditionSearch(conditionPhrase)
 	drainSearchItems(t, ctx, w.database)
 	kinds := parameters.kinds.candidateKinds()
-	read, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25RescoreDepth, 2)
+	read, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25RescoreDepth, 2, searchBM25ConditionCandidateLimit)
 	before, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, searchIndexSetOf(t, searchBM25CountIndex),
-		searchBM25Narrow, searchBM25RescoreDepth, 2)
+		searchBM25Narrow, searchBM25RescoreDepth, 2, searchBM25ConditionCandidateLimit)
 	if strings.Contains(before, "condition_") {
 		t.Fatalf("the read while the GIN index is missing holds condition-first rows:\n%s", before)
 	}
@@ -324,7 +325,7 @@ func TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff(t *testing.T) {
 	}
 	parameters := searchParameters{text: conditionPhrase, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
 	kinds := parameters.kinds.candidateKinds()
-	read, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25RescoreDepth, 2)
+	read, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25RescoreDepth, 2, searchBM25ConditionCandidateLimit)
 
 	plan := explainBM25Read(t, ctx, f.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
 	requireConditionFirstBodies(t, "bob's read at a cut-off of 2", plan, kinds)
@@ -440,7 +441,7 @@ func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	kinds := parameters.kinds.candidateKinds()
 	read := bm25ReadOn(parameters, searchBM25Narrow)
 	before, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, searchIndexSetOf(t, searchBM25CountIndex),
-		searchBM25Narrow, searchBM25RescoreDepth, searchBM25ConditionCutoff)
+		searchBM25Narrow, searchBM25RescoreDepth, searchBM25ConditionCutoff, searchBM25ConditionCandidateLimit)
 	for _, kind := range searchIndexedKinds {
 		if !strings.Contains(read, "condition_"+kind+" as materialized") {
 			t.Errorf("the narrow read holds no condition-first rows of %s, so this test checks nothing of them:\n%s", kind, read)
@@ -468,39 +469,72 @@ func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	}
 }
 
+// bm25ConditionCandidateReads is how a plan of a bm25 read reads search_items in the CTE of the
+// scan of the condition's words (searchBM25ConditionCandidates): whether it holds that CTE, how
+// many bitmap heap scans of the table there read it through searchItemsSearchIndex alone, and every
+// other read of the table or bitmap index scan there.
+func bm25ConditionCandidateReads(tb testing.TB, plan json.RawMessage) (held bool, ginScans int, other []string) {
+	tb.Helper()
+	nodes := explaintest.Nodes(tb, plan)
+	for at, node := range nodes {
+		if node.SubplanName != "CTE "+searchBM25ConditionWordsName {
+			continue
+		}
+		held = true
+		for _, below := range explaintest.Subtree(nodes, at) {
+			read := nodes[below]
+			switch {
+			case read.Type == "Bitmap Index Scan" && read.Index != searchItemsSearchIndex:
+				other = append(other, read.String())
+			case read.Relation == "search_items" && read.Type == "Bitmap Heap Scan":
+				ginScans++
+			case read.Relation == "search_items":
+				other = append(other, read.String())
+			}
+		}
+	}
+	return held, ginScans, other
+}
+
 // requireConditionFirstThroughGIN holds a plan of the bm25 read of a query that writes a condition
-// to reading the condition-first rows of each kind of kinds by one bitmap heap scan of search_items
-// whose every bitmap index scan reads searchItemsSearchIndex, and by no other read of the table.
+// to reading the condition's candidates by one bitmap heap scan of search_items whose every bitmap
+// index scan reads searchItemsSearchIndex, and by no other read of the table, and the condition-first
+// rows of each kind of kinds by ctid from them alone.
 func requireConditionFirstThroughGIN(tb testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
 	tb.Helper()
+	if held, ginScans, other := bm25ConditionCandidateReads(tb, plan); !held || ginScans != 1 || len(other) > 0 {
+		tb.Errorf("%s reads the condition's candidates (CTE held %v) by %d bitmap heap scans through %s alone and by %v, "+
+			"want one such scan and no other read:\n%s", name, held, ginScans, searchItemsSearchIndex, other, explaintest.Outline(tb, plan))
+	}
 	runs := bm25ConditionRuns(tb, plan)
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		if run := runs[kind]; !run.cte || run.ginScans != 1 || len(run.other) > 0 {
-			tb.Errorf("%s reads %s's condition-first rows (CTE held %v) by %d bitmap heap scans through %s alone and by %v, "+
-				"want one such scan and no other read:\n%s", name, kind, run.cte, run.ginScans, searchItemsSearchIndex, run.other,
+		if run := runs[kind]; !run.cte || run.tidScans != 1 || len(run.other) > 0 {
+			tb.Errorf("%s reads %s's condition-first rows (CTE held %v) by %d reads by ctid and by %v, "+
+				"want one read by ctid and no other read:\n%s", name, kind, run.cte, run.tidScans, run.other,
 				explaintest.Outline(tb, plan))
 		}
 	}
 }
 
-// The condition-first rows of each kind are read through the GIN index, search_items_search
+// The condition's candidates are read through the GIN index, search_items_search
+// (searchBM25ConditionCandidates), and each kind's condition-first rows by ctid from them
 // (searchBM25ConditionFirst), under the read's own settings, which turn sequential scans, bitmap
 // scans and sorts off (searchBM25PlanSettings) and which the condition-first rows change nothing
-// of: in the plan of the read of a query that writes a condition, each kind's CTE reads
-// search_items by one bitmap heap scan whose every bitmap index scan reads that index, and by no
-// other read, for a search of every kind and for one of comments, whose ordered scans test the
-// kinds it asks for (searchBM25KindFilter). PostgreSQL reads a GIN index by a bitmap scan alone, so
-// that read and a sequential scan of search_items each count one disabled plan node, and the
-// planner, which counts those first, chooses between the two by cost; a read through a btree index
-// of the kind counts none, so the CTE tests its kind written `(s.kind = 'comment') is true`, which
-// no index serves, and holds none of the kinds the search asks for.
+// of, for a search of every kind and for one of comments, whose ordered scans test the kinds it asks
+// for (searchBM25KindFilter). PostgreSQL reads a GIN index by a bitmap scan alone, so that read and
+// a sequential scan of search_items each count one disabled plan node, and the planner, which
+// counts those first, chooses between the two by cost, for the scan's every row, since it is a CTE
+// of its own (condition_words): so the candidates of a condition few items hold read the index, as
+// production's do, and the fixture holds 5,000 other comments, analyzed, since a table of a few
+// dozen items reads whole for less than through any index. The candidates test no kind, so no
+// btree index of the kind competes, and each kind's CTE tests its kind written `(s.kind =
+// 'comment') is true` beside its ctid test, so none competes there either.
 //
-// Control: the comments' CTE with its kind tested bare (`s.kind = 'comment'`), which a btree index
-// of the kind serves (search_items_kind_written_at, search_items_pkey), reads through that index and
-// fails the check.
+// Control: the read with the candidates' test of the condition written `(...) is true`, which no
+// index serves, reads the candidates by a sequential scan and fails the check.
 func TestTheConditionFirstRowsAreReadThroughTheGINIndex(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "CONDGIN", "Harbour survey", "Readings of the old pump house.")
@@ -509,6 +543,11 @@ func TestTheConditionFirstRowsAreReadThroughTheGINIndex(t *testing.T) {
 		w.comment(t, conditionMatch(times+1))
 	}
 	writeConditionDecoys(t, w, 20)
+	if _, err := w.database.Pool.Exec(ctx, `insert into comments (issue_key, author, body)
+		select $1, '{"kind":"user","id":"alice"}', 'filler ' || md5(n::text) from generate_series(1, 5000) n`, w.issue); err != nil {
+		t.Fatalf("write 5,000 other comments: %v", err)
+	}
+	drainThenAnalyze(t, ctx, w.database, "analyze search_items")
 	comments, _ := parseSearchKinds([]string{"comment"})
 	every, ofComments := conditionSearch(conditionPhrase), conditionSearch(conditionPhrase)
 	ofComments.kinds = comments
@@ -518,13 +557,14 @@ func TestTheConditionFirstRowsAreReadThroughTheGINIndex(t *testing.T) {
 	}
 
 	read := bm25ReadOn(ofComments, searchBM25Narrow)
-	bare := strings.Replace(read, "(s.kind = 'comment') is true", "s.kind = 'comment'", 1)
-	if bare == read {
-		t.Fatalf("the comments' read holds no kind test written `(s.kind = 'comment') is true` to plant the control in:\n%s", read)
+	test := searchBM25ConditionCandidateTest(searchParam(searchBM25ReadParams(searchSince).must))
+	unindexed := strings.Replace(read, test, "("+test+") is true", 1)
+	if unindexed == read {
+		t.Fatalf("the comments' read holds no candidates' test of the condition to plant the control in:\n%s", read)
 	}
-	control := explainBM25Read(t, ctx, w.database, "explain (format json) ", bare, searchBM25Narrow, ofComments)
-	explaintest.RequireControlFails(t, "the comments' read with its condition-first kind tested bare", "the control",
-		"a read of the condition-first rows through the GIN index from one through an index of the kind", control,
+	control := explainBM25Read(t, ctx, w.database, "explain (format json) ", unindexed, searchBM25Narrow, ofComments)
+	explaintest.RequireControlFails(t, "the comments' read with its candidates' test written `is true`", "the control",
+		"a read of the condition's candidates through the GIN index from one through no index", control,
 		func(tb testing.TB) {
 			requireConditionFirstThroughGIN(tb, "the control", control, comments.candidateKinds())
 		})
@@ -598,11 +638,149 @@ func TestTheReadOfAConditionPlansEveryOtherReadAsBefore(t *testing.T) {
 		}
 	}
 	before, _ := searchBM25ReadSQL(searchOneProject, searchSince, parameters.kinds.candidateKinds(), searchIndexSetOf(t, searchBM25CountIndex),
-		searchBM25Narrow, searchBM25RescoreDepth, searchBM25ConditionCutoff)
+		searchBM25Narrow, searchBM25RescoreDepth, searchBM25ConditionCutoff, searchBM25ConditionCandidateLimit)
 	beforePlan := bm25ReadPlanUnder(t, ctx, w.database, before, parameters)
 	requireTheSameReadsOutsideConditions(t, "the read of the phrase", bm25ReadPlanUnder(t, ctx, w.database, read, parameters), beforePlan)
 	bitmaps := bm25ReadPlanUnder(t, ctx, w.database, read, parameters, "set local enable_bitmapscan = on")
 	explaintest.RequireControlFails(t, "the read of the phrase with bitmap scans on", "the control",
 		"a read that plans its other reads as before from one whose other reads a setting changed", bitmaps,
 		func(tb testing.TB) { requireTheSameReadsOutsideConditions(tb, "the control", bitmaps, beforePlan) })
+}
+
+// requireTheConditionReadOnce holds an analyzed plan of a bm25 read of a query that writes a
+// condition to reading the condition's matches once between every kind: one read of search_items,
+// run once, in the CTE condition_words (searchBM25ConditionCandidates), and each kind's
+// condition-first rows read from them by ctid alone, with no read of the table of their own. How
+// condition_words reads the table is TestTheConditionFirstRowsAreReadThroughTheGINIndex's check.
+func requireTheConditionReadOnce(tb testing.TB, name string, plan json.RawMessage) {
+	tb.Helper()
+	nodes := explaintest.Nodes(tb, plan)
+	var words []string
+	var runs float64
+	for at, node := range nodes {
+		if node.SubplanName != "CTE "+searchBM25ConditionWordsName {
+			continue
+		}
+		for _, below := range explaintest.Subtree(nodes, at) {
+			if nodes[below].Relation == "search_items" {
+				words = append(words, nodes[below].String())
+				runs += nodes[below].Loops
+			}
+		}
+	}
+	var own []string
+	for kind, run := range bm25ConditionRuns(tb, plan) {
+		for _, read := range run.other {
+			own = append(own, kind+": "+read)
+		}
+	}
+	if len(words) != 1 || runs != 1 || len(own) > 0 {
+		tb.Errorf("%s reads the condition's words by %d reads of search_items in %s run %v times, and its kinds read %v "+
+			"of their own; want one read there, run once, and none of the kinds' own:\n  %s\n%s", name, len(words),
+			searchBM25ConditionWordsName, runs, own, strings.Join(words, "\n  "), explaintest.Outline(tb, plan))
+	}
+}
+
+// The kinds of the read of a query that writes a condition read the condition's matches once
+// between them (searchBM25ConditionCandidates): one read of search_items, run once, and each kind's
+// condition-first rows then read those of its kind by ctid. On production on 2026-12-18 each kind
+// read them itself, so the heap recheck of a phrase ran five times over the same rows: 15.0 s of the
+// 15.2 s the read of `"rows not filed"` took
+// (dispatch://INFRA-8556/artifact/infra8556-condreal-part1-production-txt and its seven siblings).
+//
+// Control: the read with each kind's ctid test planted as the candidates' own test of the condition,
+// so each kind reads its rows from the table itself as the read first did, reads them once a kind
+// and fails the check.
+func TestTheKindsReadTheConditionOnce(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "CONDONCE", "Harbour survey", "Readings of the old pump house.")
+	ctx := context.Background()
+	for times := range 3 {
+		w.comment(t, conditionMatch(times+1))
+	}
+	writeConditionDecoys(t, w, 20)
+	parameters := conditionSearch(conditionPhrase)
+	drainSearchItems(t, ctx, w.database)
+	kinds := parameters.kinds.candidateKinds()
+	read := bm25ReadOn(parameters, searchBM25Narrow)
+	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
+	requireTheConditionReadOnce(t, "the read", plan)
+	requireConditionFirstBodies(t, "the read", plan, kinds)
+
+	control := read
+	must := searchParam(searchBM25ReadParams(searchSince).must)
+	for _, kind := range searchIndexedKinds {
+		planted := strings.Replace(control, searchBM25CandidatesOf(kind), searchBM25ConditionCandidateTest(must), 1)
+		if planted == control {
+			t.Fatalf("the read holds no ctid test of %s's candidates to plant the control in:\n%s", kind, read)
+		}
+		control = planted
+	}
+	controlPlan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", control, searchBM25Narrow, parameters)
+	explaintest.RequireControlFails(t, "the read with each kind reading the condition itself", "the control",
+		"a read whose kinds read the condition's matches once between them from one that read them once a kind",
+		controlPlan, func(tb testing.TB) { requireTheConditionReadOnce(tb, "the control", controlPlan) })
+}
+
+// A condition whose words more rows hold than the candidate limit reads each kind's ordered scan,
+// as the read before condition-first rows did (searchBM25ConditionCandidates): the candidates are
+// read to one past the limit and no further, no kind's condition-first rows are read or answered,
+// and the read answers what the read without condition-first rows answers (the read while the GIN
+// index is missing, which holds none). On production on 2026-12-18 a condition's rows cost the
+// read about what its candidates cost, 6.2 s for 94,095 and 15.0 s for 218,163, where the ordered
+// scans took 1.0 s and 0.9 s. Read at a limit of 10, the fixture's 3 comments that meet the phrase
+// and 20 that hold both words apart are 23 candidates, past the limit.
+//
+// Control: the read at searchBM25ConditionCandidateLimit, which 23 candidates are within, answers the
+// comments from their condition-first rows and fails the plan's check.
+func TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "CONDWIDE", "Harbour survey", "Readings of the old pump house.")
+	ctx := context.Background()
+	for times := range 3 {
+		w.comment(t, conditionMatch(times+1))
+	}
+	writeConditionDecoys(t, w, 20)
+	parameters := conditionSearch(conditionPhrase)
+	drainSearchItems(t, ctx, w.database)
+	kinds := parameters.kinds.candidateKinds()
+	const limit = 10
+	read, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25RescoreDepth, searchBM25ConditionCutoff, limit)
+	before, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, searchIndexSetOf(t, searchBM25CountIndex),
+		searchBM25Narrow, searchBM25RescoreDepth, searchBM25ConditionCutoff, limit)
+
+	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchBM25Narrow, parameters)
+	for _, kind := range kinds.ranked() {
+		requireOrderedBody(t, "the read at a candidate limit of 10", plan, kind)
+		if run := bm25ConditionRuns(t, plan)[kind]; run.tidRuns != 0 {
+			t.Errorf("the read at a candidate limit of 10 read %s's condition-first rows %v times, want none", kind, run.tidRuns)
+		}
+	}
+	if got := bm25ConditionCandidatesRead(t, plan); got != limit+1 {
+		t.Errorf("the read at a candidate limit of 10 read %v candidates, want one past the limit, %d", got, limit+1)
+	}
+	got := bm25ReadAnswerOf(t, ctx, w.database, read, searchBM25Narrow, parameters)
+	want := bm25ReadAnswerOf(t, ctx, w.database, before, searchBM25Narrow, parameters)
+	if !slices.Equal(got.lists, want.lists) || !slices.Equal(got.kinds, want.kinds) || !slices.Equal(got.ids, want.ids) {
+		t.Errorf("the read at a candidate limit of 10 answers %v %v %v, want the read without condition-first rows' %v %v %v",
+			got.lists, got.kinds, got.ids, want.lists, want.kinds, want.ids)
+	}
+
+	control := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOn(parameters, searchBM25Narrow), searchBM25Narrow, parameters)
+	explaintest.RequireControlFails(t, "the read at searchBM25ConditionCandidateLimit", "the control",
+		"a read that scanned the kinds' indexes in score order from one that answered their condition-first rows",
+		control, func(tb testing.TB) { requireOrderedBody(tb, "the control", control, "comment") })
+}
+
+// bm25ConditionCandidatesRead is how many rows the CTE condition_candidates of an analyzed plan of a
+// bm25 read handed back (searchBM25ConditionCandidates), 0 where it holds none.
+func bm25ConditionCandidatesRead(tb testing.TB, plan json.RawMessage) float64 {
+	tb.Helper()
+	nodes := explaintest.Nodes(tb, plan)
+	for _, node := range nodes {
+		if node.SubplanName == "CTE "+searchBM25ConditionCandidatesName {
+			return node.Rows * node.Loops
+		}
+	}
+	return 0
 }
