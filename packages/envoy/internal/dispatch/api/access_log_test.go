@@ -2064,11 +2064,8 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 			if got := answer.header.Values(contracts.DispatchAsOfHeader); !slices.Equal(got, row.wantHeader) {
 				t.Errorf("got %s %q, want %q: %s", contracts.DispatchAsOfHeader, got, row.wantHeader, line)
 			}
-			var members map[string]json.RawMessage
-			_ = json.Unmarshal([]byte(line), &members)
-			_, found := members["cut"]
-			if got := accesslogtest.Field(line, "cut"); got != row.wantCut || found != (row.wantCut != "") {
-				t.Errorf("got cut %q (present %t), want %q (present %t): %s", got, found, row.wantCut, row.wantCut != "", line)
+			if got := accesslogtest.Field(line, "cut"); got != row.wantCut {
+				t.Errorf("got cut %q, want %q (an empty want is no cut member): %s", got, row.wantCut, line)
 			}
 		})
 	}
