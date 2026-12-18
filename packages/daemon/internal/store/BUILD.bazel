@@ -20,6 +20,7 @@ go_library(
         "issue_release.go",
         "issue_suspend.go",
         "kept_decisions.go",
+        "launch_replay.go",
         "left_sessions.go",
         "merge_read_slot.go",
         "merged_heads.go",
