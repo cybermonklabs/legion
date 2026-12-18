@@ -140,6 +140,9 @@ theorem DoneSince.keeps {s : State} {y z : Stepping} (h : DoneSince s y) (hk : K
     obtain ⟨h3, h4⟩ := h.2.2.2 i h1
     exact ⟨h3, h4.trans h2⟩
 
+theorem NoNew.keeps {s : State} {x y : Stepping} (h : NoNew s x) (hk : KeepsDone x y) : DoneSince s y :=
+  h.doneSince.keeps hk
+
 end DoneOnly
 
 /-! ## What a step writes before it makes a task done -/
