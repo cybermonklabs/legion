@@ -38,7 +38,6 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
-import { stackBucketName } from "./file-store-buckets";
 import { type StackBus, stackBus } from "./harness-bus";
 import { githubEventsRun, webhookSecretVariable } from "./harness-github-events";
 import { type HarnessListener, harnessSigningKey } from "./harness-listeners";
@@ -391,19 +390,26 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
   };
 }
 
+/** The bucket of stack `index` in a run of more than one stack, beside the caller's `bucket`. The
+ *  real-stack browser groups list the file store's buckets by the same names
+ *  (`.github/scripts/dispatch-browser-shard-suite.sh`), so the store's preparation makes and grows
+ *  the buckets the stacks write into. */
+function stackBucketName(bucket: string, index: number): string {
+  return `${bucket}-worker-${index}`;
+}
+
 /** The stack's bucket in the file store the caller started, made here with one request. A bucket
  *  is mutable state every stack would otherwise share; a run of one stack keeps the caller's own,
- *  the bucket it made itself (`.github/workflows/dispatch-browser.yaml`'s shard job). Its name is
- *  `e2e/file-store-buckets.ts`'s, whose list of a run's buckets the shard job's preparation makes.
+ *  the bucket the caller's store preparation made.
  *
  *  The store's answer that this very bucket already exists is the bucket the store's preparation
- *  made, and the stack takes it once a HeadBucket finds it there. The shard job's preparation
- *  (`.github/scripts/dispatch-browser-wait-for-store.sh`) makes every stack's bucket before any
- *  write so it can grow each bucket's collection first, which keeps every write off growing a
- *  collection (`packages/envoy/internal/tests3/one-collection.sh`); it cannot leave the bucket to
- *  this request, because SeaweedFS 3.97 refuses a bucket whose collection exists with
- *  BucketAlreadyExists (weed/s3api/s3api_bucket_handlers.go:113-138 at its tag 3.97). Only that
- *  code is taken; every other answer is a refusal. */
+ *  made, and the stack takes it once a HeadBucket finds it there. A real-stack browser group's
+ *  preparation (`.github/scripts/dispatch-browser-wait-for-store.sh`, which runs
+ *  `packages/envoy/internal/tests3/one-collection.sh`) makes every stack's bucket and grows its
+ *  collection before any write, which keeps every write off growing a collection; SeaweedFS 3.97
+ *  then refuses this PUT with BucketAlreadyExists, for a bucket that exists and for a name an
+ *  existing collection has alike (weed/s3api/s3api_bucket_handlers.go:111-137 at its tag 3.97).
+ *  Only that code is taken; every other answer is a refusal. */
 async function stackBucket(
   index: number,
   count: number,

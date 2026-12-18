@@ -744,13 +744,15 @@ postgres_start() {
 }
 
 # file_store_start starts the S3 file store with the shard job's command, its log where
-# .github/scripts/dispatch-browser-wait-for-store.sh reads it ($RUNNER_TEMP/weed.log).
+# .github/scripts/dispatch-browser-wait-for-store.sh reads it ($RUNNER_TEMP/weed.log), and the
+# filer's own files in dispatch-e2e-objects, the first collection of the list that step passes.
 file_store_start() {
   set -euo pipefail
   mkdir -p "$dgv_work/weed" "$dgv_store_dir"
   nohup weed server -s3 -dir="$dgv_work/weed" -ip=127.0.0.1 -s3.port=18333 \
     -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-    -master.raftHashicorp -master.raftBootstrap >"$dgv_store_dir/weed.log" 2>&1 </dev/null &
+    -master.raftHashicorp -master.raftBootstrap -filer.collection=dispatch-e2e-objects \
+    >"$dgv_store_dir/weed.log" 2>&1 </dev/null &
   echo "$!" >"$dgv_work/weed.pid"
   echo "weed server pid $!, its log $dgv_store_dir/weed.log"
 }
@@ -942,8 +944,15 @@ step static-binaries "$ordinary" "$envoy" static_binaries
 step connections "$every" "$envoy" read_connections
 step postgres 'c-snippet, c-github-account, c-snippet-lifetimes' "$dispatch_tree" postgres_start
 step file-store "$ordinary" "$dgv_work" file_store_start
+# The store's collections: the filer's own and the ordinary profile's bucket, the one its single
+# worker's one stack writes into (packages/dispatch/e2e/harness-pool.ts's stackBucket). The wait
+# is a bash script that sources the tree's scripts/e2e/lib/process-tree.sh and reads the ordinary
+# profile's endpoint and bucket (profile_env), which the step's environment does not carry.
 step file-store-ready "$ordinary" "$dispatch_tree" \
-  env RUNNER_TEMP="$dgv_store_dir" sh .github/scripts/dispatch-browser-wait-for-store.sh
+  env RUNNER_TEMP="$dgv_store_dir" GITHUB_WORKSPACE="$dispatch_tree" \
+  DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333 DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files \
+  bash .github/scripts/dispatch-browser-wait-for-store.sh \
+  "$(cat "$dgv_work/weed.pid")" dispatch-e2e-objects,dispatch-e2e-files
 step chromium "$every" "$web" chromium_launch
 
 # The checks' words name their specs and the profiles they run under, and no Go test: these

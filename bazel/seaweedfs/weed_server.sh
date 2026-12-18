@@ -11,8 +11,10 @@
 # `server` it ran, and -master.raftHashicorp -master.raftBootstrap make a one-node master its own
 # leader within a second rather than about 19 s
 # (.github/ci-notes/dispatch-browser.md, "The file store the shard job starts, and the flags it
-# needs"). The filer's and the S3 gateway's unix sockets go in svcinit's short socket directory,
-# not weed's default /tmp/seaweedfs-<name>-<port>.sock, so no run leaves one behind.
+# needs"). -filer.collection=tests3 is the collection the filer writes its own files into
+# (collection in seaweedfs.go), which one-collection.sh grows before anything is written. The
+# filer's and the S3 gateway's unix sockets go in svcinit's short socket directory, not weed's
+# default /tmp/seaweedfs-<name>-<port>.sock, so no run leaves one behind.
 #
 # Usage: WEED=<runfiles path of weed> LOG=<file> SOCKETS=<directory> weed_server.sh <flag>...
 #   Each flag goes on weed server's command line after the settings above: the itest_service
@@ -50,6 +52,6 @@ if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
 fi
 exec "$runfiles/$WEED" server -dir="$data" -ip=127.0.0.1 -s3 \
   -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-  -master.raftHashicorp -master.raftBootstrap \
+  -master.raftHashicorp -master.raftBootstrap -filer.collection=tests3 \
   -filer.localSocket="$SOCKETS/seaweedfs-filer.sock" -s3.localSocket="$SOCKETS/seaweedfs-s3.sock" \
   "$@" >>"$LOG" 2>&1

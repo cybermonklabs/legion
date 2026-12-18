@@ -173,9 +173,10 @@ group_outputs() {
   )
   if [ "$stack" = real ]; then
     echo "$identity store log" > "$source/dispatch-e2e-record/weed.log"
-    printf 'collection=dispatch-e2e-objects\nbucket=%s\n' "$identity" \
+    printf 'collections=dispatch-e2e-objects,%s\n' "$identity" \
       > "$source/dispatch-e2e-record/file-store-prepared.txt"
-    printf 'collection=dispatch-e2e-objects\nstatus=0\n' > "$source/dispatch-e2e-record/file-store-check.txt"
+    printf 'collections=dispatch-e2e-objects,%s\nstep=check\nstatus=0\n' "$identity" \
+      > "$source/dispatch-e2e-record/file-store-check.txt"
     names+=(dispatch-e2e-record/weed.log dispatch-e2e-record/file-store-prepared.txt
       dispatch-e2e-record/file-store-check.txt)
   fi

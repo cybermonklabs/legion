@@ -121,15 +121,7 @@ case "$1" in
     while IFS= read -r command; do
       printf '%s\n' "$command" >> "$CONTROL/store.commands"
       case "$command" in
-        'fs.configure -locationPrefix='*) ;;
-        fs.configure)
-          if [ "$MODE" = prepare-failure ]; then
-            echo '{}'
-          else
-            echo '{"locationPrefix":"/","collection":"dispatch-e2e-objects","replication":"000"}'
-          fi
-          ;;
-        'fs.mkdir '*)
+        's3.bucket.create -name '*)
           if [ "$MODE" = signal-preparation ] || [ "$MODE" = signal-group ] || [ "$MODE" = preparation-timeout ]; then
             echo "$$" > "$CONTROL/preparation.pid"
             "$REAL_TIMEOUT" 300 sleep 300 & nested=$!
@@ -140,9 +132,27 @@ case "$1" in
             : > "$CONTROL/readiness.ready"
             wait "$nested"
           fi
-          printf 'procesing name:"%s"\n' "${command##*/}" >> "$RUNNER_TEMP/weed.log"
+          bucket=${command#'s3.bucket.create -name '}
+          # As weed shell does over a command that fails: an error line, and the shell goes on.
+          if [ "$MODE" = prepare-failure ] && [ "$bucket" = dispatch-e2e-files ]; then
+            echo "error: the stand-in made no bucket $bucket"
+          else
+            echo "created bucket $bucket"
+            printf '%s\n' "$bucket" >> "$CONTROL/buckets"
+          fi
           ;;
-        collection.list) echo 'collection:"dispatch-e2e-objects" volumeCount:7' ;;
+        s3.bucket.list)
+          if [ -f "$CONTROL/buckets" ]; then
+            while IFS= read -r bucket; do printf '  %s\tsize:0\tchunk:0\n' "$bucket"; done < "$CONTROL/buckets"
+          fi
+          ;;
+        collection.list)
+          # The collections the master grew (the wget stand-in), and one more where the case says.
+          if [ -f "$CONTROL/collections" ]; then
+            while IFS= read -r grown; do printf 'collection:"%s"\tvolumeCount:1\n' "$grown"; done < "$CONTROL/collections"
+          fi
+          [ "$MODE" != collection-failure ] || printf 'collection:"elsewhere"\tvolumeCount:1\n'
+          ;;
         *) echo "unexpected weed command: $command" >&2; exit 2 ;;
       esac
     done
@@ -154,6 +164,15 @@ STANDIN
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$CONTROL/master.calls"
+url=${!#}
+case "$url" in
+  */vol/grow\?collection=*'&count=1')
+    grown=${url#*/vol/grow?collection=}
+    printf '%s\n' "${grown%&count=1}" >> "$CONTROL/collections"
+    echo '{"count":1}'
+    exit 0
+    ;;
+esac
 # A master whose volume server has gone lists no data node, and so no "Url".
 if [ -e "$CONTROL/store.deregistered" ]; then
   echo '{"Topology":{"DataCenters":[{"Id":"DefaultDataCenter","Racks":[{"Id":"DefaultRack","DataNodes":null}]}]}}'
@@ -227,6 +246,8 @@ echo 'worker diagnostic' > "$RUNNER_TEMP/dispatch-e2e-run-fixture/worker-0/log/d
 [ "$MODE" = no-tests ] || echo 'Running 4 tests using 4 workers'
 case "$MODE" in
   growth | failed-growth | group-signal-growth) echo 'volume grow &{unexpected}' >> "$RUNNER_TEMP/weed.log" ;;
+  # A collection outside the list, which only the final check's list of the collections names.
+  collection-growth) echo elsewhere >> "$CONTROL/collections" ;;
   store-dies) kill -TERM "$(cat "$CONTROL/store.pid")"; while kill -0 "$(cat "$CONTROL/store.pid")" 2>/dev/null; do sleep 0.1; done ;;
 esac
 case "$MODE" in
@@ -430,6 +451,11 @@ stopped() {
   [ -f "$file" ] && [ -z "$(proc_start "$(cat "$file")")" ] && echo true || echo false
 }
 
+# The lane bucket, and the store's collections a real-stack group of four workers prepares and
+# checks: the filer's own, the lane bucket and each stack's bucket.
+bucket=dispatch-e2e-files
+collections=dispatch-e2e-objects,$bucket,$bucket-worker-0,$bucket-worker-1,$bucket-worker-2,$bucket-worker-3
+
 for lane in full pull-request; do
   echo "case: $lane owns its store and restores all output from its own runtime"
   dir=$(fixture "$lane")
@@ -459,11 +485,18 @@ for lane in full pull-request; do
     "$(grep -qxE '[0-9]+' "$dir/outputs/leg-report/rows/$lane-shard-1.seconds" && echo true || echo false)"
   check 'keeps traces' "$(is "$(cat "$dir/outputs/test-results/trace.zip")" trace)"
   check 'removes only its private runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && [ -d "$dir/temp" ] && echo true || echo false)"
-  bucket=dispatch-e2e-files
   check 'keeps its real preparation receipt' \
-    "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-prepared.txt")" "$(printf 'collection=dispatch-e2e-objects\nbucket=%s' "$bucket")")"
+    "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-prepared.txt")" "collections=$collections")"
   check 'keeps the actual final check status' \
-    "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstep=check\nstatus=0')")"
+    "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collections=%s\nstep=check\nstatus=0' "$collections")")"
+  check 'starts its store with the first collection of the list as the filer'"'"'s own' \
+    "$(contains "$(cat "$dir/control/store.args")" '-filer.collection=dispatch-e2e-objects')"
+  check 'makes the lane bucket and each stack'"'"'s bucket in preparation' \
+    "$(is "$(sed -n 's/^s3\.bucket\.create -name //p' "$dir/control/store.commands" | paste -sd, -)" "${collections#*,}")"
+  check 'grows each collection of the list, the filer'"'"'s own first' \
+    "$(is "$(paste -sd, "$dir/control/collections")" "$collections")"
+  check 'makes no bucket with an S3 request' \
+    "$(! grep -qx "PUT http://127.0.0.1:21007/$bucket" "$dir/control/s3.calls" && echo true || echo false)"
   check 'uses the exact lane bucket' "$(is "$(cat "$dir/control/bucket")" "$bucket")"
   check 'probes that same bucket on its own S3 port' "$(contains "$(cat "$dir/control/s3.calls")" "PUT http://127.0.0.1:21007/$bucket/readiness")"
   check 'bounds the final check' "$(contains "$(cat "$dir/control/timeouts")" '--kill-after=5s 120s')"
@@ -662,7 +695,7 @@ if [ "${1:-}" = --tools-wrapper-only ]; then
   exit 0
 fi
 
-for mode in suite-failure growth failed-growth prepare-failure readiness-failure dead-store outside-store store-dies; do
+for mode in suite-failure growth failed-growth collection-growth prepare-failure collection-failure readiness-failure dead-store outside-store store-dies; do
   echo "case: $mode fails without losing the original status or diagnostic log"
   dir=$(fixture "$mode")
   start_suite "$dir" "$mode" full
@@ -682,7 +715,23 @@ for mode in suite-failure growth failed-growth prepare-failure readiness-failure
       check 'records the actual failed check status' \
         "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" '^status=1$')"
       ;;
-    prepare-failure) check 'the real preparation rejects the missing rule' "$(contains "$out" 'the filer holds no rule')" ;;
+    collection-growth)
+      check 'the real check refuses a collection outside the list' \
+        "$(contains "$out" 'the store holds a collection outside dispatch-e2e-objects,dispatch-e2e-files,')"
+      check 'records the actual failed check status' \
+        "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" '^status=1$')"
+      ;;
+    prepare-failure)
+      check 'the real preparation names the bucket it did not make' \
+        "$(contains "$out" 'the filer lists no bucket dispatch-e2e-files, so s3.bucket.create did not make it')"
+      check 'runs no final check over a store it did not prepare' \
+        "$([ ! -e "$dir/outputs/dispatch-e2e-record/file-store-check.txt" ] && echo true || echo false)"
+      ;;
+    collection-failure)
+      check 'the real preparation refuses a collection outside the list before any write' \
+        "$(contains "$out" 'before the first write the store does not hold dispatch-e2e-objects,')"
+      check 'writes no readiness object' "$(! grep -q readiness "$dir/control/s3.calls" && echo true || echo false)"
+      ;;
     readiness-failure) check 'names the unanswered readiness request' "$(contains "$out" 'did not answer within 15 s')" ;;
     dead-store) check 'refuses an unrelated responding endpoint' "$(contains "$out" 'stopped before readiness')" ;;
     outside-store)
@@ -795,11 +844,11 @@ for mode in group-signal group-signal-growth; do
     "$([[ $out != *'the master lists no volume server'* && $out != *'file store stopped during'* ]] && echo true || echo false)"
   if [ "$mode" = group-signal ]; then
     check 'records the log check that passed' \
-      "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstep=check-log\nstatus=0')")"
+      "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collections=%s\nstep=check-log\nstatus=0' "$collections")")"
   else
     check 'still refuses a growth the log holds' "$(contains "$out" 'a write grew the store')"
     check 'records the log check that failed' \
-      "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstep=check-log\nstatus=1')")"
+      "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collections=%s\nstep=check-log\nstatus=1' "$collections")")"
   fi
   check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
   check 'keeps store diagnostics' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"

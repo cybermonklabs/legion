@@ -256,11 +256,11 @@ finish() {
       echo "::error::the target's file store stopped during the browser run"
       cleanup_status=1
     fi
-    timeout --kill-after=5s 120s "$collection" "$check_step" dispatch-e2e-objects "$RUNNER_TEMP/weed.log" ||
+    timeout --kill-after=5s 120s "$collection" "$check_step" "$store_collections" "$RUNNER_TEMP/weed.log" ||
       check_status=$?
-    echo "file-store no-growth check: dispatch-e2e-objects exit $check_status"
+    echo "file-store no-growth check: $store_collections exit $check_status"
     [ "$check_status" -eq 0 ] || cleanup_status=$check_status
-    printf 'collection=dispatch-e2e-objects\nstep=%s\nstatus=%s\n' "$check_step" "$check_status" \
+    printf 'collections=%s\nstep=%s\nstatus=%s\n' "$store_collections" "$check_step" "$check_status" \
       > "$RUNNER_TEMP/dispatch-e2e-record/file-store-check.txt" || cleanup_status=$?
   fi
   if [ -n "$store" ]; then
@@ -408,6 +408,10 @@ store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
   -volume.port="$volume" -volume.port.grpc="$volume_grpc"
   -s3.port="$s3" -s3.port.grpc="$s3_grpc")
 
+# The group's Playwright workers (`--workers` below), and so the stacks a real-stack group's
+# globalSetup starts, one a worker, each with a file-store bucket of its own (e2e/global-setup.ts,
+# e2e/harness-pool.ts's stackBucket).
+workers=4
 
 if [ "$stack" = real ]; then
 
@@ -415,10 +419,19 @@ if [ "$stack" = real ]; then
 # Keep the image's volume flags and the single-node Raft flags used by the browser job.
 export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$s3"
 export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
+# Every collection the store's writes go into, one-collection.sh's list, which readiness prepares
+# before the first write and finish checks after the last: first the server's -filer.collection,
+# no bucket's, which holds the filer's own files; then the lane bucket, which readiness writes its
+# object into, and each stack's bucket, named as harness-pool.ts's stackBucketName names it.
+store_collections=dispatch-e2e-objects,$DISPATCH_E2E_FILE_STORE_BUCKET
+for ((index = 0; index < workers; index++)); do
+  store_collections+=,$DISPATCH_E2E_FILE_STORE_BUCKET-worker-$index
+done
 mkdir -p "$RUNNER_TEMP/weed"
 weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
   -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-  -master.raftHashicorp -master.raftBootstrap > "$RUNNER_TEMP/weed.log" 2>&1 &
+  -master.raftHashicorp -master.raftBootstrap -filer.collection="${store_collections%%,*}" \
+  > "$RUNNER_TEMP/weed.log" 2>&1 &
 store=$!
 # A live proof reads this one owned process, never a scan for a matching command.
 # The archived copy is diagnostic only: cached output must never be used to signal a PID.
@@ -438,7 +451,7 @@ ready_status=0
 # it: as it reads each next line of a script it forgets a background job that a signal has ended
 # (jobs.c, notify_of_job_status), and `wait -n` would then wait for the bound alone.
 {
-  (cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store") &
+  (cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store" "$store_collections") &
   readiness=$!
   sleep 180 &
   ready_bound=$!
@@ -506,7 +519,7 @@ if [ "$lane" = pull-request ]; then
   empty_args=(--pass-with-no-tests)
 fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers 4 \
+  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
   --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
