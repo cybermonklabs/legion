@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -299,12 +298,12 @@ func TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound(t *testing.T) {
 				"exec >&-\n"+
 				"trap '' TERM\n"+
 				"exec sleep 86400\n"))
-	var released atomic.Bool
+	released := false
 	err := paneusertest.Ended(t, paneuser.OpSelfTest, func() error {
-		_, err := paneuser.HostOneHeld(context.Background(), helper.Switch, paneuser.OpSelfTest, nil, func(paneuser.SelfTestAnswer) { released.Store(true) })
+		_, err := paneuser.HostOneHeld(context.Background(), helper.Switch, paneuser.OpSelfTest, nil, func(paneuser.SelfTestAnswer) { released = true })
 		return err
 	})
-	if !released.Load() {
+	if !released {
 		t.Fatalf("the helper did not answer within the bound of %s, so the row reached no released helper: %v", releasedBound, err)
 	}
 	paneusertest.NamesTheBound(t, err, paneuser.OpSelfTest)
