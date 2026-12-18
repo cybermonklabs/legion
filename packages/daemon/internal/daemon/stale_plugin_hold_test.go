@@ -169,20 +169,19 @@ func heldAt(t *testing.T, d *daemon, rt *fake.Runtime, logs *syncBuffer, w heldW
 	}
 }
 
-// resentAs is the delivery id under which token's machine sent delivery out again when it took
-// back a confirmation in doubt (supervise.ResentInDoubtLine, sentAs). It requires one such line.
-func resentAs(t *testing.T, logs *syncBuffer, token claim.Token, delivery string) string {
+// tookBackOnce requires that token's machine took back delivery, a confirmation in doubt, exactly
+// once (supervise.ResentInDoubtLine), sending the task again under that same id.
+func tookBackOnce(t *testing.T, logs *syncBuffer, token claim.Token, delivery string) {
 	t.Helper()
-	var sent []string
+	taken := 0
 	for _, line := range loggedLines(t, logs.String(), supervise.ResentInDoubtLine) {
 		if line["claim"] == string(token) && line["delivery"] == delivery {
-			sent = append(sent, fmt.Sprint(line["sentAs"]))
+			taken++
 		}
 	}
-	if len(sent) != 1 {
-		t.Fatalf("%s's machine took back %s %d times, want once: %v", token, delivery, len(sent), sent)
+	if taken != 1 {
+		t.Fatalf("%s's machine took back %s %d times, want once", token, delivery, taken)
 	}
-	return sent[0]
 }
 
 // A stale worker whose refresh its process's report of running work holds is refreshed once that
@@ -276,12 +275,11 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 			if spec := resumes[0].Spec; spec.ResumeSessionFile != w.sessionFile || spec.Generation != 2 {
 				t.Fatalf("resumed %+v, want the recorded session %s at generation 2", spec, w.sessionFile)
 			}
-			// The task waits under the id it was seeded with, except where the restart's doubt was
-			// taken back: that sends the same task out again under a new delivery id, which the
-			// take-back's line names (supervise.ResentInDoubtLine, sentAs).
+			// The task waits under the id it was seeded with. Where the restart's doubt was taken
+			// back, the take-back sends the task again under its own id.
 			want := "outbox:1"
 			if tc.inTurn {
-				want = resentAs(t, logs, w.token, "outbox:1")
+				tookBackOnce(t, logs, w.token, want)
 			}
 			if p := storedClaim(t, cfg, w.token).Pending; p == nil || p.ID != want || p.Task != "implement the plan" {
 				t.Fatalf("the task after the refresh = %+v, want %s, the task it held, still waiting for the process the refresh starts", p, want)
