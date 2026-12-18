@@ -2652,10 +2652,14 @@ func (m *Machine) readSend(r StreamLateRefusal) bool {
 // flight: the send in flight has not had its request read, and a refusal of it reaches the
 // machine before its acknowledgement can. A machine built from the store knows only the
 // acknowledged request (restoredPrompts), so with no send in flight every other request is
-// another send's.
+// another send's. A refusal that names the held prompt's own request (keepHeldPrompt) refuses
+// that prompt, not another send, so the caller's path ends the hold.
 func (m *Machine) answersAnotherSend(r StreamLateRefusal) bool {
 	p := m.prompts
 	if r.Request == "" || p.delivery != r.DeliveryID || p.acked == "" || r.Request == p.acked {
+		return false
+	}
+	if m.heldOf(r.DeliveryID) && m.outstanding.request == r.Request {
 		return false
 	}
 	return p.read[r.Request] || m.send == nil

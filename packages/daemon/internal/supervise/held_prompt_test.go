@@ -1134,6 +1134,42 @@ func TestARefusalOfAHeldPromptEndsTheHold(t *testing.T) {
 		endsBusy(t, r, r.conn)
 	})
 
+	// The task keeps one id across its sends, so an earlier send of it may have been acknowledged:
+	// a refusal that names the held send's own request refuses the held prompt, not that earlier
+	// send, and ends the hold.
+	t.Run("after an earlier acknowledged send", func(t *testing.T) {
+		r := sendOut(t, queuedClaim(), heldTask())
+		h := r.h
+		first := r.conn.lastRequest()
+		r.conn.answer(nil) // the first send is acknowledged
+		h.settle(h.m)
+		if got := h.ackedEntries(); !slices.Equal(got, []string{r.sent}) {
+			t.Fatalf("after the first send's acknowledgement the acknowledged prompts are %v, want %s: this test proves nothing", got, r.sent)
+		}
+		r.handle(StreamTurnStart{Claim: h.token}) // a turn of the agent's own
+		r.handle(StreamLateRefusal{Claim: h.token, DeliveryID: r.sent, Request: first, Error: busyWords,
+			Outcome: runtime.OutcomeAgentBusy, ConnSequence: r.conn.Sequence()})
+		if got := h.outstanding(); len(got) != 0 {
+			t.Fatalf("after the busy refusal of the first send the prompts outstanding are %v, want none: this test proves nothing", got)
+		}
+		r.handle(StreamTurnEnd{Claim: h.token}) // the task goes again under its id
+		if got := r.conn.entry(t, "the task's second send"); got != r.sent {
+			t.Fatalf("at the end of the agent's turn the task went under %s, want its one id %s: this test proves nothing", got, r.sent)
+		}
+		r.handle(StreamTurnStart{Claim: h.token}) // a second turn of the agent's own, while the send is out
+		r.runsOut()
+		r.wantHeld("after the second send ran out in the agent's own turn,")
+		if r.request == first {
+			t.Fatalf("the second send went under the first send's request %s: this test proves nothing", first)
+		}
+
+		r.handle(StreamLateRefusal{Claim: h.token, DeliveryID: r.sent, Request: r.request, Error: busyWords,
+			Outcome: runtime.OutcomeAgentBusy, ConnSequence: r.conn.Sequence()})
+
+		h.wantNoFailedSend("after the refusal of the held send,")
+		endsBusy(t, r, r.conn)
+	})
+
 	t.Run("refused", func(t *testing.T) {
 		r := heldInOwnRun(t, queuedClaim(), heldTask())
 		h := r.h
