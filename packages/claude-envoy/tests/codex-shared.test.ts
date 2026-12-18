@@ -242,7 +242,9 @@ async function startSharedAppServer(
    *  promise fulfils, when the stream has ended, whatever the read met. */
   const collect = (stream: ReadableStream<Uint8Array>): Promise<void> =>
     (async () => {
-      for await (const chunk of stream.pipeThrough(new TextDecoderStream())) stderr += chunk
+      const decoder = new TextDecoder()
+      for await (const chunk of stream) stderr += decoder.decode(chunk, { stream: true })
+      stderr += decoder.decode()
     })().catch((error: unknown) => {
       stderr += `\n(reading stderr failed: ${String(error)})\n`
     })
@@ -1668,11 +1670,11 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     const events = readFileSync(acquisition, "utf8")
       .trimEnd()
       .split("\n")
-      .map((line) => JSON.parse(line) as { readonly event: string; readonly id?: number | null })
-    const acquiring = events.filter(({ event }) => event === "acquiring")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+    const acquiring = events.filter((each) => each["event"] === "acquiring")
     expect(acquiring).toHaveLength(1)
-    const id = acquiring[0]?.id
-    expect(events.filter((each) => each.id === id || each.event === "reported")).toEqual([
+    const id = acquiring[0]?.["id"]
+    expect(events.filter((each) => each["id"] === id || each["event"] === "reported")).toEqual([
       { event: "made", id, ms: 3_000 },
       { event: "acquiring", id },
       { event: "aborted", id, reason: "TimeoutError" },
