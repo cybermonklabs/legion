@@ -402,25 +402,16 @@ cross join corpus_counts c
 cross join lateral generate_series(1, c.multiple - 1) copies(n)
 cross join lateral (select i.number + copies.n * (project.written + 1) as number) offset_issue;
 
--- Copy the issues the caller wrote too, with their one creation event. At multiple 1
--- these inserts have no rows, leaving the original first issues for the event-pair fill.
+-- Copy the issues the caller wrote too, with their one creation event, once the parent key is
+-- deferred below: an insert of issues queues the deferred triggers' events, and Postgres refuses
+-- that ALTER TABLE while any is pending. At multiple 1 these inserts have no rows, leaving the
+-- original first issues for the event-pair fill.
 create temp table corpus_first_issue_copies as
 select p.key as project, p.key || '-1' as source_key, 1 + copies.n * (p.written + 1) as number,
        p.key || '-' || (1 + copies.n * (p.written + 1)) as key
 from corpus_projects p
 cross join corpus_counts c
 cross join lateral generate_series(1, c.multiple - 1) copies(n);
-
-insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at, last_seq)
-select copy.key, copy.project, copy.number, i.title, i.status, i.created_by,
-       lpad(copy.number::text, 8, '0') || '/' || md5('priorities-read-corpus rank/' || copy.key),
-       i.created_at, i.updated_at, i.last_seq
-from corpus_first_issue_copies copy join issues i on i.key = copy.source_key;
-
-insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at, published_destinations)
-select copy.key, e.seq, e.type, e.actor, e.payload || jsonb_build_object('key', copy.key, 'number', copy.number),
-       e.notify, e.published_at, e.created_at, array['notifications.dispatch.issue.' || copy.key || '.' || e.type]
-from corpus_first_issue_copies copy join events e on e.issue_key = copy.source_key and e.seq = 1;
 
 create index corpus_issues_key on corpus_issues (key);
 
@@ -451,6 +442,17 @@ from corpus_issues i;
 -- checks every row then and makes the key immediate again. The rows, their order and every
 -- trigger's writes are those of one write of them all.
 alter table issues alter constraint issues_parent_key_fkey deferrable initially deferred;
+
+insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at, last_seq)
+select copy.key, copy.project, copy.number, i.title, i.status, i.created_by,
+       lpad(copy.number::text, 8, '0') || '/' || md5('priorities-read-corpus rank/' || copy.key),
+       i.created_at, i.updated_at, i.last_seq
+from corpus_first_issue_copies copy join issues i on i.key = copy.source_key;
+
+insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at, published_destinations)
+select copy.key, e.seq, e.type, e.actor, e.payload || jsonb_build_object('key', copy.key, 'number', copy.number),
+       e.notify, e.published_at, e.created_at, array['notifications.dispatch.issue.' || copy.key || '.' || e.type]
+from corpus_first_issue_copies copy join events e on e.issue_key = copy.source_key and e.seq = 1;
 
 insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
                     closed_at, last_seq, claimed_by, claimed_at)
