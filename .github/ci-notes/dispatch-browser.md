@@ -1495,7 +1495,7 @@ selects the verified GitHub specs (`packages/dispatch/e2e/configurations.ts#veri
 which run in //packages/dispatch:e2e_verified_github, the [verified GitHub job](#verified-github-rows)'s
 target, and not in this job's budget.
 The second spec's one row took 4.2 s on a developer's machine (2026-12-18), inside the sign-in
-step's two-minute floor below.
+step's two-minute floor above.
 
 ## Multiprocess traces
 

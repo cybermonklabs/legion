@@ -51,8 +51,8 @@ function resolveSignIn(): HarnessSignIn {
   }
   if (harnessProcessCount !== 2) {
     throw new Error(
-      "DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2: its sign-in spec starts a " +
-        "sign-in on Dispatch A and completes it on B. Run " +
+      "DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2: e2e/signin.multiprocess.e2e.ts " +
+        "starts a sign-in on Dispatch A and completes it on B. Run " +
         "`DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess`."
     );
   }

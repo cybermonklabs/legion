@@ -24,9 +24,11 @@ import { harnessPorts } from "./harness-ports";
 // `POST /v1/credential-requests/{id}/approve|deny` (that login's decision, carrying the code
 // again); `POST /v1/credential-requests/{id}/dismiss`, which the Inbox's Dismiss of an expired
 // request drives; `POST /v1/person-signins/{id}/revoke`, which the Settings page's Sign-ins
-// section drives; and the public `GET /.well-known/oauth-authorization-server`, the RFC 8414
-// document Dispatch reads to learn whether this broker still serves the device grant. The server
-// reaches this through
+// section drives; `GET /v1/person-access`, which Dispatch asks at a sign-out and in its membership
+// pass, and which answers that the person holds nothing here, so only their own personal tokens
+// keep their refresh token (internal/dispatch/cipher/outliving.go); and the public
+// `GET /.well-known/oauth-authorization-server`, the RFC 8414 document Dispatch reads to learn
+// whether this broker still serves the device grant. The server reaches this through
 // DISPATCH_AGENT_SECRETS_URL (run-server.sh) whenever the harness switch is left unset
 // (e2e/harness-broker.ts), and it lists nothing until a test seeds a request through
 // /__fixture/pending, a grant through /__fixture/grants, a machine login a typed code selects
@@ -470,6 +472,17 @@ const server = Bun.serve({
     if (request.method === "PUT" && url.pathname === "/__fixture/reset") {
       state = emptyState();
       return Response.json({ ok: true });
+    }
+    if (request.method === "GET" && url.pathname === "/v1/person-access") {
+      const person = url.searchParams.get("person") ?? "";
+      if (person === "") return brokerError(400, "PERSON_REQUIRED", "person is required");
+      const counts = {
+        exchange_entries: 0,
+        machine_logins: 0,
+        pod_operator_mappings: 0,
+        signins: 0,
+      };
+      return Response.json({ ...counts, person });
     }
     if (url.pathname === "/healthz") return Response.json({ ok: true });
     return brokerError(404, "NOT_FOUND", "not found");

@@ -479,8 +479,8 @@ The proxy starts before the servers, since both serve its origin, so A's and B's
 Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
 `DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
 `scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
-It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
-Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
+It runs the `*.multiprocess.e2e.ts` specs but the two sign-in specs below, `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multiprocess.e2e.ts`, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
+Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in specs run only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 `e2e/concurrent-witness.multiprocess.e2e.ts` runs only in a run that names it, with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode (`DISPATCH_E2E_WITNESS=1`): CI runs its rows in a job of their own ("The Playwright configuration", the paragraph of `twoProcessWitnessSpecs`).
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
 It reads which process served what from the proxy's `/_proxy/requests` and `/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole contract.
@@ -571,7 +571,7 @@ sign-in specs, `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multipr
 and the verified GitHub specs run then.
 Both servers admit the Workspace domain `example.com` (`DISPATCH_SIGNIN_DOMAIN`), as production does, with the issuer standing in for Google (`DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1`).
 `e2e/refused-sign-in.ts` makes the issuer refuse one person, as Google refuses a suspended or deleted account: `refuseRefresh` has it refuse every refresh token it issued that person so far, and `ageConfirmation` dates the person's last confirmation back, so Dispatch asks the issuer about them at their next request.
-The sign-in spec starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B, refuses an address outside the domain, and signs out a person the issuer refuses until she signs in again.
+`e2e/signin.multiprocess.e2e.ts` starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B, refuses an address outside the domain, and signs out a person the issuer refuses until she signs in again.
 `e2e/refused-sign-in.multiprocess.e2e.ts` has that person make a personal token in Settings and sign out: once the issuer refuses her, the token answers `401 MEMBERSHIP_HELD`, and it answers again once she signs in again.
 The command names the sign-in specs alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
 
@@ -657,7 +657,7 @@ bazel test --test_env=HOME --test_env=DISPATCH_E2E_PG_BIN=<postgres-bin> //packa
 
 `--test_env=DISPATCH_E2E_PG_IMAGE=<image>` in place of `DISPATCH_E2E_PG_BIN` starts the stack's Postgres from that image in Docker, as CI does.
 CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, after the leg's preparation (`leg-prepare:dispatch-host`) installs Chromium and pulls that image, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`, after steps that make those same inputs.
-The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
+The sign-in specs, `e2e/signin.multiprocess.e2e.ts` and `e2e/refused-sign-in.multiprocess.e2e.ts`, stay in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names them (`e2e/multiprocess-run.sh`).
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
 
@@ -1600,9 +1600,10 @@ unknown and a governed row's single action between 30 s and 45 s has been measur
 Move it only on a measurement of the same shape.
 
 `multiprocessProjects`:
-Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec and the
-verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every other one without it, the
-two-builds spec among them only where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`),
+Two-process mode's one project: the multiprocess specs, in Chromium, the two sign-in specs
+(`signInSpecs`) and the verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every
+other one without it, the two-builds spec among them only where the run names a B (`namesBuildB`
+in `e2e/playwright.config.ts`),
 and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
 of `twoProcessWitnessSpecs`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.
