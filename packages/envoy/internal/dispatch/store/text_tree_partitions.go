@@ -362,30 +362,22 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 }
 
 // attachPendingTextTreePartitionAgain finishes the pending detach of p with FINALIZE, on one
-// connection under the detach's statement_timeout (detachTextTreePartition), and attaches the same
-// table again for its bound (reattachTextTreePartition), so its version keeps its trees. Retention
-// runs it for a pending partition its bound keeps, and the ensure for a version only a pending
-// partition covers.
+// connection under the detach's statement_timeout (detachTextTreePartition), and then, under the
+// partition key (withTextTreePartitionKey), attaches the same table again for its bound, so its
+// version keeps its trees. Retention runs it for a pending partition its bound keeps, and the
+// ensure for a version only a pending partition covers.
+//
+// FINALIZE, like a finished DETACH ... CONCURRENTLY, leaves on the table a CHECK constraint
+// matching its bound (checked on PostgreSQL 18.6), so the ATTACH reads no row. Where a partition
+// now covers any of p's range - a store at the version found none, and its ensure dropped the table
+// and made a new one - or the table is gone or attached, it attaches nothing. An attach that fails
+// ends the pass or the ensure; the table stays standalone, and the next ensure of its version drops
+// it and makes the partition afresh.
 func attachPendingTextTreePartitionAgain(ctx context.Context, pool *Pool, p TextTreePartition) error {
 	if err := detachTextTreePartition(ctx, pool, p.Name, detachFinalize); err != nil {
 		return err
 	}
-	if err := reattachTextTreePartition(ctx, pool, p); err != nil {
-		return fmt.Errorf("attach %s again: %w", p.Name, err)
-	}
-	return nil
-}
-
-// reattachTextTreePartition attaches p again for its bound, a partition whose detach has just been
-// finished with FINALIZE, under the partition key (withTextTreePartitionKey). FINALIZE, like a
-// finished DETACH ... CONCURRENTLY, leaves on the table a CHECK constraint matching its bound
-// (checked on PostgreSQL 18.6), so the ATTACH reads no row and the version keeps its trees. Where a
-// partition now covers any of p's range - a store at the version found none, and its ensure dropped
-// the table and made a new one - or the table is gone or attached, it does nothing. A re-attach that
-// fails ends the pass or the ensure; the table stays standalone, and the next ensure of its version
-// drops it and makes the partition afresh.
-func reattachTextTreePartition(ctx context.Context, pool *Pool, p TextTreePartition) error {
-	return withTextTreePartitionKey(ctx, pool, func(tx pgx.Tx, partitions []TextTreePartition) error {
+	err := withTextTreePartitionKey(ctx, pool, func(tx pgx.Tx, partitions []TextTreePartition) error {
 		for _, other := range partitions {
 			if other.From < p.To && p.From < other.To {
 				return nil
@@ -402,6 +394,10 @@ func reattachTextTreePartition(ctx context.Context, pool *Pool, p TextTreePartit
 		}
 		return attachTextTreePartition(ctx, tx, p.Name, p.From, p.To)
 	})
+	if err != nil {
+		return fmt.Errorf("attach %s again: %w", p.Name, err)
+	}
+	return nil
 }
 
 // errTextTreeAttached rolls a guarded drop back when the table it would drop is a partition.
@@ -555,7 +551,7 @@ func standaloneTextTreeTables(ctx context.Context, pool *Pool, bound int) ([]str
 //     pending at a time, so it goes before any other is detached. One whose upper bound is at or
 //     below bound is dropped; one the bound keeps - its detach was interrupted, and a rollback
 //     brought back a build that reads its version - is attached again with its rows
-//     (reattachTextTreePartition).
+//     (attachPendingTextTreePartitionAgain).
 //   - Then each attached partition whose upper bound is at or below bound, detached concurrently
 //     and dropped.
 //

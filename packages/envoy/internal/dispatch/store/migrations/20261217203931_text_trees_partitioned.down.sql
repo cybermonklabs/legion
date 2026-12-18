@@ -4,21 +4,24 @@
 -- must not ship alone.
 --
 -- It works in each state text_trees can be in:
---   - text_trees_legacy attached: it detaches it, drops the partitioned parent with its other
---     partitions, gives the legacy table and its key their old names, and drops the bound
---     20261217203929 added. The legacy table keeps its rows.
---   - text_trees_legacy not attached - gone, which retention does once its bound passes the legacy
---     partition's (a fresh database's first pass, production's after the next display-tree version
---     raise), detached and not yet dropped, or pending: it drops the partitioned parent with its
---     partitions, then every standalone table a retention pass left, and then makes text_trees again
---     as 20261105121325 made it, empty. A detached text_trees_legacy keeps the index name
---     text_trees_version the new table's index takes, so it goes first.
---   - text_trees still a plain table (the file run a second time, or M1 committed and M2 or M3
---     failed): it drops only the bound 20261217203929 added, if it is there, and touches no data, so
---     the cache the build before keeps there stays.
+--   - partitioned, text_trees_legacy attached: it detaches the legacy table, drops the partitioned
+--     parent with its other partitions, and gives the legacy table and its key their old names. The
+--     legacy table keeps its rows.
+--   - partitioned, text_trees_legacy not attached - gone, which retention does once its bound
+--     passes the legacy partition's (a fresh database's first pass, production's after the next
+--     display-tree version raise), detached and not yet dropped, or pending: it drops the
+--     partitioned parent with its partitions.
+--   In both partitioned states it then drops every standalone text_trees_legacy or text_trees_v<N>
+--   a retention pass left between its detach and its drop, and makes text_trees again as
+--   20261105121325 made it, empty, where none is left. A detached text_trees_legacy keeps the index
+--   name text_trees_version the new table's index takes, so the leftovers go first.
+--   - plain (the file run a second time, or M1 committed and M2 or M3 failed): it touches no data,
+--     so the cache the build before keeps there stays.
+-- Last, in every state, it drops the bound 20261217203929 added, text_trees_legacy_versions, only
+-- where pg_constraint holds it on text_trees. On a plain table without it the file takes no lock on
+-- text_trees, so a second run does not queue every read behind a long transaction.
 -- The trees it drops are a cache: a reader shown no tree reads the markdown and stores the tree
--- again. With a partitioned text_trees it drops each standalone text_trees_legacy or
--- text_trees_v<N> that a retention pass left between its detach and its drop.
+-- again.
 --
 -- It leaves the three migrations' versions in schema_migrations. As a revert's forward migration
 -- that is what keeps a process of this build that boots afterwards (a pod recreated during the
@@ -35,44 +38,46 @@
 -- holds the three migrations has partitioned the table again, a later redeploy of the revert must
 -- run this file again, by hand or as a migration of the revert under a new version, since the
 -- revert's own migration of it is recorded and does not run twice; on a plain table it touches no
--- data, so running it again is safe.
+-- data and, without the bound, takes no lock, so running it again is safe.
 --
--- The DETACH and the DROP take ACCESS EXCLUSIVE on text_trees until the transaction ends.
+-- The DETACH, the DROP and the drop of the bound take ACCESS EXCLUSIVE on text_trees until the
+-- transaction ends; a plain text_trees without the bound is locked in no mode.
 do $$
 declare leftover text;
 begin
-  if (select relkind from pg_class where oid = 'public.text_trees'::regclass) is distinct from 'p' then
-    alter table public.text_trees drop constraint if exists text_trees_legacy_versions;
-    return;
+  if (select relkind from pg_class where oid = 'public.text_trees'::regclass) = 'p' then
+    if exists (select from pg_inherits
+                where inhparent = 'public.text_trees'::regclass
+                  and inhrelid = to_regclass('public.text_trees_legacy')
+                  and not inhdetachpending) then
+      alter table public.text_trees detach partition public.text_trees_legacy;
+      drop table public.text_trees;
+      alter table public.text_trees_legacy rename to text_trees;
+      alter index public.text_trees_legacy_pkey rename to text_trees_pkey;
+    else
+      drop table public.text_trees;
+    end if;
+    for leftover in
+      select c.relname from pg_class c
+       where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+         and (c.relname = 'text_trees_legacy' or c.relname ~ '^text_trees_v[0-9]+$')
+    loop
+      execute format('drop table public.%I', leftover);
+    end loop;
+    if to_regclass('public.text_trees') is null then
+      create table public.text_trees (
+          sum bytea not null,
+          mode smallint not null,
+          version integer not null,
+          tree bytea not null,
+          created_at timestamptz not null default now(),
+          primary key (sum, mode, version)
+      );
+      create index text_trees_version on public.text_trees (version);
+    end if;
   end if;
-  if exists (select from pg_inherits
-              where inhparent = 'public.text_trees'::regclass
-                and inhrelid = to_regclass('public.text_trees_legacy')
-                and not inhdetachpending) then
-    alter table public.text_trees detach partition public.text_trees_legacy;
-    drop table public.text_trees;
-    alter table public.text_trees_legacy rename to text_trees;
-    alter index public.text_trees_legacy_pkey rename to text_trees_pkey;
-    alter table public.text_trees drop constraint if exists text_trees_legacy_versions;
-  else
-    drop table public.text_trees;
-  end if;
-  for leftover in
-    select c.relname from pg_class c
-     where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
-       and (c.relname = 'text_trees_legacy' or c.relname ~ '^text_trees_v[0-9]+$')
-  loop
-    execute format('drop table public.%I', leftover);
-  end loop;
-  if to_regclass('public.text_trees') is null then
-    create table public.text_trees (
-        sum bytea not null,
-        mode smallint not null,
-        version integer not null,
-        tree bytea not null,
-        created_at timestamptz not null default now(),
-        primary key (sum, mode, version)
-    );
-    create index text_trees_version on public.text_trees (version);
+  if exists (select from pg_constraint
+              where conrelid = 'public.text_trees'::regclass and conname = 'text_trees_legacy_versions') then
+    alter table public.text_trees drop constraint text_trees_legacy_versions;
   end if;
 end $$;

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -566,6 +567,43 @@ func TestTheSwapsRollbackChangesNothingOnAPlainTextTrees(t *testing.T) {
 	}
 	if got := textTreesShape(t, store); !slices.Equal(got, shape) {
 		t.Errorf("the second rollback changed text_trees from\n  %s\nto\n  %s", strings.Join(shape, "\n  "), strings.Join(got, "\n  "))
+	}
+}
+
+// M3's .down.sql over a plain text_trees without M1's CHECK - a second run by hand, or a revert's
+// migration on a database already taken back - takes no lock on text_trees: with a reader's
+// transaction open on it, the file run under a 1 s lock timeout finishes at once rather than queue
+// for ACCESS EXCLUSIVE behind the reader, where every later read would queue behind it.
+func TestTheSwapsRollbackTakesNoLockOnAPlainTextTreesWithoutM1sCheck(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	if err := runTextTreesDown(t, store); err != nil {
+		t.Fatalf("run M3's rollback: %v", err)
+	}
+	reader := connectForTest(t, ctx, store)
+	reading, err := reader.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reading.Rollback(context.Background()) })
+	if _, err := reading.Exec(ctx, `select from public.text_trees limit 0`); err != nil {
+		t.Fatalf("open a reader's transaction on text_trees: %v", err)
+	}
+	// The control: beside the reader, a statement that does take ACCESS EXCLUSIVE on text_trees
+	// waits out the 1 s lock timeout.
+	if err := runInOneTransaction(t, store, `set local lock_timeout = '1s'`, `lock table public.text_trees in access exclusive mode`); !isSQLState(err, "55P03") {
+		t.Fatalf("control: ACCESS EXCLUSIVE on text_trees beside the reader answered %v, want 55P03", err)
+	}
+
+	began := time.Now()
+	err = runInOneTransaction(t, store, `set local lock_timeout = '1s'`, textTreesDown(t))
+	took := time.Since(began)
+	if err != nil {
+		t.Fatalf("M3's rollback beside a reader of the plain text_trees answered %v, want it to finish taking no lock", err)
+	}
+	if took >= time.Second {
+		t.Errorf("M3's rollback beside a reader took %s, as long as its lock timeout: it waited for a lock", took)
 	}
 }
 

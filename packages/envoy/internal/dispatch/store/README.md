@@ -199,6 +199,7 @@ A pass stopped before its fill finished drops no version; every tick after the f
 `DISPATCH_TEXT_TREE_FILL=off`, read once at boot, defers both: the process takes no lease of the fill's, stores no tree of the fill's, drops none and moves no cursor, and logs `dispatch: the display tree fill is deferred; this process fills and drops no display tree` once (`setting=DISPATCH_TEXT_TREE_FILL value=off`).
 A process started later with the setting `on`, or unset, takes the pass up past its last key.
 A read never waits on the fill, on or off: a text with no tree at the version the reading build runs at is read from its markdown on the request, answered, and its tree stored after the answer.
+A revert of INFRA-9244 ships `20261217203931`'s `.down.sql` as a forward migration: on a partitioned `text_trees` it gives the attached legacy partition its name back, or drops the parent, then drops every standalone partition left and makes the plain table again where none is left; last it drops `text_trees_legacy_versions` only where `pg_constraint` holds it, so on a plain table without it the file touches no data and takes no lock on `text_trees`.
 
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.
