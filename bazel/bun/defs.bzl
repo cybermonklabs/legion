@@ -21,10 +21,10 @@ bun_output: the same build action for a command that writes a directory outside 
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
-also hold the node_modules repository and //:bun_install_inputs. A deadline bounds the whole
-run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
-bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
-their build copy.
+also hold the install's files and links (@bun_deps//:install, bazel/bun/install.bzl) and
+//:bun_install_inputs. A deadline bounds the whole run through //bazel/sh:deadline.sh. bun_build
+and bun_output use bazel/bun/build.sh and bazel/bun/output.sh and the declared
+@bun_checkout//:install archive to publish the install into their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
@@ -57,6 +57,7 @@ _PINS = [
 ]
 
 _INSTALL = [
+    "@bun_deps//:install",
     "@bun_deps//:package.json",
     "//:bun_install_inputs",
 ]
@@ -337,7 +338,9 @@ def bun_test(
       checkout: run in the checkout, not in a copy, for tests that read git's index of the whole
         tree: their data is //:tree, and they take install = False and the tag no-sandbox.
       git_index: make the copy a git repository whose index holds the declared source files it
-        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks.
+        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks. A clean
+        checkout tracks each of them; on a developer's machine, a file a target's glob takes that
+        git does not track (untracked, ignored) is tracked in the copy.
       store_in_copy: put the install's store inside the copy (hard links where the filesystem
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.
