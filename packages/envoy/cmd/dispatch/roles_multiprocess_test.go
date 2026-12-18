@@ -160,6 +160,8 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 	}
 	dispatchSlots.reserve(t, len(settings))
 	database := storetest.Open(t)
+	requireProductionPools(t, serverPoolBudget(t, databaseURLOf(t, database)),
+		"this test reads each role's connections in pg_stat_activity against its demand at the default sizes")
 	processes := make([]*dispatchProcess, len(settings))
 	tags := make([]string, len(settings))
 	for i, setting := range settings {
@@ -353,6 +355,8 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 		t.Run(set.String(), func(t *testing.T) {
 			database := storetest.Open(t)
 			server, natsURL := multiprocessNATS(t)
+			// The harness provisions the stream on a connection of its own before the boot.
+			before := namedNATSConnections(t, server.MonitorURL())
 			const tag = "role-extra-caller"
 			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
 				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
@@ -372,29 +376,40 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			}
 			// Closed connections matter too: the process has already exited. The dedicated NATS
 			// server may have its own unnamed probes, but no Dispatch client should appear.
-			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.MonitorURL()+"/connz?state=any", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			response, err := http.DefaultClient.Do(request)
-			if err != nil {
-				t.Fatalf("read NATS /connz: %v", err)
-			}
-			defer func() { _ = response.Body.Close() }()
-			var report struct{ Connections []struct{ Name string } }
-			if response.StatusCode != http.StatusOK {
-				t.Fatalf("NATS /connz answered %s", response.Status)
-			}
-			if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
-				t.Fatalf("decode NATS /connz: %v", err)
-			}
-			for _, client := range report.Connections {
-				if client.Name != "" {
-					t.Errorf("NATS recorded a named connection from the refused boot: %q", client.Name)
-				}
+			if after := namedNATSConnections(t, server.MonitorURL()); after > before {
+				t.Errorf("NATS recorded %d named connections after the refused boot, %d before it: the boot connected", after, before)
 			}
 		})
 	}
+}
+
+// namedNATSConnections counts the named connections, open or closed, that the NATS server whose
+// monitor is at monitorURL has recorded.
+func namedNATSConnections(t *testing.T, monitorURL string) int {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, monitorURL+"/connz?state=any", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("read NATS /connz: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	var report struct{ Connections []struct{ Name string } }
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("NATS /connz answered %s", response.Status)
+	}
+	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+		t.Fatalf("decode NATS /connz: %v", err)
+	}
+	named := 0
+	for _, client := range report.Connections {
+		if client.Name != "" {
+			named++
+		}
+	}
+	return named
 }
 
 func requireRoleBootRefused(t *testing.T, p *dispatchProcess, database *store.Store) {
@@ -603,7 +618,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 					t.Errorf("process %s %s %s = %s, want the unmounted route's 404", id, route.Method, path, answer)
 				}
 			}
-			roleSocketUpgrade(t, p, "/ws/live", session, hasAPI, false)
+			roleSocketUpgrade(t, p, "/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", session, hasAPI, false)
 			_, docPath, _ := strings.Cut(p.documentURL(issue.Artifact), "/ws/doc/")
 			roleSocketUpgrade(t, p, "/ws/doc/"+docPath, session, set.Has(roles.Rooms), hasAPI)
 			logout := roleRouteRequest(t, p, http.MethodPost, "/auth/logout", "", session)
@@ -678,6 +693,8 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 	dispatchSlots.reserve(t, 1)
 	t.Run("shared size", func(t *testing.T) {
 		database := storetest.Open(t)
+		requireProductionPools(t, serverPoolBudget(t, databaseURLOf(t, database)),
+			"this row reads each pool's size against the size its setting or default gives")
 		_, natsURL := multiprocessNATS(t)
 		const tag, size = "role-worker-shared", 16
 		options := devEmbedderOptions
@@ -3213,9 +3230,9 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 			if not exists (
 				select from request_keys where idempotency_key = 'roles-commit' and committed_at is not null
 			) then
-				raise exception 'keyed issue reached commit before the mark';
+				raise exception 'keyed issue reached commit before the mark' using errcode = 'RK001';
 			end if;
-			raise exception 'refused keyed issue at commit after the mark';
+			raise exception 'refused keyed issue at commit after the mark' using errcode = 'RK002';
 		end $$;
 		create constraint trigger refuse_keyed_issue_commit after insert on issues
 			deferrable initially deferred for each row when (new.title = 'Commit with its key')
@@ -3229,8 +3246,10 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 			`{"project":"KEYMARK","title":"Commit with its key","spec":"The keyed write.","force":true}`,
 			asKeyed(dispatchTestLogin, "roles-commit")).await(t, 30*time.Second, "the keyed issue write on A", a)
 	}
+	// The handler's ERROR line carries the failure's SQLSTATE and not its text, so each branch of
+	// the trigger raises a code of its own.
 	if first := post(); first.status != http.StatusInternalServerError ||
-		!a.logged("level=ERROR", "refused keyed issue at commit after the mark") {
+		!a.logged("level=ERROR", "error.sqlstate=RK002") {
 		t.Fatalf("A answered %v, want a 500 from the deferred constraint after it saw the key's mark", first)
 	}
 	requireRows := func(wantIssues, wantKeys, wantMarks int) {
