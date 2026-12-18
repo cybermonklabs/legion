@@ -669,13 +669,15 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ since: "2026-10-27T00:00:00Z" }).success).toBe(false);
   });
 
-  test("dispatch_issues requires a project and accepts only a nonnegative integer offset", () => {
+  test("dispatch_issues takes an optional project and accepts only a nonnegative integer offset", () => {
     const schema = schemaFor("dispatch_issues");
     const spec = dispatchToolSpecs.find((candidate) => candidate.name === "dispatch_issues");
     if (!spec) throw new Error("dispatch_issues spec is missing");
     expect(schema.safeParse(spec.example).success).toBe(true);
 
-    expect(schema.safeParse({}).success).toBe(false);
+    // With no project the list holds every project's issues in the one board order.
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse({ limit: 251 }).success).toBe(false);
     expect(schema.safeParse({ project: "ACME", limit: 251 }).success).toBe(false);
     expect(schema.safeParse({ project: "ACME", offset: -1 }).success).toBe(false);
     expect(schema.safeParse({ project: "ACME", offset: 0.5 }).success).toBe(false);

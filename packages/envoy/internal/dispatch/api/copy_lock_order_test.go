@@ -50,12 +50,13 @@ var (
 // caller's, and commit it before they return (see TestCopyLockComesBeforeEveryPendingRowAndEvent):
 // each settlement settleOwedNow runs opens and commits its own, and SettleIssueDocuments, which
 // settleIssueBeforeClose calls, refuses a joined context; sweepClosedIssueAsks begins and commits
-// its own; writeIssue, the PATCH's write core, begins and commits its own, so what one call of it
-// takes does not order its caller's later calls; the pass of R25's boot fix under its lease
-// (parentStatusFixPass.run) holds no transaction and no ledger across its steps: its planning
-// transaction rolls back before the first step, each step commits its own in writeIssue, and its
-// record is a statement of its own, so the pass holds nothing when it returns and a later try of
-// the lease is not ordered after it; and the two boot one-shots that main runs before that fix
+// its own; writeIssue, the PATCH's write core, runs each attempt (writeIssueAttempt) in a
+// transaction the attempt begins and commits or rolls back, so what one attempt or one call takes
+// does not order the next attempt or its caller's later calls; the pass of R25's boot fix under
+// its lease (parentStatusFixPass.run) holds no transaction and no ledger across its steps: its
+// planning transaction rolls back before the first step, each step commits its own in writeIssue,
+// and its record is a statement of its own, so the pass holds nothing when it returns and a later
+// try of the lease is not ordered after it; and the two boot one-shots that main runs before that fix
 // (api.RunParentStatusFixAtBoot) and that take a pending row or append an event hold nothing when
 // they return, so main holds neither when the fix runs: restoreDecidedWordings runs
 // docs.Service.RestoreDecidedWordings, which begins one transaction and commits it or rolls it
@@ -66,6 +67,7 @@ var ownTransactionFunctions = []string{
 	"docs.Service.settleOwedNow",
 	"api.server.settleIssueBeforeClose",
 	"api.server.sweepClosedIssueAsks",
+	"api.server.writeIssueAttempt",
 	"api.server.writeIssue",
 	"api.parentStatusFixPass.run",
 	"main.restoreDecidedWordings",

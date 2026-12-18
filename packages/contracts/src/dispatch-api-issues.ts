@@ -244,6 +244,11 @@ export const issueEventChangesFields = {
   write_id: z.uuid().optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
+  /** The board move that rewrote this issue's rank without changing its place. */
+  cause: z
+    .strictObject({ kind: z.literal("rank"), issue: z.string() })
+    .readonly()
+    .optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();

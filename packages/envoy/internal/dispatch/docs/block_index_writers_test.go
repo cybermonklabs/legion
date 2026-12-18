@@ -640,7 +640,7 @@ var indexPasses = map[string]string{
 	// fields and the issue's row it locked, and caused by the issue's own event, so the run's change
 	// of the issue is named (changed_by_run). It reads no row of either side to decide what the
 	// other says.
-	"api/issue_patch.go#writeIssue": "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked and the issue's own event",
+	"api/issue_patch.go#writeIssueAttempt": "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked and the issue's own event",
 	// A run of the command bar: its interaction node, its author's node and their tuples, written
 	// from the POST alone before the going_requests row that projects them, and each frame's value,
 	// written from the frame its writer hands it before the going_events row that projects it.
