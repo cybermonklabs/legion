@@ -432,7 +432,44 @@ test("a key IndexedDB holds and this tab's memory holds parked is listed once an
   expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
 });
 
-test("discarding deletes exactly the keys it is given, in either form", async () => {
+// A Discard drops a memory copy only once IndexedDB has deleted the stored row, so a tally read
+// while the Discard runs can still see the copy: the count holds no kept edit once it settles.
+test("a tally read while a Discard runs counts no kept edit once the Discard has removed both copies", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 85, 0, alice);
+  const update = edit(85, "discarded");
+  await writer.record(update).written;
+  const key = newFormKey(artifact, 85, 1);
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  const reader = await open(artifact, 9, 0, alice);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+
+  const discarding = discardPendingEdits([key]);
+  const during = reader.tally();
+  await discarding;
+  await during;
+
+  expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+});
+
+// A copy names the login of the page whose refusal kept it, and a v36.7.0 stored row names none, so
+// another login signed in to this tab sees the stored row. The admission of this tab sets that row
+// aside for any login, so the count marks it parked from the copy, as the lists do.
+test("a v36.7.0 row this tab keeps in memory under one login is listed and counted as kept for another login", async () => {
+  const artifact = artifactId();
+  const update = edit(86, "kept by alice");
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 86, seq: 1, update });
+  const key: PendingKey = [artifact, 86, 1];
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+
+  const read = await readKeptRows(artifact, bob.login);
+  const reader = await open(artifact, 9, 0, bob);
+
+  expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+});
+
+test("discarding deletes exactly the edits it is given, under either form of their keys", async () => {
   const artifact = artifactId();
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 1, update: edit(91, "a") });
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 2, update: edit(91, "b") });

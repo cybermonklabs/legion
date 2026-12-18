@@ -1797,9 +1797,9 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
     let independent: Uint8Array | undefined;
     let client = 0;
     let refusedAt = 0;
-    let dropped: number | undefined;
-    // The notices the page shows from the refusal on, as it computes them: the last pending state
-    // the provider reported, with the count of edits the refusal dropped.
+    let cost: Pick<ShownPending, "refused" | "refusedKept" | "refusedKeptInTab"> = {};
+    // The notices the page shows from the refusal on, as the host computes them: the last pending
+    // state the provider reported, with what the refusal cost.
     const notices: (string | undefined)[] = [];
     await withProvider(artifact, async ({ connection, pending, refused, socket }) => {
       const first = await socket(0);
@@ -1816,14 +1816,17 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
       first.receive(syncStatusFrame(false, artifact));
       refuseUpdate(first, artifact, [[client, refusedAt]]);
       const answered = await refused[0];
-      expect(answered).toEqual({ changed: true, dropped: 2, kept: 2, keptInTab: 0 });
-      dropped = answered?.dropped;
+      // A store in memory keeps both kept edits in this tab alone, which a reload loses.
+      expect(answered).toEqual({ changed: true, dropped: 2, kept: 2, keptInTab: 2 });
+      cost = {
+        refused: answered?.dropped,
+        refusedKept: answered?.kept,
+        refusedKeptInTab: answered?.keptInTab,
+      };
       // The page reads the document again, still showing this connection's last state.
       const state = pending.at(-1);
       notices.push(
-        state === undefined
-          ? undefined
-          : pendingNotice("connecting", { ...state, refused: dropped })
+        state === undefined ? undefined : pendingNotice("connecting", { ...state, ...cost })
       );
     });
     if (independent === undefined) {
@@ -1842,11 +1845,11 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
       // The page keeps the refusal's count through the states the next connection reports.
       const state = pending.at(-1);
       notices.push(
-        state === undefined ? undefined : pendingNotice("connected", { ...state, refused: dropped })
+        state === undefined ? undefined : pendingNotice("connected", { ...state, ...cost })
       );
     });
     const told =
-      "Edits typed now will not survive a reload. Your last edit was not saved: it holds content this document does not take. 1 later edit that builds on it was not saved either. Both are kept in this browser.";
+      "Edits typed now will not survive a reload. Your last edit was not saved: it holds content this document does not take. 1 later edit that builds on it was not saved either. Both are kept in this tab.";
     expect(notices).toEqual([told, told]);
   } finally {
     Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: realStorage });

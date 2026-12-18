@@ -39,13 +39,14 @@ export interface PendingState {
  * What a refusal of an update cost the page. `dropped` counts the person's edits the document lost
  * and the server never took; `kept` counts those of them kept as rows that park, in the store or in
  * this tab's memory, and `keptInTab` those of `kept` kept only in this tab's memory, which a reload
- * loses: an edit whose write the store refused, and every refused edit where the store could not be
- * read or did not take the park. `changed` is true whenever the refusal took refused content out of
- * what the page would send again, a recovery row it parked or an edit only in memory included, so
- * the host knows a fresh admission will not meet the same refusal again. Where the store's
- * transaction failed or the store could not be read, the refused rows the store still holds are
- * kept in memory as rows that park, and the next writable admission in this tab parks their stored
- * copies and does not send them.
+ * loses: an edit whose write the store refused, every refused edit where the store could not be
+ * read or did not take the park, and every kept edit of a page whose store is in memory, since
+ * this browser has no IndexedDB or refused to open it. `changed` is true whenever the refusal took
+ * refused content out of what the page would send again, a recovery row it parked or an edit only
+ * in memory included, so the host knows a fresh admission will not meet the same refusal again.
+ * Where the store's transaction failed or the store could not be read, the refused rows the store
+ * still holds are kept in memory as rows that park, and the next writable admission in this tab
+ * parks their stored copies and does not send them.
  */
 export interface RefusalOutcome {
   changed: boolean;
@@ -1436,7 +1437,7 @@ export function startPendingSync({
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,
           kept: parkedRows.length + unwritten.length,
-          keptInTab: unwritten.length + (replaced ? 0 : parkedRows.length),
+          keptInTab: unwritten.length + (durable && replaced ? 0 : parkedRows.length),
         };
       } catch (error) {
         console.error("Could not keep the browser's refused document edits apart", error);
