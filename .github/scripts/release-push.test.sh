@@ -85,7 +85,7 @@
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
 # drives each of the seven guarded writes twice, with a stand-in that finds the
-# invented MagicDNS host the case plants in what that write publishes and with
+# invented private internal host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
 # refusal and holds it to naming the write and carrying neither what matched
@@ -202,12 +202,12 @@ ENGINE
 chmod +x "$work/bin/leak-engine"
 export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
 leak_refuse=''
-# A Tailscale MagicDNS host the rule file refuses, invented and spelled in
+# A private internal host the rule file refuses, invented and spelled in
 # pieces so no line of this file carries it whole, as
 # check-private-names.test.sh spells its own fixtures. The refusing cases plant
 # it in what a write publishes.
-tailnet_suffix="ts.net"
-leak_host="quartz-lantern.marble-otter.$tailnet_suffix"
+leak_internal="internal"
+leak_host="quartz-lantern.$leak_internal.marble-otter"
 leak_rules_file="$script_dir/../private-names.toml"
 leak_rules_into() {
   mkdir -p "$1/.github"
@@ -1725,7 +1725,7 @@ echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets 
 # Each of the seven writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
-# MagicDNS rule finds it, and once with the same stand-in finding nothing. Refused, the write
+# host rule finds it, and once with the same stand-in finding nothing. Refused, the write
 # never reaches gh (or, for the tag push, origin), and nothing of the material is published.
 # An asset carrying it in a member name, one carrying it in its own file name and one that is no
 # archive at all, whose bytes are read, each stand for a release's assets: the four archives and
@@ -1880,7 +1880,7 @@ check "the refusal is an ::error:: of this command naming the write it refused" 
 check "the refusal carries nothing of what matched" \
   "$(is "$(contains "$out" "$leak_host")|$(contains "$out" 'quartz-lantern')|$(contains "$out" 'marble-otter')" 'false|false|false')"
 check "the refusal names no class and no rule of the rule file" \
-  "$(is "$(contains "$out" 'MagicDNS')|$(contains "$out" 'tailnet')|$(contains "$out" 'private host')" 'false|false|false')"
+  "$(is "$(contains "$out" 'private internal host')|$(contains "$out" 'private_host_rule')|$(contains "$out" 'names a private')" 'false|false|false')"
 check "the engine's own output is discarded" \
   "$(is "$(contains "$out" 'the stand-in engine found something')" false)"
 check "the refusal says nothing was written" "$(contains "$out" 'so nothing was written')"
@@ -1891,7 +1891,7 @@ echo "Case: an inline gitleaks:allow comment excuses nothing"
 # gitleaks drops every finding of a line holding a `gitleaks:allow` comment, and
 # .github/scripts/check-private-names.sh, which this lane's rule file is ported
 # from, honours no such comment: left on, that comment would be an opt-out from
-# the four classes the rules it ports never had. The lane turns it off with
+# the classes the rules it ports never had. The lane turns it off with
 # --ignore-gitleaks-allow, and this case drives a second stand-in that honours
 # the escape exactly as gitleaks does and obeys that flag, so a release note
 # carrying both the host and the comment is refused all the same.
