@@ -7,8 +7,11 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
+# Control for #10241, not for merge: the package's test binary in two shards, so CI runs
+# testcheckout_test_shards_test (bazel/go/shard-partition-check.sh) over a real rules_go binary.
 go_test(
     name = "testcheckout_test",
     srcs = ["testcheckout_test.go"],
     embed = [":testcheckout"],
+    shards = 2,
 )
