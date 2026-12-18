@@ -898,3 +898,33 @@ func (f *fakeGitHub) forgetRequests() {
 	defer f.mu.Unlock()
 	f.requests = nil
 }
+
+// checkRun is one check run object as GitHub's listing answers it, and as its webhook carries it.
+// Its suite is named by id alone, as the listing names it (a webhook also carries the suite's
+// head branch; a test that needs it sets it on the delivered object).
+func checkRun(id int64, name, status, conclusion string, appID int, observedAt string) object {
+	return object{
+		"id":           id,
+		"name":         name,
+		"status":       status,
+		"conclusion":   conclusion,
+		"head_sha":     headSHA,
+		"completed_at": observedAt,
+		"started_at":   observedAt,
+		"html_url":     fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, id),
+		"app":          object{"id": appID},
+		"check_suite":  object{"id": 900},
+	}
+}
+
+// checkSuite is one check suite object as GitHub's listing answers it.
+func checkSuite(id int64, status, conclusion string, appID int, observedAt string) object {
+	return object{
+		"id":         id,
+		"status":     status,
+		"conclusion": conclusion,
+		"head_sha":   headSHA,
+		"app":        object{"id": appID},
+		"updated_at": observedAt,
+	}
+}
