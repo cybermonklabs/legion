@@ -12,16 +12,18 @@
 #
 # Each check prints `== <name>`, then what it observed, then `ok <name>` or `FAIL <name>: <why>`:
 #
-#   c1  The stand serves git (an ls-remote over smart HTTP), the REST read of repos/acme/widget and
-#       the 302 of a job's log only to a token it minted, and refuses a token it never minted;
-#       the log's redirect names S by its address, which answers there directly.
+#   c1  The stand serves git (an ls-remote over smart HTTP) and the REST read of repos/acme/widget
+#       only to a token it minted, and refuses a token it never minted; it answers a job's log as
+#       GitHub does, 403 to a token of contents alone and 302 to a token of actions at read, whose
+#       redirect names S by its address, which answers there directly.
 #   c2  Control on today's path: agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target acme/widget --
 #       gh api repos/acme/widget exits 0; a broker's call line names that request with its
 #       upstream status; and the stand recorded a token it minted, never the placeholder.
 #   c3  Control: the same placeholder sent straight to api.github.com draws the stand's 401,
 #       recorded under the placeholder's SHA-256 as no token the stand minted.
-#   c4  Each broker mints the scope's token again within about a minute of its first: a token
-#       lasts 5m30s, and a broker serves a scope's token only while 5 minutes of it remain.
+#   c4  Every gh call of a 100-second run exits 0, and each broker mints the scope's token again
+#       within about a minute of its first: a token lasts 5m30s, and a broker serves a scope's
+#       token only while 5 minutes of it remain.
 #
 # It needs sudo, and restores each change in its exit trap: it lets an unprivileged user bind
 # port 443 (net.ipv4.ip_unprivileged_port_start), since every stand a kind binds listens there; it
@@ -29,18 +31,34 @@
 # (update-ca-certificates). It installs gh 2.98.0, the worker image's ARG GH_TOOL, from cli/cli's
 # release archive held to its sha256, before GitHub's names point at the stand.
 #
-# Run it on a Linux host with sudo, bash, go, git, curl, jq, psql and setsid, from a checkout:
-#   LEGION_TEST_PG_DSN=postgres://<user>@<loopback host>:<port>/<database> bash scripts/e2e/pod-airlock.sh
-# or on a GitHub-hosted runner: gh workflow run e2e.yaml --ref <branch> -f script=pod-airlock
-# DEV_BROKER_POSTGRES_URL, when set, wins over LEGION_TEST_PG_DSN. POD_AIRLOCK_EVIDENCE (default a
-# fresh directory under TMPDIR, printed) keeps the transcript, each check's observations, the
-# brokers' logs and the stand's calls; no file there holds a token, since the stand records each
-# credential by its SHA-256 alone and the brokers mask every placeholder.
+# It runs on a GitHub-hosted runner alone, where GITHUB_ACTIONS=true and
+# RUNNER_ENVIRONMENT=github-hosted, and exits 2 anywhere else before it changes anything:
+#   gh workflow run e2e.yaml --ref <branch> -f script=pod-airlock
+# The runner has bash, go, git, curl, jq, psql, setsid and sudo. DEV_BROKER_POSTGRES_URL, when set,
+# wins over LEGION_TEST_PG_DSN. POD_AIRLOCK_EVIDENCE (default a fresh directory under TMPDIR,
+# printed) keeps the transcript, each check's observations, the brokers' logs and the stand's
+# calls. No file there holds a token: the stand's calls (/calls/github) name each credential by its
+# SHA-256 and the brokers mask every placeholder. The stand-in service under the stand keeps each
+# request's headers whole, Authorization among them, at GET <records URL>/records/<stand> on
+# loopback, and the proof copies none of that into the evidence.
 #
-# It exits 0 when every check passed, 1 when one failed, and 3 (UNKNOWN) when the stack never came
-# up or a step every check rests on could not be taken. A cold hosted runner spends about ten
-# minutes on the stack's six Go builds and about three on the checks; timeout_minutes is 30.
+# It exits 0 when every check passed, 1 when one failed, 2 when it is not on a GitHub-hosted
+# runner, and 3 (UNKNOWN) when the stack never came up or a step every check rests on could not be
+# taken. A cold hosted runner spends about ten minutes on the stack's six Go builds and about three
+# on the checks; timeout_minutes is 30.
 set -euo pipefail
+
+# For the run, every process on the machine that calls GitHub reaches the stand, under an
+# authority the machine trusts, and the stand-in service keeps the token it sends. A hosted runner
+# is a fresh machine with no credential but the job's, thrown away after it; another machine can
+# hold a process whose token that would take.
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+  echo "pod-airlock: refusing to run: it points GitHub's names at a stand-in for the whole" \
+    "machine, so it runs only on a GitHub-hosted runner" \
+    "(GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted); here" \
+    "GITHUB_ACTIONS=${GITHUB_ACTIONS:-unset} and RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset}" >&2
+  exit 2
+fi
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 envoy_scripts=$root/packages/envoy/scripts
@@ -52,7 +70,7 @@ evidence=$(cd "$evidence" && pwd -P)
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
-. "$envoy_scripts/lib/rig-banner.sh"
+. "$root/packages/envoy/scripts/lib/rig-banner.sh"
 echo "pod-airlock: evidence $evidence, work $work"
 
 readonly GH_VERSION=2.98.0
@@ -145,13 +163,14 @@ done
 rig_banner_complete "$stack_log" "${DEV_AIRLOCK_BANNER[@]}" || { tail -n 60 "$stack_log" >&2; unknown "dev-airlock.sh was not ready within 25 minutes"; }
 rig_banner_export "$stack_log" "${DEV_AIRLOCK_BANNER[@]}"
 [ "${AIRLOCK_GITHUB_PROXIED_ADDRESS:-}" = 127.0.0.7 ] || unknown "the stack serves no proxied GitHub (AIRLOCK_GITHUB_PROXIED_ADDRESS=${AIRLOCK_GITHUB_PROXIED_ADDRESS:-})"
+[ "${AIRLOCK_POD_GITHUB_PROFILE:-}" = POD_GITHUB_WRITE ] || unknown "the stack's pod profile is ${AIRLOCK_POD_GITHUB_PROFILE:-unnamed}, and this proof asks for POD_GITHUB_WRITE"
 brokers=("$AIRLOCK_DIR"/broker1.log "$AIRLOCK_DIR"/broker2.log)
 for log in "${brokers[@]}"; do [ -f "$log" ] || unknown "the stack wrote no broker log at $log"; done
 echo "pod-airlock: the stack is up (API $AGENT_SECRETS_URL, proxy $AIRLOCK_PROXY_URL)"
 
 # --- GitHub's names, for the whole machine, and the stands' authority in its store. ---
+sudo cp /etc/hosts "$work/hosts.orig" || unknown "/etc/hosts could not be saved, so it was left as it is"
 hosts_saved=$work/hosts.orig
-sudo cp /etc/hosts "$hosts_saved"
 echo "$AIRLOCK_GITHUB_PROXIED_ADDRESS $GITHUB_NAMES" | sudo tee -a /etc/hosts >/dev/null
 ca_installed=/usr/local/share/ca-certificates/pod-airlock-stands.crt
 sudo cp "$PROXY_STANDS_CA_CERT_FILE" "$ca_installed"
@@ -182,10 +201,11 @@ mint_lines() {
       "${brokers[n - 1]}"
   done
 }
-# mint <repository...>: a token the stand mints for acme's installation, cut to those
-# repositories, as the broker's minter asks for one.
+# mint <permission> <repository...>: a token the stand mints for acme's installation, holding that
+# permission and metadata at read and cut to those repositories, as the broker's minter asks for
+# one.
 mint() {
-  jq -nc --args '{repositories: $ARGS.positional, permissions: {contents: "read", metadata: "read"}}' "$@" |
+  jq -nc --arg permission "$1" --args '{repositories: $ARGS.positional, permissions: {($permission): "read", metadata: "read"}}' "${@:2}" |
     curl -fsS -X POST -H 'Content-Type: application/json' --data @- \
       "$AIRLOCK_GITHUB_URL/app/installations/$AIRLOCK_POD_GITHUB_INSTALLATION/access_tokens" | jq -er .token
 }
@@ -195,7 +215,8 @@ status_of() { # <token> <url>: the HTTP status of one GET, with no redirect foll
 
 # --- c1 ---
 begin c1
-minted=$(mint "$REPOSITORY") || unknown "the stand minted no token for $OWNER/$REPOSITORY"
+minted=$(mint contents "$REPOSITORY") || unknown "the stand minted no token for $OWNER/$REPOSITORY"
+log_reader=$(mint actions "$REPOSITORY") || unknown "the stand minted no token of actions for $OWNER/$REPOSITORY"
 seed=$work/repository
 git init -q -b main "$seed"
 git -C "$seed" -c user.name=pod-airlock -c user.email=pod-airlock@example.test commit -q --allow-empty -m first
@@ -213,20 +234,21 @@ ls_remote ghs_minted_by_nobody && c1_git_unminted=yes
 ls_remote "" && c1_git_none=yes
 c1_read_minted=$(status_of "$minted" "https://api.github.com/repos/$OWNER/$REPOSITORY")
 c1_read_unminted=$(status_of ghs_minted_by_nobody "https://api.github.com/repos/$OWNER/$REPOSITORY")
-c1_log_minted=$(status_of "$minted" "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
+c1_log_contents=$(status_of "$minted" "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
+c1_log_actions=$(status_of "$log_reader" "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
 c1_log_unminted=$(status_of ghs_minted_by_nobody "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
-c1_location=$(printf 'Authorization: Bearer %s' "$minted" | curl -sS -o /dev/null -w '%{redirect_url}' -H @- \
+c1_location=$(printf 'Authorization: Bearer %s' "$log_reader" | curl -sS -o /dev/null -w '%{redirect_url}' -H @- \
   "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
 c1_target=$(curl -sS "$c1_location" 2>&1 || true)
 c1_refused=$(calls_since "$c1_mark" | jq -s '[.[] | select(.minted == false and .status == 401)] | length')
 observe c1 "git ls-remote: minted token lists main=$c1_git_minted, unminted token=$c1_git_unminted, no token=$c1_git_none"
 observe c1 "GET repos/$OWNER/$REPOSITORY: minted token $c1_read_minted, unminted token $c1_read_unminted"
-observe c1 "GET a job's log: minted token $c1_log_minted to $c1_location, unminted token $c1_log_unminted; the target answered: $c1_target"
+observe c1 "GET a job's log: token of contents $c1_log_contents, token of actions $c1_log_actions to $c1_location, unminted token $c1_log_unminted; the target answered: $c1_target"
 observe c1 "the stand recorded $c1_refused refused calls of an unminted token or none"
 if [ "$c1_git_minted/$c1_git_unminted/$c1_git_none" != yes/no/no ]; then
   fail c1 "git served the repository to minted=$c1_git_minted unminted=$c1_git_unminted none=$c1_git_none; want yes/no/no"
-elif [ "$c1_read_minted/$c1_read_unminted/$c1_log_minted/$c1_log_unminted" != 200/401/302/401 ]; then
-  fail c1 "the read and the log answered $c1_read_minted/$c1_read_unminted/$c1_log_minted/$c1_log_unminted; want 200/401/302/401"
+elif [ "$c1_read_minted/$c1_read_unminted/$c1_log_contents/$c1_log_actions/$c1_log_unminted" != 200/401/403/302/401 ]; then
+  fail c1 "the read and the log answered $c1_read_minted/$c1_read_unminted/$c1_log_contents/$c1_log_actions/$c1_log_unminted; want 200/401/403/302/401"
 elif [ "$c1_location" != "https://127.0.0.2:443/logs/$OWNER/$REPOSITORY/1" ] || [ "$c1_target" != "the s stand-in answered" ]; then
   fail c1 "the log redirected to [$c1_location], which answered [$c1_target]; want S by its address, answering its own body"
 elif [ "$c1_refused" -lt 4 ]; then
@@ -239,7 +261,7 @@ fi
 begin c2
 c2_mark=$(calls_count)
 c2_status=0
-c2_out=$(agent-secrets "$AIRLOCK_POD_GITHUB_PROFILE=GH_TOKEN" --target "$OWNER/$REPOSITORY" --reason "pod-airlock c2" -- \
+c2_out=$(agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target "$OWNER/$REPOSITORY" --reason "pod-airlock c2" -- \
   gh api "repos/$OWNER/$REPOSITORY" 2>"$work/c2.err") || c2_status=$?
 c2_name=$(printf '%s' "$c2_out" | jq -r '.full_name // empty' 2>/dev/null || true)
 c2_calls=$(call_lines "/repos/$OWNER/$REPOSITORY" | jq -sc '[.[] | select(.host == "api.github.com")]')
@@ -263,7 +285,7 @@ begin c3
 c3_mark=$(calls_count)
 c3_status=0
 # shellcheck disable=SC2016 # the child shell agent-secrets runs expands these, not this one
-agent-secrets "$AIRLOCK_POD_GITHUB_PROFILE=GH_TOKEN" --target "$OWNER/$REPOSITORY" --reason "pod-airlock c3" -- \
+agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target "$OWNER/$REPOSITORY" --reason "pod-airlock c3" -- \
   sh -c 'printf %s "$GH_TOKEN" | sha256sum | cut -d" " -f1 >"$1"; exec env -u HTTPS_PROXY -u https_proxy -u ALL_PROXY -u all_proxy -u SSL_CERT_FILE -u SSL_CERT_DIR gh api "repos/$2"' \
   c3 "$work/c3.sha256" "$OWNER/$REPOSITORY" >/dev/null 2>"$work/c3.err" || c3_status=$?
 c3_sha=$(cat "$work/c3.sha256" 2>/dev/null || true)
@@ -281,13 +303,15 @@ fi
 # --- c4 ---
 begin c4
 c4_start=$(date -u +%s)
+c4_status=0
 # One gh process every ten seconds for 100 seconds: each opens a connection of its own, so the
 # proxy front sends the calls to both brokers in turn, and the calls outlast the 30 seconds in
 # which a 5m30s token keeps more than 5 minutes.
 # shellcheck disable=SC2016 # the child shell agent-secrets runs expands these, not this one
-agent-secrets "$AIRLOCK_POD_GITHUB_PROFILE=GH_TOKEN" --target "$OWNER/$REPOSITORY" --reason "pod-airlock c4" -- \
+agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target "$OWNER/$REPOSITORY" --reason "pod-airlock c4" -- \
   sh -c 'for _ in 1 2 3 4 5 6 7 8 9 10 11; do gh api "repos/$1" >/dev/null || exit 1; sleep 10; done' c4 "$OWNER/$REPOSITORY" \
-  2>"$work/c4.err" || observe c4 "a gh call of the run failed: $(tr '\n' ' ' <"$work/c4.err")"
+  2>"$work/c4.err" || c4_status=$?
+observe c4 "agent-secrets exited $c4_status; its stderr: $(tr '\n' ' ' <"$work/c4.err")"
 c4_mints=$(mint_lines | jq -sc '[.[] | select(.reason == "release-minted") | {broker, time, sha: .sha256[0:12]}]')
 observe c4 "the scope's mints, by broker: $c4_mints"
 c4_ok=yes
@@ -300,7 +324,9 @@ for n in 1 2; do
   fi
 done
 observe c4 "the run took $(($(date -u +%s) - c4_start)) seconds"
-if [ "$c4_ok" = yes ]; then
+if [ "$c4_status" != 0 ]; then
+  fail c4 "agent-secrets exited $c4_status: a gh call of the run failed"
+elif [ "$c4_ok" = yes ]; then
   ok c4
 else
   fail c4 "a broker minted no second scope token, or minted it more than 120 seconds after its first"
