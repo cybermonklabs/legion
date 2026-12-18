@@ -23,13 +23,13 @@ import { MIN_PANE_WIDTH } from "../web/src/features/agent-view/workspace-width";
 import {
   BESIDE_SESSION_ID,
   PARTS_IMAGE,
+  PARTS_PICTURE,
   PARTS_SESSION_ID,
   type PartsConversation,
 } from "./agent-view-parts.frames";
 import { type FakeSession, setLiveSessions } from "./agents";
 import { baseUrl, publishAgentStreamFrame, userHeaders } from "./api";
 import { settledValue } from "./settled";
-import { PNG_RED } from "./tiny-pictures";
 
 /** The tallest viewport a picture of the whole thread takes, under Chromium's capture limit. */
 const TALLEST_VIEWPORT = 16_000;
@@ -117,7 +117,7 @@ export async function seedParts(
   );
   const piece: AgentStreamImagePiece = {
     frames: [],
-    image: { data: PNG_RED },
+    image: { data: PARTS_PICTURE },
     kind: "history",
     session_id: PARTS_SESSION_ID,
     v: AGENT_STREAM_PROTOCOL,

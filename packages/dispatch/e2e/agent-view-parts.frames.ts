@@ -457,9 +457,12 @@ export const SHELL_LINE = "!date";
 export const SHELL_REPORT = `${SHELL_LINE}\n\n\`\`\`\nThu Dec 18 08:47:00 UTC 2026\n\`\`\``;
 
 /** The image the person's message holds: its bytes come back on a history request for `cursor`,
- *  one piece (`AgentStreamImagePiece`). */
+ *  one piece (`AgentStreamImagePiece`). 96 by 64 pixels, so the baselines show a picture a reader
+ *  can see where a 1-pixel one draws nothing visible. */
+export const PARTS_PICTURE =
+  "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAlUlEQVR42u3YsQ2AMAxFQS/BAgyGWI5R6DJRKibAUnCDkpPeBFfZP86rKykQAAIECBAgQH+ot+0tQJlOxShWoKkwAZodaEjng1GspjNqBAgQIECAAAECBMgl7RfzrAKyB1kUbdKAAAkQIECAAAECBEiAAFWB9vtQEiBAgAABAgQIECABAgQIECBAgAAJECBAgAABmqIHj2k1hDylrOkAAAAASUVORK5CYII=";
 export const PARTS_IMAGE = {
-  bytes: 69,
+  bytes: 206,
   cursor: "image:parts:u2:0",
   mimeType: "image/png",
 } as const;
