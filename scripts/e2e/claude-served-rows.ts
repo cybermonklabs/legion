@@ -42,6 +42,7 @@ import {
   heldChain,
   heldEvent,
   heldExitCount,
+  heldOpenHang,
   heldOutputCount,
   heldRecordUnsaved,
   heldStartedNoBound,
@@ -521,6 +522,14 @@ const ROWS: Row[] = [
     run: goneTakenUnsaved,
   },
   {
+    name: "held-open-hang",
+    check: "c-not-lost-local",
+    procedure:
+      "Held-open-hang: the store down at the bridge's start, then the rewrite seam held and the store back before the open is tried again, so the retried open hangs in its sync of the journal's temp file past its 20 s bound; S shows its record-unsaved held line within 30 s, with no Retry, no Delivered and the session count, and is never written while the open hangs; the seam released, S written once and M3's clear. The rewrite seam, since the open opens that temp file O_EXCL, which the seam bridge files under that seam, and a hung store fails at its 10 s call bound, before the open's 20 s bound",
+    hooks: "no: as held-record-unsaved",
+    run: heldOpenHang,
+  },
+  {
     name: "answer-repaired",
     check: "c-recovery-answer-live",
     procedure:
@@ -859,6 +868,7 @@ const CONTROLS: Record<string, string[]> = {
   "held-event-ignored": ["held-event"],
   "gone-ends-unread": ["gone-replied"],
   "gone-ends-taken": ["gone-taken-unsaved"],
+  "open-unbounded": ["held-open-hang"],
   "stop-plain-interrupt": [
     "held-stop-undecided",
     "stop-queued-cancel",

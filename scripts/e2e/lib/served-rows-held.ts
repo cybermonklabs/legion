@@ -1,13 +1,13 @@
 // c-held-status-view's served rows, under its named test "held status reaches the live view and
-// changes no delivery decision".
+// changes no delivery decision", and c-not-lost-local's held-open-hang, which shares A's claims.
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { heldReports } from "./served-rows-held-kit";
 import { RECORD_LINE, REFUSED, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
-import { check, sleep, token, waitFor } from "./served-rows-stack";
-import type { RowState } from "./served-rows-view";
+import { check, jsonLines, sleep, token, waitFor } from "./served-rows-stack";
+import type { LiveView, RowState, SentMessage } from "./served-rows-view";
 import type { OwnedProcess } from "./session-recovery-host";
 
 export const UNDECIDED_LINE =
@@ -351,11 +351,28 @@ export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
   const s = token("S");
   const sent = await view.send(`Held row A, S: reply with ${s}.`);
+  await recordUnsavedShown(ctx, session, view, sent);
+  await recordUnsavedCleared(ctx, session, view, sent, s, () => ctx.store.set("pass"));
+}
+
+/** A's claims of S, a Send refused because its record cannot be saved: within 30 s of its wait
+ *  start its row shows the held line and the session line counts it, and a reload keeps both,
+ *  with no Retry and no Delivered. Gives S's row as the page drew it when the held line first
+ *  showed. */
+async function recordUnsavedShown(
+  ctx: RowContext,
+  session: Session,
+  view: LiveView,
+  sent: SentMessage
+): Promise<RowState | undefined> {
   const seen: Record<string, number | undefined> = {};
+  let drawn: RowState | undefined;
   while (Date.now() < sent.answeredAt + 45_000 && !(seen.row && seen.line)) {
     const row = await view.rowOf(sent.id);
-    if (seen.row === undefined && row?.notices.some((n) => n.includes(RECORD_LINE)))
+    if (seen.row === undefined && row?.notices.some((n) => n.includes(RECORD_LINE))) {
       seen.row = Date.now();
+      drawn = row;
+    }
     if (seen.line === undefined && (await view.sessionLine()) === recordUnsavedLine(1))
       seen.line = Date.now();
     await sleep(500);
@@ -395,9 +412,22 @@ export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
     "A: a reload keeps the held line and the session line, with no Retry and no Delivered",
     reloaded
   );
-  ctx.store.set("pass");
+  return drawn;
+}
+
+/** M3's clear once `restore` lets S's record be saved: S is taken, within 30 s of its durable take
+ *  its held line and the session line go, and after a reload they stay gone. */
+async function recordUnsavedCleared(
+  ctx: RowContext,
+  session: Session,
+  view: LiveView,
+  sent: SentMessage,
+  s: string,
+  restore: () => void | Promise<void>
+): Promise<void> {
+  await restore();
   const takenAt = await waitFor(
-    "S's take once the store returns",
+    "S's take once its record can be saved",
     () => session.lines(/Envoy delivery \S+ is taken/, sent.clickedAt)[0]?.at,
     120_000,
     250
@@ -440,6 +470,104 @@ export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
       afterReload.line === null,
     "M3: after a reload the held line and the session line stay gone",
     afterReload
+  );
+}
+
+/**
+ * Held-open-hang: the store is down at the bridge's start, so its first open of the journal fails.
+ * Before the open is tried again the row holds the rewrite seam, then lets the store pass, so the
+ * retried open reads the store and hangs in its sync of the journal's temp file, past the open's
+ * 20 s bound. The rewrite seam is the one to hold, since that temp file is opened O_EXCL, which the
+ * seam bridge files under it, and a hung store fails at its 10 s call bound, before the open's.
+ * Before S is sent the seam bridge's record shows that sync held, and the hold request's own
+ * rewrite refused for want of an open journal, so no rewrite ran and the open is what is held.
+ * A person's Send S, queued behind the open, then has A's claims, with no Retry and no Delivered as
+ * its held line first shows, and while the open hangs S has no handover record and no user row.
+ * Once the seam is released the open ends, claude-envoy's next offer of S is written and taken,
+ * and M3's clear follows; over the whole row S has one handover, one user row and one model request.
+ */
+export async function heldOpenHang(ctx: RowContext): Promise<void> {
+  const { session, view } = await storeDownAtStart(ctx, {
+    seam: {
+      name: "rewrite: the retried open's sync of the journal's temp file, held from before the store returns until after S's held line",
+    },
+  });
+  const seamsFile = join(session.seamDir, "seams.jsonl");
+  const temp = `${session.journalPath}.rewrite`;
+  const asked = Date.now();
+  const seamEvents = () => jsonLines(seamsFile).filter((event) => Number(event.at_ms) >= asked);
+  await session.seamMode("rewrite", "hold");
+  ctx.store.set("pass");
+  const syncHeld = await waitFor(
+    "the retried open to hold its sync of the journal's temp file",
+    () =>
+      seamEvents().find(
+        (event) => event.event === "sync_held" && event.seam === "rewrite" && event.file === temp
+      ),
+    15_000
+  ).catch(() => undefined);
+  const beforeS = seamEvents();
+  const request = beforeS.findIndex(
+    (event) => event.event === "mode" && event.seam === "rewrite" && event.mode === "hold"
+  );
+  const refused =
+    request >= 0 && beforeS.slice(request + 1).some((event) => event.event === "rewrite_refused");
+  ctx.facts.seams = beforeS;
+  check(
+    syncHeld !== undefined,
+    "before S is sent the retried open holds its sync of the journal's temp file",
+    { temp, seams: beforeS }
+  );
+  check(
+    refused && !beforeS.some((event) => event.event === "rewrite_started"),
+    "the hold request finds no open journal to rewrite, so no rewrite ran and the held sync is the open's",
+    beforeS
+  );
+  const s = token("S");
+  const sent = await view.send(`Held row open-hang, S: reply with ${s}.`);
+  const writes = () => ({
+    handovers: session
+      .journalFile()
+      .filter((record) => record.kind === "handover" && record.message === sent.id).length,
+    userRows: session.userRows(s).length,
+    requests: ctx.provider.carrying(s).filter((request) => !request.toolResult).length,
+  });
+  const drawn = await recordUnsavedShown(ctx, session, view, sent);
+  ctx.facts.drawn = drawn;
+  ctx.facts.count = await ctx.dispatch.held(session.id);
+  check(
+    drawn !== undefined && !retryOrDelivered(drawn),
+    "S's row offers no Retry and reads no Delivered as its held line first shows",
+    drawn
+  );
+  const whileHeld = writes();
+  ctx.facts.whileHeld = whileHeld;
+  check(
+    whileHeld.handovers === 0 && whileHeld.userRows === 0,
+    "while the open hangs S has no handover record and no user row",
+    whileHeld
+  );
+  let wholeRow = whileHeld;
+  try {
+    await recordUnsavedCleared(ctx, session, view, sent, s, () =>
+      session.seamMode("rewrite", "pass")
+    );
+    // Time for a second write of S to show, as from an offer claude-envoy sent before the take.
+    await sleep(10_000);
+  } finally {
+    ctx.facts.seams = seamEvents();
+    wholeRow = writes();
+    ctx.facts.wholeRow = wholeRow;
+    ctx.facts.afterRelease = {
+      handovers: wholeRow.handovers - whileHeld.handovers,
+      userRows: wholeRow.userRows - whileHeld.userRows,
+      requests: wholeRow.requests - whileHeld.requests,
+    };
+  }
+  check(
+    wholeRow.handovers === 1 && wholeRow.userRows === 1 && wholeRow.requests === 1,
+    "over the whole row S is written once, after the release: one handover, one user row, one model request",
+    { whileHeld, wholeRow }
   );
 }
 

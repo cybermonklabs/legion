@@ -1,7 +1,7 @@
 // c-unrecorded-refusals' served rows, under its named test "a Send refused unrecorded counts no
 // failure, gets no notice, and a Stop withdraws it".
 import type { RowContext } from "./served-rows-run";
-import type { Session } from "./served-rows-session";
+import type { Session, SessionOptions } from "./served-rows-session";
 import { check, field, sleep, token, waitFor } from "./served-rows-stack";
 import type { LiveView } from "./served-rows-view";
 
@@ -12,9 +12,10 @@ export const REFUSED = /Envoy delivery \S+ is refused unwritten/;
 /** A session whose store is down at its bridge's start: an anchor answered first, then the store
  *  stopped and the bridge restarted on the same session, whose journal cannot be opened. */
 export async function storeDownAtStart(
-  ctx: RowContext
+  ctx: RowContext,
+  options: Omit<SessionOptions, "pin"> = {}
 ): Promise<{ session: Session; view: LiveView }> {
-  const { session, view } = await ctx.anchored();
+  const { session, view } = await ctx.anchored(options);
   ctx.store.set("down");
   const restartedAt = await session.relaunch("bridge");
   await waitFor(
