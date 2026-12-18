@@ -1128,8 +1128,8 @@ done
 before=$(snapshot "$root")
 run_pin "$root" pin-built "$PGVECTOR_DOCKERFILE" "$PGVECTOR_NEXT"
 check_refused 1 "$root" "$before"
-check "names the image whose label the digest carries" \
-  "$(contains "$out" "$REGISTRY@$PGVECTOR_NEXT on linux/amd64 carries the label of $BROWSER_DOCKERFILE, another image")"
+check "names the recipe label it lacks and the image whose label it carries" \
+  "$(contains "$out" "$REGISTRY@$PGVECTOR_NEXT on linux/amd64 carries no legion.pgvector-textsearch-image.source-sha256 label but the label of $BROWSER_DOCKERFILE, another image")"
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 check "and asks gh nothing" "$(is "$(cat "${root%/repo}/state/gh-calls")" "")"
 

@@ -191,7 +191,8 @@ for platform in image.platforms:
     if carried != recipe:
         others = [path for path, other in BUILT_IMAGES.items() if other.label in labels and path != dockerfile]
         why = (
-            f"carries the label of {', '.join(others)}, another image" if carried is None and others
+            f"carries no {image.label} label but the label of {', '.join(others)}, another image"
+            if carried is None and others
             else f"carries no {image.label} label" if carried is None
             else f"carries recipe {carried} in its {image.label} label"
         )
