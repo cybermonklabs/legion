@@ -43,6 +43,14 @@ step_test(
         "airlock",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
         "delivery-promise",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore
+        "delivery-promise-notifications-restore",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore
+        "delivery-promise-restart-fanout-restore",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore
+        "delivery-promise-restart-restore",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore
+        "delivery-promise-restore",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
     ],

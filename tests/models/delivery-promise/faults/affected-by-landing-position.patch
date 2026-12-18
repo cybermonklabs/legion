@@ -1,7 +1,7 @@
 # affected-by-landing-position: fan-out judges a registration affected by the position its record lands at rather than by its commit, so a registration whose record a restore of ENVOY_NOTIFICATIONS alone lost, and the source landed again above restored_through, gets no stream_replaced marker, which violates deliveredOrGap.
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -305,7 +305,7 @@
+@@ -307,7 +307,7 @@
    // context has no marker of the restore yet, because fan-out had not applied it then.
    def lateReplacedMarker(t: int, i: int): List[Item] =
      val e = src(i)

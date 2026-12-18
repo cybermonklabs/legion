@@ -68,11 +68,11 @@ A run takes each environment event at most as many times as the profile's `budge
 | --- | --- | --- |
 | `window` | O (s1) and R (s2), both on topic A | two A messages, one lost live frame, one stalled handler |
 | `takeover` | O on A | a follow of B by O, B messages, one takeover by term 2, one optional authority pass |
-| `move` | O on A; N registers on A and B | two A or B messages, N's registration, O's retirement |
-| `restore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restore of both streams or of `envoy_fanout` |
-| `notificationsRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restore of ENVOY_NOTIFICATIONS alone |
-| `restartRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of both streams |
-| `restartFanoutRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of `envoy_fanout` |
+| `move` | O on A; N registers on A and B | two A or B messages, N's registration, O's retirement, one tick, one expiry |
+| `restore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restore of both streams or of `envoy_fanout`, one tick, one expiry |
+| `notificationsRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restore of ENVOY_NOTIFICATIONS alone, one tick, one expiry |
+| `restartRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of both streams, one tick, one expiry |
+| `restartFanoutRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of `envoy_fanout`, one tick, one expiry |
 | `authority` | R on the repository topic G | two G messages, one clock tick, one optional pass |
 | `absence` | O on A | two A messages, one absence, one tick, one expiry, one absence retirement |
 
@@ -80,6 +80,22 @@ The two restart profiles restart the owner's process only where it had passed a 
 Each takes its restore only after the restart.
 
 The scenario tests (`run ...Test`) each walk one path of a profile, most of them a path that a planted fault breaks.
+
+## Rows
+
+The manifest checks the model in five rows, one for each set of profiles, so that each row's TLC run and planted faults end within the `ci` limit and CI runs the rows side by side.
+Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties as `deliveryPromise`'s, over its own profiles.
+
+| Row | Module | Profiles | Witnesses | Planted faults |
+| --- | --- | --- | --- | --- |
+| `delivery-promise` | `deliveryPromise` | `window`, `takeover`, `move`, `authority`, `absence` | `deliveredSeen`, `retentionGapSeen`, `contextRetiredGapSeen`, `repositoryWithheldGapSeen`, `quietFollowAfterTakeoverSeen`, `mergedViewSeen` | the first eight of the table below and `watermark-of-registration-alone` |
+| `delivery-promise-restore` | `restoreRow` | `restore` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `floor-under-old-stream-id`, `rebuild-from-newer-checkpoint`, `fanout-rebuild-from-newer-position`, `activation-at-kept-marker` |
+| `delivery-promise-notifications-restore` | `notificationsRestoreRow` | `notificationsRestore` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `marks-only-applied-contexts`, `affected-by-landing-position`, `registration-not-landed-again` |
+| `delivery-promise-restart-restore` | `restartRestoreRow` | `restartRestore` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
+| `delivery-promise-restart-fanout-restore` | `restartFanoutRestoreRow` | `restartFanoutRestore` | `deliveredSeen`, `retentionGapSeen` | `restart-keeps-pre-restart-position` |
+
+Every row checks the seven hold properties; `delivery-promise` also runs `tracesDecode` and the scenario tests.
+A restore of `envoy_fanout` loses no record, so `delivery-promise-restart-fanout-restore` reaches no `store_loss` gap.
 
 ## Properties
 
@@ -106,10 +122,11 @@ Publishing, frame loss, stalls, absence, takeover, optional process restart, res
 A run is quiescent where no fair action is enabled, and `deliveredOrGap` and `othersUndelayed` check the promise there, so each is an invariant that stands for the promise under that fairness.
 `settled` and `quiescentFor` read the guards the fair actions use, so a fault that changes a guard changes quiescence with it.
 
-Retention: one tick of the clock stands for the mailbox retention.
+Retention: one tick of the clock stands for the mailbox retention, and every profile with a change of scope or a restore, as `absence`, takes one tick and one expiry.
 A copy stored before the last tick may expire.
 A read spans no tick, standing for the margins D and 2S of the watermark rule, and a read whose watermark is older than the clock reports a `retention` gap that covers each expired copy it passes.
-A new context takes the older watermark of its registration's and O's, and none when O's position names an old stream.
+A new context takes the older watermark of its registration's and O's, and none when O's position names an old stream; a new `mailbox_stream_id` voids a context's watermark.
+Only the epochs that freshness and expiry read are kept: a repository source's and a pass record's, and a copy's; every other record and every marker carries epoch 0.
 
 Message ids: a copy's id is its mailbox, its kind and its source, and fan-out drops a write the mailbox stream already holds, as the stream's duplicate window drops a copy with the same deterministic id.
 The rebuild after a restore is the exception: it stores each copy of the sources it passes once more, as a rebuild can.
@@ -140,11 +157,11 @@ No source expires before fan-out copies it.
 Moves only widen scope, and no context unfollows.
 It leaves out the 24-hour context rewrite, fence refresh, liveness, AckWait and outstanding pulls, the catch-up service's admission queue and context cap, dead letters, the `outcome` and `repeats` fields and the crash of a host handler between its effect and its receipt.
 The authority writer's change records and repositories that share a key are not modelled.
-Each profile takes its own environment events, so the model does not combine, for example, a takeover with a restore, or retention, which only the `absence` profile takes, with a change of scope or a restore.
+Each profile takes its own environment events, so the model does not combine, for example, a takeover with a restore.
 
 ## Planted faults
 
-Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexample of the property the manifest names.
+Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexample of the property the manifest names, in the row that lists it (see [Rows](#rows)).
 
 | Fault | Property | What it breaks |
 | --- | --- | --- |
@@ -165,6 +182,7 @@ Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexam
 | `marks-only-applied-contexts` | `deliveredOrGap` | After a restore of ENVOY_NOTIFICATIONS, fan-out stores `stream_replaced` markers only for the contexts it had applied, so a context whose registration committed before the restore and that fan-out applies after it gets no marker. Its counterexample is the path of `notificationsOnlyPathTest`: the restore loses a B message that only N accepts, before fan-out applies N's registration, and B gets no gap (dispatch://INFRA-8631/comment/8123b73c-344f-4a31-b1f6-6d4e29b8db78). |
 | `affected-by-landing-position` | `deliveredOrGap` | Fan-out judges a registration affected by the position its record lands at rather than by its commit, so a registration whose record a restore of ENVOY_NOTIFICATIONS alone lost, and the source landed again above `restored_through`, gets no marker. |
 | `registration-not-landed-again` | `deliveredOrGap` | After a restore of ENVOY_NOTIFICATIONS alone, the source does not land a lost context record again, so fan-out never applies a registration committed before the restore and copies nothing to its context. |
+| `watermark-of-registration-alone` | `deliveredOrGap` | At a change of scope, N's first watermark is its registration's alone rather than the older of its registration's and O's, so N's merged view passes a copy of O's that expired unread with no `retention` gap. |
 
 The `ci` simulation searches each patched model for the counterexample of its named property.
 The optional-restart and forced-restart patches change separate branches of `restartOwner`.
@@ -172,6 +190,12 @@ The optional-restart and forced-restart patches change separate branches of `res
 No fault targets two rules: the receiver's `store_loss` at a change of `mailbox_stream_id`, and N's position written at its registration.
 The marker rule covers the same messages first, since every context registered before a restore gets a `stream_replaced` marker that covers them, so no planted fault can show either rule failing.
 Both stay because INFRA-7053's design states them: the library writes a context's position "from its registration on", and a context whose `mailbox_stream_id` is no longer current "reports a `stream_replaced` gap"; without the second rule the model would write N's position under the new identity, which the design forbids.
+
+No fault targets a third rule either: a new `mailbox_stream_id` voids a context's watermark.
+The model's watermark is a clock epoch alone, with no `accounted_seq`, and the clock ticks once.
+A watermark as new as the clock comes from a read that ended after the tick and passed every copy of its view stored before the tick, the only copies that can expire, and each copy that the view gains at a new identity was handled by its own mailbox's context, below that context's floor, or has a twin in the reader's own mailbox, above its activation point.
+So a client that kept its old watermark across a new identity would report every gap the rule reports, and no planted fault can show the rule failing; it stays because the design states it.
+The `ci` simulation of the `restore` and `restartRestore` rows with that change finds no counterexample.
 
 ## Traces
 
@@ -187,5 +211,5 @@ Install the pinned Quint tools as [Tools](../README.md#tools) says, then run `go
 The window holds one frame, two owner terms exist, the clock ticks at most once, and each profile's budgets cap its environment events.
 The mailbox fence history is bounded by takeover, the optional restart and recovery after the profile's single restore.
 
-The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap.
+The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with two workers and a 2G heap.
 `deep` samples 200,000 runs at a new seed each time.
