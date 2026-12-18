@@ -3,6 +3,7 @@ package answer
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // blockingGH is a gh tool each call of which runs until its context ends, as a gh call does that
@@ -50,9 +52,13 @@ func recordOf(t *testing.T, question string, call GHCall) store.AnswerToolCall {
 
 // TestAnswerEndedAtOnce ends an answer whose model call the stand-in holds: by End, which the daemon
 // calls before it starts the session's agent; by Close, as the daemon stops; and by ending the
-// context the daemon gave Answer. Each answer returns at once with the ended fault, naming how it
-// was ended, and nothing to post; its model call is given up and its process has ended, End and
-// Close returning only once it has. After Close the engine starts no answer.
+// context the daemon gave Answer. Each answer returns with the ended fault, naming how it was
+// ended, and nothing to post; its model call is given up and its process has ended, End and Close
+// returning only once it has. It ends at once: by Oh My Pi's answer to the engine's abort, and not
+// by the engine closing the process once its abort has gone unanswered for abortWait, which the
+// engine's warning names (abortUnanswered). The test reads which of the two ended the answer, not
+// a clock, so a loaded host that is slow to end the process does not fail it, and an abort whose
+// answer the engine does not take does. After Close the engine starts no answer.
 func TestAnswerEndedAtOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -74,23 +80,25 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 			r.stand.then(step{during: func() { close(held) }, delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			logs := &testlog.Buffer{}
+			req := r.request()
+			req.Log = slog.New(slog.NewJSONHandler(logs, nil))
 			replies := make(chan Reply, 1)
 			go func() {
-				reply, err := r.engine.Answer(ctx, r.request())
+				reply, err := r.engine.Answer(ctx, req)
 				if err != nil {
 					t.Error(err)
 				}
 				replies <- reply
 			}()
 			<-held
-			start := time.Now()
 			tc.end(r, cancel)
 			if running := processesResuming(t, r.session); tc.waits && len(running) > 0 {
 				t.Errorf("%s returned with Oh My Pi processes still resuming the session: %v", tc.name, running)
 			}
 			reply := <-replies
-			if took := time.Since(start); took > 5*time.Second {
-				t.Errorf("the answer took %s to end; want it ended at once", took)
+			if why, unanswered := abortUnanswered(t, logs); unanswered {
+				t.Errorf("the engine closed Oh My Pi once its abort went unanswered (%s); want the answer ended by Oh My Pi's answer to the abort", why)
 			}
 			if reply.Fault != Ended || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, tc.detail) {
 				t.Fatalf("reply = %+v; want the ended fault naming %q, and nothing to post", reply, tc.detail)
@@ -116,6 +124,35 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// abortUnanswered reads an answer's log, its JSON lines (Request.Log): whether it holds the
+// engine's warning that its abort of a running Oh My Pi got no answer (none within abortWait, or
+// the abort could not be written), after which the engine closed the process whatever Oh My Pi did
+// (run.stop), and that warning's error. A log without the answer's own line (`answers: answered`)
+// cannot show how the answer ended, so it fails the test.
+func abortUnanswered(t *testing.T, logs *testlog.Buffer) (string, bool) {
+	t.Helper()
+	answered, why, unanswered := false, "", false
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var record struct {
+			Msg string `json:"msg"`
+			Err string `json:"err"`
+		}
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("the answer's log line %q: %v", line, err)
+		}
+		switch record.Msg {
+		case "answers: answered":
+			answered = true
+		case "answers: abort the answer's Oh My Pi":
+			why, unanswered = record.Err, true
+		}
+	}
+	if !answered {
+		t.Fatalf("the answer's log holds no `answers: answered` line, so it shows nothing of how the answer ended: %q", logs.String())
+	}
+	return why, unanswered
 }
 
 // TestAnswerAgainReturnsTheReplyTheSessionHolds answers a question, then answers it again as the

@@ -182,7 +182,8 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 		// questions ("a comment mentioning the agent", "a message sent to the agent").
 		{name: "the loop's dispatch comment mentioning the agent, by its mark", handoff: dispatchHandoff("ses_tester", frame("comment.created", agent, new("LEGION-9"),
 			comment("c-31", nil, "@tester why?"+dispatchtool.Mark("dispatch:m-1", 3)), mention))},
-		{name: "the loop's dispatch message to the agent, by its mark", handoff: messageHandoff("ses_tester", "m-9", 1, "Why plum?"+dispatchtool.Mark("dispatch:m-1", 4))},
+		{name: "the loop's dispatch message to the agent, by its mark", handoff: dispatchHandoff("ses_tester", frame("message.created", agent, new("LEGION-9"),
+			map[string]any{"id": "m-9", "issue_key": "LEGION-9", "body": "Why plum?" + dispatchtool.Mark("dispatch:m-1", 4), "target": "session:ses_tester"}, map[string]any{"attempt": 1, "mode": "btw"}))},
 		{name: "the loop's dispatch message to the agent's session, by its mark", handoff: dispatchHandoff("ses_tester", frame("message.created", agent, nil,
 			map[string]any{"id": "m-10", "issue_key": nil, "body": "Hi?" + dispatchtool.Mark("dispatch:m-1", 5), "target": "session:ses_tester"}, map[string]any{"attempt": 1, "mode": "btw"}))},
 		{name: "another agent's Envoy message", kind: KindEnvoy, maySkip: true,
@@ -224,6 +225,67 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 				t.Fatalf("decision = %t; want %t", verdict.Decision != nil, tc.decision)
 			case !strings.Contains(verdict.Because, tc.because):
 				t.Fatalf("not answered because %q; want %q among the reasons", verdict.Because, tc.because)
+			case verdict.wake != tc.wake:
+				t.Fatalf("wakes %q (%s); want %q", verdict.wake, verdict.Because, tc.wake)
+			}
+		})
+	}
+}
+
+// The loop's marker, and a Legion footer's answer key, mark the loop's own post only where a
+// session wrote it, as the loop's own thread read holds it (holdsAnswer): the loop and its tools
+// post in a stopped agent's session and in no one else's name. A person's words that hold the
+// mark, such as a reply quoting the loop's answer, are that person's: their reply handing the
+// agent's ask back is a decision and a question, their message to the agent a question, and their
+// root comment the agent's own to be woken by. The same words from an agent's session are the
+// loop's own answer, which nobody answers and which wakes nobody.
+func TestTheLoopsMarkIsItsOwnOnlyFromASession(t *testing.T) {
+	quoted := "Go ahead. You wrote:\n> Because B.\n> <!-- legion-answer:0123456789abcdef0123456789abcdef -->"
+	footer := `See it: Done. <!-- legion: {"session":"ses_x","phase":"testing","answer":"q.1"} -->`
+	agent := intake.DispatchActor{Kind: "session", ID: "ses_asker"}
+	reply := func(actor intake.DispatchActor, body string) intake.Handoff {
+		return dispatchHandoff("ses_tester", bare("comment.created", actor, new("LEGION-9"),
+			map[string]any{"id": "c-1", "issue_key": "LEGION-9", "body": body, "ask_id": askID, "reply_to": nil, "ask_waiting_on": "agent"}))
+	}
+	message := func(actor intake.DispatchActor, body string) intake.Handoff {
+		return dispatchHandoff("ses_tester", frame("message.created", actor, new("LEGION-9"),
+			map[string]any{"id": "m-1", "issue_key": "LEGION-9", "body": body, "target": "session:ses_tester"}, map[string]any{"attempt": 1, "mode": "btw"}))
+	}
+	root := func(actor intake.DispatchActor, body string) intake.Handoff {
+		return dispatchHandoff("ses_tester", bare("comment.created", actor, new("LEGION-9"),
+			map[string]any{"id": "c-2", "issue_key": "LEGION-9", "body": body, "ask_id": nil}))
+	}
+	for _, tc := range []struct {
+		name     string
+		handoff  intake.Handoff
+		kind     Kind // "" when it is no question
+		decision bool
+		own      bool        // the loop's own answer
+		wake     handoffWake // whom it wakes, of an agent whose claim is released
+	}{
+		{name: "a person's reply handing the agent's ask back, quoting the loop's answer", handoff: reply(person, quoted), kind: KindAskReply, decision: true},
+		{name: "a person's message to the agent, quoting the loop's answer", handoff: message(person, quoted), kind: KindMessage},
+		{name: "a person's message to the agent, quoting the loop's gh comment", handoff: message(person, footer), kind: KindMessage},
+		{name: "a person's root comment, quoting the loop's answer", handoff: root(person, quoted), wake: wakesAgent},
+		{name: "an agent's reply on the agent's ask, carrying the loop's marker", handoff: reply(agent, quoted), own: true},
+		{name: "an agent's message to the agent, carrying the loop's marker", handoff: message(agent, quoted), own: true},
+		{name: "an agent's message to the agent, carrying a footer's answer key", handoff: message(agent, footer), own: true},
+		{name: "an agent's root comment, carrying the loop's marker", handoff: root(agent, quoted), own: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict, err := Classify(context.Background(), tc.handoff, store.AgentConversation{Session: "ses_tester"}, reads{asks: map[string]string{askID: "ses_tester"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case tc.own != (verdict.Because == "the loop's own answer"):
+				t.Fatalf("not answered because %q; want the loop's own answer %t", verdict.Because, tc.own)
+			case tc.kind == "" && verdict.Question != nil:
+				t.Fatalf("answered as a %s question; want none", verdict.Question.Kind)
+			case tc.kind != "" && (verdict.Question == nil || verdict.Question.Kind != tc.kind):
+				t.Fatalf("question = %+v (%s); want a %s question", verdict.Question, verdict.Because, tc.kind)
+			case tc.decision != (verdict.Decision != nil):
+				t.Fatalf("decision = %t; want %t", verdict.Decision != nil, tc.decision)
 			case verdict.wake != tc.wake:
 				t.Fatalf("wakes %q (%s); want %q", verdict.wake, verdict.Because, tc.wake)
 			}

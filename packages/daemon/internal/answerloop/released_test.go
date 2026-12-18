@@ -423,20 +423,29 @@ func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 // a root comment that mentions nobody, a person's decision that asks nothing besides (in place of
 // Decisions), and the loop's own answer to it as an asker (in place of the send that keeps it for
 // a stopped asker). The
-// daemon's own post, a comment carrying the loop's own mark, the daemon's own notice and the
-// broker's message are none of the agent's and give it nothing. For an agent that is not
+// daemon's own post, an agent's comment carrying the loop's own mark, the daemon's own notice and
+// the broker's message are none of the agent's and give it nothing. For an agent that is not
 // released, the same hand-offs give nothing, and the decision goes to Decisions.
 func TestIdleReleasedAgentIsGivenWhatAsksItNothingAndNothingThatIsNotItsOwn(t *testing.T) {
 	daemon := intake.DispatchActor{Kind: "session", ID: dispatch.DaemonSessionPrefix + "legion"}
+	// The loop and its tools post in a stopped agent's session alone: there its mark is its own.
+	asker := intake.DispatchActor{Kind: "session", ID: "ses_asker"}
 	comment := dispatchHandoff("ses_tester", bare("comment.created", person, new("LEGION-9"),
 		map[string]any{"id": "c-root", "issue_key": "LEGION-9", "body": "Thanks, that settles it.", "ask_id": nil}))
 	decided := dispatchHandoff("ses_tester", answeredEvent(35, person, askID, "question", []string{"B"}, nil))
 	ownAnswer := answerHandoff("ses_tester", "ses_asker", "evt-answer", "agent.ses_tester.kans", "Plum.\n\n"+intake.AnswerMarker+"0123 -->")
+	// Each Dispatch event comes in an envelope of its own. A hand-off told to the agent that names no
+	// item a question names (handoffMessage) is keyed by its envelope's dedupe key, so one that shared
+	// the root comment's envelope would share that comment's wake key and hide a wake it wrongly made.
+	ownEnvelope := func(h intake.Handoff, id string) intake.Handoff {
+		h.Envelope.EventID, h.Envelope.DedupeKey = id, id
+		return h
+	}
 	notYours := []intake.Handoff{
-		dispatchHandoff("ses_tester", bare("comment.created", daemon, new("LEGION-9"),
-			map[string]any{"id": "c-daemon", "issue_key": "LEGION-9", "body": "LEGION-9 moved to testing."})),
-		dispatchHandoff("ses_tester", bare("comment.created", person, new("LEGION-9"),
-			map[string]any{"id": "c-marked", "issue_key": "LEGION-9", "body": "Plum.\n\n" + intake.AnswerMarker + "0123 -->"})),
+		ownEnvelope(dispatchHandoff("ses_tester", bare("comment.created", daemon, new("LEGION-9"),
+			map[string]any{"id": "c-daemon", "issue_key": "LEGION-9", "body": "LEGION-9 moved to testing."})), "dispatch-daemon"),
+		ownEnvelope(dispatchHandoff("ses_tester", bare("comment.created", asker, new("LEGION-9"),
+			map[string]any{"id": "c-marked", "issue_key": "LEGION-9", "body": "Plum.\n\n" + intake.AnswerMarker + "0123 -->"})), "dispatch-marked"),
 		envoyHandoff("notifications.role."+string(testerToken), "ses_tester", "evt-notice", "legion-outbox:7", "phase-finished on LEGION-9"),
 	}
 	broker := envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-broker", "envoy.k1", "your session was reaped")
