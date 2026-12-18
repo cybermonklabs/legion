@@ -11,10 +11,14 @@ lands in exactly one bucket:
   clone      CREATE DATABASE ... TEMPLATE ...
   create     CREATE DATABASE with no TEMPLATE clause
   drop       DROP DATABASE
-  migration  a statement in a template database up to the last write of the migration runner's
-             version table there (schema_migrations, Dispatch's pgmigrate; schema_version, the
-             daemon's store)
-  seed       a statement in a template database after that write, or in one with no such write
+  migration  every statement in a schema template's build (dispatch_shared_v1_build_*,
+             dispatch_scratch_template_*, legion_*_template_*, broker_template_*: their helpers
+             migrate and set the template's form, and write no rows); and in a binary template
+             (dispatch_template_*) the statements up to the last write of the migration runner's
+             version table there (schema_migrations), with the later statements of the session
+             that made that write (the runner's own unlock and reset)
+  seed       any other statement in a binary template: a Fill or Build writes through connections
+             of its own
   admin      any other statement in the server's postgres database
   test       any other statement: the test's own work in its own database
 
@@ -57,11 +61,13 @@ ENTRY = re.compile(
 DURATION = re.compile(r"duration: (\d+(?:\.\d+)?) ms(?:  (statement|execute|parse|bind|fastpath function call)[^:]*: ?)?", re.S)
 CHECKPOINT_START = "checkpoint starting: "
 TEMPLATE_DB = re.compile(r"^(dispatch_shared_v1_build_|dispatch_template_|dispatch_scratch_template_|legion_[a-z0-9_]*_template_|broker_template_)")
+SCHEMA_DB = re.compile(r"^(dispatch_shared_v1_build_|dispatch_scratch_template_|legion_[a-z0-9_]*_template_|broker_template_)")
 CLONE = re.compile(r"\s*create\s+database\b.*\btemplate\b", re.I | re.S)
+CLONE_NAMES = re.compile(r"\s*create\s+database\s+\"?([A-Za-z0-9_]+)\"?.*?\btemplate\s*=?\s*\"?([A-Za-z0-9_]+)", re.I | re.S)
 CREATE = re.compile(r"\s*create\s+database\b", re.I)
 DROP = re.compile(r"\s*drop\s+database\b", re.I)
 CHECKPOINT_STMT = re.compile(r"\s*checkpoint\b", re.I)
-VERSION_WRITE = re.compile(r"\b(insert\s+into|update|delete\s+from)\s+(schema_migrations|schema_version)\b", re.I)
+VERSION_WRITE = re.compile(r'\b(insert\s+into|update|delete\s+from)\s+(?:"?public"?\.)?"?(schema_migrations|schema_version)\b', re.I)
 UNREQUESTED = {"time", "wal", "shutdown", "end-of-recovery"}
 CLONE_LINE = re.compile(r"storetest clones: n=(\d+) wait_s=([\d.]+) wait_max_s=([\d.]+) create_s=([\d.]+) create_max_s=([\d.]+) open_s=([\d.]+) in_progress_s=([\d.]+) tests_s=([\d.]+)")
 JOB = "<the Job: psql>"
@@ -90,28 +96,31 @@ def entries(path):
 
 def durations(path):
     """(stamp, db, app, ms, phase, text) of each duration entry, and the checkpoint starts."""
-    for stamp, _pid, db, app, level, msg in entries(path):
+    for stamp, pid, db, app, level, msg in entries(path):
         if level != "LOG":
             yield ("other", level)
             continue
         if msg.startswith("duration: "):
             d = DURATION.match(msg)
-            yield ("duration", stamp, db, app, float(d.group(1)), d.group(2) or "", msg[d.end():])
+            yield ("duration", stamp, db, app, float(d.group(1)), d.group(2) or "", msg[d.end():], pid)
         elif msg.startswith(CHECKPOINT_START):
             yield ("checkpoint", stamp, msg[len(CHECKPOINT_START):].split())
         else:
             yield ("other", "LOG other")
 
 
-def bucket_of(db, text, index, last_write):
+def bucket_of(db, text, index, pid, last_write):
     if CLONE.match(text):
         return "clone"
     if CREATE.match(text):
         return "create"
     if DROP.match(text):
         return "drop"
+    if SCHEMA_DB.match(db):
+        return "migration"
     if TEMPLATE_DB.match(db):
-        return "migration" if index <= last_write.get(db, -1) else "seed"
+        last = last_write.get(db)
+        return "migration" if last and (index <= last[0] or pid == last[1]) else "seed"
     if db == "postgres":
         return "admin"
     return "test"
@@ -139,6 +148,7 @@ class Row:
         self.servers = []
         self.tests = None
         self.clones_line = None
+        self.clones = collections.Counter()
 
     def add(self, start, end, bucket, phase, ms):
         b = self.buckets[bucket]
@@ -154,6 +164,7 @@ class Row:
             "servers": self.servers,
             "tests": self.tests,
             "storetest_clones_line": self.clones_line,
+            "clones": dict(self.clones),
             "buckets": {k: {"entries": v[0], "statements": v[1], "seconds": round(v[2], 3)} for k, v in sorted(self.buckets.items())},
             "checkpoints": {"requested": self.requested, "requested_by": dict(self.requested_by),
                             "other_binaries_same_server": self.others, "by_cause": dict(self.by_cause),
@@ -171,7 +182,7 @@ def read_log(path, row_of, shapes, shape_all):
             db, text = e[2], e[6]
             per_db[db] += 1
             if TEMPLATE_DB.match(db) and VERSION_WRITE.search(text):
-                last_write[db] = per_db[db]
+                last_write[db] = (per_db[db], e[7])
     per_db.clear()
     requesters = []  # (start, end, row)
     checkpoints = []
@@ -185,21 +196,26 @@ def read_log(path, row_of, shapes, shape_all):
         if e[0] == "checkpoint":
             checkpoints.append((parse_time(e[1]), e[2]))
             continue
-        _, stamp, db, app, ms, phase, text = e
+        _, stamp, db, app, ms, phase, text, pid = e
         per_db[db] += 1
         end = parse_time(stamp)
         start = end - timedelta(milliseconds=ms)
-        bucket = bucket_of(db, text, per_db[db], last_write)
+        bucket = bucket_of(db, text, per_db[db], pid, last_write)
         row = row_of(app)
         if row is None:
             unattributed[(app, db.split("_")[0], bucket, shape(text) if phase in STATEMENT_PHASES else phase)] += 1
             continue
         row.add(start, end, bucket, phase, ms)
         seen[id(row)] = row
+        if bucket == "clone" and phase in STATEMENT_PHASES:
+            m = CLONE_NAMES.match(text)
+            into, source = (m.group(1), m.group(2)) if m else ("?", "?")
+            row.clones[("into template" if TEMPLATE_DB.match(into) else "into test database")
+                       + (" from " + source if source in ("template0", "template1") else " from a template")] += 1
         if phase in STATEMENT_PHASES and (shape_all or bucket != "test"):
             shapes[(row.label, bucket, db.split("_")[0])][shape(text)] += 1
         if bucket in ("clone", "create", "drop") or (phase in STATEMENT_PHASES and CHECKPOINT_STMT.match(text)):
-            requesters.append((start - timedelta(milliseconds=1), end + timedelta(milliseconds=1), row))
+            requesters.append((start - timedelta(milliseconds=1), end + timedelta(milliseconds=1), row, bucket if bucket != "test" else "checkpoint"))
     requesters.sort(key=lambda r: r[0])
     starts = [r[0] for r in requesters]
     longest = max((r[1] - r[0] for r in requesters), default=timedelta(0))
@@ -216,7 +232,8 @@ def read_log(path, row_of, shapes, shape_all):
             continue
         lo = bisect.bisect_left(starts, t - longest)
         hi = bisect.bisect_right(starts, t)
-        owners = {id(r[2]): r[2] for r in requesters[lo:hi] if r[0] <= t <= r[1]}
+        covering = [r for r in requesters[lo:hi] if r[0] <= t <= r[1]]
+        owners = {id(r[2]): r[2] for r in covering}
         if not owners:
             summary["unattributed_checkpoints"].append({"time": t.isoformat(), "flags": flags})
             continue
@@ -224,6 +241,7 @@ def read_log(path, row_of, shapes, shape_all):
         requested.append((t, owners))
         for row in owners.values():
             row.requested += 1
+            row.requested_by["+".join(sorted({r[3] for r in covering if r[2] is row}))] += 1
     summary["by_cause"] = dict(summary["by_cause"])
     return summary, requested
 
