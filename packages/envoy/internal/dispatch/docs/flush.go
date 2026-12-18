@@ -522,7 +522,7 @@ func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor
 // askCatchUpOn asks the follower for one catch-up of room where err is refusal, and answers err
 // as it was. The two refusals asked for are a write refused because the room does not stand on
 // the stored history (ErrRoomBehindHead, flushThrough), and a rebuild refused because the
-// history it judged is not the one stored (ErrDocumentLive, RebuildDocument, rebuildUpload), so
+// history it judged is not the one stored (ErrDocumentLive, RebuildDocument), so
 // this process's room of the document, where it holds one, can stand on a history that was
 // replaced under it. The caller holds the document's advisory lock, so it cannot close the room
 // itself: a close flushes the room's persistence, whose appends take that lock. The catch-up
