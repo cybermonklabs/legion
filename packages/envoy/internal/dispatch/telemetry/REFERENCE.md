@@ -70,7 +70,7 @@ Each migration the store has applied, written by Dispatch's migration runner.
 
 ### events.bus
 
-Each message the reader inserted, as it arrived: a message the bus delivered twice is two rows, unless the two inserts that carried it were identical byte for byte, which a Replicated table keeps once.
+Each message the reader inserted, as it arrived: a message the bus delivered twice is two rows. Every table of the store sets `replicated_deduplication_window = 0`, so no Replicated block dedup drops a delivery; the typed tables count each event once by their keys.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

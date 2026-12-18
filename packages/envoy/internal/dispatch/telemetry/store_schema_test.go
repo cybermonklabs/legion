@@ -567,8 +567,10 @@ func busInRows(t *testing.T) (string, int) {
 // row, and is refused a read of events.bus and of every other table and view, and an insert into
 // events.bus. Its one insert into events.bus_in of every case's messages reaches events.bus, each
 // row with one written_at, the store's clock at the insert, and reaches every typed table, through
-// views that insert as their definer. The sleep view on events.bus (Store.HoldAcks) still holds the
-// reader's insert, and so its acknowledgement, until the stream delivers the message again.
+// views that insert as their definer; the same insert again is each row again, as a delivery the
+// bus made again must be. The sleep view on events.bus (Store.HoldAcks) still holds the reader's
+// insert, and so its acknowledgement, until the stream delivers the message again, and that second
+// delivery is a row too.
 // Control: events.bus_in's view made again with no SQL SECURITY, which runs as the inserting login,
 // refuses the same insert (ACCESS_DENIED), so the definer is what lets it through.
 func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
@@ -601,6 +603,14 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 		if rows := count(t, store, "SELECT count() FROM events."+table+" WHERE written_at >= toDateTime64('"+began+"', 3, 'UTC')"); rows == 0 {
 			t.Errorf("events.%s holds no row of legion_bus_writer's insert into events.bus_in", table)
 		}
+	}
+	// The same insert again, as the reader makes it for a batch the bus delivered again: each of its
+	// rows is a row of events.bus again, since no table of the store drops a block as a copy.
+	if err := writer.Exec(ctx, insert); err != nil {
+		t.Fatalf("legion_bus_writer inserting the same %d rows into events.bus_in again: %v", inserted, err)
+	}
+	if again := count(t, store, "SELECT count() FROM events.bus"); again != 2*inserted {
+		t.Errorf("events.bus holds %d rows after the same insert of %d rows twice, want %d: a delivery the bus made again is a row again", again, inserted, 2*inserted)
 	}
 
 	daemon, err := telemetrytest.LoadCase(filepath.Join("testdata", "one-record", "daemon-state"))

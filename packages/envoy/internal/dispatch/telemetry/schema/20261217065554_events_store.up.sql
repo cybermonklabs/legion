@@ -13,6 +13,13 @@
 -- message once its insert, with every view under it, returns, so a part still in the page cache
 -- when the acknowledgement goes is a row a crash could lose with no redelivery to bring it back.
 --
+-- Every target table sets replicated_deduplication_window = 0: the store keeps every delivery the
+-- reader inserts and counts each event once by its typed table's key, never by a Replicated
+-- table's block dedup. The block a view writes takes its dedup token from the block inserted into
+-- events.bus_in, which holds no written_at, so with the default window a message the bus delivered
+-- again, inserted alone, was dropped as a copy of its first insert (Job harness-diag-5wt5j: three
+-- deliveries, three inserts, one row of events.bus).
+--
 -- Every view runs as its definer, the login the migrations run as (DEFINER = CURRENT_USER SQL
 -- SECURITY DEFINER). The reader's role, legion_bus_writer, may insert into events.bus_in alone,
 -- and a materialized view made with no SQL SECURITY runs with the rights of the login whose insert
@@ -28,7 +35,7 @@ CREATE TABLE IF NOT EXISTS events.bus (
 ) ENGINE = ReplicatedMergeTree
 PARTITION BY toYYYYMM(written_at)
 ORDER BY (stream, subject, written_at)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 -- Dispatch's event log rows, by Dispatch's event id. The outbox publishes one event on its owner's
 -- legacy subject and on its project's form of an issue's subject, with one envelope: both copies
@@ -51,7 +58,7 @@ CREATE TABLE IF NOT EXISTS events.dispatch_events (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (project, issue_key, event_id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.dispatch_events_mv TO events.dispatch_events
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -97,7 +104,7 @@ CREATE TABLE IF NOT EXISTS events.dispatch_records (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (project, issue_key, event_id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.dispatch_records_mv TO events.dispatch_records
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -143,7 +150,7 @@ CREATE TABLE IF NOT EXISTS events.legion_state_events (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (project, issue_key, deployment, state_id, run, seq)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.legion_state_events_mv TO events.legion_state_events
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -192,7 +199,7 @@ CREATE TABLE IF NOT EXISTS events.legion_worker_events (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (project, issue_key, deployment, run, outbox_key, event_index)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.legion_worker_events_mv TO events.legion_worker_events
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -241,7 +248,7 @@ CREATE TABLE IF NOT EXISTS events.github_deliveries (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (repository, fact_key)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.github_deliveries_mv TO events.github_deliveries
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -295,7 +302,7 @@ CREATE TABLE IF NOT EXISTS events.ci_jobs (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree(action_rank)
 ORDER BY (repository, run_id, run_attempt, job_id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_jobs_mv TO events.ci_jobs
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -358,7 +365,7 @@ CREATE TABLE IF NOT EXISTS events.ci_runs (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree(action_rank)
 ORDER BY (repository, run_id, run_attempt)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_runs_mv TO events.ci_runs
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -411,7 +418,7 @@ CREATE TABLE IF NOT EXISTS events.ci_markers (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (repository, delivery_id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_markers_mv TO events.ci_markers
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -455,7 +462,7 @@ CREATE TABLE IF NOT EXISTS events.envoy_delivery_ends (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (session_id, stream_id, stream_seq)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.envoy_delivery_ends_mv TO events.envoy_delivery_ends
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -489,7 +496,7 @@ CREATE TABLE IF NOT EXISTS events.project_visibility (
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree(event_id)
 ORDER BY project_key
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.project_visibility_mv TO events.project_visibility
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
