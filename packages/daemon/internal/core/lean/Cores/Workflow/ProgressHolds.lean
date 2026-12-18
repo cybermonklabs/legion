@@ -390,8 +390,8 @@ theorem ledger_unheld {s : State} (h : Ledger [] s) : ∀ t ∈ s.tasks, Unheld 
   rcases ((h t ht).2 List.not_mem_nil).1 with hs | hs | hs | hs <;>
     (unfold Unheld; rw [hs]; decide)
 
-/-- No engine write puts a task in a held state: each keeps every task's state, or moves one task to running or to
-verifying or done. -/
+/-- No engine write puts a task in a held state: each keeps every task's state, moves one task to running or to
+verifying or done, or (a fresh re-admission) leaves every task running at place 0. -/
 theorem write_keeps_unheld {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (h : ∀ t ∈ s.tasks, Unheld t) : ∀ t ∈ s'.tasks, Unheld t := by
   cases hw with
@@ -410,6 +410,18 @@ theorem write_keeps_unheld {s s' : State} {Q R : List (String × Int64)} (hw : E
     dsimp only at he
     have he' := congrArg Task.state he
     exact he'
+  | readmitFresh s' hr =>
+    intro t ht
+    obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem ht
+    have he := hr.2.2.2.1 k (hr.2.2.1 ▸ hk)
+    dsimp only at he
+    have hu := he.2.2.2.1
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some] at hu
+    exact running_unheld hu.1
+  | ancestry tasks ha =>
+    refine unheld_pointwise h ha.1 fun k hk => ?_
+    have he := congrArg Task.state (ha.2 k hk).1
+    exact he
   | engineMove i t _ _ _ hf =>
     rcases hf with ⟨hf, _⟩ | ⟨hr, _⟩
     · exact unheld_set h (isDone_unheld hf)
