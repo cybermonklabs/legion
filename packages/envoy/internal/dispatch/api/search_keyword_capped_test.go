@@ -24,10 +24,10 @@ import (
 // holds search_items, which both reads wait on, under an exact read bound of 300 ms: the exact
 // read waits and its bound ends it, well inside the keyword half's 4.5 s, so the bound ending it is
 // its own; the capped read then waits in a transaction begun after that bound ran out, so not in
-// the exact read's; released, the search answers the issue, counted exactly from the term
-// statistics, and its record names the exact read timed out and the capped read after it. The
-// test watches only the capped read's wait, which lasts until the release, where the exact read's
-// lasts its 300 ms, which a poll can miss.
+// the exact read's; released, the search answers the issue, counted as the capped read's one hit
+// and marked as a lower bound, and its record names the exact read timed out and the capped read
+// after it. The test watches only the capped read's wait, which lasts until the release, where the
+// exact read's lasts its 300 ms, which a poll can miss.
 func TestAKeywordSearchWhoseExactReadRunsOutAnswersItsCappedReadInATransactionOfItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -38,7 +38,6 @@ func TestAKeywordSearchWhoseExactReadRunsOutAnswersItsCappedReadInATransactionOf
 	if healthy := keywordSearchAs(t, handler, url.Values{"q": {"quillmotor"}}, "alice"); len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
 		t.Fatalf("search while nothing is held = %+v, want the issue %s", healthy, issue.Key)
 	}
-	RefreshEverySearchTermStats(ctx, database.Pool)
 
 	release := holdLock(t, database, "lock table search_items in access exclusive mode")
 	var began time.Time
@@ -65,8 +64,8 @@ func TestAKeywordSearchWhoseExactReadRunsOutAnswersItsCappedReadInATransactionOf
 	served.detached.Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", searchIDOf(t, "the search whose exact read ran out", response))
 	answer := decodeBody[displaymodel.SearchResponse](t, response)
-	if len(answer.Results) != 1 || answer.Results[0].ID != issue.Key || answer.Total != 1 || answer.TotalCapped {
-		t.Errorf("the search whose exact read ran out answered %+v, want the issue %s and a total of 1, counted exactly", answer, issue.Key)
+	if len(answer.Results) != 1 || answer.Results[0].ID != issue.Key || answer.Total != 1 || !answer.TotalCapped {
+		t.Errorf("the search whose exact read ran out answered %+v, want the issue %s and a total of 1, marked as a lower bound", answer, issue.Key)
 	}
 	want := []string{searchStepKeys, searchStepNumnode, searchStepBM25Read, searchStepBM25Capped, searchStepStatement, searchStepPostMarks, searchStepDisplay}
 	if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
@@ -178,32 +177,21 @@ func TestACappedReadOfAReaderFewRowsPassReadsDeeperSlices(t *testing.T) {
 	}
 }
 
-// The count of a search by keywords never counts an item its reader may not see. The term
-// statistics count every item of a project, a comment reserved for its author among them, so they
-// are read only where the store holds no such node the reader may not see (searchHiddenItemNode):
-// bob's search of HOME's 110 issues that hold the word, more than the read's depth, counts all 110
-// from them; once a comment holding the word is reserved for alice, which the statistics then
-// count too, his search counts the matches' rows as it did before the statistics, 110 still.
+// The count of a search by keywords never counts an item its reader may not see: bob's search of
+// HOME's 110 issues that hold the word, more than the read's depth, counts the matches' rows, 110,
+// before and after a comment holding the word is reserved for alice.
 func TestTheKeywordCountNeverCountsAnItemReservedForAnotherAuthor(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	seedMember(t, database, deps, "bob", "full", "")
 	seedKeywordCrowd(t, database, "HOME", "Zebraquill crowd", 110)
-	RefreshEverySearchTermStats(ctx, database.Pool)
 	if before := keywordSearchAs(t, handler, url.Values{"q": {"zebraquill"}}, "bob"); before.Total != 110 || before.TotalCapped {
-		t.Fatalf("bob's search before any item is reserved counted %d, capped %v, want the 110 issues counted exactly from the term statistics",
+		t.Fatalf("bob's search before any item is reserved counted %d, capped %v, want the 110 issues counted exactly",
 			before.Total, before.TotalCapped)
 	}
 
 	reserved := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "Zebraquill notes alice keeps.")
-	RefreshEverySearchTermStats(ctx, database.Pool)
-	var counted int
-	if err := database.Pool.QueryRow(ctx, `select ndoc from search_term_stats
-		where project_key = 'HOME' and lexeme = any(tsvector_to_array(to_tsvector('english', 'zebraquill')))`).Scan(&counted); err != nil || counted != 111 {
-		t.Fatalf("the term statistics count %d items of HOME holding zebraquill (%v), want 111, alice's reserved comment among them", counted, err)
-	}
 	after := keywordSearchAs(t, handler, url.Values{"q": {"zebraquill"}}, "bob")
 	if after.Total != 110 || after.TotalCapped {
 		t.Errorf("bob's search counted %d, capped %v, want the 110 items he may see, counted exactly: the count told him of alice's reserved comment",
@@ -215,14 +203,12 @@ func TestTheKeywordCountNeverCountsAnItemReservedForAnotherAuthor(t *testing.T) 
 }
 
 // The count of a search by keywords never counts an item of no project its reader may not see,
-// and counts the ones he may. The term statistics hold no item of no project; a comment on an agent
-// conversation's file holding the word is read by bob, an open reader while no project is private,
-// and not by carol, a restricted member of HOME. Carol's search of HOME's 110 issues that hold the
-// word counts them from the statistics, and not the comment; bob's read holds the comment, which
-// the statistics cannot count, so his search counts the matches' rows, 111.
+// and counts the ones he may: a comment on an agent conversation's file holding the word is read by
+// bob, an open reader while no project is private, and not by carol, a restricted member of HOME.
+// Carol's search of HOME's 110 issues that hold the word counts them and not the comment; bob's
+// counts them and the comment, 111.
 func TestTheKeywordCountCountsNoItemOfNoProjectItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	const carol = "carol@example.com"
@@ -230,7 +216,6 @@ func TestTheKeywordCountCountsNoItemOfNoProjectItsReaderMayNotSee(t *testing.T) 
 	seedMember(t, database, deps, "bob", "full", "")
 	seedKeywordCrowd(t, database, "HOME", "Zebraquill crowd", 110)
 	fileComment := seedConversationFileComment(t, database)
-	RefreshEverySearchTermStats(ctx, database.Pool)
 
 	carols := keywordSearchAs(t, handler, url.Values{"q": {"zebraquill"}}, carol)
 	if carols.Total != 110 || carols.TotalCapped {
@@ -247,30 +232,22 @@ func TestTheKeywordCountCountsNoItemOfNoProjectItsReaderMayNotSee(t *testing.T) 
 	}
 }
 
-// The count of a search by keywords whose exact read answered is exact, as it was before the term
-// statistics, and marks only a phrase's, which reads the capped read alone. MARK holds 120 issues
-// holding quorrel, more than the read's depth, ten of them vantle too. A complete read counts its
-// own hits, one word the statistics count, and two words, a filter or a kind, which the statistics
-// cannot count, the matches' rows; a phrase counts its read's hits, a lower bound.
+// The count of a search by keywords whose exact read answered is exact, and marks only a phrase's,
+// which reads the capped read alone. MARK holds 120 issues holding quorrel, more than the read's
+// depth, ten of them vantle too. A complete read counts its own hits; one word, two words, a filter
+// or a kind past the read's depth count the matches' rows; a phrase counts its read's hits, a lower
+// bound.
 func TestTheKeywordCountAfterAnAnsweredExactReadIsExact(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
-	createInteractionIssue(t, handler, "MARK", "Mark notes", "Notes on the marks.")
-	seedExec(t, database, "MARK's issues", `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		select 'MARK-' || (100 + n), 'MARK', 100 + n,
-		       case when n <= 10 then 'Quorrel vantle crowd ' else 'Quorrel crowd ' end || n,
-		       '{"kind":"user","id":"alice"}', 'M' || n
-		from generate_series(1, 120) n`)
-	RefreshEverySearchTermStats(ctx, database.Pool)
+	seedMarkCrowd(t, handler, database)
 	for _, row := range []struct {
 		name   string
 		query  url.Values
 		total  int
 		capped bool
 	}{
-		{"one word, counted by the statistics", url.Values{"q": {"quorrel"}}, 120, false},
+		{"one word", url.Values{"q": {"quorrel"}}, 120, false},
 		{"a complete read", url.Values{"q": {"vantle"}}, 10, false},
 		{"two words", url.Values{"q": {"quorrel vantle"}}, 120, false},
 		{"a phrase", url.Values{"q": {`"quorrel crowd"`}}, 0, true},
@@ -292,17 +269,45 @@ func TestTheKeywordCountAfterAnAnsweredExactReadIsExact(t *testing.T) {
 	}
 }
 
-// After the capped read, which a search reads only where its exact read ran out, the count reads
-// no row of the matches, so it is the term statistics' where they serve and the read's own hits
-// otherwise, marked as a lower bound, and never counts an item the reader may not see. Every search
-// here runs on a server whose exact read ends at 1 ms, and its record shows the capped read ran.
-// Beside alice's reserved comment, bob's count is his read's hits, at most the 110 issues he may
-// see. Beside a comment of no project: carol, who may not read it, counts HOME's 110 issues from
-// the statistics, exactly; bob, who may, counts them and the comment, a lower bound; and bob's
-// search under a filter counts his read's hits, a lower bound.
-func TestACutExactReadCountsTheCappedReadsHitsAsALowerBound(t *testing.T) {
+// After the capped read, which a search reads only where its exact read ran out, the count is the
+// read's own hits, marked as a lower bound whatever the query, since the read stops at its slice:
+// one word and two, a word of ten items the read finds whole, a filter, a kind and a phrase, each
+// read on a server whose exact read ends at 1 ms, over MARK's issues and the term statistics of
+// them, which hold every one.
+func TestEveryKeywordCountAfterTheCappedReadIsMarked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	seedMarkCrowd(t, handler, database)
+	RefreshEverySearchTermStats(ctx, database.Pool)
+	served.searchExactRead = time.Millisecond
+	for _, row := range []struct {
+		name  string
+		query url.Values
+		most  int
+	}{
+		{"one word", url.Values{"q": {"quorrel"}}, 120},
+		{"a word of ten items", url.Values{"q": {"vantle"}}, 10},
+		{"two words", url.Values{"q": {"quorrel vantle"}}, 120},
+		{"a filter", url.Values{"q": {"quorrel"}, "author": {"alice"}}, 120},
+		{"a kind", url.Values{"q": {"quorrel"}, "kind": {"issue"}}, 120},
+		{"a phrase", url.Values{"q": {`"quorrel crowd"`}}, 110},
+	} {
+		answer := cutKeywordSearch(t, handler, database, served, row.query, "alice")
+		if !answer.TotalCapped || answer.Total > row.most || answer.Total < len(answer.Results) {
+			t.Errorf("%s: the search after the capped read counted %d, capped %v, with %d hits, want its read's hits, at most %d, marked as a lower bound",
+				row.name, answer.Total, answer.TotalCapped, len(answer.Results), row.most)
+		}
+	}
+}
+
+// After the capped read the count never counts an item the reader may not see. Every search here
+// runs on a server whose exact read ends at 1 ms, and its record shows the capped read ran. Beside
+// alice's reserved comment, bob's count is his read's hits, at most the 110 issues he may see.
+// Beside a comment of no project: carol, who may not read it, counts at most HOME's 110 issues;
+// bob, who may, at most those and the comment, under a filter too. Each count is marked.
+func TestACutExactReadCountsTheCappedReadsHitsAsALowerBound(t *testing.T) {
+	t.Parallel()
 	t.Run("an item reserved for another author", func(t *testing.T) {
 		t.Parallel()
 		handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
@@ -310,7 +315,6 @@ func TestACutExactReadCountsTheCappedReadsHitsAsALowerBound(t *testing.T) {
 		seedMember(t, database, deps, "bob", "full", "")
 		seedKeywordCrowd(t, database, "HOME", "Zebraquill crowd", 110)
 		reserved := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "Zebraquill notes alice keeps.")
-		RefreshEverySearchTermStats(ctx, database.Pool)
 		served.searchExactRead = time.Millisecond
 		answer := cutKeywordSearch(t, handler, database, served, url.Values{"q": {"zebraquill"}}, "bob")
 		if !answer.TotalCapped || answer.Total > 110 || answer.Total < len(answer.Results) {
@@ -329,26 +333,159 @@ func TestACutExactReadCountsTheCappedReadsHitsAsALowerBound(t *testing.T) {
 		seedMember(t, database, deps, carol, "restricted", "HOME")
 		seedMember(t, database, deps, "bob", "full", "")
 		seedKeywordCrowd(t, database, "HOME", "Zebraquill crowd", 110)
-		seedConversationFileComment(t, database)
-		RefreshEverySearchTermStats(ctx, database.Pool)
+		fileComment := seedConversationFileComment(t, database)
 		served.searchExactRead = time.Millisecond
 		for _, row := range []struct {
 			name, login string
 			query       url.Values
-			total       int
-			capped      bool
+			most        int
 		}{
-			{"carol, who may not read the comment", carol, url.Values{"q": {"zebraquill"}}, 110, false},
-			{"bob, who may", "bob", url.Values{"q": {"zebraquill"}}, 111, true},
-			{"bob under a filter", "bob", url.Values{"q": {"zebraquill"}, "author": {"alice"}}, 0, true},
+			{"carol, who may not read the comment", carol, url.Values{"q": {"zebraquill"}}, 110},
+			{"bob, who may", "bob", url.Values{"q": {"zebraquill"}}, 111},
+			{"bob under a filter", "bob", url.Values{"q": {"zebraquill"}, "author": {"alice"}}, 111},
 		} {
 			answer := cutKeywordSearch(t, handler, database, served, row.query, row.login)
-			if answer.TotalCapped != row.capped || (row.total != 0 && answer.Total != row.total) || answer.Total > 111 || answer.Total < len(answer.Results) {
-				t.Errorf("%s: the search counted %d, capped %v, with %d hits, want %d (0: the read's hits, at most 111), capped %v",
-					row.name, answer.Total, answer.TotalCapped, len(answer.Results), row.total, row.capped)
+			if !answer.TotalCapped || answer.Total > row.most || answer.Total < len(answer.Results) {
+				t.Errorf("%s: the search counted %d, capped %v, with %d hits, want the read's hits, at most %d, marked as a lower bound",
+					row.name, answer.Total, answer.TotalCapped, len(answer.Results), row.most)
+			}
+			if row.login == carol && slices.ContainsFunc(answer.Results, func(hit displaymodel.SearchResult) bool { return hit.ID == fileComment }) {
+				t.Errorf("%s: the search answered the conversation's comment %s", row.name, fileComment)
 			}
 		}
 	})
+}
+
+// The count of a search by keywords leaves out every item a delete removed, at the exact path and
+// after the capped read: a comment and a message a delete emptied and marked, and a project
+// document its delete marked (artifact_deletions), each holding the word when the term statistics
+// last counted HOME, beside HOME's 250 issues that hold it, more than both lists of the read hold.
+// The exact path counts the matches' rows, 250; the capped read counts its own hits, at most those,
+// marked as a lower bound.
+func TestTheKeywordCountLeavesOutTheItemsADeleteRemoved(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
+	seedKeywordCrowd(t, database, "HOME", "Zebraquill crowd", 250)
+	document := createProjectDocument(t, handler, "HOME", "Zebraquill notes", "# Zebraquill\n\nNotes the delete marks.\n")
+	comment := seedKeywordComment(t, database, issue.Key, "Zebraquill comment the delete empties.")
+	message := seedKeywordMessage(t, database, issue.Key, "Zebraquill message the delete empties.")
+	RefreshEverySearchTermStats(ctx, database.Pool)
+	if counted := termStatisticsCount(t, database, "HOME", "zebraquill"); counted <= 250 {
+		t.Fatalf("the term statistics count %d items of HOME holding zebraquill, want the 250 issues and some of the items the deletes then remove, or this test reads nothing", counted)
+	}
+	deleteKeywordPosts(t, database, comment, message)
+	seedExec(t, database, "the document's delete mark", `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`, document.ID)
+	removed := []string{document.ID, comment, message}
+	answered := func(answer displaymodel.SearchResponse) []string {
+		return slices.DeleteFunc(slices.Clone(removed), func(id string) bool {
+			return !slices.ContainsFunc(answer.Results, func(hit displaymodel.SearchResult) bool { return hit.ID == id })
+		})
+	}
+
+	exact := keywordSearchAs(t, handler, url.Values{"q": {"zebraquill"}}, "alice")
+	if exact.Total != 250 || exact.TotalCapped {
+		t.Errorf("the search at the exact path counted %d, capped %v, want HOME's 250 issues, counted exactly: the count holds an item a delete removed",
+			exact.Total, exact.TotalCapped)
+	}
+	if ids := answered(exact); len(ids) > 0 {
+		t.Errorf("the search at the exact path answered the removed items %v", ids)
+	}
+	served.searchExactRead = time.Millisecond
+	capped := cutKeywordSearch(t, handler, database, served, url.Values{"q": {"zebraquill"}}, "alice")
+	if !capped.TotalCapped || capped.Total > 250 || capped.Total < len(capped.Results) {
+		t.Errorf("the search after the capped read counted %d, capped %v, with %d hits, want its read's hits, at most HOME's 250 issues, marked as a lower bound: the count holds an item a delete removed",
+			capped.Total, capped.TotalCapped, len(capped.Results))
+	}
+	if ids := answered(capped); len(ids) > 0 {
+		t.Errorf("the search after the capped read answered the removed items %v", ids)
+	}
+}
+
+// The count of a search by keywords follows the writes the term statistics have not counted, as
+// the page does: once the statistics count HOME's 250 issues and a comment holding the word, five
+// more issues holding it are written and the comment is deleted, within the refresh's 10 minutes.
+// The exact path counts the 255 issues that hold the word now; the capped read counts its own hits,
+// at most those, marked as a lower bound.
+func TestTheKeywordCountFollowsTheWritesTheTermStatisticsHaveNotCounted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
+	seedKeywordCrowd(t, database, "HOME", "Zebraquill crowd", 250)
+	comment := seedKeywordComment(t, database, issue.Key, "Zebraquill comment the delete empties.")
+	RefreshEverySearchTermStats(ctx, database.Pool)
+	if counted := termStatisticsCount(t, database, "HOME", "zebraquill"); counted != 251 {
+		t.Fatalf("the term statistics count %d items of HOME holding zebraquill, want 251: the 250 issues and the comment", counted)
+	}
+	seedExec(t, database, "five issues written since the statistics counted", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'HOME-' || (2000 + n), 'HOME', 2000 + n, 'Zebraquill newcomer ' || n, '{"kind":"user","id":"alice"}', 'N' || n
+		from generate_series(1, 5) n`)
+	deleteKeywordPosts(t, database, comment)
+
+	exact := keywordSearchAs(t, handler, url.Values{"q": {"zebraquill"}}, "alice")
+	if exact.Total != 255 || exact.TotalCapped {
+		t.Errorf("the search at the exact path counted %d, capped %v, want the 255 issues that hold the word now, counted exactly: the count is the term statistics' of before the writes",
+			exact.Total, exact.TotalCapped)
+	}
+	served.searchExactRead = time.Millisecond
+	capped := cutKeywordSearch(t, handler, database, served, url.Values{"q": {"zebraquill"}}, "alice")
+	if !capped.TotalCapped || capped.Total > 255 || capped.Total < len(capped.Results) {
+		t.Errorf("the search after the capped read counted %d, capped %v, with %d hits, want its read's hits, at most the 255 issues, marked as a lower bound",
+			capped.Total, capped.TotalCapped, len(capped.Results))
+	}
+}
+
+// A keyword statement its bound ends after its exact read answered, as one counting the matches of
+// a common word cold can be, answers the capped read's hits marked as a lower bound: neither an
+// error nor an unmarked number. HOME's 250 issues hold the word, more than the read holds, so the
+// statement counts the matches' rows; message_blocks, which the statement names and neither read
+// does (holdKeywordStatements), is held until the capped read's statement waits on it, in a
+// transaction begun after the exact pass's 1 s bound ended the first.
+func TestAKeywordStatementItsBoundEndsAnswersTheCappedReadsMarkedCount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
+	seedKeywordCrowd(t, database, "HOME", "Zebraquill crowd", 250)
+	if healthy := keywordSearchAs(t, handler, url.Values{"q": {"zebraquill"}}, "alice"); healthy.Total != 250 || healthy.TotalCapped {
+		t.Fatalf("the search while nothing is held counted %d, capped %v, want the 250 issues counted exactly", healthy.Total, healthy.TotalCapped)
+	}
+	served.searchExactRead = time.Second
+
+	release := holdKeywordStatements(t, database)
+	var began time.Time
+	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&began); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	request := searchAs("/api/v1/search/results?q=zebraquill&keywords_only=true", "alice", "")
+	go func() { answered <- serveSearch(handler, request) }()
+	awaitWaitingKeywordStatementAfter(t, database, answered, began.Add(served.searchExactRead))
+	release()
+	response := awaitResponse(t, answered)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the search whose statement its bound ended answered %d %s, want 200 with the capped read's hits", response.Code, response.Body.String())
+	}
+	served.detached.Wait()
+	record := oneSearchRecord(t, database, "id = $1::uuid", searchIDOf(t, "the search whose statement its bound ended", response))
+	answer := decodeBody[displaymodel.SearchResponse](t, response)
+	if !answer.TotalCapped || answer.Total >= 250 || answer.Total < len(answer.Results) || len(answer.Results) == 0 {
+		t.Errorf("the search whose statement its bound ended counted %d, capped %v, with %d hits, want the capped read's hits, fewer than the 250 issues, marked as a lower bound",
+			answer.Total, answer.TotalCapped, len(answer.Results))
+	}
+	if names := searchStepNames(record.Steps); !slices.Contains(names, searchStepBM25Capped) {
+		t.Errorf("the steps are %v, want the capped read after the statement its bound ended", names)
+	}
+	for _, step := range record.Steps {
+		if step.Name == searchStepBM25Read && step.Outcome != searchOutcomeOK {
+			t.Errorf("the exact read ended %s, want %s: the bound ended the statement after it", step.Outcome, searchOutcomeOK)
+		}
+	}
 }
 
 // cutKeywordSearch is the answer of a search by keywords alone of query as login on served, whose
@@ -412,4 +549,95 @@ func awaitWaitingCappedBM25Read(t *testing.T, database *store.Store, answered <-
 		}
 		return started, true
 	})
+}
+
+// awaitWaitingKeywordStatementAfter waits until a backend of database waits on a lock in a keyword
+// statement of the present, the one statement that counts, in a transaction begun after after. It
+// fails t where the search, whose answer comes on answered, answers first. It knows the statement
+// by keyword_read, which opens within its first kilobyte: pg_stat_activity keeps only that much of a
+// statement's text (track_activity_query_size), and the count comes far past it.
+func awaitWaitingKeywordStatementAfter(t *testing.T, database *store.Store, answered <-chan *httptest.ResponseRecorder, after time.Time) {
+	t.Helper()
+	testwait.Until(t, "a keyword statement begun after "+after.String()+" to wait on its lock", func() (bool, bool) {
+		select {
+		case response := <-answered:
+			t.Fatalf("the search answered %d %s before a keyword statement begun after %s waited on its lock", response.Code, response.Body.String(), after)
+		default:
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select exists (select from pg_stat_activity
+			 where datname = current_database() and `+lockwaittest.Waiting+`
+			   and query like '%keyword_read as (%' and xact_start > $1)`, after).Scan(&waiting); err != nil {
+			t.Fatalf("read the backends waiting in a keyword statement: %v", err)
+		}
+		return waiting, waiting
+	})
+}
+
+// seedMarkCrowd writes MARK's 120 issues holding quorrel, ten of them vantle too, beside the
+// project's own first issue, which holds neither.
+func seedMarkCrowd(t *testing.T, handler http.Handler, database *store.Store) {
+	t.Helper()
+	createInteractionIssue(t, handler, "MARK", "Mark notes", "Notes on the marks.")
+	seedExec(t, database, "MARK's issues", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'MARK-' || (100 + n), 'MARK', 100 + n,
+		       case when n <= 10 then 'Quorrel vantle crowd ' else 'Quorrel crowd ' end || n,
+		       '{"kind":"user","id":"alice"}', 'M' || n
+		from generate_series(1, 120) n`)
+}
+
+// seedKeywordComment writes a comment of alice's on issue holding body, and answers its id.
+func seedKeywordComment(t *testing.T, database *store.Store, issue, body string) string {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(context.Background(), `insert into comments (issue_key, author, body)
+		values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text`, issue, body).Scan(&id); err != nil {
+		t.Fatalf("write the comment %q: %v", body, err)
+	}
+	return id
+}
+
+// seedKeywordMessage writes a message of alice's on issue holding body, and answers its id.
+func seedKeywordMessage(t *testing.T, database *store.Store, issue, body string) string {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(context.Background(), `insert into messages (issue_key, author, body)
+		values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text`, issue, body).Scan(&id); err != nil {
+		t.Fatalf("write the message %q: %v", body, err)
+	}
+	return id
+}
+
+// deleteKeywordPosts deletes each comment or message ids names as its delete does: the body emptied
+// and the delete marked.
+func deleteKeywordPosts(t *testing.T, database *store.Store, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		var deleted int64
+		for _, table := range []string{"comments", "messages"} {
+			tag, err := database.Pool.Exec(context.Background(), `update `+table+` set body = '', deleted_at = now(),
+				deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1::uuid`, id)
+			if err != nil {
+				t.Fatalf("delete the post %s from %s: %v", id, table, err)
+			}
+			deleted += tag.RowsAffected()
+		}
+		if deleted != 1 {
+			t.Fatalf("the delete of the post %s marked %d rows, want 1", id, deleted)
+		}
+	}
+}
+
+// termStatisticsCount is how many items of project the term statistics count holding word's
+// lexemes, as of their last refresh.
+func termStatisticsCount(t *testing.T, database *store.Store, project, word string) int64 {
+	t.Helper()
+	var counted int64
+	if err := database.Pool.QueryRow(context.Background(), `select coalesce(sum(ndoc), 0)::bigint from search_term_stats
+		where project_key = $1 and lexeme = any(tsvector_to_array(to_tsvector('english', $2)))`, project, word).Scan(&counted); err != nil {
+		t.Fatalf("read the term statistics of %s: %v", project, err)
+	}
+	return counted
 }
