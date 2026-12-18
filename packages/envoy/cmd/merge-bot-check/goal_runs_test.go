@@ -162,6 +162,20 @@ func TestGoalBudgetHoldsOnlyAClientThatCarriesIt(t *testing.T) {
 	}
 }
 
+// goalWait holds a reset already past by this clock a second, since GitHub names resets in whole
+// seconds of its own clock. The wait is measured on goalWait alone, with no HTTP round trip, so a
+// loaded machine cannot make a wait of nothing look like a second.
+func TestGoalWaitHoldsAResetAlreadyPastASecond(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	if err := goalWait(t.Context(), start.Add(-10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(start); waited < time.Second {
+		t.Errorf("a reset 10 seconds past held %v; want a second", waited)
+	}
+}
+
 // goalSearchBudget stands in for GitHub's search budget, which every session on the identity
 // shares: left calls until reset, and then 30 a minute. serve sends the rate headers GitHub sends
 // on a search (X-RateLimit-Resource search, a limit of 30, the calls left and the reset) and
