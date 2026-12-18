@@ -574,6 +574,11 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   await expect(page.getByText(error, { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
   await expectSaved(page, document, pending);
+  // The close closed the issue's room under the page, whose editor reconnects after a random wait
+  // (`reconnectDelayMs`, web/src/api/live-socket.ts). The files go to the spec the closed issue's
+  // room admitted, once its sync has ended, so a file the spec took would be sent at once, inside
+  // the window below.
+  await expect.poll(() => sent.synced.at(-1)).toBe("readonly");
 
   // What the page sent before the files is read first, so what is read after them is theirs.
   await sent.heard();
