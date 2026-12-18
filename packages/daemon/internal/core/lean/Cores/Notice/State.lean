@@ -26,11 +26,15 @@ in Go, so two producers never share one), a role, a time in milliseconds of runn
 - `Notice`: one notice the core holds: published to its current target (`Notice.target`) and not
   yet taken by a session there. `attempts` counts its publishes; `escalated` says it went on to the
   controller; `sent` is when the publish to its current target went out, so that target's bound
-  ends at `sent` plus `Limits.bound` of the target.
-- `expired`: Envoy's dead letter of a notice's kept copy (#10289's `keep_for`: a daemon's kept copy
-  that no session takes goes back to the daemon as a dead letter). LEGION decided at
-  2026-12-18 04:39Z that the core sends a notice on from its recipient on that dead letter, and
-  keeps its own bound only for when no dead letter comes.
+  ends at `sent` plus `Limits.bound` of the target; `awaiting` says its current publish has no
+  answer yet (#10368).
+- `expired`: Envoy's dead letter of a notice's kept copy for one target (#10289's `keep_for`: a
+  daemon's kept copy that no session takes goes back to the daemon as a dead letter). LEGION decided
+  at 2026-12-18 04:39Z, for the recipient, and at 08:25Z, for the controller, that the core sends a
+  notice on from that target on that dead letter, and keeps its own bound only for when no dead
+  letter comes.
+- `taken`: Envoy's receipt that a later holder took a notice's kept copy, which the core reads as
+  `reached` (LEGION, 2026-12-18 08:25Z).
 -/
 
 namespace Notice
