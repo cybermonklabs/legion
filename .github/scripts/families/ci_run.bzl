@@ -26,6 +26,7 @@ def ci_run_targets():
             "fetch-main-history.sh",
             "leg-evidence.sh",
             "leg-failed-targets.sh",
+            "proc_sampler.py",
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
@@ -85,6 +86,22 @@ def ci_run_targets():
         name = "leg_selection_test",
         src = "leg_selection.test.sh",
         data = ["leg_selection.py"],
+    )
+
+    # Job test-arm64: the process sampler a leg's ordinary run keeps beside its BEP
+    # (proc_sampler.py): a test's child that drops TEST_TARGET counts to the test, a process of no
+    # test to its name, and SIGTERM ends the file on a whole line.
+    harness_test(
+        name = "proc_sampler_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "proc_sampler_test",
+        ],
+        data = [
+            "proc_sampler.py",
+            "proc_sampler_test.py",
+        ],
     )
 
     # Job test-arm64: the Postgres service settings and their read-back.
@@ -278,6 +295,7 @@ def ci_run_targets():
         data = [
             "ci-ok-judge.sh",
             "ci-route.sh",
+            "ci-targets/packing.py",
             "ci-targets/targets.py",
             "workflow_expressions.py",
             "//:github_workflows",
@@ -295,6 +313,7 @@ def ci_run_targets():
         src = "ci-targets/targets.test.sh",
         data = [
             "ci-targets/impacted.sh",
+            "ci-targets/packing.py",
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
@@ -320,6 +339,7 @@ def ci_run_targets():
         name = "graph_inputs_test",
         src = "graph-inputs.test.sh",
         data = [
+            "ci-targets/packing.py",
             "ci-targets/targets.py",
             "graph_inputs.py",
             "test-lib.sh",
