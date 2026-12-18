@@ -427,7 +427,7 @@ retains the collected evidence, including an unsuccessful check.
   `GITHUB_LEGION_REVIEWER` profile, and App 5341240 puts `merge-bot` on the plain pull request's
   head before its squash merge, then on every layer's head before one squash `merge-async` call on
   the top layer, each post after a read of `main`. It reads the three tokens from `GH_AUTHOR_TOKEN`,
-  `GH_REVIEW_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
+  `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
   cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a top head
   moved after its test, which the pinned `sha` must refuse. It refuses the production repository,
   and any `--repo` that GitHub answers under another name. Never use this check as a read-only

@@ -22,23 +22,23 @@ const githubStackBound = 5 * time.Minute
 
 // The run acts as three identities, as production's common case does, and reads the approver's and
 // the author's tokens from the environment alone, never from a flag, so they stay out of argv and of
-// the record. reviewTokenEnv holds App 5341240's token from its reviewer profile
+// the record. reviewerTokenEnv holds App 5341240's token from its reviewer profile
 // (GITHUB_LEGION_REVIEWER in agent-infra's broker), which approves each pull request; authorTokenEnv
 // holds an agent profile's token (such as GITHUB_APP_SJAWHAR_AGENT), which opens them; GH_TOKEN holds
 // App 5341240's installation token, which posts merge-bot and merges. GitHub refuses an author's
 // approval of its own pull request, and the approver's counts because App 5341240 is not the author.
 const (
-	reviewTokenEnv = "GH_REVIEW_TOKEN"
-	authorTokenEnv = "GH_AUTHOR_TOKEN"
+	reviewerTokenEnv = "GH_REVIEWER_TOKEN"
+	authorTokenEnv   = "GH_AUTHOR_TOKEN"
 )
 
 func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubStackRecord) error {
 	if c.githubToken == "" {
 		return fmt.Errorf("GH_TOKEN is required for scratch repository writes")
 	}
-	reviewToken, authorToken := os.Getenv(reviewTokenEnv), os.Getenv(authorTokenEnv)
+	reviewToken, authorToken := os.Getenv(reviewerTokenEnv), os.Getenv(authorTokenEnv)
 	if reviewToken == "" {
-		return fmt.Errorf("%s is required: App 5341240's reviewer token approves each pull request at its tested head before its merge-bot post", reviewTokenEnv)
+		return fmt.Errorf("%s is required: App 5341240's reviewer token approves each pull request at its tested head before its merge-bot post", reviewerTokenEnv)
 	}
 	if authorToken == "" {
 		return fmt.Errorf("%s is required: an agent profile's token opens each pull request, since App 5341240 cannot approve its own", authorTokenEnv)

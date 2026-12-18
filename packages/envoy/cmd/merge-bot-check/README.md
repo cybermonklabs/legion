@@ -243,7 +243,7 @@ environment; no flag takes a token, and none reaches the record:
 - `GH_AUTHOR_TOKEN`, an agent profile's token of an App other than App 5341240, opens every pull
   request: it pushes the branches and opens the pull requests and their stacks. In agent-infra's
   broker, `GITHUB_APP_SJAWHAR_AGENT` releases such a token.
-- `GH_REVIEW_TOKEN`, App 5341240's token from its `GITHUB_LEGION_REVIEWER` profile, approves each
+- `GH_REVIEWER_TOKEN`, App 5341240's token from its `GITHUB_LEGION_REVIEWER` profile, approves each
   pull request. GitHub refuses an author's approval of its own pull request, and counts this one
   because App 5341240 is not the author.
 - `GH_TOKEN`, App 5341240's installation token, posts `merge-bot`, commits the staging ref and
@@ -268,7 +268,7 @@ pull request on `main` and `--layers` one-file layers (2 through 30), each on th
 the first on `main`, makes the layers a native stack (`POST /repos/<repo>/stacks`) and reads each
 layer's stack object and author back. With the bot's token it commits the staging tree, `main`'s
 tree with every file of the group, on the tested main, and pushes it to a staging ref. With
-`GH_REVIEW_TOKEN` it approves the plain pull request and every layer at its tested head
+`GH_REVIEWER_TOKEN` it approves the plain pull request and every layer at its tested head
 (`POST /repos/<repo>/pulls/<n>/reviews`, `event` `APPROVE`, `commit_id` the head), and records each
 review's id, login, `commit_id` and time. It then reads `main` and posts
 `merge-bot` success on the plain pull request's head, and squash-merges it with

@@ -5,7 +5,7 @@ body: |-
   in a scratch repository whose `main` requires linear history, squash as the one merge method and
   `merge-bot` from App 5341240. An agent profile's token of an App other than App 5341240
   (`GH_AUTHOR_TOKEN`) opens every pull request, App 5341240 approves each one at its tested head
-  through its `GITHUB_LEGION_REVIEWER` profile (`GH_REVIEW_TOKEN`), and App 5341240 (`GH_TOKEN`)
+  through its `GITHUB_LEGION_REVIEWER` profile (`GH_REVIEWER_TOKEN`), and App 5341240 (`GH_TOKEN`)
   posts `merge-bot` and merges; no flag takes a token. The run posts `merge-bot` on the plain pull
   request's head after a read of `main` and squash-merges it with `sha` pinned, then posts on every
   layer's head and makes one `merge-async` call on the top layer with `merge_method` `squash` and
