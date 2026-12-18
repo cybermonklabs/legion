@@ -467,6 +467,7 @@ func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
 	if err := r.s.FailLanding(t.Context(), stagingRepo, r.first(t).ID, "stopped"); err != nil {
 		t.Fatal(err)
 	}
+	holdNewStagings(r)
 	r.step(t)
 	r.step(t)
 	if len(g.merges()) != 0 || landed(t, r) || r.first(t).EndedAt.IsZero() {

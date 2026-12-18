@@ -326,7 +326,8 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		}
 		g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending}
 		g.checks["head-4"] = "success"
-		g.pending = 2
+		// Each step reads the call twice, once in the sweep and once in the landing.
+		g.pending = 4
 		r.step(t)
 		r.step(t)
 		if posts := g.posts(); len(posts) != 0 || len(g.merges()) != 0 {
