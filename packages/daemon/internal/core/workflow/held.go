@@ -7,7 +7,12 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // commit; a completion on a pull request closed without merging, or merged at another head, is
 // refused, attestationOf), so only a pull request that reaches the completion's commit and applies
 // it (appliesImplementation: open, or merged into any branch) moves the task on, and each one that
-// comes to stand open at another head is told to the owner.
+// comes to stand open at another head is told to the owner. A completion is held only while its
+// pull request can still change: one that closes without merging (a reopen is a new pull request),
+// or merges, into any branch, at another head, ends the hold as the refusal the completion would have
+// had then (endHold, LEGION 2026-12-18 16:29Z and 17:48Z); where the task's work is on main, it ends
+// by applying the task's step as work on main instead (applyOnMain, 20:12Z). While the tree
+// lingers, nothing ends a hold.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !p.Own {
 		return s, nil
@@ -31,6 +36,22 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	}
 	pr := p.PullRequest
 	switch {
+	// LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no
+	// completion; one closed without merging, or merged at another head, ends the hold as the refusal
+	// the completion would have had then. 20:12Z: where the task's work is on main, it ends by
+	// applying the task's step as work on main, so no task on main is sent back.
+	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
+		if !s.Lingers {
+			entry, _ := entryRun(s.Runs, t.ID, row.Place, Implementer)
+			ended, worked := endingOf(s, t, Implementing, row, entry)
+			if onMain(t) || mergedToMain(pr) {
+				word, _ := handoffOf(Implementing)
+				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr))
+			} else {
+				st.endHold(ti, settledPullRequestWords(t.ID, row.Commit, pr), worked)
+			}
+		}
 	case row.Commit == pr.Head:
 		if !s.Lingers && appliesImplementation(pr) {
 			word, _ := handoffOf(Implementing)
@@ -44,6 +65,54 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		st.tellPullRequestAtAnotherHead(t, row.Commit, pr)
 	}
 	return st.s, st.effects
+}
+
+// endHold is LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull
+// request that can change no more and does not hold its commit (closed without merging, or merged at
+// another head) ends the hold of the task at ti, not on main, as the refusal that completion would
+// have had then (reason, the words of that refusal). The task, its wait cleared and its pass count
+// raised, enters its place again moved back, carrying no report, since the refusal is of the one it
+// held, so the implementer's start is owed again with reason, and the held run worked ends failed,
+// returned to that place.
+func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
+	t := st.s.Tasks[ti]
+	t.Wait = ""
+	t.Pass++
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.enter(t, true, Handoff{}, reason, Notice{})
+	worked.Result, worked.ReturnedTo = ResultFailed, t.At
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+}
+
+// mergedToMain says whether pr merged to main: merged, and not into another issue's branch.
+func mergedToMain(pr PullRequest) bool {
+	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
+}
+
+// mainHead is the head that holds the work of t, a task whose work is on main, at its own pull
+// request's event pr: the merged head where pr merged to main, else the head of its own pull request
+// where that merged to main, else its passed head, which a person merged outside the pull request.
+func mainHead(t Task, pr PullRequest) string {
+	switch {
+	case mergedToMain(pr):
+		return pr.Head
+	case onMainByOwnPullRequest(t):
+		return t.PullHead
+	}
+	return t.PassedHead
+}
+
+// applyOnMain is LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570): the hold of a task whose work is
+// on main ends by applying the task's step as work on main (R7: no more work is asked of a merged
+// task, LEGION 15:49Z). The task at ti moves on as a report's move does, and its passed head is the
+// head on main. The held commit, on no merged head, stays in the implementer's row and the run's end
+// (worked.Commit), where the close's loader reads it as an unmerged head.
+func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string) {
+	st.s.MovedAt = at
+	st.moveOn(ti, carried, ended, worked)
+	t := st.s.Tasks[ti]
+	t.PassedHead = head
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
 func (st *stepping) tellPullRequestAtAnotherHead(t Task, commit string, pr PullRequest) {

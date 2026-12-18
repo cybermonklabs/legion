@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -416,6 +417,85 @@ func TestAnImplementerHandoffAtAnotherHeadThanTheMergedOneLeavesTheIssueInImplem
 	}
 	assertPhase(t, pool, phase.Implementing)
 	assertOutboxKinds(t, pool, []string{})
+}
+
+// A held completion is held only while its pull request can still change. The implementer's
+// completion before any pull request is held. When the pull request then merges to main at another
+// head, the hold ends by applying the task's step as work on main: the issue moves to testing, the
+// task's passed head is the merged head, and the implementer's row keeps the held commit, on no
+// merged head, for the close's unmerged heads (LEGION 2026-12-18 20:12Z). A merge at the
+// completion's own head applies it (15:40Z). A close without merging ends the hold as the refusal the
+// completion would have had, closed without merging: the issue stays in implementing and the
+// implementer is started again with those words (17:48Z). INFRA-3570.
+func TestAHeldCompletionEndsWhenItsPullRequestMergesOrCloses(t *testing.T) {
+	t.Parallel()
+	const handoff = "handoff"
+	at := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)
+	held := func(t *testing.T) (*pgxpool.Pool, *Engine, func() int) {
+		t.Helper()
+		implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
+		pool := migratedPool(t)
+		seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+			Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		starts := func() int {
+			t.Helper()
+			var n int
+			if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-208'
+				and payload->>'op' = 'start' and payload->>'role' = 'implementer'`).Scan(&n); err != nil {
+				t.Fatalf("count the implementer's starts: %v", err)
+			}
+			return n
+		}
+		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
+			Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1})
+		assertPhase(t, pool, phase.Implementing)
+		return pool, engine, starts
+	}
+	opened := intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "opened-head", UpdatedAt: at}
+	merged := func(head string) intake.PullRequestMerged {
+		return intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: head, Base: "main", MergedAt: at.Add(time.Minute)}
+	}
+	t.Run("merged to main at another head", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, _ := held(t)
+		applyRefusingNothing(t, pool, engine, opened, merged("merged-head"))
+		assertPhase(t, pool, phase.Testing)
+		var commit string
+		if err := pool.QueryRow(t.Context(), "select coalesce(handoff_commit, '') from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&commit); err != nil {
+			t.Fatalf("read the implementer's row: %v", err)
+		}
+		if commit != handoff {
+			t.Fatalf("after the merge to main at merged-head the implementer's row holds commit %q, want %q, the held commit on no merged head", commit, handoff)
+		}
+	})
+	t.Run("merged at the completion's own head", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, _ := held(t)
+		applyRefusingNothing(t, pool, engine, opened, merged(handoff))
+		assertPhase(t, pool, phase.Testing)
+	})
+	t.Run("closed without merging", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, starts := held(t)
+		before := starts()
+		applyRefusingNothing(t, pool, engine, opened,
+			intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: "opened-head", UpdatedAt: at.Add(time.Minute), ClosedAt: at.Add(time.Minute)})
+		assertPhase(t, pool, phase.Implementing)
+		if after := starts(); after != before+1 {
+			t.Fatalf("after #42 closed the implementer was started %d times, %d before the close; want once more: the close ends the hold of the completion at %s",
+				after, before, handoff)
+		}
+		var task string
+		if err := pool.QueryRow(t.Context(), `select coalesce(payload->>'task', '') from outbox where kind = 'supervise' and issue = 'LEGION-208'
+			and payload->>'op' = 'start' and payload->>'role' = 'implementer' order by id desc limit 1`).Scan(&task); err != nil {
+			t.Fatalf("read the implementer's start: %v", err)
+		}
+		if want := "sjawhar/legion#42 of task default is closed without merging"; !strings.Contains(task, want) {
+			t.Fatalf("the implementer's start says %q, want it to say %q", task, want)
+		}
+	})
 }
 
 // A pull request merged while its issue is in implementing tells the architect (pr-merged), and

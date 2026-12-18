@@ -252,15 +252,29 @@ func ownHeadReturn(o workflow.Owe) bool {
 		o.Report == (workflow.Handoff{})
 }
 
+// holdEnd says whether o is the start a merge's end of a held completion owes (the core's endHold,
+// LEGION 2026-12-18 16:29Z): the task's place entered again, moved back, with the refusal's reason,
+// no failed input and no report, since the merge refused the completion the task held.
+func holdEnd(o workflow.Owe) bool {
+	return o.Failed.Input == "" && o.MovedBack && o.Reason != "" && o.Report == (workflow.Handoff{})
+}
+
 // reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
-// place the task stood at (o.Failed.Place); else the row of o's report (handoffOf).
+// place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) no row, and the
+// phase of the place it enters again; else the row of o's report (handoffOf).
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
 			return record.PhaseRow{}, "", fmt.Errorf("start the return of task %s of %s: its line has no place %d", o.Task, on.issue.Key, o.Failed.Place)
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Failed.Place-1], nil
+	}
+	if holdEnd(o) {
+		if o.Place < 1 || o.Place > int64(len(on.line.phases)) {
+			return record.PhaseRow{}, "", fmt.Errorf("start task %s of %s again after its hold ended: its line has no place %d", o.Task, on.issue.Key, o.Place)
+		}
+		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
 	}
 	return c.handoffOf(ctx, tx, on, o.Report)
 }
