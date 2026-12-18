@@ -6316,6 +6316,16 @@ The timeout, shorter than Postgres's 1 s `deadlock_timeout`, makes the migration
 It also holds up writes of `issues` for at most 500 ms a wait (`store.readKeyMigration`, `store.TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks`).
 The cost is `0066`'s: a transaction that holds `issues` or the child past 500 ms on every attempt within the runner's retry budget fails that boot, and the next boot applies the migration.
 
+A document's key is `artifacts.subject_project`, or, for a document of no project, `owner` and `parties`.
+`artifacts.project_key` stays the column a document's address is built from (`artifacts_ref_key`), so a conversation file, whose `project_key` `artifacts_one_owner` holds null, keeps its `agent/<session>/<slug>` address and no project's document list names it.
+An issue's or a project's document takes its `project_key`; a conversation file takes its session's project (`agent_sessions.project_key`), else owner `session:<id>` with that session and each person `session_owners` ties it to as its `parties` (`dispatch_document_owner`).
+Each of the 25 tables a document owns stores its document's key in `project_key`, `owner` and `parties`, set by its key trigger from the document's own `project_key` and `session_id`, never from the document's key columns, so a row written under a document the fill has not reached gets its true key; `block_refs` also stores `target_project_key`, the project of the item the reference names, null for one that holds none (a URL, a person).
+The key fill keys `artifacts` after `agent_sessions`, so a conversation file of a session the fill places takes that project, and then each document table; `artifact_versions` starts at batches of 500 rows, the others at 2,000.
+An issue moved to another project takes its documents (the key `(issue_key, project_key)` to `issues` cascades), each document whose `project_key`, `session_id` or `issue_key` changes takes every row of its 25 tables (`artifacts_rekey_children`), and every block reference whose target was the issue's old project has its target read again (`issues_rekey_block_ref_targets`, which walks `block_refs`).
+`key-census` compares each document with the key its own columns give and each document table's row with its document's key, so it counts a conversation file whose session a proven token placed in a project after the file was written, or whose session `session_owners` tied to a person since, as keyed other than its parent.
+It also counts a row of `document_search`, `question_document_revisions`, `question_version_revisions`, `reference_excerpt_freshness` or `reference_excerpt_owed`, which `main` gives no foreign key to `artifacts`, whose document is gone: such a row holds no key and no fill can key it.
+`document_edit_notices_notify` and `document_search_items_queue` skip an update that changes the key columns alone, so the fill wakes no edit notice sweep and queues no search item.
+
 ### Migration guardrails
 
 Dispatch has no pre-deploy migration census.

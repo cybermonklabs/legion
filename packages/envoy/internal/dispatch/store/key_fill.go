@@ -38,9 +38,14 @@ type keyFill struct {
 	Census string
 }
 
-// keyFillBatch is the batch every fill of slice 2k's tables starts at: its tables are narrow, and
-// each row of a batch is keyed from its parent's primary key.
+// keyFillBatch is the batch a fill of a narrow table starts at: each row of a batch is keyed from
+// its parent's primary key.
 const keyFillBatch = 2000
+
+// keyFillWideBatch is the batch artifact_versions' fill starts at. A version's row carries its
+// markdown and its search vector, so a batch of them rewrites more of the heap than a batch of a
+// narrow table's rows; an update rewrites the row's main tuple and leaves its TOAST values.
+const keyFillWideBatch = 500
 
 // keyFillFloor is the smallest batch a fill halves to after a batch that ran out of time.
 const keyFillFloor = 100
@@ -137,6 +142,58 @@ var keyFills = []keyFill{
 		Batch: keyFillBatch,
 		Fill:  agentSessionsFill,
 	},
+	{
+		Table: "artifacts",
+		Batch: keyFillBatch,
+		Fill: keysetFill("artifacts", []string{"id::uuid"}, []string{"project_key", "session_id"},
+			`subject_project = d.project_key, owner = d.owner, parties = d.parties`,
+			`cross join lateral public.dispatch_document_owner(b.project_key, b.session_id) d`,
+			`t.subject_project is null and t.owner is null`),
+		Census: `select count(*) from public.artifacts t
+			cross join lateral public.dispatch_document_owner(t.project_key, t.session_id) d
+			where (t.subject_project, t.owner, t.parties) is distinct from (d.project_key, d.owner, d.parties)`,
+	},
+	keyedFromDocument("artifact_deletions", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("artifact_retirements", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("artifact_reviews", []string{"id::uuid"}, keyFillBatch),
+	keyedFromDocument("artifact_versions", []string{"id::uuid"}, keyFillWideBatch),
+	{
+		Table: "block_refs",
+		Batch: keyFillBatch,
+		Fill: keysetFill("block_refs", []string{"artifact_id::uuid", "block_id", "to_kind", "to_id", "kind"}, nil,
+			documentKeySet+`, target_project_key = public.dispatch_project_of_item(b.to_kind, b.to_id)`,
+			documentKeyJoin,
+			`t.project_key is null and t.owner is null`),
+		Census: documentKeyCensus("block_refs") + `
+				or t.target_project_key is distinct from public.dispatch_project_of_item(t.to_kind, t.to_id)`,
+	},
+	keyedFromDocument("decision_keeps", []string{"artifact_id::uuid", "block_id"}, keyFillBatch),
+	// doc_ask_block_authors has no primary key; its unique index doc_ask_block_authors_block on
+	// (artifact_id, block_id_key(block_id)) makes (artifact_id, block_id) unique, since one block_id
+	// has one block_id_key.
+	keyedFromDocument("doc_ask_block_authors", []string{"artifact_id::uuid", "block_id"}, keyFillBatch),
+	keyedFromDocument("doc_checkpoints", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("doc_closed_edit_sources", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("doc_conditional_edit_queue", []string{"artifact_id::uuid", "process_id::uuid"}, keyFillBatch),
+	keyedFromDocument("doc_pending_authors", []string{"artifact_id::uuid", "actor_kind", "actor_id", "written_through::bigint"}, keyFillBatch),
+	keyedFromDocument("doc_retired_clients", []string{"artifact_id::uuid", "client::bigint"}, keyFillBatch),
+	keyedFromDocument("doc_snapshots", []string{"artifact_id::uuid", "name"}, keyFillBatch),
+	keyedFromDocument("doc_updates", []string{"artifact_id::uuid", "version::bigint"}, keyFillBatch),
+	keyedFromDocument("document_block_texts", []string{"artifact_id::uuid", "block_id", "version::integer"}, keyFillBatch),
+	keyedFromDocument("document_block_versions", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("document_blocks", []string{"artifact_id::uuid", "block_id"}, keyFillBatch),
+	keyedFromDocument("document_edit_notices", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("document_indexed_versions", []string{"artifact_id::uuid", "version::integer"}, keyFillBatch),
+	keyedFromDocument("document_search", []string{"artifact_id::uuid"}, keyFillBatch),
+	// The two revision tables have no primary key. A bump (question_document_bump,
+	// question_version_bump) writes at most one row of a key in a transaction, under that
+	// transaction's xid, so the key and xid make a row unique, and each table's index on them
+	// serves the walk.
+	keyedFromDocument("question_document_revisions", []string{"artifact_id::uuid", "xid::xid8"}, keyFillBatch),
+	keyedFromDocument("question_version_revisions", []string{"artifact_id::uuid", "number::integer", "xid::xid8"}, keyFillBatch),
+	keyedFromDocument("reference_excerpt_freshness", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("reference_excerpt_owed", []string{"artifact_id::uuid"}, keyFillBatch),
+	keyedFromDocument("user_document_reads", []string{"login", "artifact_id::uuid"}, keyFillBatch),
 }
 
 // agentSessionsFill places each session the proven project records place in exactly one
@@ -211,6 +268,44 @@ func keyedFromIssue(table string, keyset []string, issueColumn, targetColumn str
 		Batch:  keyFillBatch,
 		Fill:   keysetFill(table, keyset, carried, set, join, unfilled),
 		Census: census,
+	}
+}
+
+// documentKeySet is the set of a fill of a table a document owns: its key columns, the document's
+// key as documentKeyJoin reads it.
+const documentKeySet = `project_key = d.project_key, owner = d.owner, parties = d.parties`
+
+// documentKeyJoin is the parent read of a fill of a table a document owns, the read
+// dispatch_keys_from_artifact makes: each document of the batch's rows, once, with its key from its
+// own project_key and session_id (dispatch_document_owner), as d. A row whose document is gone
+// joins none, so the fill leaves it unkeyed and the census counts it.
+const documentKeyJoin = `join (select a.id, k.project_key, k.owner, k.parties from public.artifacts a
+			cross join lateral public.dispatch_document_owner(a.project_key, a.session_id) k
+			where a.id in (select artifact_id from batch)) d on d.id = b.artifact_id`
+
+// documentKeyCensus is the census of a table a document owns: a row whose document is gone, which
+// holds no key and which the fill cannot key, a row whose key and owner are both null, and a row
+// whose key is not its document's. It compares each row with the document's stored key, which the
+// artifacts census compares with the key the document's own columns give, so the two together read
+// every row against its document's true key. A row whose document is gone is possible only on the
+// five tables main gives no foreign key to artifacts (document_search, question_document_revisions,
+// question_version_revisions, reference_excerpt_freshness and reference_excerpt_owed).
+func documentKeyCensus(table string) string {
+	return `select count(*) from public.` + table + ` t
+			left join public.artifacts a on a.id = t.artifact_id
+			where a.id is null or (t.project_key is null and t.owner is null)
+				or (t.project_key, t.owner, t.parties) is distinct from (a.subject_project, a.owner, a.parties)`
+}
+
+// keyedFromDocument is the fill and the census of a table whose project_key, owner and parties are
+// its document's, the document its artifact_id names. keyset is the table's primary key as keyFills
+// writes it, and batch the batch its fill starts at.
+func keyedFromDocument(table string, keyset []string, batch int) keyFill {
+	return keyFill{
+		Table:  table,
+		Batch:  batch,
+		Fill:   keysetFill(table, keyset, []string{"artifact_id"}, documentKeySet, documentKeyJoin, `t.project_key is null and t.owner is null`),
+		Census: documentKeyCensus(table),
 	}
 }
 

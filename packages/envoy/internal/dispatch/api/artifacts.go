@@ -146,22 +146,24 @@ func (target artifactTarget) refPrefix() string {
 	return target.Project
 }
 
-// atSlug is the predicate, over artifacts' own columns, of target's artifact at slug, and its
-// values: the ref_key the unique index finds the row by, and the owner the target names. A ref_key
-// does not say which kind of owner stands before its `/<slug>`, so under an issue's path a
-// project's key spells the ref_key of that project's own document, and under a project's path an
-// issue's key spells that of the issue's document. With the owner held too, an issue's path reads
-// only an issue's artifact, a project's path only one no issue holds and a conversation's only its
-// own, and a key of the other kind reads as one no row holds.
-func (target artifactTarget) atSlug(slug string) (where string, args []any) {
+// atSlug is the predicate, over the columns of the artifacts row the statement names table, of
+// target's artifact at slug, and its values: the ref_key the unique index finds the row by, and the
+// owner the target names. A ref_key does not say which kind of owner stands before its `/<slug>`,
+// so under an issue's path a project's key spells the ref_key of that project's own document, and
+// under a project's path an issue's key spells that of the issue's document. With the owner held
+// too, an issue's path reads only an issue's artifact, a project's path only one no issue holds and
+// a conversation's only its own, and a key of the other kind reads as one no row holds. Each column
+// is named with table, since a table the statement joins can hold a column of the same name
+// (artifact_deletions' project_key).
+func (target artifactTarget) atSlug(slug, table string) (where string, args []any) {
 	refKey := target.refPrefix() + "/" + slug
 	switch {
 	case target.Session != "":
-		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
+		return table + `.ref_key = $1 and ` + table + `.session_id = $2`, []any{refKey, target.Session}
 	case target.IssueKey != nil:
-		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
+		return table + `.ref_key = $1 and ` + table + `.issue_key = $2`, []any{refKey, *target.IssueKey}
 	}
-	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
+	return table + `.ref_key = $1 and ` + table + `.issue_key is null and ` + table + `.project_key = $2`, []any{refKey, target.Project}
 }
 
 type jsonArtifactUpload struct {
@@ -2645,7 +2647,7 @@ const (
 		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	projectDocumentReferencesSQL = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+			from artifacts` + docs.ArtifactDeletionJoin + ` where artifacts.project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 )
 
 // loadDocumentReferences lists the documents of target, an issue or a project, in the order
@@ -2846,7 +2848,7 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 
 // loadArtifactAtSlug reads target's artifact at slug (artifactTarget.atSlug).
 func (s *server) loadArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.atSlug(slug)
+	where, args := target.atSlug(slug, "artifacts")
 	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where `+where, args...))
@@ -2916,8 +2918,9 @@ func loadLiveArtifactRowByID(ctx context.Context, q queryer, id string) (model.A
 // trigger fills ref_key from, so a lookup by owner compares what ref_key was built from. Its
 // session arm, 'agent/' || session_id, has a second reader: an agent's conversation's lookups
 // (agentArtifactByNameOrSlugSQL, agentArtifactSlugTakenSQL in agent_artifacts.go) compare session_id
-// itself, so a change to ref_key's owner part changes both.
-const artifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
+// itself, so a change to ref_key's owner part changes both. project_key is named with its table,
+// since artifact_deletions, which artifactByNameOrSlugSQL joins, holds a project_key too.
+const artifactOwnerKey = `coalesce(issue_key, artifacts.project_key, 'agent/' || session_id)`
 
 // artifactByNameOrSlugSQL and artifactSlugTakenSQL are an upload's two lookups by owner, $1 the
 // owner key and $2 the name or the slug; an agent's conversation runs its own pair, $1 its session

@@ -1,0 +1,96 @@
+-- 20261218184331_document_key_functions.up.sql — the functions that compute a document's key, and
+-- the key of each row a document owns, from the document's own columns.
+--
+-- A document's key is its subject_project, or, where it has no project, its owner and parties.
+-- artifacts.project_key stays main's column: it builds the document's address (artifacts_ref_key,
+-- 0071_agent_artifacts), so a conversation file, which artifacts_one_owner holds to a null
+-- project_key, keeps its agent/<session>/<slug> address and no reader of project_key lists it as a
+-- project's.
+--
+-- - dispatch_document_owner(project_key, session_id) is a document's key from those two columns of
+--   its row: an issue's or a project's document (project_key set) its project_key; a conversation
+--   file its session's key (dispatch_session_owner, 20261217062945): the session's project, else
+--   owner session:<id> with its parties. It is the one place that rule is written: both key
+--   triggers below, store.FillKeys' fills and censuses of the document tables call it.
+-- - dispatch_keys_of_artifact() sets a document's subject_project, owner and parties from its own
+--   project_key and session_id.
+-- - dispatch_keys_from_artifact() sets project_key, owner and parties of a row a document owns from
+--   that document's project_key and session_id, read through the row's artifact_id, which every
+--   document table names so; a row whose document is gone gets no key. It reads the document `for
+--   key share`, as a foreign key's check does, so a first insert and a move of the document's issue
+--   serialize: the move's cascade writes the document's subject_project, a column of the unique
+--   index artifacts_id_subject_project (20261218184403), so it takes the document's FOR UPDATE lock,
+--   and an insert after the move reads the new project while a move after an uncommitted insert
+--   waits for it, after which artifacts_rekey_children sees the row. It never reads the document's
+--   own key columns, so a row written under a document the fill has not reached yet still gets its
+--   true key.
+-- - dispatch_keys_of_block_ref() does the same for block_refs, and sets its target_project_key to
+--   the project of the item the reference names (dispatch_project_of_item(to_kind, to_id)), null for
+--   an item that holds no project.
+--
+-- Each runs as its owner (security definer), so a key is read from the parent's true row and not
+-- from what the writer's policy shows, with search_path pinned to pg_catalog, public. Each revokes
+-- EXECUTE from PUBLIC, which the read login is part of, and grants it to dispatch_app
+-- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin). A trigger's function is not checked for
+-- EXECUTE when it fires, so every writer's insert runs it.
+--
+-- This makes functions. Making one takes no table lock, and nothing calls one until the key
+-- migrations after this one create their triggers. Rollback is an image rollback; the functions
+-- stay with the columns they fill.
+
+create function public.dispatch_document_owner(document_project text, document_session text,
+  out project_key text, out owner text, out parties text[])
+language sql stable security definer set search_path = pg_catalog, public
+as $$
+  select $1, null::text, null::text[] where $1 is not null
+  union all
+  select s.project_key, s.owner, s.parties from public.dispatch_session_owner($2) s where $1 is null and $2 is not null
+$$;
+revoke execute on function public.dispatch_document_owner(text, text) from public;
+grant execute on function public.dispatch_document_owner(text, text) to dispatch_app;
+
+create function public.dispatch_keys_of_artifact() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+begin
+  select k.project_key, k.owner, k.parties into new.subject_project, new.owner, new.parties
+  from public.dispatch_document_owner(new.project_key, new.session_id) k;
+  return new;
+end $$;
+revoke execute on function public.dispatch_keys_of_artifact() from public;
+grant execute on function public.dispatch_keys_of_artifact() to dispatch_app;
+
+create function public.dispatch_keys_from_artifact() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare
+  document_project text;
+  document_session text;
+begin
+  select a.project_key, a.session_id into document_project, document_session
+  from public.artifacts a where a.id = new.artifact_id
+  for key share;
+  select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
+  from public.dispatch_document_owner(document_project, document_session) k;
+  return new;
+end $$;
+revoke execute on function public.dispatch_keys_from_artifact() from public;
+grant execute on function public.dispatch_keys_from_artifact() to dispatch_app;
+
+create function public.dispatch_keys_of_block_ref() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare
+  document_project text;
+  document_session text;
+begin
+  select a.project_key, a.session_id into document_project, document_session
+  from public.artifacts a where a.id = new.artifact_id
+  for key share;
+  select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
+  from public.dispatch_document_owner(document_project, document_session) k;
+  new.target_project_key := public.dispatch_project_of_item(new.to_kind, new.to_id);
+  return new;
+end $$;
+revoke execute on function public.dispatch_keys_of_block_ref() from public;
+grant execute on function public.dispatch_keys_of_block_ref() to dispatch_app;
