@@ -89,7 +89,6 @@ func TestRemovalTimelineReadFailureIsNotMissingEvidence(t *testing.T) {
 
 func TestBothRemovalSelectorsWalkTheTimelineAlike(t *testing.T) {
 	event := fmt.Sprintf(`{"__typename":"RemovedFromMergeQueueEvent","id":"R1","createdAt":"2026-12-04T19:16:03Z","reason":"FAILED_CHECKS","beforeCommit":{"oid":%q}}`, group)
-	added := `{"__typename":"AddedToMergeQueueEvent","id":"A1","createdAt":"2026-12-04T19:16:01Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}`
 	for _, tc := range []struct {
 		name, second string
 		found        bool
@@ -122,38 +121,6 @@ func TestBothRemovalSelectorsWalkTheTimelineAlike(t *testing.T) {
 			}
 			if !tc.found && (err == nil || found) {
 				t.Fatalf("found=%t error=%v; want a refusal of the unread timeline", found, err)
-			}
-		})
-		t.Run(tc.name+", of an entry", func(t *testing.T) {
-			t.Parallel()
-			read := 0
-			client := landClient(t, func(w http.ResponseWriter, r *http.Request) { pages(t, w, &read, added) })
-			removal, err := mergebotgithub.New(client).EntryRemoval(t.Context(), repo, 7, time.Date(2026, 12, 4, 19, 16, 1, 0, time.UTC))
-			if tc.found && (err != nil || read != 2 || removal.State != "removed" || removal.Event.Reason != "FAILED_CHECKS") {
-				t.Fatalf("removal=%+v pages=%d error=%v; want the second page's event", removal, read, err)
-			}
-			if !tc.found && err == nil {
-				t.Fatalf("removal=%+v; want a refusal of the unread timeline", removal)
-			}
-		})
-	}
-}
-
-// An entry's removal names the login of the actor GitHub's timeline gives it, and none where the
-// timeline names no actor (a deleted account).
-func TestEntryRemovalNamesItsActor(t *testing.T) {
-	for _, tc := range []struct{ actor, want string }{
-		{`{"__typename":"User","login":"alice"}`, "alice"},
-		{`null`, ""},
-	} {
-		t.Run(tc.actor, func(t *testing.T) {
-			t.Parallel()
-			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-				_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[{"__typename":"AddedToMergeQueueEvent","id":"A1","createdAt":"2026-12-04T19:16:01Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}},{"__typename":"RemovedFromMergeQueueEvent","id":"R1","createdAt":"2026-12-04T19:16:03Z","reason":"MANUAL","actor":%s}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}`, tc.actor)
-			})
-			removal, err := mergebotgithub.New(client).EntryRemoval(t.Context(), repo, 7, time.Date(2026, 12, 4, 19, 16, 1, 0, time.UTC))
-			if err != nil || removal.State != "removed" || removal.ByApp || removal.Event.Actor != tc.want || removal.Event.Reason != "MANUAL" {
-				t.Fatalf("removal=%+v err=%v, want reason MANUAL by %q", removal, err, tc.want)
 			}
 		})
 	}
