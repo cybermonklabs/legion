@@ -368,10 +368,11 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		} `json:"base"`
 		MergedBy struct {
 			Login string `json:"login"`
+			Type  string `json:"type"`
 		} `json:"merged_by"`
 	}
 	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
-	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login,
+	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login, MergedByType: raw.MergedBy.Type,
 		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
 }
 

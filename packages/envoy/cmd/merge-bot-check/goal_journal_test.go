@@ -210,7 +210,8 @@ func TestGoalReportsPartialGroupsAndOtherIdentities(t *testing.T) {
 }
 
 // A merge that matches no receipt and whose merged_by was not read is UNKNOWN: a reading that
-// cannot fail is no pass.
+// cannot fail is no pass. So is one whose merged_by.type was not read: only a person's merge, type
+// User, leaves the failed-test rule, and an App's (merge-by-another-app.json) is UNKNOWN.
 func TestGoalRefusesAMergeItCannotAttribute(t *testing.T) {
 	t.Parallel()
 	checkGoalFile(t, goalJournalWeek(t, "week", func(r *goalRecord) {
@@ -218,4 +219,8 @@ func TestGoalRefusesAMergeItCannotAttribute(t *testing.T) {
 		i := goalJournalRowOf(t, r, 2)
 		r.Journal = append(r.Journal[:i], r.Journal[i+1:]...)
 	}), fixtureCase{"merged_by unread", 3, "#2 merged into main at 2026-12-09T07:00:00Z and the identity that merged it was not read"})
+	checkGoalFile(t, goalJournalWeek(t, "admin-merge", func(r *goalRecord) {
+		i := slices.IndexFunc(r.PullRequests, func(pr pullRequest) bool { return pr.Number == 5 })
+		r.PullRequests[i].MergedByType = ""
+	}), fixtureCase{"merged_by.type unread", 3, "#5 merged into main at 2026-12-09T07:30:00Z as commit admin-c by sjawhar, whose account type was not read, and no receipt of the merge bot holds it"})
 }

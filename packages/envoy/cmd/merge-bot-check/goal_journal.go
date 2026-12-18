@@ -19,6 +19,9 @@ import (
 // actor of the bot's staging pushes. Every token of that App is one GitHub actor.
 const goalBotMerger = "legion-implementer[bot]"
 
+// goalPersonAccount is GitHub's merged_by.type of a person's account; an App's is Bot.
+const goalPersonAccount = "User"
+
 // goalAddJournal adds the rows of one day's journal read to r.Journal. The route serves a row on
 // each day it was written on, so the same unit can come back on several days; a unit is its
 // staging, action, intent time and layers, and the one read last is kept, which is at least as
@@ -101,13 +104,18 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 			problems = append(problems, fmt.Sprintf("#%d's commit %s maps to %d receipts of the merge bot", pr.Number, pr.MergeCommitSHA, len(bound)))
 			continue
 		case len(bound) == 0:
-			// No receipt: a person's merge through the admin bypass leaves the rule; a merge by the
-			// bot's own App, or one whose identity was not read, is UNKNOWN.
+			// No receipt: a person's merge, merged_by.type User, as the admin bypass is, leaves the
+			// rule; a merge by the bot's own App, by another App, or by an identity or account type
+			// that was not read, is UNKNOWN.
 			switch {
 			case pr.MergedBy == "":
 				problems = append(problems, fmt.Sprintf("#%d merged into main at %s and the identity that merged it was not read", pr.Number, merged))
 			case pr.MergedBy == goalBotMerger:
 				problems = append(problems, fmt.Sprintf("#%d merged into main at %s as commit %s by %s, and no receipt of the merge bot holds it", pr.Number, merged, pr.MergeCommitSHA, pr.MergedBy))
+			case pr.MergedByType == "":
+				problems = append(problems, fmt.Sprintf("#%d merged into main at %s as commit %s by %s, whose account type was not read, and no receipt of the merge bot holds it", pr.Number, merged, pr.MergeCommitSHA, pr.MergedBy))
+			case pr.MergedByType != goalPersonAccount:
+				problems = append(problems, fmt.Sprintf("#%d merged into main at %s as commit %s by %s, an account of type %s, and no receipt of the merge bot holds it", pr.Number, merged, pr.MergeCommitSHA, pr.MergedBy, pr.MergedByType))
 			default:
 				others = append(others, fmt.Sprintf("#%d by %s", pr.Number, pr.MergedBy))
 			}

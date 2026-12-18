@@ -152,9 +152,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   the commit the bot read is the bot's own merge. The receipts bind first: each pull request
   merged into `main` in the window binds to the receipt layer whose commit is its squash commit,
   at its number and merged head, and that receipt to its staging, of which it must be a member.
-  A merge that matches no receipt leaves the failed-test rule when a person merged it, the admin
-  bypass: the report names it, and it counts for the floor and the waits as every merge does. One
-  that App 5341240 merged, one whose identity was not read, one that two receipts hold, and one
+  A merge that matches no receipt leaves the failed-test rule when a person merged it
+  (`merged_by.type` `User`), as the admin bypass is: the report names it, and it counts for the
+  floor and the waits as every merge does. One that App 5341240 or another App (type `Bot`)
+  merged, one whose identity or account type was not read, one that two receipts hold, and one
   whose receipt names another head or a staging the record lacks, give UNKNOWN naming it.
   `main`'s first-parent history orders a staging's merges. A group whose members all merged is held
   to the tested tree: its last commit's tree, the staging commit's tree and the tree of the

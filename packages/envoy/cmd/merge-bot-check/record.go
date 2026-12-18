@@ -188,8 +188,10 @@ type pullRequest struct {
 	Stack     *goalStack `json:"stack,omitempty"`
 	StackRead bool       `json:"stack_read,omitempty"`
 	// MergedBy is the login of the identity that merged it (merged_by.login), empty where it did
-	// not merge or GitHub answered none; the bot's merges name goalBotMerger.
+	// not merge or GitHub answered none; the bot's merges name goalBotMerger. MergedByType is that
+	// account's type (merged_by.type): User for a person, Bot for an App.
 	MergedBy       string     `json:"merged_by,omitempty"`
+	MergedByType   string     `json:"merged_by_type,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`

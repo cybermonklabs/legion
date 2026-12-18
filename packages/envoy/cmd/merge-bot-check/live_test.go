@@ -427,7 +427,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					}
 					var mergedBy any
 					if pr.MergedBy != "" {
-						mergedBy = map[string]string{"login": pr.MergedBy}
+						mergedBy = map[string]string{"login": pr.MergedBy, "type": pr.MergedByType}
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "base": map[string]string{"ref": pr.Base}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
 					return
@@ -583,12 +583,12 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		collected.PullRequests[0].StackRead || stackReads.Load() != 2 {
 		t.Fatalf("collected %+v after %d stack reads; want #4 a layer of stack 41 on main and #6 in no stack, each read, and no other read", collected.PullRequests, stackReads.Load())
 	}
-	// goal reads who merged each pull request from the facts it fetches: each recorded merged_by is
-	// GitHub's merged_by.login.
+	// goal reads who merged each pull request from the facts it fetches: each recorded merged_by and
+	// merged_by_type are GitHub's merged_by.login and merged_by.type.
 	for _, pr := range collected.PullRequests {
 		i := slices.IndexFunc(fixture.PullRequests, func(f pullRequest) bool { return f.Number == pr.Number })
-		if i < 0 || pr.MergedBy != fixture.PullRequests[i].MergedBy {
-			t.Fatalf("#%d recorded merged_by %q; GitHub's facts give %q", pr.Number, pr.MergedBy, fixture.PullRequests[max(i, 0)].MergedBy)
+		if i < 0 || pr.MergedBy != fixture.PullRequests[i].MergedBy || pr.MergedByType != fixture.PullRequests[i].MergedByType {
+			t.Fatalf("#%d recorded merged_by %q of type %q; GitHub's facts give %+v", pr.Number, pr.MergedBy, pr.MergedByType, fixture.PullRequests[max(i, 0)])
 		}
 	}
 	// The journal's rows are recorded once each, and the landing is linked through them to its

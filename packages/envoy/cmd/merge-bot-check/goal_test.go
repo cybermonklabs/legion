@@ -78,6 +78,9 @@ func TestGoalFromFile(t *testing.T) {
 		// GitHub's commits/pulls answer gives to #1 alone. The week passes, #8 outside the count
 		// (TestGoalListsAFastForwardOntoAnotherMergeOutsideTheCount).
 		{"merge-commit-of-another", 0, ""},
+		// admin-merge.json with #5 merged by sjawhar-agent[bot], an App, not a person: with no
+		// receipt it cannot leave the failed-test rule as a person's merge does.
+		{"merge-by-another-app", 3, "#5 merged into main at 2026-12-09T07:30:00Z as commit admin-c by sjawhar-agent[bot], an account of type Bot, and no receipt of the merge bot holds it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
