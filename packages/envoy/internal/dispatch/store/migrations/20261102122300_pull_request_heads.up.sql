@@ -34,6 +34,7 @@
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:2136de197e0be3ff984ddb7e9ab0ef3aa55e4431cb8345bfc8060c1df5a94cce
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:6a65418809020ac8c90c34cc133934948288ab7817807ec148dcf1050cb7b13d
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:23f044786a350c7ca0d67af2f0c0333ffc15f27c06e25fb59204bd7ec1696daa
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:3126c4210588546c7b5c9f576270498fbb08958f897761d13321b4516d3e0abb
 --
 -- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
 -- rows without a `pull_request` event.

@@ -52,6 +52,7 @@
 -- cannot be built before the ALTER. The build reads the delivery population's merged pull
 -- requests, thousands of rows, not millions. This migration refuses and rewrites no row.
 -- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:7101238e87b3df1c99f2a7a309fa03297c23ebebbbf87c5108915ce0f8e8cce9
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:8c56f7446a45a96b51bf76f78fcf1c1ce236349ae868047fd61dd66b3de4c1a3
 --
 -- Both trailer columns are `text[]`. An `edited` envelope that arrives while the backfill reads
 -- prevents it from storing stale inputs; the next pass reads the edited text. If GitHub instead

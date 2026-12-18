@@ -1,4 +1,5 @@
 -- replaces: 20261203111020_graph_supertags_ask_waits_on_person.up.sql sha256:3d8bda40777c8adcc12a6c28a1c3943539d3fc3d0a7477d4a127eca2ae050c84
+-- replaces: 20261203111020_graph_supertags_ask_waits_on_person.up.sql sha256:3a34a090cfadac3c0c59702da2b5f1fa96d9515d67fda8a237384f73a2dbb9e4
 -- The server installs its block schema from the store, not from blocks.json. Mark ask as the
 -- type that waits on a person's answer so the server opens, settles and carries it as an ask.
 -- This is a server rule; no editor element changes, so the schema stays at version 15.
