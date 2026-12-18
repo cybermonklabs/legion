@@ -383,7 +383,7 @@ test("with --writes, logs write evidence without either bearer and forwards mult
   } finally {
     upstream.stop(true);
   }
-}, ROW_GUARD_MS);
+});
 
 test("with --writes, only successful document edits log the redacted reply evidence", async () => {
   useRowGuard(ROW_GUARD_MS);
@@ -481,7 +481,7 @@ test("with --writes, only successful document edits log the redacted reply evide
   } finally {
     upstream.stop(true);
   }
-}, ROW_GUARD_MS);
+});
 
 test.each([false, true])(
   "with --writes, an accepted cookie write is other even with own bearer (%s)",
@@ -546,8 +546,7 @@ test.each([false, true])(
     } finally {
       upstream.stop(true);
     }
-  },
-  ROW_GUARD_MS
+  }
 );
 
 test("with --writes, multipart evidence keeps ordered UTF-8 parts without replaying the request", async () => {
@@ -640,4 +639,4 @@ test("with --writes, multipart evidence keeps ordered UTF-8 parts without replay
   } finally {
     upstream.stop(true);
   }
-}, ROW_GUARD_MS);
+});

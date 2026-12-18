@@ -30,7 +30,8 @@ repositoryParser();
 
 // Each row seeds a fake Dispatch from this process and reads and writes its files, which a loaded
 // machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
-// what they wait for, set before the hooks below.
+// what they wait for, set before the hooks below. A row that reaches a seed's wait for Dispatch
+// declares the same guard for that wait.
 const SEED_ROW_GUARD_MS = fileRowLimit();
 setDefaultTimeout(SEED_ROW_GUARD_MS);
 
@@ -922,7 +923,7 @@ describe("spec-rewrite", () => {
     const run = runDir();
     await seed.state(file, 1, run);
     expect(JSON.parse(readFileSync(path.join(run, "state-1.json"), "utf8")).open_asks).toEqual([]);
-  }, SEED_ROW_GUARD_MS);
+  });
 
   // Catches: a rewrite that makes up an answer, or leaves the ask open, when the source answers no
   // question the old spec's ask asks.
@@ -940,7 +941,7 @@ describe("spec-rewrite", () => {
     expect(message).toContain('"Which colour?"');
     expect(message).toContain("block wait");
     expect(writes().filter((write) => write.endsWith("/answer"))).toEqual([]);
-  }, SEED_ROW_GUARD_MS);
+  });
 });
 
 describe("state", () => {
@@ -1531,7 +1532,7 @@ describe("forward", () => {
       issue: first.key,
       spec: { seeded: 1 },
     });
-  }, SEED_ROW_GUARD_MS);
+  });
 
   test("posts a parent's target document before filing a child whose inline spec points at it", async () => {
     useRowGuard(SEED_ROW_GUARD_MS);
@@ -1554,7 +1555,7 @@ describe("forward", () => {
       ["/api/v1/issues", second.title],
     ]);
     expect(dispatch.issues.get(second.key)?.parent).toBe(first.key);
-  }, SEED_ROW_GUARD_MS);
+  });
 
   // Catches: a seed that approves only the issues whose captured record holds a spec, leaving an
   // ancestor the label rig gates a draft in Dispatch, so the daemon never starts the first role;
@@ -1601,7 +1602,7 @@ describe("forward", () => {
       issue,
       spec: { artifact: dispatch.issues.get(issue)?.spec_artifact, seeded: 1 },
     });
-  }, SEED_ROW_GUARD_MS);
+  });
 
   test("refuses a dependency cycle before writing to Dispatch", async () => {
     const { dir, file } = forwardWorld([
@@ -1730,7 +1731,7 @@ describe("owner-walk", () => {
       ],
     });
     expect(ownerWalkSeed.EARLIER_IMPLEMENTER.id).toMatch(uuidV7);
-  }, SEED_ROW_GUARD_MS);
+  });
 
   // Catches: a child owner's world whose parent issues are not in implementing, or whose G hangs
   // under the root rather than under the owner's own issue.
@@ -1749,7 +1750,7 @@ describe("owner-walk", () => {
     expect(approved(child)).toBe(true);
     expect(dispatch.issues.get(planned)).toMatchObject({ parent: child, status: "backlog" });
     expect(fixture).toMatchObject({ kind: "child", owner: child, planned });
-  }, SEED_ROW_GUARD_MS);
+  });
 
   // Catches: a seed that serves the owner an answer other than the one the capture recorded.
   test("owner-walk refuses a plans answer whose sha256 is not its source's, and writes nothing", async () => {
