@@ -1504,6 +1504,12 @@ func checkFederated(run *coverageRun, _ string, records []JournalRecord, start *
 // tool: Claude Code 2.1.310 and 2.1.311 start a Bash tool well within it of having that answer.
 const coverageHoldWindow = 15 * time.Second
 
+// coverageStepWait bounds a wait for one step of the bridge or Claude Code that takes seconds:
+// Claude Code's start, and each step of the store and healthy-cut cases. A step that never comes
+// fails its case by name in minutes rather than at the test binary's deadline, which would leave
+// the cases after it none.
+const coverageStepWait = 2 * time.Minute
+
 // driveDurableToolUse hands Claude Code the Send whose answer names a Bash tool (toolStarts) and
 // holds the write of that answer's record where the case's store makes it durable: the session
 // table's append of its batch, or the sync of the local file that holds it. Over
@@ -1520,8 +1526,11 @@ func driveDurableToolUse(run *coverageRun) {
 		return r.Kind == JournalResponse && bytes.Contains(r.Data, []byte(run.toolID))
 	}
 	held, release := run.holdRecord(ofTool)
-	run.deliver(run.marker)
-	run.waitWithin(run.c.store.String()+" to hold the write of the answer that names the tool", 2*time.Minute, held)
+	// The Send's take is recorded in the journal before the bridge answers it, and its record may
+	// be in the batch whose write the case holds, or behind it: its answer can come only once the
+	// hold ends, so the case reads none.
+	run.offer(run.marker)
+	run.waitWithin("the provider's answer that names the tool, and "+run.c.store.String()+" holding the write of its record", coverageStepWait, held)
 	started := func() bool { _, err := os.Stat(run.toolStarted()); return err == nil }
 	holding := time.Now()
 	for time.Since(holding) < coverageHoldWindow && !started() {
@@ -1532,7 +1541,7 @@ func driveDurableToolUse(run *coverageRun) {
 			time.Since(holding).Round(time.Millisecond), run.c.store)
 	} else {
 		release()
-		run.waitWithin("the tool to start", 2*time.Minute, started)
+		run.waitWithin("the tool to start once the write of its answer's record went on", coverageStepWait, started)
 	}
 	restored := run.cutOffStore()
 	release()
@@ -1554,12 +1563,12 @@ func driveDurableToolUse(run *coverageRun) {
 // of the cut Send would have gone to Claude Code ahead of.
 func driveHealthyCut(run *coverageRun) {
 	run.t.Helper()
-	run.send(run.marker)
+	run.sendWithin(run.marker, coverageStepWait)
 	cut := run.cutBeforeAnyModelCall()
 	run.restart()
 	decided := coverageRestartDecision(cut.UUID)
-	run.waitWithin("the restart to decide the cut Send", 2*time.Minute, func() bool { return decided.MatchString(run.log.String()) })
-	run.send(coverageMarker(run.t, "AFTER_RESTART"))
+	run.waitWithin("the restart to decide the cut Send", coverageStepWait, func() bool { return decided.MatchString(run.log.String()) })
+	run.sendWithin(coverageMarker(run.t, "AFTER_RESTART"), coverageStepWait)
 }
 
 // coverageRestartDecision finds the line in which a restart decides attempt uuid.
@@ -1980,7 +1989,10 @@ func (run *coverageRun) startBridge(argv []string) {
 	if run.c.closed == "no capture" && !run.c.probe {
 		return
 	}
-	run.waitFor("Claude Code to start", func() bool { _, err := os.Stat(run.inboxFile); return err == nil })
+	run.waitWithin("Claude Code to start and write the inbox the bridge gave it", coverageStepWait, func() bool {
+		_, err := os.Stat(run.inboxFile)
+		return err == nil
+	})
 	path, err := os.ReadFile(run.inboxFile)
 	if err != nil {
 		t.Fatal(err)
@@ -2027,22 +2039,20 @@ func (run *coverageRun) cutBeforeAnyModelCall() JournalRecord {
 	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
-	run.waitFor("Claude Code to stop", func() bool { return coverageProcessState(pid) == "T" })
+	run.waitWithin("Claude Code to stop", coverageStepWait, func() bool { return coverageProcessState(pid) == "T" })
 	run.mu.Lock()
 	asked := len(run.requests)
 	run.mu.Unlock()
-	if err := json.NewEncoder(run.inbox).Encode(InboxDelivery{ID: coverageMarker(t, "DELIVERY"), Content: run.cut}); err != nil {
-		t.Fatal(err)
-	}
+	run.offer(run.cut)
 	var cut *JournalRecord
-	run.waitFor("the cut Send's hand-over to be durable", func() bool {
+	run.waitWithin("the cut Send's hand-over to be durable in the journal's file and its store", coverageStepWait, func() bool {
 		stored, err := run.store.Load(context.Background())
 		cut = handover(run.cut)
 		return err == nil && cut != nil && coverageHandover(coverageRecords(stored), run.cut) != nil
 	})
 	// The bridge may decide that Claude Code did not take a frame it could not write, which no
 	// restart would replay; the cut is of a frame Claude Code holds unread.
-	run.waitFor("the cut Send's frame to wait in Claude Code's stdin", func() bool { return coveragePipeBytes(pid) >= len(cut.Line) })
+	run.waitWithin("the cut Send's frame to wait in Claude Code's stdin", coverageStepWait, func() bool { return coveragePipeBytes(pid) >= len(cut.Line) })
 	run.mu.Lock()
 	asked = len(run.requests) - asked
 	run.mu.Unlock()
@@ -2094,7 +2104,10 @@ func (run *coverageRun) holdRecord(of func(JournalRecord) bool) (held func() boo
 	holds := func(data []byte) bool { return slices.ContainsFunc(coverageRecords(data), of) }
 	switch run.c.store {
 	case coveragePostgres:
-		return run.sink.hold(holds)
+		held, release = run.sink.hold(holds)
+		// A case that fails while the append waits frees it, so its bridge's journal can close.
+		run.t.Cleanup(release)
+		return held, release
 	case coverageLocalFile:
 		syncs := run.files.holdSyncsOf(run.t, holds)
 		var parked []journalHeld
@@ -2147,15 +2160,16 @@ func (run *coverageRun) cutOffStore() []JournalRecord {
 func (run *coverageRun) sessionTableJournal() []byte {
 	t := run.t
 	t.Helper()
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), coverageStepWait)
+	defer cancel()
 	conn, err := ompsessions.Connect(ctx, run.dsnFile)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("connect to the session database within %s: %v", coverageStepWait, err)
 	}
-	defer func() { _ = conn.Close(ctx) }()
+	defer func() { _ = conn.Close(context.Background()) }()
 	content, _, err := ompsessions.Read(ctx, conn, run.journalPath())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the journal the session table holds within %s: %v", coverageStepWait, err)
 	}
 	return content
 }
@@ -2175,11 +2189,17 @@ func (run *coverageRun) stored() []byte {
 		}
 		return append(held, bytes.Join(run.store.snapshot(), nil)...)
 	case coveragePostgres:
-		conn, err := pgx.Connect(ctx, run.dsn)
+		connect, cancel := context.WithTimeout(ctx, coverageStepWait)
+		defer cancel()
+		conn, err := pgx.Connect(connect, run.dsn)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("connect to the session database within %s: %v", coverageStepWait, err)
 		}
 		defer func() { _ = conn.Close(ctx) }()
+		// TableRows reads with no deadline of its own; the server ends each of its statements.
+		if _, err := conn.Exec(connect, "set statement_timeout = '2min'"); err != nil {
+			t.Fatal(err)
+		}
 		var rows []byte
 		for _, text := range testdb.TableRows(t, conn) {
 			rows = append(append(rows, text...), '\n')
@@ -2427,7 +2447,7 @@ func (run *coverageRun) sendWithin(text string, bound time.Duration) {
 	run.mu.Lock()
 	before := len(run.requests)
 	run.mu.Unlock()
-	run.deliver(text)
+	run.deliverWithin(text, bound)
 	run.waitWithin("the turn of "+text+" to end", bound, func() bool {
 		run.mu.Lock()
 		defer run.mu.Unlock()
@@ -2438,19 +2458,33 @@ func (run *coverageRun) sendWithin(text string, bound time.Duration) {
 // deliver hands text to the bridge's inbox and waits for Claude Code to take it.
 func (run *coverageRun) deliver(text string) {
 	run.t.Helper()
-	id := coverageMarker(run.t, "DELIVERY")
-	if err := json.NewEncoder(run.inbox).Encode(InboxDelivery{ID: id, Content: text}); err != nil {
-		run.t.Fatal(err)
-	}
-	_ = run.inbox.SetReadDeadline(time.Now().Add(deadlineWait(run.t)))
+	run.deliverWithin(text, deadlineWait(run.t))
+}
+
+// deliverWithin is deliver, its wait for the take bounded by bound.
+func (run *coverageRun) deliverWithin(text string, bound time.Duration) {
+	run.t.Helper()
+	id := run.offer(text)
+	bound = min(bound, deadlineWait(run.t))
+	_ = run.inbox.SetReadDeadline(time.Now().Add(bound))
 	line, err := run.answers.ReadBytes('\n')
 	if err != nil {
-		run.t.Fatalf("the inbox did not answer the delivery of %q: %v", text, err)
+		run.t.Fatalf("the inbox did not answer the delivery of %q within %s: %v", text, bound, err)
 	}
 	var answer InboxAnswer
 	if err := json.Unmarshal(line, &answer); err != nil || answer.ID != id || !answer.OK {
 		run.t.Fatalf("the inbox answered %s for %q; want taken", line, text)
 	}
+}
+
+// offer hands text to the bridge's inbox and answers the delivery's id, reading no answer.
+func (run *coverageRun) offer(text string) string {
+	run.t.Helper()
+	id := coverageMarker(run.t, "DELIVERY")
+	if err := json.NewEncoder(run.inbox).Encode(InboxDelivery{ID: id, Content: text}); err != nil {
+		run.t.Fatal(err)
+	}
+	return id
 }
 
 // startGateway starts a stand-in gateway, which records each request and answers a model
