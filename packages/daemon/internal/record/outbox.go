@@ -647,12 +647,6 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // `pr-link-refused` is a link of the issue that the daemon took into no set (LinkRefusal): a pull
 // request whose head is in a fork, or that the record holds for another issue (workflow's
 // refuseLink).
-//
-// `child-architect-silent` tells the architect above a child issue, or the project's controller
-// where no architect above the child holds its role, that the child's own architect claim has
-// started no turn past `worker_silence_minutes` after the daemon owed it a notice, a message or
-// a task (workflow's childArchitectSilent). While the report stands, the routing of the child's
-// notices treats the claim as not holding its role until the claim starts a turn.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -670,7 +664,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
-	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice, ChildArchitectSilentNotice,
+	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
 
 // basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the
@@ -690,7 +684,7 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
 // a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
 // give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
-// disk no architect will hear of (the daemon's tellController), a pod no path can read,
+// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
 // whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
 // daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
 // controller lifts or names to the operator
@@ -699,12 +693,9 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's merge
-// evidence (MergeUnreadNotice, workflow's tellMergeUnread), an issue whose next changes reached
+// evidence (MergeUnreadNotice, workflow's tellMergeUnread), or an issue whose next changes reached
 // a multiple of the round cap, where the controller decides whether the work goes on
-// (`next-change-count`, workflow's tellChangeCount), or a child issue's own architect claim that
-// started no turn past `worker_silence_minutes` where no architect above the child holds its role,
-// whose session the controller compacts or starts fresh (ChildArchitectSilentNotice, workflow's
-// childArchitectSilent). An escalation is an architect's hand-off:
+// (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
 // the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
 // (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
@@ -712,34 +703,33 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
 // stopped short of the step that would free its stuck call (StallStoppedNotice).
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
-	TriageNotice:               ClassWake,
-	SlotFreeNotice:             ClassWake,
-	TodoNotice:                 ClassWake,
-	TickNotice:                 ClassWake,
-	ParkedDecisionNotice:       ClassWake,
-	ProjectPausedNotice:        ClassWake,
-	ProjectResumedNotice:       ClassWake,
-	TreeStalledNotice:          ClassWake,
-	PodWaitHeldNotice:          ClassWake,
-	ArchitectStalledNotice:     ClassWake,
-	IntakeGaveUpNotice:         ClassWake,
-	"worker-died":              ClassWake,
-	WorkspaceKeptNotice:        ClassWake,
-	WorkspaceTakenNotice:       ClassWake,
-	WorkspaceNoReaderNotice:    ClassWake,
-	UpdateStalledNotice:        ClassWake,
-	MemoryGuardKillNotice:      ClassWake,
-	ProviderErrorsNotice:       ClassWake,
-	ClosedCheckFailedNotice:    ClassWake,
-	MergeUnreadNotice:          ClassWake,
-	"next-change-count":        ClassWake,
-	ChildArchitectSilentNotice: ClassWake,
-	"held":                     ClassEscalation,
-	ArchitectEscalationNotice:  ClassEscalation,
-	ClaimWriteRefusedNotice:    ClassAlert,
-	"session-store-fault":      ClassAlert,
-	"worker-stalled":           ClassAlert,
-	StallStoppedNotice:         ClassAlert,
+	TriageNotice:              ClassWake,
+	SlotFreeNotice:            ClassWake,
+	TodoNotice:                ClassWake,
+	TickNotice:                ClassWake,
+	ParkedDecisionNotice:      ClassWake,
+	ProjectPausedNotice:       ClassWake,
+	ProjectResumedNotice:      ClassWake,
+	TreeStalledNotice:         ClassWake,
+	PodWaitHeldNotice:         ClassWake,
+	ArchitectStalledNotice:    ClassWake,
+	IntakeGaveUpNotice:        ClassWake,
+	"worker-died":             ClassWake,
+	WorkspaceKeptNotice:       ClassWake,
+	WorkspaceTakenNotice:      ClassWake,
+	WorkspaceNoReaderNotice:   ClassWake,
+	UpdateStalledNotice:       ClassWake,
+	MemoryGuardKillNotice:     ClassWake,
+	ProviderErrorsNotice:      ClassWake,
+	ClosedCheckFailedNotice:   ClassWake,
+	MergeUnreadNotice:         ClassWake,
+	"next-change-count":       ClassWake,
+	"held":                    ClassEscalation,
+	ArchitectEscalationNotice: ClassEscalation,
+	ClaimWriteRefusedNotice:   ClassAlert,
+	"session-store-fault":     ClassAlert,
+	"worker-stalled":          ClassAlert,
+	StallStoppedNotice:        ClassAlert,
 }
 
 // OutboxRow is one effect that has not yet been completed. A claimed row carries a non-empty

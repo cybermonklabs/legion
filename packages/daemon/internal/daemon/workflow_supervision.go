@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // readyReleaseTimeout bounds one release of ready architects' waiting notices
@@ -97,21 +96,6 @@ func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[st
 		return nil
 	})
 	return open, err
-}
-
-// silentChildArchitects reads, in one read-only transaction, which of candidates — child issue
-// architect claims in eligible states — belong to a running issue in a live tree and have started
-// no turn past bound since the earliest notice, message or task the daemon owes them.
-func (w *workflowRuntime) silentChildArchitects(ctx context.Context, candidates []supervise.Claim,
-	bound time.Duration, now time.Time,
-) ([]workflow.ChildArchitectSilenceFinding, error) {
-	var findings []workflow.ChildArchitectSilenceFinding
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		findings, err = workflow.SilentChildArchitects(ctx, tx, w.records, w.dispatchProject, candidates, bound, now)
-		return err
-	})
-	return findings, err
 }
 
 // messageMarked is workflow.Config.MessageMarked: the claim token's machine is told the mark a

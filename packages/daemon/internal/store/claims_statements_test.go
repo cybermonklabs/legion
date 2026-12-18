@@ -823,9 +823,6 @@ func writeRows() []planRow {
 				return err
 			})
 		}),
-		one("internal/store MarkClaimSilentReportedTx 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return MarkClaimSilentReportedTx(ctx, tx, planToken, at) })
-		}),
 		one("internal/store Store.PutClaimActivity 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PutClaimActivity(ctx, planToken, 0, claim.SessionActivity{At: at})
 			return err

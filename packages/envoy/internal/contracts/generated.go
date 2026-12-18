@@ -145,13 +145,6 @@ const StoreUnconfirmedCause = "The listener sent the message but could not confi
 // apart.
 const KeptForwardUnconfirmedCause = "The holder may already have the message."
 
-// SentNothingCause is the last sentence of each failure Dispatch records, without publishing
-// anything, for a send to a Legion role whose agent the daemon suspended at a person's or at the
-// controller's request. Generated from SENT_NOTHING_CAUSE in packages/contracts so the string
-// Dispatch ends those failures with and the string the dashboard drops its retry wording on
-// cannot drift apart.
-const SentNothingCause = "The Dispatch server sent nothing."
-
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.

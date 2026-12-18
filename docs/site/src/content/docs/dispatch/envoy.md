@@ -544,14 +544,10 @@ Legion role Dispatch holds fails at once with the listener's no-holder answer, a
 publishes nothing: a token of no Legion role's shape, a role of an issue Dispatch does not hold, a
 role that is neither one of Legion's six nor one the daemon recorded a claim of on that issue, a
 controller of a project Dispatch does not hold, and, in a project whose Dispatch settings name a
-Legion daemon, a token whose project part is not the project token that daemon reports. Before it
-keeps such a send, Dispatch reads the hold of the role's claim, which the daemon writes on its
-state lane: where the daemon suspended the role's agent at a person's or the controller's
-request, the attempt reads `failed` at once with an error that names who asked and ends
-`The Dispatch server sent nothing.`, and Dispatch publishes nothing; the page shows its Retry,
-with no line about a second delivery. Otherwise Dispatch publishes the message on the role's
-topic as it does for a role whose `404` carries `answering`, the listener keeps it and wakes the
-role, and the attempt reads `queued` while the listener keeps the copy.
+Legion daemon, a token whose project part is not the project token that daemon reports. Dispatch
+publishes every other such send on the role's topic as it does for a role whose `404` carries
+`answering`, the listener keeps it and wakes the role, and the attempt reads `queued` while the
+listener keeps the copy.
 
 When a listener forwards a kept copy to the session that holds the role, or finds that the
 session had it already, it stores a forward notice on `notifications.envoy.kept.forwarded.<role>`,

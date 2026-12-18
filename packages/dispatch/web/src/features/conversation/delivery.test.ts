@@ -3,7 +3,6 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
-  SENT_NOTHING_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
@@ -194,29 +193,6 @@ test("the mode-change clause is offered only for a send that may have landed, an
   expect(safeRetryGuidance("mention", forwardUnconfirmed)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", earlierReleaseForwardUnconfirmed)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", hourEnded)).not.toContain(modeChange);
-});
-
-// A send to a Legion role whose agent the daemon suspended at a person's or at the controller's
-// request fails with a cause that ends in `SENT_NOTHING_CAUSE`: the server published nothing, so
-// no copy of the message is anywhere. Its retry row says nothing about a second delivery, on a
-// card or a mention, and the attempt keeps its Retry, which delivers once the daemon resumes the
-// agent. The control is the same attempt with a cause that does not end in it.
-test("a failure the server sent nothing for gets no guidance and keeps its Retry", () => {
-  const causes = [
-    `The daemon suspended the agent of role:legion-acme-acme-1-reviewer at a person's request, and resumes it only at a person's request. ${SENT_NOTHING_CAUSE}`,
-    `The daemon suspended the agent of role:legion-acme-acme-1-reviewer at the controller's request, and resumes it only at the request of the controller or of a person. ${SENT_NOTHING_CAUSE}`,
-  ];
-  for (const error of causes) {
-    const sentNothing = { ...attempt(), error };
-    expect(isSafeRetry(sentNothing, now)).toBe(true);
-    expect(failureGuidance(sentNothing, "card", now)).toBeUndefined();
-    expect(failureGuidance(sentNothing, "mention", now)).toBeUndefined();
-  }
-  const control = { ...attempt(), error: `${NO_LIVE_SESSION} s1` };
-  expect(failureGuidance(control, "card", now)).toBe(safeRetryGuidance("card", control.error));
-  expect(failureGuidance(control, "mention", now)).toBe(
-    safeRetryGuidance("mention", control.error)
-  );
 });
 
 // A host holds the keys it was handed in memory, so a session that restarted after the first

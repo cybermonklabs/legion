@@ -292,12 +292,8 @@ type ClaimRecord struct {
 	// `claim.<role>` row of the issue in legion_current (ClaimFieldPrefix), whatever its newest
 	// value. A first `null` writes no row, so the row is there only once a claim was.
 	Claimed bool
-	// Hold is who holds the suspension of the role's claim (HoldFieldPrefix): HoldOperator,
-	// HoldController, or "" where nobody does - its newest row is `null`, or not a string, or the
-	// intake recorded none.
-	Hold string
 	// DaemonNamed is whether the issue's project names a Legion daemon (legion_settings). Dispatch
-	// reads the claim, the hold and the token only where it does: the rows an earlier daemon left in
+	// reads the claim and the token only where it does: the rows an earlier daemon left in
 	// legion_current are no daemon's state now.
 	DaemonNamed bool
 	// DaemonToken is the Legion project token the daemon of the issue's project reports, the token
@@ -319,29 +315,27 @@ func daemonTokenSQL(alias string) string {
 
 // ReadClaimRecord reads what Dispatch holds of role's claim on issue key: whether it holds the
 // issue, whether the issue's project names a Legion daemon (legion_settings), whether that daemon
-// recorded a claim of the role on the issue, who holds that claim's suspension, and the Legion
-// project token the daemon reports (daemonTokenSQL). An issue Dispatch holds no row of reads as the
-// zero ClaimRecord. The claim, the hold and the token are read only where the issue's Dispatch
-// project (issues.project_key) names a Legion daemon: the rows an earlier daemon left in
-// legion_current are no daemon's state now, as one issue's own Legion read takes them
-// (api/legion_issue.go's readLegionIssue), so an issue of a project that names no daemon reads as
-// held, with no daemon, no claim, no hold and no token. It is one statement over the issue's row,
-// its project's setting, the issue's two legion_current rows of the role and the project's
-// settings row, so all of them answer one moment with no transaction of its own.
+// recorded a claim of the role on the issue, and the Legion project token the daemon reports
+// (daemonTokenSQL). An issue Dispatch holds no row of reads as the zero ClaimRecord. The claim and
+// the token are read only where the issue's Dispatch project (issues.project_key) names a Legion
+// daemon: the rows an earlier daemon left in legion_current are no daemon's state now, as one
+// issue's own Legion read takes them (api/legion_issue.go's readLegionIssue), so an issue of a
+// project that names no daemon reads as held, with no daemon, no claim and no token. It is one
+// statement over the issue's row, its project's setting, the issue's legion_current row of the
+// role and the project's settings row, so all of them answer one moment with no transaction of its
+// own.
 func ReadClaimRecord(ctx context.Context, db store.Queryer, key, role string) (ClaimRecord, error) {
 	var record ClaimRecord
-	var hold []byte
 	var token *string
 	err := db.QueryRow(ctx, `
-		select s.project is not null, c.field is not null, h.value, `+daemonTokenSQL("st")+`
+		select s.project is not null, c.field is not null, `+daemonTokenSQL("st")+`
 		from issues i
 		left join legion_settings s on s.project = i.project_key
 		left join legion_current c on c.project = s.project and c.issue_key = i.key and c.field = $2
-		left join legion_current h on h.project = s.project and h.issue_key = i.key and h.field = $3
-		left join legion_current st on st.project = s.project and st.issue_key = $4 and st.field = $5
+		left join legion_current st on st.project = s.project and st.issue_key = $3 and st.field = $4
 		where i.key = $1
-	`, key, ClaimFieldPrefix+role, HoldFieldPrefix+role, AdmissionKey, FieldSettings).
-		Scan(&record.DaemonNamed, &record.Claimed, &hold, &token)
+	`, key, ClaimFieldPrefix+role, AdmissionKey, FieldSettings).
+		Scan(&record.DaemonNamed, &record.Claimed, &token)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ClaimRecord{}, nil
 	}
@@ -349,9 +343,6 @@ func ReadClaimRecord(ctx context.Context, db store.Queryer, key, role string) (C
 		return ClaimRecord{}, fmt.Errorf("read the %s claim of %s: %w", role, key, err)
 	}
 	record.IssueHeld = true
-	if hold != nil {
-		record.Hold = JSONString(hold)
-	}
 	if token != nil {
 		record.DaemonToken = *token
 	}

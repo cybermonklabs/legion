@@ -140,7 +140,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	supervision.supervisor.OnDurableState(w.claimDurableState)
 	supervision.applySweepFacts = w.applySweepFacts
 	supervision.openRuns = w.openRuns
-	supervision.silentChildArchitects = w.silentChildArchitects
 	if w.pauses != nil {
 		// The flag is read again at each sweep, so a pause made or ended through a
 		// daemon of an earlier release during an upgrade, which takes no project hold, reaches this

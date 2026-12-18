@@ -61,7 +61,6 @@ internal/record readRoleClaims 1 token
 internal/store ClaimTx 1 token
 internal/store IssueHasLiveRoleTx 1 issue
 internal/store MarkClaimMessageTx 1 token
-internal/store MarkClaimSilentReportedTx 1 token
 internal/store PodRecords.ClaimBySession 1 session
 internal/store PodRecords.ClaimByToken 1 token
 internal/store PodRecords.ClaimInReleaseBySession 1 session

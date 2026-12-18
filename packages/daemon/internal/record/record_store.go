@@ -1769,22 +1769,13 @@ type Store interface {
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest
-	// first, or for an id of 0 every one of them: the rows the fence reads, from which the daemon
-	// keeps those that go to the same architect as the later one (its earlierNoticeFor), since a
-	// child's own architect and the root's each take notices of the one tree, and, with no bound,
-	// the notices the silence check weighs as owed to a child's own architect (workflow's
-	// SilentChildArchitects).
+	// first: the rows the fence reads, from which the daemon keeps those that go to the same
+	// architect as the later one (its earlierNoticeFor), since a child's own architect and the
+	// root's each take notices of the one tree.
 	// Each row comes whole, its next_at among it, so the holder can wait for the moment the row it
 	// waits behind is due rather than climb a backoff to it (the daemon's deliverNotice, whose
 	// fence waits with wait.Until for a catch-up the wake pacing holds).
 	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)
-	// ArchitectOwedRows is every unfinished row queued for token, the architect claim of issue, an
-	// issue of tree, oldest first, that the silence check weighs as owed to it (workflow's
-	// SilentChildArchitects): a start of issue's architect, a role message to token, and a hook
-	// prompt or a phase-ended message of issue's architect. Every row of them stands on an issue of
-	// tree: a role message is queued on the issue of its row, which need not be token's issue, and
-	// the rest on issue itself.
-	ArchitectOwedRows(ctx context.Context, tx pgx.Tx, tree, issue string, token claim.Token) ([]OutboxRow, error)
 	// TreeCloses is every tree-close row (SuperviseRequest's "tree_close") queued for tree on an
 	// issue that still stands in tree, oldest first.
 	TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)

@@ -61,16 +61,6 @@ export const STORE_UNCONFIRMED_CAUSE =
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE = "The holder may already have the message.";
 
 /**
- * The last sentence of each failure Dispatch records, without publishing anything, for a send to a
- * Legion role whose agent the daemon suspended at a person's or at the controller's request: the
- * Dispatch server sent nothing, so no copy of the message is anywhere. The dashboard gives an
- * attempt whose cause ends in it no line about a second delivery and keeps its Retry, which
- * delivers once the daemon resumes the agent. Generated into Go as `contracts.SentNothingCause`,
- * which the server ends each such failure with.
- */
-export const SENT_NOTHING_CAUSE = "The Dispatch server sent nothing.";
-
-/**
  * The failure Dispatch of the release before settled an attempt with when a deferred copy's forward
  * to the role's holder was not confirmed. Attempts that release stored still carry it, so the
  * dashboard still warns of a second delivery for it; this build never writes it.

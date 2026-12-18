@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // supervision is everything that runs a claim: the worker stream, the runtime, and the machines,
@@ -221,11 +220,6 @@ type supervision struct {
 	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
 	// a run that starts later is a new fact, and a run that has not started mints none.
 	openRuns func(ctx context.Context, issues []string) (map[string]record.Run, error)
-	// silentChildArchitects reads, for the candidate child issue architect claims the silence
-	// sweep found, each one whose issue runs in a live tree and whose earliest owed notice,
-	// message or task has had no turn past bound (workflowRuntime.silentChildArchitects); nil in
-	// a deployment with no workflow.
-	silentChildArchitects func(ctx context.Context, candidates []supervise.Claim, bound time.Duration, now time.Time) ([]workflow.ChildArchitectSilenceFinding, error)
 	// finalKept settles this project's pending counts from stored final totals after a launch's
 	// final is kept (workflow.(*Engine).CountLateFinal). It runs under the fact lock; nil when no
 	// workflow exists. The workflow sets it before the stream pump starts.

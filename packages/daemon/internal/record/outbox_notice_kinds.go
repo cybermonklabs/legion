@@ -301,11 +301,6 @@ const BaseMergedNotice NoticeKind = "base-merged"
 // (validNoticeKinds says when it is written).
 const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 
-// ChildArchitectSilentNotice reports a child issue's own architect claim that started no turn past
-// worker_silence_minutes after the daemon owed it a notice, a message or a task (validNoticeKinds
-// says when it is written).
-const ChildArchitectSilentNotice NoticeKind = "child-architect-silent"
-
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
@@ -334,7 +329,7 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // the architect's because no live role of the issue is there to push the work, and the architect
 // is who can bring one back. Where the owning architect will not hold its role again, the notice
 // reaches the project's controller instead, as a ControllerNotice of the same kind and words
-// (internal/daemon's tellController), since the pod counts as told once its notice is
+// (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
 // queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
 // among them, first (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 //

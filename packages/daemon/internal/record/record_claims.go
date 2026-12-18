@@ -288,15 +288,6 @@ type RoleClaim struct {
 	// architectSlowBeforeGate), which counts its bound from no earlier than that first
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
-	// LastTurnStart is when the claim's agent last began a turn, and zero when none has begun.
-	LastTurnStart time.Time
-	// MessageMarkAt is when a wake for a waiting Envoy message marked the claim, and zero for none.
-	MessageMarkAt time.Time
-	// SilentReportedAt is when a silence report was last recorded on a child architect claim
-	// (claims.silent_reported_at), and zero when none was; ReportedSilent says whether it stands.
-	SilentReportedAt time.Time
-	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row.
-	ProviderErrorRun int
 	// ServingRetroRun and ServingCheckLook are what the claim was left serving when it retired its
 	// last confirmed task (supervise.Claim.ServingRetroRun and ServingCheckLook): the retro of no
 	// phase and the production check look a turn with no task of its own behind it still works,
@@ -314,18 +305,6 @@ type RoleClaim struct {
 // the other role's entry.
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
-}
-
-// LastTurnStarted is when the claim last started a turn as the store records it
-// (supervise.LastTurnStarted: the later of LastTurnStart and its step record's turn start).
-func (c RoleClaim) LastTurnStarted() time.Time {
-	return supervise.LastTurnStarted(c.LastTurnStart, c.Step.TurnStartedAt)
-}
-
-// ReportedSilent is whether a silence report stands on this claim as the store records it
-// (supervise.SilenceReportStands).
-func (c RoleClaim) ReportedSilent() bool {
-	return supervise.SilenceReportStands(c.SilentReportedAt, c.LastTurnStarted())
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger

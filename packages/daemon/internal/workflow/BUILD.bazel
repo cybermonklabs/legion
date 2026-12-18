@@ -21,7 +21,6 @@ go_library(
         "check.go",
         "check_states.go",
         "check_wait.go",
-        "child_architect_silent.go",
         "children_first_notice.go",
         "clear_generation.go",
         "close_notice.go",

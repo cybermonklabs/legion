@@ -442,9 +442,10 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 		}
 		cases = append(cases, owedCase{string(state), second, view(stopped, state, ""), want})
 	}
-	// Every source of a suspension supervise declares (supervise.SuspendSources): owed for a release
-	// alone, whose issue here can be woken.
-	for _, by := range supervise.SuspendSources() {
+	// Every source of a suspension supervise declares, which exports no list of them: owed for a
+	// release alone, whose issue here can be woken.
+	for _, by := range []supervise.SuspendSource{supervise.SuspendedByUnknown, supervise.SuspendedByOperator,
+		supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased} {
 		want := int64(0)
 		if by == supervise.SuspendedByReleased {
 			want = first
