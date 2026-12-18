@@ -1,0 +1,49 @@
+name: scratch INFRA-8856 compare runners
+on:
+  push:
+    branches: ["scratch/infra-8856-*"]
+permissions:
+  contents: read
+jobs:
+  host:
+    strategy:
+      matrix:
+        runner: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Hash the files the traced runs opened outside the sandbox
+        run: |
+          mkdir -p "$RUNNER_TEMP/hashes"
+          bash scratch/hash-paths.sh scratch/host-paths.txt > "$RUNNER_TEMP/hashes/host-${{ matrix.runner }}.txt"
+          echo "runner: $RUNNER_NAME $(uname -r)"; cat /etc/os-release | head -3; echo "${ImageVersion:-}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: scratch-hashes-host-${{ matrix.runner }}
+          path: ${{ runner.temp }}/hashes
+  browser:
+    strategy:
+      matrix:
+        runner: [1, 2]
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Hash the name-service files the container reads
+        run: |
+          mkdir -p "$RUNNER_TEMP/hashes"
+          printf '%s\n' /etc/hosts /etc/resolv.conf /etc/hostname /etc/nsswitch.conf /etc/passwd /etc/group /etc/host.conf > "$RUNNER_TEMP/paths.txt"
+          bash scratch/hash-paths.sh "$RUNNER_TEMP/paths.txt" > "$RUNNER_TEMP/hashes/browser-${{ matrix.runner }}.txt"
+          mount | grep -E ' /etc/(hosts|resolv.conf|hostname) ' || true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: scratch-hashes-browser-${{ matrix.runner }}
+          path: ${{ runner.temp }}/hashes
