@@ -156,7 +156,7 @@ func largeFileStorageRefusal(value string) error {
 	case !utf8.ValidString(value):
 		return fmt.Errorf("%s is not UTF-8 text", largeFileStorageVariable)
 	case strings.IndexFunc(value, unicode.IsControl) >= 0:
-		return fmt.Errorf("%s holds a control character; it must be one line of printable text", largeFileStorageVariable)
+		return fmt.Errorf("%s holds a control character; it must be one line of text with none", largeFileStorageVariable)
 	case len(value) > largeFileStorageMaxBytes:
 		return fmt.Errorf("%s holds %d bytes; it may hold at most %d", largeFileStorageVariable, len(value), largeFileStorageMaxBytes)
 	}
