@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -69,7 +70,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			for _, p := range processes {
 				waitReadyz(t, p)
 			}
-			// Identify the process by both its lease and the write waiting on the test's row.
+			// Identify the process by both its lease and the write waiting on the test's row. Only a
+			// row lock's wait counts: a create index concurrently of the same process also waits
+			// behind the test's open transaction (Lock/virtualxid), and can do so while the first
+			// unit is still in flight.
 			waitForHolder := func(otherThan string) string {
 				t.Helper()
 				return testwait.Until(t, job.name+" holder to wait on the later unit", func() (string, bool) {
@@ -83,6 +87,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 							  and owner.application_name in ('repair-a', 'repair-b')
 							  and exists (select from pg_stat_activity writer
 							    where writer.datname = current_database() and writer.application_name = owner.application_name
+							      and `+lockwaittest.WaitingOn("transactionid")+`
 							      and $3 = any(pg_blocking_pids(writer.pid)))), '')`, leaseNamespace, job.name, blocker)
 					return holder, holder != "" && holder != otherThan
 				})
