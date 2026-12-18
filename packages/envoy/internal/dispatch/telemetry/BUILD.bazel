@@ -54,7 +54,6 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",
-        "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

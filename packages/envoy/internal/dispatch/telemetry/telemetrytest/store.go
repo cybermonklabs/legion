@@ -331,14 +331,14 @@ func startContainers(t testing.TB, clickHouseImage, natsImage string) servers {
 	return servers{clickHouseURL: endpoint, clickHouseNative: native, natsURL: natsURL, network: bridge}
 }
 
-// Settle waits until ClickHouse has taken and acknowledged every message each durable of the
-// store's streams holds, so each row those messages make is in its table: the NATS table
-// acknowledges a message only once the insert into its views has returned. Its bound is the test
+// Settle waits until the reader has taken and acknowledged every message each durable of the
+// store's streams holds, so each row those messages make is in its table: the reader acknowledges
+// a message only once its insert, with every view under it, has returned. Its bound is the test
 // binary's deadline less testwait's margin (testwait.Until).
 func (s *Store) Settle(t testing.TB) {
 	t.Helper()
 	for stream, name := range s.durables {
-		testwait.Until(t, "ClickHouse to take and acknowledge every message of "+name, func() (*nats.ConsumerInfo, bool) {
+		testwait.Until(t, "the reader to take and acknowledge every message of "+name, func() (*nats.ConsumerInfo, bool) {
 			info, err := s.JS.ConsumerInfo(stream, name)
 			if err != nil {
 				t.Fatalf("read durable %s: %v", name, err)
@@ -348,52 +348,95 @@ func (s *Store) Settle(t testing.TB) {
 	}
 }
 
-// HoldAcks makes ClickHouse hold each message on subject unacknowledged past the notification
-// durable's acknowledgement wait, so the stream delivers it again while ClickHouse still inserts
-// it, as it does when ClickHouse stops between an insert and its acknowledgement: the durable
-// waits wait for each acknowledgement, and a view of the test's own on events.bus sleeps hold once
-// for each block that holds a row on subject, which the NATS table's insert, and so its
-// acknowledgement, waits on. The sleep is once a block, not once a row: ClickHouse caps a sleep at
-// 3 s a block and fails the insert past it, and a failed insert stops before the views after the
-// failing one, so a block of the copies the stream delivered again would reach events.bus and no
-// typed table. release drops the view and gives the durable back its 60 s.
-func (s *Store) HoldAcks(t testing.TB, subject string, wait, hold time.Duration) (release func()) {
+// HoldAcks makes the reader hold each message on subjects unacknowledged past its durable's
+// acknowledgement wait, so the stream delivers it again while the reader still inserts it, as it
+// does when the reader stops between an insert and its acknowledgement: each durable that reads a
+// subject (testnatsstream.DurableOf) waits wait for each acknowledgement, and a view of the test's
+// own on events.bus sleeps hold once for each block that holds a row on a subject, which the
+// reader's insert, and so its acknowledgement, waits on. A subject no durable reads fails t: no
+// hold could make the stream deliver it again. The sleep is once a block, not once a row:
+// ClickHouse caps a sleep at 3 s a block and fails the insert past it, and a failed insert stops
+// before the views after the failing one, so a block of the copies the stream delivered again
+// would reach events.bus and no typed table. The view runs as its definer, the administrator,
+// since the reader's login may insert into the bus and read nothing. release, which runs once
+// however often it is called, drops the view and gives each durable back its own wait.
+func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Duration) (release func()) {
 	t.Helper()
-	admin := s.Client(Admin)
+	held := map[durable]time.Duration{}
+	quoted := make([]string, 0, len(subjects))
+	for _, subject := range subjects {
+		stream, name, ok := testnatsstream.DurableOf(s.Carried, subject)
+		if !ok {
+			t.Fatalf("hold the acknowledgements of %s: no durable of the event store reads it", subject)
+		}
+		quoted = append(quoted, quote(subject))
+		d := durable{stream, name}
+		if _, ok := held[d]; ok {
+			continue
+		}
+		info, err := s.JS.ConsumerInfo(stream, name)
+		if err != nil {
+			t.Fatalf("read durable %s of %s: %v", name, stream, err)
+		}
+		held[d] = info.Config.AckWait
+	}
 	for _, statement := range []string{
 		"CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic",
 		"CREATE TABLE control.held (slept UInt8) ENGINE = Null",
-		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held AS SELECT sleep(%g) AS slept FROM events.bus WHERE subject = '%s'", hold.Seconds(), subject),
+		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT sleep(%g) AS slept FROM events.bus WHERE subject IN (%s)", hold.Seconds(), strings.Join(quoted, ", ")),
 	} {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("hold the acknowledgements of %s: %s: %v", subject, statement, err)
-		}
+		s.exec(t, statement)
 	}
 	urls := []string{s.NATSURL}
-	if err := testnatsstream.SetAckWait(urls, testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable, wait); err != nil {
-		t.Fatal(err)
-	}
-	return func() {
-		t.Helper()
-		if err := testnatsstream.SetAckWait(urls, testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable, 60*time.Second); err != nil {
+	for d := range held {
+		if err := testnatsstream.SetAckWait(urls, d.stream, d.name, wait); err != nil {
 			t.Fatal(err)
 		}
-		for _, statement := range []string{"DROP VIEW control.hold_acks SYNC", "DROP TABLE control.held SYNC"} {
-			if err := admin.Exec(t.Context(), statement); err != nil {
-				t.Fatalf("release the acknowledgements of %s: %s: %v", subject, statement, err)
+	}
+	released := false
+	return func() {
+		t.Helper()
+		if released {
+			return
+		}
+		released = true
+		for d, before := range held {
+			if err := testnatsstream.SetAckWait(urls, d.stream, d.name, before); err != nil {
+				t.Fatal(err)
 			}
+		}
+		for _, statement := range []string{"DROP VIEW control.hold_acks SYNC", "DROP TABLE control.held SYNC"} {
+			s.exec(t, statement)
 		}
 	}
 }
 
-// Publish stores each message on its subject and waits for the stream's acknowledgement.
-func (s *Store) Publish(t testing.TB, messages ...Message) {
+// Direct is the direct sender: it builds each message of p with its route's own function
+// (Publish.Messages), publishes it on its subject with no Nats-Msg-Id, so the stream stores every
+// publish, and reads back what the stream stored.
+func Direct(t testing.TB, s *Store, p Publish) Sent {
 	t.Helper()
-	for _, message := range messages {
-		if _, err := s.JS.Publish(message.Subject, message.Data); err != nil {
-			t.Fatalf("publish on %s: %v", message.Subject, err)
-		}
+	messages, err := p.Messages()
+	if err != nil {
+		t.Fatalf("%s: %v", p.Path, err)
 	}
+	sent := Sent{Duplicate: len(messages) > 0}
+	for _, message := range messages {
+		ack, err := s.JS.Publish(message.Subject, message.Data)
+		if err != nil {
+			t.Fatalf("%s: publish on %s: %v", p.Path, message.Subject, err)
+		}
+		stored, err := s.JS.GetMsg(ack.Stream, ack.Sequence)
+		if err != nil {
+			t.Fatalf("%s: read back message %d of %s: %v", p.Path, ack.Sequence, ack.Stream, err)
+		}
+		sent.Messages = append(sent.Messages, Message{Subject: stored.Subject, Data: stored.Data})
+		if !ack.Duplicate {
+			sent.Stored++
+		}
+		sent.Duplicate = sent.Duplicate && ack.Duplicate
+	}
+	return sent
 }
 
 // Message is one NATS message: its subject and its bytes.

@@ -24,7 +24,7 @@ import (
 // holds an applied_at from the run, never the epoch a column with no default reads (1970-01-01),
 // which is what a version table made with no default held.
 func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
-	store := telemetrytest.Start(t, storeOptions())
+	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	applied := store.Migrate(t)
 	if len(applied) == 0 {
@@ -51,7 +51,7 @@ const ciReadDeadline = 3 * time.Minute
 // restart of the table or the server. Control: the CI case's rows are none before the stream
 // exists, so the last check reads rows the new stream brought.
 func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
-	options := storeOptions()
+	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
 	store := telemetrytest.Start(t, options)
 	if applied := store.Migrate(t); len(applied) == 0 {
@@ -65,7 +65,9 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notifications.Run(t, store)
+	notifications.PublishOnce(t, store, telemetrytest.Direct)
+	store.Settle(t)
+	notifications.Check(t, store)
 	jobs, err := telemetrytest.LoadCase(filepath.Join("testdata", "one-record", "ci-job"))
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +78,7 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	}
 	store.ProvisionCI(t)
 	appeared := time.Now()
-	jobs.Publish(t, store)
+	jobs.PublishOnce(t, store, telemetrytest.Direct)
 	for count(t, store, ciRows) == 0 {
 		if time.Since(appeared) > ciReadDeadline {
 			t.Fatalf("events.nats_ci read no message within %s of its stream and durable appearing: it needs a restart to read them", ciReadDeadline)
@@ -95,7 +97,7 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // runners that read the recorded versions before either applies one, as runners that held no key
 // would, each apply every version, and the server finished two inserts for each.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
-	store := telemetrytest.Start(t, storeOptions())
+	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	var key sync.Mutex
 	held := func(ctx context.Context, fn func(context.Context) error) error {
 		key.Lock()
@@ -108,7 +110,7 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
 	}
 
-	control := telemetrytest.Start(t, storeOptions())
+	control := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	barrier := newReadBarrier(t, control.URL, 2)
 	unheld := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
 	since = control.Query(t, telemetrytest.Admin, "SELECT now64(6)")
@@ -195,7 +197,7 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine NOT IN ('MaterializedView', 'NATS') ORDER BY name"))
-	if len(tables) < len(typedTables)+2 {
+	if len(tables) < len(telemetrytest.TypedTables)+2 {
 		t.Fatalf("the migrations made %d tables, %v; want the typed tables, events.bus and the version table", len(tables), tables)
 	}
 	for _, login := range []telemetry.Login{telemetrytest.Reader, telemetrytest.DispatchReader} {

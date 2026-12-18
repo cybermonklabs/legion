@@ -2,11 +2,12 @@
 # packages/envoy/scripts/telemetry-rig.test.sh
 #
 # Drives telemetry-rig.sh over recorded `go test -v` outputs through a stub `go` on PATH, so it
-# starts no container: a run whose TestOneRecord passed is a pass and prints the test's lines; a
-# run whose test failed is not, and prints the failed check; a run that reported no test, as a
-# build failure does, says UNKNOWN; the case reaches go test as an absolute path in
-# TELEMETRY_RIG_EVENTS, with the test selected by name; and a command line with no case, or a case
-# that is no directory, is refused before go runs.
+# starts no container. The stub answers each test the rig runs by its name. A run whose tests
+# passed is a pass and prints the tests' lines, counting each top-level test once and no subtest;
+# a run whose test failed is not, and prints the failed check; a run that reported a test not at
+# all, as a build failure does, says UNKNOWN; the case reaches go test as an absolute path in
+# TELEMETRY_RIG_EVENTS, with each test selected by name in its package; and a command line with no
+# case, or a case that is no directory, is refused before go runs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,24 +15,41 @@ RIG="$SCRIPT_DIR/telemetry-rig.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 failures=0
-mkdir -p "$WORK/case"
+mkdir -p "$WORK/case" "$WORK/bin"
 
-# stub_go writes a `go` on PATH that prints the recorded output in $1 and exits $2. It keeps its
-# arguments in $WORK/go-args and the case it was handed in $WORK/go-events.
-stub_go() {
-  local events="$1" exit_code="$2"
-  mkdir -p "$WORK/bin"
-  rm -f "$WORK/go-args" "$WORK/go-events"
-  cat >"$WORK/bin/go" <<EOF
+# The `go` on PATH: it answers `go test -run ^<test>$` with the output recorded for <test> and its
+# exit code, and a test with no recorded output as go test answers a -run that matches no test. It
+# appends each call's arguments to $WORK/go-args and the case it was handed to $WORK/go-events.
+cat >"$WORK/bin/go" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "\$*" >"$WORK/go-args"
-printf '%s\n' "\${TELEMETRY_RIG_EVENTS:-}" >"$WORK/go-events"
-cat <<'EVENTS'
-$events
-EVENTS
-exit $exit_code
+printf '%s\n' "\$*" >>"$WORK/go-args"
+printf '%s\n' "\${TELEMETRY_RIG_EVENTS:-}" >>"$WORK/go-events"
+test=
+while [ \$# -gt 0 ]; do
+  if [ "\$1" = -run ]; then
+    test="\${2#^}"
+    test="\${test%\\\$}"
+  fi
+  shift
+done
+if [ -f "$WORK/outputs/\$test" ]; then
+  cat "$WORK/outputs/\$test"
+  exit "\$(cat "$WORK/outputs/\$test.exit")"
+fi
+printf 'testing: warning: no tests to run\nPASS\nok  \tgithub.com/sjawhar/envoy/internal/dispatch/telemetry\t0.010s [no tests to run]\n'
 EOF
-  chmod +x "$WORK/bin/go"
+chmod +x "$WORK/bin/go"
+
+# record sets what the stub answers for test $1: the output $2 and the exit code $3. With no
+# argument it forgets every recorded output and the stub's calls.
+record() {
+  if [ $# -eq 0 ]; then
+    rm -rf "$WORK/outputs" "$WORK/go-args" "$WORK/go-events"
+    return
+  fi
+  mkdir -p "$WORK/outputs"
+  printf '%s\n' "$2" >"$WORK/outputs/$1"
+  printf '%s\n' "$3" >"$WORK/outputs/$1.exit"
 }
 
 # run_rig runs the rig with the stub on PATH and answers its output and exit code in $out and
@@ -59,56 +77,66 @@ check_row() {
   printf 'PASS: %s\n' "$label"
 }
 
-passed_events='=== RUN   TestOneRecord
-    store_test.go:83: events.legion_state_events: 4 rows
+# check_fact reports one row that holds or does not: $2 is the command that must succeed.
+check_fact() {
+  local label="$1"
+  shift
+  if "$@"; then
+    printf 'PASS: %s\n' "$label"
+  else
+    echo "FAIL: $label" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+passed='=== RUN   TestOneRecord
+=== RUN   TestOneRecord/daemon-state
+    cases.go:331: daemon-state/01-three-events.json: first way: the message on notifications.legion.lg.state is 3 copies in events.bus
+    --- PASS: TestOneRecord/daemon-state (12.10s)
+=== RUN   TestOneRecord/case
+    --- PASS: TestOneRecord/case (11.00s)
 --- PASS: TestOneRecord (31.20s)
 PASS
 ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	31.300s'
 
-stub_go "$passed_events" 0
+record
+record TestOneRecord "$passed" 0
 run_rig --events case
 check_row "a run whose TestOneRecord passed" 0 "passed=1 failed=0"
-check_row "a passing run prints the test's table counts" 0 "events.legion_state_events: 4 rows"
+check_row "a passing run prints the test's lines" 0 "first way: the message on notifications.legion.lg.state is 3 copies"
 check_row "a passing run names where go test's output is kept" 0 "output: $WORK/output.txt"
-if [ "$(cat "$WORK/go-events")" = "$WORK/case" ]; then
-  printf 'PASS: %s\n' "the case reaches go test as an absolute path"
-else
-  echo "FAIL: go test was handed TELEMETRY_RIG_EVENTS=$(cat "$WORK/go-events"), want $WORK/case" >&2
-  failures=$((failures + 1))
-fi
-if grep -qF -- "-run ^TestOneRecord\$ ./internal/dispatch/telemetry/" "$WORK/go-args"; then
-  printf 'PASS: %s\n' "the rig runs TestOneRecord of the event store's package alone"
-else
-  echo "FAIL: go was run as: $(cat "$WORK/go-args")" >&2
-  failures=$((failures + 1))
-fi
+check_fact "each test gets the case as an absolute path" test "$(sort -u "$WORK/go-events")" = "$WORK/case"
+check_fact "the rig runs TestOneRecord of the event store's package by name" grep -qxF -- "test -v -count=1 -timeout 30m -run ^TestOneRecord\$ ./internal/dispatch/telemetry/" "$WORK/go-args"
 
-failed_events='=== RUN   TestOneRecord
-    store_test.go:79: daemon-state/rows answered:
+record
+record TestOneRecord '=== RUN   TestOneRecord
+=== RUN   TestOneRecord/daemon-state
+    cases.go:251: daemon-state/rows answered after the stream delivered each message again:
+    --- FAIL: TestOneRecord/daemon-state (30.00s)
 --- FAIL: TestOneRecord (30.00s)
 FAIL
-FAIL	github.com/sjawhar/envoy/internal/dispatch/telemetry	30.100s'
-stub_go "$failed_events" 1
+FAIL	github.com/sjawhar/envoy/internal/dispatch/telemetry	30.100s' 1
 run_rig --events case
 check_row "a run whose TestOneRecord failed" 1 "passed=0 failed=1"
-check_row "a failed run prints the failed check" 1 "daemon-state/rows answered:"
+check_row "a failed run prints the failed check" 1 "daemon-state/rows answered after the stream delivered each message again:"
 
-stub_go '# github.com/sjawhar/envoy/internal/dispatch/telemetry
+record
+record TestOneRecord '# github.com/sjawhar/envoy/internal/dispatch/telemetry
 internal/dispatch/telemetry/migrate.go:1:1: syntax error' 1
 run_rig --events case
-check_row "a run that reported no test" 1 "UNKNOWN: go test reported no run of TestOneRecord"
+check_row "a run that reported no test" 1 "UNKNOWN: go test reported no run of TestOneRecord (exit 1)"
 
-stub_go "$passed_events" 0
+record
+run_rig --events case
+check_row "a run of a test that matches no test" 1 "UNKNOWN: go test reported no run of TestOneRecord (exit 0)"
+
+record
+record TestOneRecord "$passed" 0
 run_rig
 check_row "a command line with no case" 2 "usage: telemetry-rig.sh --events <dir>"
 run_rig --events missing
 check_row "a case that is no directory" 2 "missing is not a directory"
-if [ -e "$WORK/go-args" ]; then
-  echo "FAIL: go ran for a refused command line: $(cat "$WORK/go-args")" >&2
-  failures=$((failures + 1))
-else
-  printf 'PASS: %s\n' "a refused command line runs no go test"
-fi
+check_fact "a refused command line runs no go test" test ! -e "$WORK/go-args"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures rows failed" >&2

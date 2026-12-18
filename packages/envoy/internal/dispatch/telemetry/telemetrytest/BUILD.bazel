@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "telemetrytest",
@@ -29,4 +29,10 @@ go_library(
         "@com_github_testcontainers_testcontainers_go//wait",
         "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
     ],
+)
+
+go_test(
+    name = "telemetrytest_test",
+    srcs = ["cases_test.go"],
+    embed = [":telemetrytest"],
 )

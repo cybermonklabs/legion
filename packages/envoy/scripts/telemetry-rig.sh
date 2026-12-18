@@ -1,34 +1,59 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/telemetry-rig.sh
 #
-# Runs Legion's event store over one case of recorded owner events and checks it:
-# `telemetry-rig.sh --events <dir>`. It runs the event store's TestOneRecord
-# (packages/envoy/internal/dispatch/telemetry) with TELEMETRY_RIG_EVENTS naming the case, which
-# starts a NATS server with ENVOY_NOTIFICATIONS, ENVOY_CI_EVENTS and ClickHouse's two durables and
-# a ClickHouse server capped at 1 GiB, each in a container, applies the store's migrations through
-# Dispatch's runner, publishes each event of the case through its producer's route three times
-# (twice through the route and once more as the stream's redelivery), and runs the case's checks.
-# A case is a directory: NN-<name>.json, one publish each, in file name order, and <name>.sql
-# beside <name>.want, one check each (telemetrytest.Publish and telemetrytest.LoadCase say what
-# each holds). With TELEMETRY_CLICKHOUSE_URL and TELEMETRY_NATS_URL set, the test uses the servers
-# they name instead of starting its own.
+# Runs c-one-record over Legion's event store with one more case of recorded owner events, and
+# checks it: `telemetry-rig.sh --events <dir>`. Each test of `runs` below runs with
+# TELEMETRY_RIG_EVENTS naming the case, which it delivers beside every case under
+# packages/envoy/internal/dispatch/telemetry/testdata/one-record. The test starts a NATS server
+# with ENVOY_NOTIFICATIONS, ENVOY_CI_EVENTS and the reader's two durables and a ClickHouse server
+# capped at 1 GiB, each in a container, applies the store's migrations through Dispatch's runner,
+# and starts the reader, Redpanda Connect. A case is a directory: NN-<name>.json, one publish
+# each, in file name order, and <name>.sql beside <name>.want, one check each
+# (telemetrytest.Publish and telemetrytest.LoadCase say what each holds).
 #
-# It also runs the case's controls (rigControls in the test): of each typed table the case
-# reaches, the rows, the rows its view gives with no key, and the rows a table keyed on the
-# envelope's event_id would keep. A table with no more rows unkeyed than keyed, or a case
-# published through a route that builds a new envelope at each publish where no table it reaches
-# would keep more rows keyed on the envelope's event_id, fails: the case could not have failed.
-# A daemon message of three events, published twice, is three rows, and six keyed on event_id.
+# Each case is delivered twice, in a subtest of its own (telemetrytest.Case.DeliverTwice):
+#   - first, the stream delivers each message again that the reader took and did not
+#     acknowledge: one publish at a time, each durable that reads it waits 1 s for an
+#     acknowledgement while the reader's insert takes 2.5 s. Each message must reach events.bus at
+#     least twice, the stream must hold only what the publish stored, each durable must deliver
+#     more than the messages it holds, and each owner id the publish gives a typed table must
+#     carry exactly the insert times of its copies in events.bus;
+#   - then each publish is sent again through its route: the stream must store what the route
+#     answers, and the case's rows read with FINAL must not change.
+# After each way every check of every case must hold.
 #
-# It prints each check that failed, each table's counts, `passed=N failed=K`, and where go test's
-# whole output is kept, and exits 0 only when the test ran and passed. A run in which go test
-# reported no test at all, a build failure among them, prints UNKNOWN and exits 1 rather than
-# reading an empty run as a pass.
+# The senders. TestOneRecord sends through the direct sender (telemetrytest.Direct): it builds each
+# message with its route's own function (Dispatch's outbox envelope, the listener's message
+# envelope or GitHub envelopes, or a stored body) and publishes it with no Nats-Msg-Id. A test
+# that sends the cases through a real route, and reads TELEMETRY_RIG_EVENTS, is a row of `runs`.
+#
+# The controls, each a failure of the run. In each typed table a case reaches: its rows read with
+# FINAL are one for each owner id; keyed on nothing, each owner id is at least two rows; and where
+# the second way stored a new envelope, some table keeps more rows keyed on the envelope's
+# event_id than on the owner's id. A case that reaches no table fails. Across the cases: the
+# daemon's events keyed on the envelope's event_id count twice their owner ids, and keyed on their
+# content fewer; Dispatch's events keyed on their content count fewer than their owner ids; and
+# every typed table whose lane the stream captures is reached by some case.
+#
+# It prints each check that failed and each count the tests log, `passed=N failed=K` over the
+# top-level tests it ran, and where go test's whole output is kept, and exits 0 only when every
+# test ran and passed. A test go test reported no run of, a build failure among them, prints
+# UNKNOWN and exits 1 rather than reading an empty run as a pass.
+#
+# With TELEMETRY_CLICKHOUSE_URL, TELEMETRY_CLICKHOUSE_NATIVE and TELEMETRY_NATS_URL set, the tests
+# use the servers they name instead of starting their own, and with TELEMETRY_READER_BIN the
+# reader binary it names instead of the reader's container.
 #
 # Run it from anywhere in the checkout, with Docker on the machine:
 #
 #   packages/envoy/scripts/telemetry-rig.sh --events packages/envoy/internal/dispatch/telemetry/testdata/one-record/daemon-state
 set -euo pipefail
+
+# The tests the rig runs, each with the package that holds it, one sender each. A test that sends
+# the cases through a real route is a row here, and telemetry-rig.test.sh records its output.
+runs=(
+  "TestOneRecord ./internal/dispatch/telemetry/"
+)
 
 usage() {
   echo "usage: telemetry-rig.sh --events <dir>" >&2
@@ -56,31 +81,43 @@ events_dir="$(cd "$events_dir" && pwd)"
 
 envoy="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 output="${TELEMETRY_RIG_OUTPUT:-$(mktemp -t telemetry-rig-output.XXXXXX)}"
+: >"$output"
 
-set +e
-(cd "$envoy" && TELEMETRY_RIG_EVENTS="$events_dir" go test -v -count=1 -timeout 20m -run '^TestOneRecord$' ./internal/dispatch/telemetry/) >"$output" 2>&1
-go_exit=$?
-set -e
+go_exit=0
+tests=()
+for run in "${runs[@]}"; do
+  read -r test package <<<"$run"
+  tests+=("$test")
+  set +e
+  (cd "$envoy" && TELEMETRY_RIG_EVENTS="$events_dir" go test -v -count=1 -timeout 30m -run "^${test}\$" "$package") >>"$output" 2>&1
+  code=$?
+  set -e
+  [ "$code" -eq 0 ] || go_exit=$code
+done
 
+# Each test's top-level result line; a subtest's line is indented and not counted.
 counts="$(
-  awk '
-    /^--- PASS: TestOneRecord/ { pass++ }
-    /^--- FAIL: TestOneRecord/ { fail++ }
-    END { printf "%d %d", pass, fail }
+  awk -v names="${tests[*]}" '
+    BEGIN { split(names, list, " "); for (i in list) wanted[list[i]] = 1 }
+    /^--- (PASS|FAIL): / && ($3 in wanted) { seen[$3] = 1; if ($2 == "PASS:") pass++; else fail++ }
+    END {
+      for (name in wanted) if (!(name in seen)) missing = missing (missing == "" ? "" : " ") name
+      printf "%d %d %s", pass, fail, missing
+    }
   ' "$output"
 )"
-read -r passed failed <<<"$counts"
+read -r passed failed missing <<<"$counts"
 
-# The test's own lines: each check that failed, with its answer and its want, and each table's
-# count, which the test logs in a rig run. Go's own lines and the build's go away.
+# The tests' own lines: each check that failed, with its answer and its want, and each count the
+# tests log. Go's own lines and the build's go away.
 grep -E '^( |\t)+[a-z_]+\.go:[0-9]+:|^( |\t)+ ' "$output" || true
 
-if [ "$((passed + failed))" -eq 0 ]; then
-  echo "UNKNOWN: go test reported no run of TestOneRecord (exit $go_exit); see $output"
+if [ -n "$missing" ]; then
+  echo "UNKNOWN: go test reported no run of $missing (exit $go_exit); see $output"
   exit 1
 fi
 echo "passed=$passed failed=$failed"
 echo "output: $output"
-if [ "$passed" -eq 0 ] || [ "$failed" -ne 0 ] || [ "$go_exit" -ne 0 ]; then
+if [ "$failed" -ne 0 ] || [ "$go_exit" -ne 0 ]; then
   exit 1
 fi
