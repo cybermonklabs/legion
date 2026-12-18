@@ -3001,10 +3001,65 @@ theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own 
   intro _
   rw [ht]
   obtain ⟨-, -, hid⟩ := C5Frames.taskIndex_found hf
-  refine ⟨?_, Or.inr (Or.inl ⟨he, hown, hf, rfl, rfl⟩)⟩
+  refine ⟨?_, Or.inr (Or.inl ⟨he, hown, hf, rfl, Or.inl rfl⟩)⟩
   rw [hid]
   exact Prod.ext rfl hf
 
+/-- The held task at `ti` of `st` enters its place again, by the event (a merge's end of its hold): an entry of the
+event. -/
+def EndsHold (s : State) (e : Event) (st : Stepping) (ti : Nat) : Prop :=
+  C5Frames.DistinctTasks s → taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
+    C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
+
+theorem Ok.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Ok s e A st)
+    (hen : EndsHold s e st ti) : Ok s e A (endHold st ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' ok_step2
+  all_goals first
+    | exact h.lines
+    | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
+    | (unfold MergeEntered
+       intro hd
+       obtain ⟨-, hE⟩ := hen hd
+       exact hE)
+    | (unfold StandsIn
+       intro hd
+       obtain ⟨hti, -⟩ := hen hd
+       exact ⟨ti, stands_put' hti rfl⟩)
+
+/-- The copy's test of a pull request that ends a hold holds only of a merged or closed one. -/
+theorem settled_states {pr : PullRequest} {c : String}
+    (h : (pr.state == PullRequestClosed || pr.state == PullRequestMerged && c != pr.head) = true) :
+    pr.state = PullRequestMerged ∨ pr.state = PullRequestClosed := by
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+  rcases h with h | ⟨h, -⟩
+  · exact Or.inr h
+  · exact Or.inl h
+
+/-- A merged or closed pull request's event enters the task it reaches at its own place again. -/
+theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
+    (hf : (taskIndex s.tasks e.pullRequest.task).2 = true)
+    (hm : e.pullRequest.pullRequest.state = PullRequestMerged ∨ e.pullRequest.pullRequest.state = PullRequestClosed)
+    (st : Stepping) (ht : st.s.tasks = s.tasks) :
+    EndsHold s e st (taskIndex s.tasks e.pullRequest.task).1 := by
+  intro _
+  rw [ht]
+  obtain ⟨-, -, hid⟩ := C5Frames.taskIndex_found hf
+  refine ⟨?_, Or.inr (Or.inl ⟨he, hown, hf, rfl, Or.inr ⟨hm, rfl⟩⟩)⟩
+  rw [hid]
+  exact Prod.ext rfl hf
+
+/-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z): a move on, then the moved task's
+passed head written. -/
+theorem Ok.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} (h : Ok s e A st) (hmv : MovesOn s e st ti) : Ok s e A (applyOnMain st at' ti c n w head) := by
+  have h0 : Ok s e A { st with s.movedAt := at' } := ok_update h h.lines
+  have hm : Ok s e A (Workflow.moveOn { st with s.movedAt := at' } ti c n w) := Ok.moveOn h0 hmv
+  unfold Workflow.applyOnMain
+  exact ok_update hm
+    (C5Frames.lines_putTask hm.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hm.lines ti) rfl rfl))
+
+set_option maxHeartbeats 1000000 in
 theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     Good s e (pullRequestEvent s t e.pullRequest).2 := by
   unfold pullRequestEvent
@@ -3013,10 +3068,19 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
   repeat' split
   all_goals (try dsimp only)
   all_goals first
+    | (with_reducible exact good_nil)
+    | (with_reducible show Good _ _ (moveOn _ _ _ _ _).effects
+       exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
+        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
+    | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _).effects
+       exact (Ok.applyOnMain (ok_initPull t he (by simp_all))
+        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
+    | (with_reducible show Good _ _ (endHold _ _ _ _).effects
+       exact (Ok.endHold (ok_initPull t he (by simp_all))
+        (endsHold_pull he (by simp_all) (by simp_all) (settled_states (by assumption)) _ rfl)).good)
+    | (with_reducible show Good _ _ (tellPullRequestAtAnotherHead _ _ _ _).effects
+       exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he (by simp_all))).good)
     | exact good_nil
-    | exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
-        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good
-    | exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he (by simp_all))).good
     | exact (ok_initPull t he (by simp_all)).good
 
 /-! ## The held starts' events -/
