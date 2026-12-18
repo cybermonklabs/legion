@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -1640,6 +1641,17 @@ type Deps struct {
 	// or a role of type review the deployment or the issue's plan defines. nil asks nothing and
 	// holds nothing back.
 	ReviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	// ReviewLinked is each pull request the task of the reviewer claim token of issue names beside
+	// its own, at the head the daemon's record holds for it now (internal/daemon's
+	// workflowRuntime.reviewLinked): the ready pull requests issue links, for the task whose round
+	// judges them (the task that merges), and none for another task. Each prompt to a reviewer gives
+	// a Legion footer for each of them, filled in with its head (Delivery.message,
+	// reviewround.Contract), since the round takes a review of one only where its footer names that
+	// pull request's head; read at each send, so the footer names the head the record holds when the
+	// prompt goes. A move of one replaces no process: the reviewer's process reads its own pull
+	// request's head alone. It is asked only of a reviewer, and a record that does not answer holds
+	// the prompt, as ReviewHead's does. nil gives no footer of a linked pull request.
+	ReviewLinked func(ctx context.Context, issue string, role claim.Role, token claim.Token) ([]reviewround.Linked, error)
 	// FirstMessageKeepEnds is when the keep of the first message that gave c its claim ends, the
 	// zero time where c's newest start (Claim.LastStartRow) is no first-message start of the run
 	// c's issue stands in that is still queued (internal/daemon's workflowRuntime.firstMessageKeepEnds):
@@ -6154,6 +6166,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	}
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
 	if plan.ReviewWorker(m.claim.Role, commits) {
+		m.launchedAtAnotherHead(spec.ReviewHead)
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		// A launch that gave the reviewer a head other than the one a relaunch was raised for read
 		// a record that had moved on from that head, and says nothing of it: the refusal of a second

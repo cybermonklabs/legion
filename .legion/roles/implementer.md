@@ -44,6 +44,9 @@
   So a `before_merge` `ci_check` names neither a leg's check run, such as `test-arm64 (3)`, nor `private-names`.
   Check a test the pull request leaves out as `CONTRIBUTING.md` says, and start no whole `ci.yaml` run by hand.
 
+- **No test of a prompt's words.**
+  No test compares, counts, requires or forbids the words of a role prompt, a skill or a task agent. Prove such a change by the check its spec names.
+
 - **The architecture records.**
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
   When a change alters one of those, update its package's `ARCHITECTURE.md` in the same pull request; add no line for a new file or function.

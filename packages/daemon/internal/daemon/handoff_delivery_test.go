@@ -30,8 +30,8 @@ import (
 // answered 404 unclaimed, as for a role nobody holds. No daemon reads a hand-off
 // (listenerwire.LegionHandoff), so such a 200 would end the row delivered while no turn of the
 // session heard it. The same row stays queued through two drains, its attempts counted, and credits
-// no launch; the live holder that comes back takes it once, under that row's dedupe key, and the
-// same launch's ready then sends nothing again.
+// no launch; the live holder that comes back takes it once, under that row's dedupe key for its
+// unchanged text (heldKey), and the same launch's ready then sends nothing again.
 func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleMerger} {
@@ -174,8 +174,8 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 				if sent.Topic != notify.RoleTopicPrefix+string(token) || sent.Handoff == nil || *sent.Handoff {
 					t.Errorf("publish %+v, want this role's topic with handoff: false", sent)
 				}
-				if sent.DedupeKey != record.OutboxKey(waiting) {
-					t.Errorf("publish carried dedupe key %q, want %q, the waiting row's, on every attempt", sent.DedupeKey, record.OutboxKey(waiting))
+				if want := heldKey(waiting, publishes[0].Message); sent.DedupeKey != want || sent.Message != publishes[0].Message {
+					t.Errorf("publish carried dedupe key %q, want %q, the waiting row's key for its one text, on every attempt", sent.DedupeKey, want)
 				}
 			}
 		})

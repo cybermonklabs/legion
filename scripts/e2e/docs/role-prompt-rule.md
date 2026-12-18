@@ -8,6 +8,7 @@
   `legion controller start` launches the operator's controller at a pseudo-terminal.
   The five sub-owner compositions have no production launch path, so the driver starts those processes directly and reports that limitation.
   Tasks sent through the daemon must reach each workflow role with its assigned address, and the child architect's address must name the root architect.
+  The `unran-composition` control adds one sub-owner composition to the composer in a scratch copy, which no process runs.
   Needs Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later, loopback PostgreSQL and `/dev/ptmx`; no model route, cluster, Claude Code or tmux.
 
 ```sh
@@ -15,9 +16,11 @@ LEGION_OMP_PATH=/opt/omp/bin/omp.real \
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   ROLE_PROMPT_RULE_EVIDENCE_DIR=/absolute/evidence/path \
   bash scripts/e2e/role-prompt-rule.sh
+bash scripts/e2e/role-prompt-rule.sh --control unran-composition
 ```
 
-`LEGION_OMP_PATH` must name the native executable; an executable shell wrapper does not satisfy the driver's native-cache probe.
+Export `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN` before running the control command separately.
+The first must name the native executable; an executable shell wrapper does not satisfy the driver's native-cache probe.
 The proof needs Linux, `/proc`, `/dev/ptmx`, `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `bun` and `python3`.
 Install the checkout's Bun dependencies first.
 The PostgreSQL host must be loopback; `LEGION_E2E_NATS_BIN` can name the native `nats-server`, otherwise the library builds its pin.
@@ -36,10 +39,17 @@ It compares that file with an independent composition snapshot plus the launch's
 It sends tasks through the daemon and checks each workflow role's address in the model request.
 It also checks that the child architect's address names the root architect.
 The final step prints a `composed size:` row for every composition that ran: process, file bytes, composed bytes and launch path.
+Each composition the composer gives a role or a sub-owner that no process ran fails at `composition-ran`.
+
+The control copies the checkout into scratch storage and adds the merger to `subOwnerRoles` in `packages/daemon/internal/prompts/prompts.go`, so the copy's composer gives the sub-owner of a merger's task too.
+The driver's own list of the sub-owner processes it starts is unchanged, so no process runs that composition.
+The control builds and runs the driver from that copy.
+It succeeds only when the driver fails at `step9-every-composition-prints-its-composed-size` / `composition-ran` and names the sub-owner of a merger's task.
+It fails where the mutation finds no line to change, where the driver passes, and where the driver fails at any other step or assertion.
 
 The run uses the whole-daemon harness's Dispatch board, a GitHub stand-in with no repository role file, a real NATS broker, placeholder App credentials and model stand-ins.
 The controller's project lookup returns no default repository.
 Seeded worker start tasks must finish delivery before the proof sends its own tasks.
 `ROLE_PROMPT_RULE_EVIDENCE_DIR` keeps the transcript, broker and daemon logs, and driver output.
 Work directories and compiled binaries use `TMPDIR`.
-The entry script prints `role prompt rule e2e: PASS` only after all nine steps pass.
+The entry script prints `role prompt rule e2e: PASS` only after all nine steps pass; the control reports its own expected outcome.

@@ -16,19 +16,16 @@
 //   - where the files reach each first request: after Legion's role text and before the
 //     addressing, under the daemon's line that says the file applies except for the task, the
 //     handoff and the `legion` operations; under `mode: replace` in place of Legion's role text but
-//     its Working with Legion section; under `mode: overlay` as with no front matter; and nowhere
+//     the parts the role shares; under `mode: overlay` as with no front matter; and nowhere
 //     where the copy holds no file for the role.
-//   - the layer of Legion's own guidance: launched on Legion's own role files, each role's
-//     repository-specific author-verification commands, CI-lane policy and architecture-record
-//     rule stand in the request's repository-file part and nowhere in Legion's role text.
 //   - the controller of the project whose default repository it is, which is offered both skills
 //     and reads each one's reference file.
 //   - the run's deployment files and settings, none of which names `.legion/roles`, and Legion's
 //     own `.legion/roles/*.md`, each a map from kinds of issue to workflow skills with the
 //     repository's own rules that sends the role to no other file to learn its job.
 //
-// Each expected text is the driver's own: the files it serves, the Working with Legion section it
-// cuts from Legion's composition itself (workingWithLegionOf), and the check's words for the
+// Each expected text is the driver's own: the files it serves, the parts a role shares that it
+// joins from the snapshot's parts itself (replacedText), and the check's words for the
 // precedence line (roleProfilePrecedence), so a daemon that reads, places or words any of them
 // otherwise fails the read rather than agreeing with itself.
 package daemon
@@ -82,8 +79,7 @@ const (
 	// roleProfileCopyNoFiles holds no role file and no skill: a repository without them.
 	roleProfileCopyNoFiles roleProfileCopy = "no-role-files"
 	// roleProfileCopyLegion holds this checkout's own `.legion/roles/*.md`, as Legion's own
-	// repository holds them, and no skill; the negative control legion-role-file-omitted serves
-	// none of them.
+	// repository holds them, and no skill.
 	roleProfileCopyLegion roleProfileCopy = "legion-own"
 )
 
@@ -175,17 +171,13 @@ func (r *roleProfileRun) skillNames() []string {
 }
 
 // copyFiles is every file of the copy served, by its path: a README; under roleProfileCopyLegion
-// each of this checkout's own role files, which the negative control legion-role-file-omitted
-// leaves out; and under every other copy but roleProfileCopyNoFiles each role file under the copy's
-// front matter and each skill's SKILL.md with its reference file, which the negative control
-// skill-without-reference leaves out.
+// each of this checkout's own role files; and under every other copy but roleProfileCopyNoFiles
+// each role file under the copy's front matter and each skill's SKILL.md with its reference file,
+// which the negative control skill-without-reference leaves out.
 func (r *roleProfileRun) copyFiles(served roleProfileCopy) map[string]string {
 	files := map[string]string{"README.md": "# The role-profile proof's scratch repository\n"}
 	switch {
 	case served == roleProfileCopyNoFiles:
-		return files
-	case served == roleProfileCopyLegion && r.control == "legion-role-file-omitted":
-		fmt.Printf("   control legion-role-file-omitted: the %s copy holds none of %s/*.md\n", served, filepath.Join(r.root, roleProfileRoleFiles))
 		return files
 	case served == roleProfileCopyLegion:
 		own, err := filepath.Glob(filepath.Join(r.root, roleProfileRoleFiles, "*.md"))
@@ -345,6 +337,10 @@ func (r *roleProfileRun) serveRepoRole(w http.ResponseWriter, req *http.Request,
 	served := r.serving
 	body, held := r.copies[served].files[roleProfileRoleFiles+"/"+file]
 	held = held && ref == r.head
+	// Keep the expected files intact so omission cannot change both the launch and its oracle.
+	if served == roleProfileCopyLegion && r.control == "legion-role-file-omitted" {
+		held = false
+	}
 	r.repoReads = append(r.repoReads, fmt.Sprintf("%s ref=%q accept=%q copy=%s served=%t", file, ref, req.Header.Get("Accept"), served, held))
 	r.mu.Unlock()
 	if !held {
@@ -417,42 +413,49 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 	return held && l.spec.copy == roleProfileCopyReplace
 }
 
-// roleProfileWorkingWithLegion opens the section of Legion's composed role text that tells a role
-// how it works with Legion: its task, its handoff and its `legion` operations.
-const roleProfileWorkingWithLegion = "\n## Working with Legion\n"
-
-// workingWithLegionOf is whole, a role's composition, cut to its title line and its Working with
-// Legion section: what a launch keeps of Legion's role text under its file's `mode: replace`
-// (R14). The driver cuts it itself from the whole composition rather than read the composer's
-// own cut (prompts.Composer.WorkingWithLegion), so a composer whose cut drops the section fails
-// the read.
-func workingWithLegionOf(whole string) (string, error) {
-	if held := strings.Count(whole, roleProfileWorkingWithLegion); held != 1 {
-		return "", fmt.Errorf("the role text holds %d Working with Legion headings, where a composition holds one", held)
+// roleProfileSharedParts are the parts of Legion's role text role shares, which tell it its task
+// rules, its handoff and its `legion` operations, in the order a composition joins them: what a
+// launch keeps of Legion's role text under its file's `mode: replace` (R14). The controller the
+// run launches is the daemon's, so its part of how it runs is the headless one.
+func roleProfileSharedParts(role claim.Role) []string {
+	if role == claim.RoleController {
+		return []string{"common.md", "controller-headless.md"}
 	}
-	title, _, _ := strings.Cut(whole, "\n")
-	return title + "\n" + whole[strings.Index(whole, roleProfileWorkingWithLegion):], nil
+	return []string{"pod.md", "common.md"}
+}
+
+// replacedText is what a launch of role keeps of Legion's role text under its file's
+// `mode: replace`: the snapshot's parts role shares (roleProfileSharedParts), each whole, with one
+// blank line between two of them, as a composed file holds them. The driver joins the parts itself
+// rather than read the composer's own replaced composition (prompts.Composer.ComposeReplaced), so a
+// composer that drops a shared part fails the read.
+func replacedText(composer *prompts.Composer, role claim.Role) (string, error) {
+	var texts []string
+	for _, part := range roleProfileSharedParts(role) {
+		text, err := os.ReadFile(composer.Part(part))
+		if err != nil {
+			return "", err
+		}
+		texts = append(texts, strings.TrimRight(string(text), "\n"))
+	}
+	return strings.Join(texts, "\n\n") + "\n", nil
 }
 
 // launchPaths is the role text w's launch composes: its role's composition and its backend's part
-// (rolePaths), and where its file says `mode: replace` that composition cut to its title and its
-// Working with Legion section (workingWithLegionOf), written to legs/<leg>/<launch>-working-with-legion.md.
+// (rolePaths), and where its file says `mode: replace` the parts its role shares in place of that
+// composition (replacedText), written to legs/<leg>/<launch>-replaced.md.
 func (l *roleProfileLeg) launchPaths(w *roleProfileClaim) []string {
 	t := l.run.t
 	paths := l.rolePaths(w, l.expected)
 	if !l.replaces(w) {
 		return paths
 	}
-	whole, err := os.ReadFile(paths[0])
+	kept, err := replacedText(l.expected, w.role)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the %s's shared parts: %v", w.role, err)
 	}
-	cut, err := workingWithLegionOf(string(whole))
-	if err != nil {
-		t.Fatalf("the %s composition %s: %v", w.role, paths[0], err)
-	}
-	file := filepath.Join(l.dir, w.slug+"-working-with-legion.md")
-	writeProofFile(t, file, cut)
+	file := filepath.Join(l.dir, w.slug+"-replaced.md")
+	writeProofFile(t, file, kept)
 	return append([]string{file}, paths[1:]...)
 }
 
@@ -558,63 +561,10 @@ func (l *roleProfileLeg) checkPrecedence(c *roleProfileCheck) {
 	}
 }
 
-// roleProfileLegionGuidance is the repository-specific guidance that the check c-repo-roles names
-// in Legion's own role files, each by text that states it there and the roles whose file carries
-// it: the author-verification commands, the CI-lane policy and the architecture-record rule. None
-// of it belongs in Legion's role text, which every repository's launch shares.
-var roleProfileLegionGuidance = []struct {
-	kind, text string
-	roles      []claim.Role
-}{
-	{kind: "the author-verification commands", text: "go -C packages/daemon test ./internal/<package>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}},
-	{kind: "the CI-lane policy", text: "lane:<output>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
-	{kind: "the architecture-record rule", text: ".dispatch/architecture/<id>.md", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
-}
-
-// checkLegionGuidance holds the layer of Legion's own guidance in each first request of the leg
-// served Legion's own role files: each guidance of roleProfileLegionGuidance whose roles take the
-// launch's role stands in the request's repository-file part, between Legion's role text and the
-// addressing, and this checkout's file for the role carries it, since that file is where Legion's
-// repository keeps it; and no request holds any of it in Legion's role text.
-func (l *roleProfileLeg) checkLegionGuidance(c *roleProfileCheck) {
-	r := l.run
-	for _, w := range l.claims {
-		first := w.first()
-		if first == nil || w.contribution == nil {
-			c.failFor(w, "%s has no first request whose daemon text the prompt check found, so where Legion's guidance stands cannot be read", w.token)
-			continue
-		}
-		rolePart := w.sent(l.composed(l.launchPaths(w)))
-		own, _ := os.ReadFile(filepath.Join(r.root, roleProfileRoleFiles, string(w.role)+".md"))
-		var held []string
-		for _, g := range roleProfileLegionGuidance {
-			text := w.sent(g.text)
-			if strings.Contains(rolePart, text) {
-				c.failFor(w, "%s's role text from Legion, which every repository's launch shares, holds %s (%q), which is Legion's repository's own", w.token, g.kind, g.text)
-			}
-			if !slices.Contains(g.roles, w.role) {
-				continue
-			}
-			switch {
-			case !strings.Contains(string(own), g.text):
-				c.failFor(w, "this checkout's %s/%s.md holds no %s (%q), which Legion's repository keeps there", roleProfileRoleFiles, w.role, g.kind, g.text)
-			case !strings.Contains(w.contribution.repository, text):
-				c.failFor(w, "%s's repository-file part holds no %s (%q): %s", w.token, g.kind, g.text, promptShown(w.contribution.repository))
-			default:
-				held = append(held, g.kind)
-			}
-		}
-		w.result.Prompt["legionGuidance"] = held
-		if len(held) > 0 {
-			c.note("%s: %s stand in its .legion/roles/%s.md part and nowhere in Legion's role text", w.slug, strings.Join(held, ", "), w.role)
-		}
-	}
-}
-
 // replaceHoldsItsFile holds each first request of the leg whose files say `mode: replace`: a launch
-// whose role has a file holds Legion's title and its Working with Legion section, which tell the
-// role its task, its handoff and its `legion` operations, and not Legion's whole role text, with the
-// file's marker after them; its first message is its task; and it offers the same tools as the
+// whose role has a file holds the parts of Legion's role text its role shares, which tell the role
+// its task rules, its handoff and its `legion` operations, and not Legion's whole role text, with
+// the file's marker after them; its first message is its task; and it offers the same tools as the
 // launch with no front matter (plain), whose operations its role text does not change.
 func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain *roleProfileLeg) {
 	if replace == nil || plain == nil {
@@ -629,14 +579,14 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 		}
 		system := first.req.systemText()
 		whole := w.sent(replace.composed(replace.rolePaths(w, replace.expected)))
-		cut := w.sent(replace.composed(replace.launchPaths(w)))
+		kept := w.sent(replace.composed(replace.launchPaths(w)))
 		switch {
 		case strings.Contains(system, whole):
 			c.failFor(w, "%s's first request holds Legion's whole %s text, which its file's `mode: replace` takes the place of", w.token, w.role)
 			continue
-		case !strings.Contains(system, cut):
-			c.failFor(w, "%s's first request holds no Working with Legion section of Legion's %s text under its title, which tells the role its task, its handoff and its `legion` operations: %s",
-				w.token, w.role, promptShown(cut))
+		case !strings.Contains(system, kept):
+			c.failFor(w, "%s's first request holds not the parts of Legion's %s text its role shares, which tell the role its task rules, its handoff and its `legion` operations: %s",
+				w.token, w.role, promptShown(kept))
 			continue
 		case !strings.Contains(system, r.repoRoleMarker(w.role)):
 			c.failFor(w, "%s's first request holds no marker of its .legion/roles/%s.md", w.token, w.role)
@@ -655,9 +605,9 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 				subtract(first.req.toolNames(), other.req.toolNames()), subtract(other.req.toolNames(), first.req.toolNames()))
 			continue
 		}
-		w.result.Prompt["replace"] = map[string]any{"workingWithLegionBytes": len(cut), "wholeBytes": len(whole)}
-		c.note("%s holds Legion's Working with Legion section (%d bytes) in place of its whole %s text (%d bytes), then its file, its task and the %d tools of the launch with no front matter",
-			w.slug, len(cut), w.role, len(whole), len(first.req.toolNames()))
+		w.result.Prompt["replace"] = map[string]any{"sharedPartsBytes": len(kept), "wholeBytes": len(whole)}
+		c.note("%s holds the parts of Legion's text its role shares (%d bytes) in place of its whole %s text (%d bytes), then its file, its task and the %d tools of the launch with no front matter",
+			w.slug, len(kept), w.role, len(whole), len(first.req.toolNames()))
 	}
 }
 

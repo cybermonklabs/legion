@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion` tool's `replace_pod` description says that the issue's architect, and not the controller, is told of a round something holds (`update-stalled`), of a kept pod a launch waits on, and of a pod no reader can read (`workspace-no-reader`).
+time: 2026-12-16T07:03:30Z
+custom:
+    Issue: INFRA-6331

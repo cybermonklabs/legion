@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Every role that works in an issue's pod is told to push each commit it made before its turn ends, unless its role's own procedure holds that push back until a check: an update can replace the pod between turns, and the replacement takes each commit and edit that the role did not push.
+time: 2026-12-16T06:23:27Z
+custom:
+    Issue: INFRA-6331

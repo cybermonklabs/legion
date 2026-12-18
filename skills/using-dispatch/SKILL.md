@@ -27,7 +27,7 @@ Do not repeat or reword that search now.
 If that check says its search failed or did not answer, do not run the search it offers now either.
 Fix a refusal of your input (exit 2, or a code such as `INVALID_QUERY`) and run again.
 
-An existing issue is not, by itself, a reason to wait or leave a defect unfixed: fix it in any repository your credentials reach.
+An existing issue, or one waiting for admission, is not by itself a reason to wait or leave a defect unfixed: fix it in any repository your credentials reach, within the person's approval and security boundaries.
 Coordinate with an agent working on the same files through its supported message route.
 
 For duplicates, keep the issue with the spec.
@@ -44,7 +44,7 @@ Use the API only for an operation the command does not offer.
 | --- | --- |
 | Issue | One deliverable, its goal and current state. Reuse it rather than creating a second work list. |
 | Document | The spec and other text a person needs to understand or decide the work. Keep the current design here. |
-| Plan task | Accepted work on the issue, its applicable skills and guides, and later decisions that change that task. |
+| Plan task | Accepted work on the issue, its applicable skills and guides. Keep later decisions in its thread. |
 | Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block. |
 | Message | An answer to a person or information they need now. Link recorded decisions instead of making messages their only record. |
 | Ask | A question, approval or act needed from a person. Read `skill://asking-well` before sending it. |
@@ -54,12 +54,15 @@ Record each accepted request before work starts.
 For work on an issue, add or update its plan task.
 For a separate deliverable, use an issue.
 Use an ask only when a person's answer is needed.
+A person's later request that changes what an issue must deliver is a changed requirement of that issue's spec; record it as a new issue only when it is work that a person must see or decide on its own.
 Attach architectural work to its components, the root issue first.
 Update a component's note front matter (`paths`, `parent`, `depends_on`) when its code layout or dependencies change.
 
 Put results and done reports in the work's own record, not in an ask or a thread reply.
 Summarize evidence there and link its stored files.
-A status answer says progress against the goal, remaining work and blockers.
+A status answer says progress against the goal, remaining work and blockers, each blocker with its cause.
+A line repeated from your last update says its cause or what changed.
+A status question gets that answer, not an unsolicited re-plan or re-cut of the work.
 Read the plan, your issues and open asks before ending the turn.
 Each accepted item needs a current outcome, work in progress or a recorded wait.
 Follow the issue's workflow for claims and status changes.

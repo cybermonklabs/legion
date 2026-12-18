@@ -28,7 +28,11 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * suspend, resume_agent, compact and fresh session of one agent, named by its issue and role); the
  * controller's other four (`POST /legion/v1/agents/stop|retry|suspend|resume`, the agent-actions
  * contract) take the same body and the same door, and answer `LegionAgentActionResponse`
- * (`legion-api.ts`). The
+ * (`legion-api.ts`). The resume also takes the grant of the architect that owns `issue` (the
+ * architect-pod-acts entry): another architect is refused `ISSUE_NOT_OWNED`, and a phase worker
+ * `CONTROLLER_OR_ARCHITECT_REQUIRED`. The architect's resume lifts only a suspension the daemon
+ * placed; a suspension the controller placed refuses it `SUSPENDED_BY_CONTROLLER` (409), naming the
+ * placer. The
  * project's controller is no role here, so no body can name its agent (`INVALID_ROLE`);
  * `NOT_THE_CONTROLLER`, the daemon's refusal of the controller's own agent, belongs to the
  * operator's door, and this one never gives it. Nor can a body name another project's agent: the

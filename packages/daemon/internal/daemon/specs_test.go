@@ -90,7 +90,7 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	copied := runtime.SecretFilePath(stateDir, planRolePromptName(token))
-	want := []string{composer.Part("pod.md"), copied, composer.Part("core/common.md")}
+	want := []string{composer.Part("pod.md"), copied, composer.Part("common.md")}
 	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
 		t.Errorf("the prober's role prompt paths = %q, want %q", spec.Prompt.RolePromptPaths, want)
 	}
@@ -231,6 +231,65 @@ func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testin
 		if got, err := noPluginInstall(context.Background(), cfg, backends, c); err != nil || got != tc.noInstall {
 			t.Errorf("noPluginInstall of the prober on %s = %t, %v; want %t", tc.issue, got, err, tc.noInstall)
 		}
+	}
+}
+
+// A role that is none of Legion's is told the type of its step (runtime.RoleTypeVariable), which
+// picks the skills it loads: a role the deployment defines is told its `type`, on Claude Code as
+// on Oh My Pi, and a role an issue's plan defines is told the plan's type. A role of the plan with
+// no type is told none, as is each of Legion's own roles, which loads its own row.
+func TestARoleThatIsNoneOfLegionsIsToldTheTypeOfItsStep(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Roles: []config.Role{
+			{Name: "checker", Type: "testing", GitHubApp: config.RoleAppReview},
+			{Name: "sketcher", Type: "design", GitHubApp: config.RoleAppReview},
+		},
+		WorkerBackends: map[claim.Role]runtime.Backend{"checker": runtime.BackendClaude},
+	}
+	planned := map[claim.Role]record.PlanRole{
+		"prober":  {Issue: "S1-2", Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."},
+		"drafter": {Issue: "S1-2", Role: "drafter", Model: "m-one", Prompt: "# Drafter\n\nDraft the change."},
+	}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
+		roleOf: cfg.RoleOf, deployed: deploymentApps(cfg.Roles), backendFor: cfg.BackendFor,
+		planRole: func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+			defined, found := planned[role]
+			return defined, found && issue == "S1-2", nil
+		}}
+	for _, tc := range []struct {
+		role    claim.Role
+		backend runtime.Backend
+		told    bool
+		want    string
+	}{
+		{role: "checker", backend: runtime.BackendClaude, told: true, want: "testing"},
+		{role: "sketcher", backend: runtime.BackendOmp, told: true, want: "design"},
+		{role: "prober", backend: runtime.BackendOmp, told: true, want: "testing"},
+		{role: "drafter", backend: runtime.BackendOmp},
+		{role: claim.RoleTester, backend: runtime.BackendOmp},
+		{role: claim.RoleImplementer, backend: runtime.BackendOmp},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			token, err := claim.NewToken("s1", "S1-2", tc.role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: tc.role})
+			if err != nil {
+				t.Fatalf("the %s's spawn spec: %v", tc.role, err)
+			}
+			if spec.Backend != tc.backend {
+				t.Errorf("the %s launches on %q, want %q", tc.role, spec.Backend, tc.backend)
+			}
+			if got, told := spec.Env[runtime.RoleTypeVariable]; told != tc.told || got != tc.want {
+				t.Errorf("the %s is told %s=%q (told %t), want %q (told %t)", tc.role, runtime.RoleTypeVariable, got, told, tc.want, tc.told)
+			}
+		})
 	}
 }
 
@@ -553,7 +612,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	}
 	reach := RepositoriesClause([]string{"acme", "zeta"})
 	const sentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T07:30:00Z. " +
-		"Your issue's branch and your issue's pull request are on acme/widgets. " +
+		"Your task's branch and your issue's pull request are on acme/widgets. " +
 		"Your work on this issue is on zeta/tools now."
 
 	s.repository = func(context.Context, string) (launchRepository, error) {
@@ -821,11 +880,12 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 // file after its role text and before its addressing: a worker's from its issue's repository at the
 // default branch the issue's record names, never the issue's branch `legion/<KEY>`, read by the
 // role's own name (`architect` for a tree's root architect and a child's alike), and the
-// controller's through the controller's own read. A file whose mode is replace keeps, of Legion's
-// role text, only its Working with Legion section, a configured job text's place taken too. A
-// repository holding no file adds nothing. A read that fails, which the reader answers only when
-// it holds no earlier copy, fails the launch naming the claim. A deployment-defined role and
-// the sub-owner read nothing.
+// controller's through the controller's own read. A file whose mode is replace takes the place of
+// the role's own parts, and the launch keeps the parts its role shares
+// (prompts.Composer.ComposeReplaced, prompts.Composer.ControllerReplacedPromptPaths). A repository
+// holding no file adds nothing. A read that fails, which the reader answers only when it holds no
+// earlier copy, fails the launch naming the claim. A deployment-defined role and the sub-owner
+// read nothing.
 func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -947,36 +1007,34 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		}
 		composed(t, spec, "the controller's file")
 	})
-	t.Run("a worker's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
-		s := specsOf(t)
-		s.rolePromptFiles = map[claim.Role]config.RolePromptFile{claim.RoleReviewer: {}}
-		_, spec, err := launch(t, s, "S1-2", claim.RoleReviewer)
+	t.Run("a worker's file whose mode is replace keeps only the parts the role shares", func(t *testing.T) {
+		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RoleReviewer)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		want, err := composer.WorkingWithLegion(claim.RoleReviewer, false)
+		want, err := composer.ComposeReplaced(claim.RoleReviewer)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(spec.Prompt.RolePromptPaths, want.RolePromptPaths) || spec.Prompt.RepositoryRole != files[claim.RoleReviewer].Text {
-			t.Fatalf("role text %q and repository role %q; want %q, the reviewer's Working with Legion section in place of its whole and configured text, and the reviewer's file",
+			t.Fatalf("role text %q and repository role %q; want %q, the pod part and the common part in place of the reviewer's whole text, and the reviewer's file",
 				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want.RolePromptPaths)
 		}
 		composed(t, spec, strings.TrimSpace(files[claim.RoleReviewer].Text))
 	})
-	t.Run("the controller's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
+	t.Run("the controller's file whose mode is replace keeps only the parts the controller shares", func(t *testing.T) {
 		controllerFile.Mode = prompts.Replace
 		defer func() { controllerFile.Mode = prompts.Overlay }()
 		_, spec, err := launch(t, specsOf(t), "", claim.RoleController)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		want, err := composer.ControllerWorkingWithLegion(true)
+		want, err := composer.ControllerReplacedPromptPaths(true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != controllerFile.Text {
-			t.Fatalf("role text %q and repository role %q; want %q, the controller's Working with Legion section, and the controller's file",
+			t.Fatalf("role text %q and repository role %q; want %q, the common part and the headless part in place of the controller's whole text, and the controller's file",
 				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)
 		}
 		composed(t, spec, "the controller's file")

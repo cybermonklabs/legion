@@ -1,6 +1,6 @@
 ---
 name: legion-pr-state
-description: "Use when you read a pull request's state on GitHub: its merge state, a conflict, its required checks or reviews, a missing check, its merge queue entry, or why GitHub refused a merge. Also when merging the base into a Legion issue branch, qualify check evidence, or make a tester or reviewer cleanup."
+description: "Use when you read a pull request's state on GitHub: its merge state, a conflict, its required checks or reviews, a missing check, its merge queue entry, or why GitHub refused a merge. Also when merging the base into a Legion task's branch, qualify check evidence, or make a tester's, reviewer's or accepting architect's cleanup."
 ---
 
 # A pull request's state
@@ -46,17 +46,15 @@ When GitHub refuses a read of this part, what it reads is unknown: tell the arch
    No list names a running check, so before a push of a base merge read the head's runs on GitHub, and push none while a required check with no pass runs.
 4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md`, and take its first row that fits.
 
-5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.
-   The base's review rules are the `pull_request` entries of the rulesets read in step 1: `required_approving_review_count`, `require_code_owner_review`, `require_last_push_approval`, `dismiss_stale_reviews_on_push`, `required_reviewers` and `required_review_thread_resolution`.
-   For classic protection, read in GraphQL `repository(owner: $owner, name: $repo) { ref(qualifiedName: "refs/heads/<base>") { refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews requiresConversationResolution requiresLinearHistory } } }`.
-   A `null` `refUpdateRule` means the base has no classic rule.
-   `requiresLinearHistory` is the classic form of `required_linear_history`, which the architect's merge-method rule reads.
+5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review. Read the base's review rules, of its rulesets and its classic protection, as `skill://legion-pr-state/references/base-rules.md` says.
+6. **A required check that fails on the base too is no fault of the change.** The merger fixes its cause in a separate pull request against the base, from a branch of the tree, linked on no issue. The tree's architect takes it to its merge and tells the merger. Then it merges the base forward only for a trigger of part 4.
 
 ## 3. A refused merge or a queue entry
 
 - **A refused merge:** GitHub's refusal text can name the wrong cause. Read the merge state, the review decision and the base's rules, and take the row of part 1.
 - **An open conversation:** only the base's rule `required_review_thread_resolution` holds a merge for an open review thread. Legion reads no thread. Merge nothing, and send GitHub's refusal to the reviewer and the architect. Only the pull request's author can resolve a thread: the reviewer names each settled thread to the implementer by node id, and the implementer resolves it. A repository that wants this gate sets the rule, with `dismiss_stale_reviews_on_push` and `require_last_push_approval` off.
 - **A queue entry:** read `skill://legion-pr-state/references/merge-queue.md` when the pull request is queued, the queue removed it, or its merge group failed.
+- **Ready pull requests of one tree:** coordinate with their mergers so that they enter the merge queue together, for one trip that the queue can batch. Wait for no future work to fill a batch. Each merger acts only on the pull requests its task authorizes.
 
 ## 4. Merge the base
 
@@ -75,7 +73,7 @@ An approval carries to the new head only where the merge adds nothing of its own
 ## 5. Read and record check results
 
 Read `skill://legion-pr-state/references/check-results.md` before you decide, qualify, record or carry a check result.
-Also read it before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
+Also read it before a tester's, reviewer's or accepting architect's neutral cleanup, and before you mark or record a live check.
 
 Read a committed file with `git show <commit>:<path>`.
 Use a checkout when you need to run the code, not merely read that file.

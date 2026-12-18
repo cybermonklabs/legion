@@ -173,6 +173,42 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	}
 }
 
+// The architect that owns the issue asks for the round the controller asks for, and the round
+// names who asked: each claim that has run a worker records the architect's reasons, and the ask
+// each ready role gets states them. A round the architect asked for keeps its terms at boot, as
+// the controller's does (keepsItsTermsAtBoot), since no drift opened it either. The route judges
+// the grant (api's podActorOf and podOwner) before it asks; this test asks the daemon's side.
+//
+// The negative control is the controller's reasons written for every request: each role then
+// records "the project's controller asked for the replacement of this pod", where this test wants
+// the architect named.
+func TestPodUpdateTheArchitectAsksForNamesTheArchitectInItsReasons(t *testing.T) {
+	t.Parallel()
+	asked := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect), readyWorker(claim.RoleImplementer))
+	architect := rig.claimOf(claim.RoleArchitect).Token
+
+	answer, err := rig.s.requestPodUpdate(rig.ctx, podUpdateIssue, architect)
+	if want := (api.PodUpdateResponse{Round: podUpdateRound, Reasons: architectRequestedPodUpdateReasons, Opened: true}); err != nil || answer != want {
+		t.Fatalf("the architect's request answered %+v, %v; want %+v", answer, err, want)
+	}
+	for _, role := range asked {
+		if c := rig.awaitRound(role, podUpdateRound); c.UpdateReasons != architectRequestedPodUpdateReasons {
+			t.Errorf("the %s records the reasons %q, want %q", role, c.UpdateReasons, architectRequestedPodUpdateReasons)
+		}
+		rig.awaitAsked(role, podUpdateRound)
+	}
+	text := supervise.UpdateTask(podUpdateRound, architectRequestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
+	for _, ask := range rig.asks() {
+		if ask.Text != text {
+			t.Errorf("the ask to the %s says:\n%s\nwant:\n%s", ask.Role, ask.Text, text)
+		}
+	}
+	if !keepsItsTermsAtBoot(architectRequestedPodUpdateReasons) {
+		t.Error("a round the architect asked for does not keep its terms at boot, want it kept as the controller's is")
+	}
+}
+
 // A round the controller asked for over a pod that has drifted from nothing is carried by the
 // sweeps that follow to the replacement of its pod, as a drift's round is: a round open over the
 // pod its claims record goes on, drift or no drift (reconcileIssuePodUpdate). Once every role it
