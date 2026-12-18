@@ -17,6 +17,10 @@
 #   BJ_LANE         full or pull-request: the lane `runtime-inputs browser` keys the targets under
 #   BJ_CACHE        the cache's name, empty for no disk cache; BJ_CACHE_SAVE 1 keeps what the run
 #                   added to it (BJ_CACHE_OBJECT in the bucket, or /store/<name> for a local run)
+#   BJ_REUSE_TEST_RESULTS  1: Bazel takes a test result from the disk cache where it holds one,
+#                   and keeps each result it makes there; 0: every target runs
+#                   (--cache_test_results=no), and Bazel 8.9.0 keeps none of the run's test results
+#                   in the cache, since the flag marks each test spawn no-cache
 #   BJ_BUCKET       the build bucket, empty for a local run; BJ_OUT_OBJECT the outputs' archive
 #   BROWSER_IMAGE, BROWSER_CONTAINER_OPTIONS   what runtime-inputs keys as the browser container
 # It writes, under /work/out: bep.json and bazel-exit of the test run; testlogs/<package>/<name>/
@@ -46,7 +50,7 @@ fail_setup() { say "setup failed: $*"; echo "BJ-SETUP-FAILED $*"; echo BJ-DONE; 
 mkdir -p "$W/bin" "$W/home" "$W/tmp" "$W/rt" "$W/cache/disk" "$W/cache/repo" "$OUT" || fail_setup "cannot make the directories under $W"
 space() { say "disk $1: $(df -h "$W" | awk 'NR == 2 {print $3 " used, " $4 " free"}')"; }
 
-say "start, pod $(hostname), uid $(id -u), $(nproc) CPUs, commit $BJ_COMMIT, patch $BJ_PATCH, select $BJ_SELECT, lane $BJ_LANE, cache '${BJ_CACHE}' save $BJ_CACHE_SAVE, targets $BJ_TARGETS"
+say "start, pod $(hostname), uid $(id -u), $(nproc) CPUs, commit $BJ_COMMIT, patch $BJ_PATCH, select $BJ_SELECT, lane $BJ_LANE, cache '${BJ_CACHE}' save $BJ_CACHE_SAVE, reuse test results $BJ_REUSE_TEST_RESULTS, targets $BJ_TARGETS"
 [ "$(uname -m)" = x86_64 ] || fail_setup "the machine is $(uname -m), and the tools are fetched for x86_64"
 for tool in git curl jq python3 zstd tar sha256sum; do
   command -v "$tool" > /dev/null || fail_setup "the image holds no $tool"
@@ -249,7 +253,9 @@ if [ -s "$labels" ]; then
   space "before the test run"
 
   t=$(date +%s)
-  bazel --bazelrc="$W/runtime.bazelrc" test --config=ci --test_output=summary \
+  test_results=no
+  [ "$BJ_REUSE_TEST_RESULTS" != 1 ] || test_results=auto
+  bazel --bazelrc="$W/runtime.bazelrc" test --config=ci --test_output=summary --cache_test_results="$test_results" \
     --build_event_json_file="$OUT/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$labels"
   echo "$?" > "$OUT/bazel-exit"

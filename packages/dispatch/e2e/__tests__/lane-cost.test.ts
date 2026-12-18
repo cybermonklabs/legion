@@ -13,7 +13,11 @@
  *  The fixture keeps each blob report as `blob-report/<name>.jsonl`, text a reviewer can read, and
  *  each leg's Build Event Protocol file as `bep.jsonl`, since the e2e program reads every `.json`
  *  fixture as JSON and a BEP file is one JSON object a line; `layRecords()` lays the records out in
- *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it. */
+ *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it.
+ *
+ *  fixtures/lane-cost/cached-leg/ is CI run 49939336580's `bazel-bep-test-browser-2` leg, whose three
+ *  shards Bazel's remote cache served: its BEP's test events, without their output file lists, and
+ *  each shard's blob report cut to its first two attempts. */
 import { beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
@@ -88,10 +92,11 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-/** Lays the fixture's records out in `dir` as a leg uploads them: each blob report zipped as
- *  `report.jsonl` (shard 2's stored, the others deflated) and each `bep.jsonl` named `bep.json`. */
-function layRecords(dir: string): void {
-  cpSync(join(fixtures, "records"), dir, { recursive: true });
+/** Lays the fixture records under `from` out in `dir` as a leg uploads them: each blob report
+ *  zipped as `report.jsonl` (shard 2's stored, the others deflated) and each `bep.jsonl` named
+ *  `bep.json`. */
+function layRecords(dir: string, from = join(fixtures, "records")): void {
+  cpSync(from, dir, { recursive: true });
   for (const path of filesUnder(dir).filter((file) => file.endsWith(".jsonl"))) {
     const text = readFileSync(path, "utf8");
     if (path.endsWith("bep.jsonl")) {
@@ -162,7 +167,9 @@ const byTarget = [
 
 test("row-seconds by target, spec, project and stack count every attempt that ran and no skipped one", () => {
   const { err, out, status } = run(["--population", population, "--report", report]);
-  expect(err).toEqual([]);
+  expect(err).toEqual([
+    `no --records: ${report} cannot show which rows a cache served, so a target whose test result came from a cache counts its stored run's rows`,
+  ]);
   expect(status).toBe(0);
   expect(out).toEqual([
     "row-seconds 20.8 over 7 rows that ran",
@@ -291,17 +298,32 @@ test("a report whose every row was skipped, and an empty report, print UNKNOWN a
       JSON.stringify(whole).replaceAll(/"status":"(passed|failed)"/gu, '"status":"skipped"')
     )
   );
-  const allSkipped = run(["--population", population, "--report", skipped, "--budget", "100"]);
+  const allSkipped = run(["--population", population, "--report", skipped]);
   expect(allSkipped.status).toBe(2);
   expect(allSkipped.out).toEqual(["row-seconds UNKNOWN over 0 rows that ran"]);
   expect(allSkipped.err).toContain(`UNKNOWN: no row of ${skipped} ran, so it shows no row-seconds`);
-  expect(allSkipped.err).toContain("budget --budget 100: UNKNOWN, no row-seconds were read");
 
   const empty = reportWith((whole) => ({ ...whole, suites: [] }));
   const none = run(["--population", population, "--report", empty]);
   expect(none.status).toBe(2);
   expect(none.out).toEqual(["row-seconds UNKNOWN over 0 rows that ran"]);
   expect(none.err).toContain(`UNKNOWN: no row of ${empty} ran, so it shows no row-seconds`);
+
+  // With records, each target's timing still prints, and no share of row-seconds where none were
+  // read.
+  const withRecords = run([
+    "--population",
+    population,
+    "--report",
+    empty,
+    "--records",
+    shared,
+    "--budget",
+    "100",
+  ]);
+  expect(withRecords.status).toBe(2);
+  expect(withRecords.out).toContain("time outside rows: 22.0 s, UNKNOWN of row-seconds");
+  expect(withRecords.err).toContain("budget --budget 100: UNKNOWN, no row-seconds were read");
 
   const json = run(["--population", population, "--report", empty, "--json"]);
   expect(json.status).toBe(2);
@@ -724,6 +746,111 @@ test("a target whose result a cache served has no timing, so a timing budget is 
   expect(status).toBe(2);
 });
 
+// Bazel's remote cache served all three shards of CI run 49939336580's test-browser-2 leg, and
+// each one's blob report is the stored run's: its rows are no rows of this run's, so they count
+// no row-seconds, and the figures are UNKNOWN, each such target named.
+test("a target whose result a cache served counts no row-seconds, and a target this run executed still counts", () => {
+  const cachedLeg = directory("cached-leg");
+  layRecords(cachedLeg, join(fixtures, "cached-leg"));
+  const bep = join(cachedLeg, "bazel-bep-test-browser-2", "ordinary", "bep.json");
+  const shards = ["e2e_full_shard_101", "e2e_full_shard_17", "e2e_full_shard_22"].map(
+    (name) => `//packages/dispatch:${name}`
+  );
+  const served = (label: string, where: string) =>
+    `UNKNOWN: ${label}'s test result in ${where} came from a cache, so its blob reports hold a stored run's rows, which count no row-seconds`;
+  const leg = run(["--records", cachedLeg]);
+  expect(leg.out[0]).toBe("row-seconds UNKNOWN over 0 rows that ran");
+  expect(leg.out.filter((line) => /^(stack|project|target|spec) /u.test(line))).toEqual([]);
+  expect(leg.err).toEqual(expect.arrayContaining(shards.map((label) => served(label, bep))));
+  expect(leg.status).toBe(2);
+
+  // Control: the same leg with shard 17's result made by this run counts shard 17's two rows
+  // (1.754 s and 1.830 s), and still none of the two shards the cache served.
+  const mixed = directory("cached-leg");
+  layRecords(mixed, join(fixtures, "cached-leg"));
+  bepWith(mixed, (events) =>
+    events.map((event) => {
+      const result = event.testResult;
+      const ofShard17 = JSON.stringify(event.id).includes(`"label":"${shards[1]}"`);
+      if (!ofShard17 || typeof result !== "object" || result === null) return event;
+      return { ...event, testResult: { ...result, executionInfo: { strategy: "linux-sandbox" } } };
+    })
+  );
+  const mixedBep = join(mixed, "bazel-bep-test-browser-2", "ordinary", "bep.json");
+  const executed = run(["--records", mixed]);
+  expect(executed.out[0]).toBe("row-seconds 3.6 over 2 rows that ran");
+  expect(executed.out.filter((line) => line.startsWith("target "))).toEqual([
+    `target ${shards[1]} (UNKNOWN): 3.6 row-seconds, 100.0%, 2 rows`,
+  ]);
+  expect(executed.err).toEqual(
+    expect.arrayContaining([served(shards[0], mixedBep), served(shards[2], mixedBep)])
+  );
+  expect(executed.err).not.toContain(served(shards[1], mixedBep));
+  expect(executed.status).toBe(2);
+
+  // Fail closed: results of the leg that give no time, a BEP with no result of the leg's targets,
+  // and no BEP at all cannot show that this run made the rows, so they count none.
+  const timeFields = [
+    "testAttemptStart",
+    "testAttemptStartMillisEpoch",
+    "testAttemptDuration",
+    "testAttemptDurationMillis",
+  ];
+  const cases: {
+    name: string;
+    edit: (copy: string) => void;
+    why: (label: string, where: string) => string;
+  }[] = [
+    {
+      name: "untimed",
+      edit: (copy) =>
+        bepWith(copy, (events) =>
+          events.map((event) => {
+            const result = event.testResult;
+            if (typeof result !== "object" || result === null) return event;
+            return {
+              ...event,
+              testResult: Object.fromEntries(
+                Object.entries(result).filter(([key]) => !timeFields.includes(key))
+              ),
+            };
+          })
+        ),
+      why: served,
+    },
+    {
+      name: "resultless",
+      edit: (copy) =>
+        bepWith(copy, (events) => events.filter((event) => event.testResult === undefined)),
+      why: (label, where) =>
+        `UNKNOWN: ${where} holds no test result of ${label}, so whether a cache served it is not known, and its rows count no row-seconds`,
+    },
+    {
+      name: "no BEP",
+      edit: (copy) => rmSync(join(copy, "bazel-bep-test-browser-2", "ordinary", "bep.json")),
+      why: (label, where) =>
+        `UNKNOWN: there is no ${where}, so whether a cache served ${label}'s test result is not known, and its rows count no row-seconds`,
+    },
+  ];
+  const failClosed = cases.map(({ name, edit, why }) => {
+    const copy = directory("cached-leg");
+    layRecords(copy, join(fixtures, "cached-leg"));
+    edit(copy);
+    const where = join(copy, "bazel-bep-test-browser-2", "ordinary", "bep.json");
+    const { err, out, status } = run(["--records", copy]);
+    const named = shards.every((label) => err.includes(why(label, where)));
+    return { name, named, out: out[0], status };
+  });
+  expect(failClosed).toEqual(
+    cases.map(({ name }) => ({
+      name,
+      named: true,
+      out: "row-seconds UNKNOWN over 0 rows that ran",
+      status: 2,
+    }))
+  );
+});
+
 // Bazel's own attempts of a target (--flaky_test_attempts): a fast passing retry does not hide a
 // first attempt that ran past the limit.
 test("--target-max judges every Bazel attempt of a target, not only the last", () => {
@@ -848,6 +975,31 @@ test("without --population the stack is UNKNOWN and the budgets that need it ref
   const refused = run(["--report", report, "--real-budget", "8"]);
   expect(refused.status).toBe(2);
   expect(refused.err.join("\n")).toContain("--real-budget needs --population");
+});
+
+// A merged report holds a cached target's stored rows as if this run made them: only the BEP files
+// beside the records show which rows a cache served, so a row budget needs them.
+test("--budget and --real-budget need --records, whose BEP files show which rows a cache served", () => {
+  for (const flag of ["--budget", "--real-budget"]) {
+    const refused = run(["--population", population, "--report", report, flag, "100000"]);
+    expect({ flag, status: refused.status }).toEqual({ flag, status: 2 });
+    expect(refused.err).toContain(
+      `${flag} needs --records, whose BEP files show which rows a cache served`
+    );
+
+    // Control: the same command with the run's records meets the budget.
+    const met = run([
+      "--population",
+      population,
+      "--report",
+      report,
+      "--records",
+      shared,
+      flag,
+      "100000",
+    ]);
+    expect({ flag, err: met.err, status: met.status }).toEqual({ flag, err: [], status: 0 });
+  }
 });
 
 test("a blob report that is no zip, and a command line the usage does not take, exit 2", () => {

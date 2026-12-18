@@ -12,6 +12,9 @@ Its time is the duration of every attempt it ran, summed, since a retry is time 
 An attempt Playwright skipped counts no time, and a file whose every row was skipped is not listed.
 `e2e/tools/shard-weights.ts` reads a row's time the same way.
 `e2e/tools/lane-cost.ts` counts it the same way and prints a run's row-seconds by target, spec, project and stack, from the run's merged report or its target outputs.
+With the run's target outputs (`--records` or `--requests`), a target whose test result Bazel took from a cache counts no row-seconds, and the tool names it UNKNOWN: its outputs, blob reports among them, are a stored run's.
+So does a target whose BEP file holds no test result of it, or that has no BEP file, since whether a cache served it is not known.
+A merged report alone cannot show which rows a cache served, so the row budgets need the target outputs.
 A test runs once in each project that takes it:
 `chromium` by its file, and `iphone`, `webkit` and `firefox` by a tag in its title (packages/dispatch/e2e/README.md, "Projects").
 So a spec that four projects run can cost up to four times its tests.

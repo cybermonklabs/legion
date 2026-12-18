@@ -3,7 +3,9 @@
  *  catalog or GitHub: a refused argument must stop before any of them, which a PATH of stand-ins
  *  that record their own run shows, and a control run that gets past the arguments shows that the
  *  same stand-ins do record a call. The image rows run `--dry-run` in a repository of the test's
- *  own, whose commits hold ci.yaml with the anchor, with it moved, and without it. */
+ *  own, whose commits hold ci.yaml with the anchor, with it moved, and without it. The cache rows
+ *  run `--via local` against a stand-in docker whose pod leaves a BEP: a repeat run must measure
+ *  the targets again, so a test result a cache served is refused unless `--reuse-test-results`. */
 
 import { afterAll, describe, expect, test } from "bun:test";
 import {
@@ -403,6 +405,35 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
     },
     rowLimit("short")
   );
+
+  test(
+    "the Job tells its pod to run every target, and with --reuse-test-results to take cached results",
+    async () => {
+      const { env, repo, shas } = repository(fixture("ci.yaml"));
+      for (const [more, value] of [
+        [[], "0"],
+        [["--reuse-test-results"], "1"],
+      ] as const) {
+        const ran = await browserJob(
+          join(repo, "packages/dispatch/e2e/tools/browser-job.sh"),
+          [
+            "--commit",
+            shas[0],
+            "--targets",
+            "//packages/dispatch:e2e_all",
+            "--out",
+            join(scratch(), "out"),
+            "--dry-run",
+            ...more,
+          ],
+          { ...env, BROWSER_JOB_CATALOG_VALUES: join(fixtures, "catalog-values.txt") }
+        );
+        expect(ran.code).toBe(0);
+        expect(ran.stdout).toContain(`- {name: BJ_REUSE_TEST_RESULTS, value: "${value}"}`);
+      }
+    },
+    rowLimit("short", "short")
+  );
 });
 
 describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every end but an unread one", () => {
@@ -522,6 +553,133 @@ describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every en
       expect(await proc.exited).toBe(2);
       expect(performance.now() - signalled).toBeLessThan(15_000);
       expect(calls(called)).toMatch(deleted);
+    },
+    rowLimit("short")
+  );
+});
+
+describe("a repeat run measures the targets again: a result a cache served is refused unless --reuse-test-results", () => {
+  const cachedBep = join(fixtures, "..", "selection-replay", "bep-cached.jsonl");
+  const shard11 = "//packages/dispatch:e2e_pull_request_shard_11";
+  const shard101 = "//packages/dispatch:e2e_pull_request_shard_101";
+
+  /** A BEP of results this run made, one for each label. */
+  function executedBep(...labels: readonly string[]): string {
+    const file = join(scratch(), "bep.json");
+    const events = labels.map((label) =>
+      JSON.stringify({
+        id: { testResult: { attempt: 1, label, run: 1, shard: 1 } },
+        testResult: {
+          executionInfo: { strategy: "local" },
+          status: "PASSED",
+          testAttemptDurationMillis: "426339",
+        },
+      })
+    );
+    writeFileSync(file, `${events.join("\n")}\n`);
+    return file;
+  }
+
+  /** A `--via local` run of browser-job.sh at a commit of a repository of the test's own, whose
+   *  pod (fixtures/browser-job/fake-docker.sh) leaves `bep` as its bep.json; answers the run, its
+   *  records directory and the docker calls. */
+  async function localRun(bep: string, ...more: string[]) {
+    const { env, repo, shas } = repository(fixture("ci.yaml"));
+    const dir = scratch();
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "docker"),
+      `#!/bin/sh\nexec bash '${join(fixtures, "fake-docker.sh")}' "$@"\n`
+    );
+    chmodSync(join(bin, "docker"), 0o755);
+    const called = join(dir, "called");
+    const out = join(dir, "out");
+    const ran = await browserJob(
+      join(repo, "packages/dispatch/e2e/tools/browser-job.sh"),
+      [
+        "--commit",
+        shas[0],
+        "--targets",
+        `${shard11},${shard101}`,
+        "--out",
+        out,
+        "--via",
+        "local",
+        ...more,
+      ],
+      {
+        ...env,
+        BROWSER_JOB_LOCAL_CACHE: join(dir, "store"),
+        FAKE_BEP: bep,
+        FAKE_CALLED: called,
+        PATH: `${bin}:${env.PATH}`,
+      }
+    );
+    return { called: existsSync(called) ? readFileSync(called, "utf8") : "", out, ran };
+  }
+
+  test(
+    "a run whose BEP holds results a cache served exits 2, naming the cache and each target, and keeps its records",
+    async () => {
+      const repeat = await localRun(cachedBep, "--cache", "repeat");
+      expect(repeat.ran.code).toBe(2);
+      expect(repeat.ran.stderr).toContain(
+        `refused: 2 test results came from the cache 'repeat', not from this run, so their times and outputs are a stored run's: ${shard101} ${shard11}; pass --reuse-test-results to take a cached result`
+      );
+      expect(existsSync(join(repeat.out, "bep.json"))).toBe(true);
+      expect(repeat.called).toContain("-e BJ_REUSE_TEST_RESULTS=0");
+
+      // One result the server held, read by a run that named no cache.
+      const oneCached = join(scratch(), "bep.json");
+      writeFileSync(
+        oneCached,
+        `${JSON.stringify({ id: { testResult: { label: shard11 } }, testResult: { cachedLocally: true, status: "PASSED" } })}\n`
+      );
+      const uncached = await localRun(oneCached, "--no-cache");
+      expect(uncached.ran.code).toBe(2);
+      expect(uncached.ran.stderr).toContain(
+        `refused: 1 test result came from a cache, not from this run, so its time and outputs are a stored run's: ${shard11}; pass --reuse-test-results to take a cached result`
+      );
+    },
+    rowLimit("short", "short")
+  );
+
+  test(
+    "with --reuse-test-results the same BEP is the run's, and the pod is told to take cached results",
+    async () => {
+      const { called, out, ran } = await localRun(
+        cachedBep,
+        "--cache",
+        "repeat",
+        "--reuse-test-results"
+      );
+      expect(ran.code).toBe(0);
+      expect(ran.stderr).not.toContain("refused");
+      expect(existsSync(join(out, "bep.json"))).toBe(true);
+      expect(called).toContain("-e BJ_REUSE_TEST_RESULTS=1");
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "control: a BEP of results this run made passes",
+    async () => {
+      const { ran } = await localRun(executedBep(shard11, shard101), "--cache", "repeat");
+      expect(ran.code).toBe(0);
+      expect(ran.stderr).toContain("outputs in");
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "a BEP that is not JSON is refused as unknown, never passed as a run's",
+    async () => {
+      const bep = executedBep(shard11);
+      writeFileSync(bep, `${readFileSync(bep, "utf8")}{"id":`);
+      const { ran } = await localRun(bep, "--cache", "repeat");
+      expect(ran.code).toBe(2);
+      expect(ran.stderr).toContain("so whether a test result came from a cache is unknown");
     },
     rowLimit("short")
   );
