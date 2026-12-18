@@ -38,7 +38,8 @@ func rewriteDefineTourSteps() []tourStep {
 					Body: map[string]any{"instructions": "Make it shorter."}, As: alice,
 				}
 			},
-			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NotFound}},
+			Missing:           []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NotFound}},
+			RefusesUndeclared: true,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Status: http.StatusOK,

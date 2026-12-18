@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -46,8 +47,8 @@ func instructionsBlock(instructions string) string {
 
 // A Rewrite's instructions hold at most 2,000 characters, counted as code points once the white
 // space at both ends is trimmed: 2,001 are refused before any run starts, and 2,000 start one,
-// which keeps them trimmed. A Rewrite with no instructions, an instructed one with an empty body
-// and one of white space alone each start a run with none.
+// which keeps them trimmed. A Rewrite with no instructions, and an instructed one with no body,
+// with `{}` and with white space alone, each start a run with none.
 func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}})
@@ -82,7 +83,8 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 		send func(id string) *httptest.ResponseRecorder
 	}{
 		{"a Rewrite with no instructions", rig.rewriteWithout},
-		{"an empty body", func(id string) *httptest.ResponseRecorder { return rig.rewriteWith(id, map[string]any{}) }},
+		{"an instructed Rewrite with no body", func(id string) *httptest.ResponseRecorder { return rig.rewriteWith(id, nil) }},
+		{"`{}`", func(id string) *httptest.ResponseRecorder { return rig.rewriteWith(id, map[string]any{}) }},
 		{"white space alone", func(id string) *httptest.ResponseRecorder {
 			return rig.rewriteWith(id, map[string]any{"instructions": " \n\t "})
 		}},
@@ -110,37 +112,173 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	}
 }
 
-// POST /asks/{id}/rewrites takes no instructions: a body that carries them is refused by name,
-// naming the route they go to, before the ask is read, so no run starts without them and no
-// model is asked; an empty body is still today's Rewrite.
-func TestARewriteBodyThatCarriesInstructionsIsRefusedByName(t *testing.T) {
+// POST /asks/{id}/rewrites takes no body. An empty one and one of white space alone are the
+// Rewrite with no instructions; a body that holds anything else, `{}` among them, since no page of
+// any release sends one, is refused before the ask is read, naming what it holds and, where it
+// holds instructions, the route they go to. A refused request starts no run and asks no model.
+func TestARewriteTakesNoBody(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
-	id := rig.ask(rewriteQuestion)
-	refused := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites",
-		map[string]any{"instructions": "Make it shorter."}, "alice")
-	if refused.Code != http.StatusBadRequest {
-		t.Fatalf("instructions sent to /rewrites: %d %s, want 400", refused.Code, refused.Body.String())
-	}
-	wantCode(t, refused, "INVALID_JSON")
-	if !strings.Contains(refused.Body.String(), "/asks/{id}/instructed-rewrites") {
-		t.Fatalf("the refusal %s does not name POST /asks/{id}/instructed-rewrites", refused.Body.String())
-	}
-	if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
-		t.Fatalf("%d runs after the refused Rewrite, want none", runs)
+	for _, row := range []struct {
+		name, body string
+		names      []string
+	}{
+		{"instructions", `{"instructions":"x"}`, []string{`"instructions"`, "POST /asks/{id}/instructed-rewrites"}},
+		{"a member it does not know", `{"foo":1}`, []string{`"foo"`}},
+		{"an object of no member", `{}`, []string{"an empty JSON object"}},
+		{"no JSON object", `"Make it shorter."`, []string{"a JSON string"}},
+	} {
+		id := rig.ask(rewriteQuestion)
+		refused := httptest.NewRecorder()
+		rig.handler.ServeHTTP(refused, rawDispatchRequest(http.MethodPost, "/api/v1/asks/"+id+"/rewrites", row.body, "alice"))
+		code, text := refusalOf(t, refused)
+		for _, name := range row.names {
+			if refused.Code != http.StatusBadRequest || code != "INVALID_JSON" || !strings.Contains(text, name) {
+				t.Errorf("%s: answered %d %s %q, want 400 INVALID_JSON naming %s", row.name, refused.Code, code, text, name)
+			}
+		}
+		if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
+			t.Errorf("%s: %d runs after the refused Rewrite, want none", row.name, runs)
+		}
 	}
 	if asked := len(rig.rewriteRequests()); asked != 0 {
-		t.Fatalf("the refused Rewrite asked the model %d times, want none", asked)
+		t.Fatalf("the refused Rewrites asked the model %d times, want none", asked)
 	}
 
-	started := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", map[string]any{}, "alice")
-	if started.Code != http.StatusAccepted {
-		t.Fatalf("an empty body: %d %s, want 202", started.Code, started.Body.String())
+	for _, row := range []struct{ name, body string }{{"an empty body", ""}, {"white space alone", " \n\t "}} {
+		id := rig.ask(rewriteQuestion)
+		started := httptest.NewRecorder()
+		rig.handler.ServeHTTP(started, rawDispatchRequest(http.MethodPost, "/api/v2/asks/"+id+"/rewrites", row.body, "alice"))
+		if started.Code != http.StatusAccepted {
+			t.Fatalf("%s: %d %s, want 202", row.name, started.Code, started.Body.String())
+		}
+		if answer := decodeBody[askRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != "" {
+			t.Fatalf("%s answered %+v, want a run started with no instructions", row.name, answer)
+		}
+		rig.waitRewrite(id, model.RewriteRewritten)
 	}
-	if answer := decodeBody[askRewriteAnswer](t, started); !answer.Started || answer.Rewrite.Instructions != "" {
-		t.Fatalf("an empty body answered %+v, want a run started with no instructions", answer)
+}
+
+// POST /asks/{id}/instructed-rewrites refuses a body whose instructions it cannot read, before the
+// ask is read, at /api/v1 and /api/v2 alike: one that holds a member the route does not declare,
+// named, such as a misspelled "instruction", and instructions of null. Each would otherwise be a
+// Rewrite with no instructions, answered 202, of words no run read. No run starts and no model is
+// asked.
+func TestAnInstructedRewriteBodyItCannotReadIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	for _, row := range []struct {
+		name, version string
+		body          map[string]any
+		names         string
+	}{
+		{"a misspelled member", "v1", map[string]any{"instruction": "Make it shorter."}, `"instruction"`},
+		{"a member beside the instructions", "v2", map[string]any{"instructions": "Make it shorter.", "tone": "warm"}, `"tone"`},
+		{"instructions of null", "v1", map[string]any{"instructions": nil}, "instructions are null"},
+		{"instructions of null", "v2", map[string]any{"instructions": nil}, "instructions are null"},
+	} {
+		id := rig.ask(rewriteQuestion)
+		refused := dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+row.version+"/asks/"+id+"/instructed-rewrites", row.body, "alice")
+		if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_JSON" || !strings.Contains(text, row.names) {
+			t.Errorf("%s at %s: answered %d %s %q, want 400 INVALID_JSON naming %s", row.name, row.version, refused.Code, code, text, row.names)
+		}
+		if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
+			t.Errorf("%s at %s: %d runs after the refused Rewrite, want none", row.name, row.version, runs)
+		}
 	}
-	rig.waitRewrite(id, model.RewriteRewritten)
+	if asked := len(rig.rewriteRequests()); asked != 0 {
+		t.Fatalf("the refused Rewrites asked the model %d times, want none", asked)
+	}
+}
+
+// A person who cannot read an ask's private project is answered of it exactly as of an ask that
+// does not exist (INFRA-6168), whatever body a Rewrite request sends: a body either route refuses
+// gets one answer, status and body, for both, so the refusal tells no one the private ask is there,
+// and a body each route takes gets the 404 of an id no ask has. The project's owner then has the
+// ask rewritten, so the hidden ask is one that is there to be told apart from the missing one.
+func TestARewriteOfAnAskTheCallerCannotReadAnswersAsAMissingAsk(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	hidden := rig.ask(rewriteQuestion)
+	const missing = "00000000-0000-4000-8000-000000000001"
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		update projects set owner = 'alice', visibility = 'private' where key = (select project_key from issues where key = $1)`,
+		rig.issue); err != nil {
+		t.Fatalf("make the ask's project private: %v", err)
+	}
+	over, err := json.Marshal(map[string]string{"instructions": strings.Repeat("a", 2_001)})
+	if err != nil {
+		t.Fatalf("encode instructions over their bound: %v", err)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, row := range []struct {
+			name, route, body string
+			status            int
+		}{
+			{"a plain Rewrite with a body", "rewrites", `{"foo":1}`, http.StatusBadRequest},
+			{"an instructed Rewrite with a member it does not declare", "instructed-rewrites", `{"instruction":"x"}`, http.StatusBadRequest},
+			{"an instructed Rewrite of instructions over their bound", "instructed-rewrites", string(over), http.StatusBadRequest},
+			{"a plain Rewrite", "rewrites", "", http.StatusNotFound},
+			{"an instructed Rewrite", "instructed-rewrites", `{"instructions":"Make it shorter."}`, http.StatusNotFound},
+		} {
+			answer := func(id string) *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, rawDispatchRequest(http.MethodPost, version+"/asks/"+id+"/"+row.route, row.body, "bob"))
+				return response
+			}
+			absent, private := answer(missing), answer(hidden)
+			if want := strings.ReplaceAll(absent.Body.String(), missing, hidden); absent.Code != row.status ||
+				private.Code != absent.Code || private.Body.String() != want {
+				t.Errorf("%s, %s: an ask in a private project bob cannot read answers %d %s, and an ask that does not exist %d %s, want one answer, %d",
+					version, row.name, private.Code, private.Body.String(), absent.Code, absent.Body.String(), row.status)
+			}
+		}
+	}
+	if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, hidden); runs != 0 {
+		t.Fatalf("bob's requests left %d runs of the hidden ask, want none", runs)
+	}
+	if owner := rig.rewriteWithout(hidden); owner.Code != http.StatusAccepted {
+		t.Fatalf("the project's owner's Rewrite of the hidden ask: %d %s, want 202", owner.Code, owner.Body.String())
+	}
+	rig.waitRewrite(hidden, model.RewriteRewritten)
+}
+
+// POST /asks/{id}/rewrites takes no body, so neither document declares one for it, and a client
+// generated from either sends none; POST /asks/{id}/instructed-rewrites declares its body, which
+// it does not require, since no body is a Rewrite with no instructions.
+func TestTheDocumentsDeclareABodyForTheInstructedRewriteAlone(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		var document struct {
+			Paths map[string]map[string]json.RawMessage `json:"paths"`
+		}
+		if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
+			t.Fatalf("read the /api/v%d document: %v", version, err)
+		}
+		bodyOf := func(route string) (declared, required bool) {
+			t.Helper()
+			post, ok := document.Paths[fmt.Sprintf("/api/v%d%s", version, route)]["post"]
+			if !ok {
+				t.Fatalf("the /api/v%d document describes no POST %s", version, route)
+			}
+			var operation struct {
+				RequestBody *struct {
+					Required bool `json:"required"`
+				} `json:"requestBody"`
+			}
+			if err := json.Unmarshal(post, &operation); err != nil {
+				t.Fatalf("read POST %s: %v", route, err)
+			}
+			return operation.RequestBody != nil, operation.RequestBody != nil && operation.RequestBody.Required
+		}
+		if declared, _ := bodyOf("/asks/{id}/rewrites"); declared {
+			t.Errorf("the /api/v%d document declares a request body for POST /asks/{id}/rewrites, which takes none", version)
+		}
+		if declared, required := bodyOf("/asks/{id}/instructed-rewrites"); !declared || required {
+			t.Errorf("the /api/v%d document declares POST /asks/{id}/instructed-rewrites's body %v and required %v, want declared and not required",
+				version, declared, required)
+		}
+	})
 }
 
 // countContaining is how many of requests hold text.
