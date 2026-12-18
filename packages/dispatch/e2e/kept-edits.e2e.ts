@@ -905,9 +905,9 @@ test("safe delete: rows: adds nothing: a replayed row goes only on its frame's r
     const { rows, sockets, x } = started;
     const unstored = await rowsNotStored(document.id, rows);
     expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
+    const held = gate;
     // The store stays held for WATCH_MS while the rows are watched, then is let go: a row that goes
     // while it is held goes with its edit outside doc_updates, which the watch below refuses.
-    const held = gate;
     const letGo = sleep(WATCH_MS)
       .then(() => held.commit())
       .catch((error: unknown) => error);
@@ -986,50 +986,72 @@ test("safe delete: rows: adds nothing: a failed store closes the socket with 441
   }
 });
 
+// The replay writes no copy of another tab's rows (#8370's restore, merged into S1): each row is
+// applied as the server's, sent as the bytes it was stored as, and goes only on the server's
+// receipt for a frame that carried it (`pending-sync.ts`, `restoredRows`). So IndexedDB refusing
+// every new row this tab writes loses nothing: no row of Y goes before doc_updates holds its edit,
+// and no copy of them is stored.
 // SLOW(>=2s): tab Y types offline, and tab X's replay of its rows meets a store that refuses
-// every new row, watched for the store's window.
-test("safe delete: rows: a refused copy keeps the source row", async ({ browser }) => {
-  test.setTimeout(120_000);
+// every new row while Postgres's store is held for WATCH_MS, and the rows are read until each has
+// gone.
+test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each source row until doc_updates holds its edit", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
   const document = await savedEditDocument("Rows refused copy notes");
   const typed = "Typed in tab Y.";
   const alice = await asUser(browser, "alice");
+  let gate: StoreGate | undefined;
   try {
     const rows = await savedOffline(alice, document, typed);
-    // The rows tab X's replay records again as its own: those whose edit Postgres lacks. A row
-    // Postgres already holds - an update the editor derived and sent before Y went offline - adds
-    // nothing, is resent, and goes on its frame's receipt ("Adds nothing").
-    const copied = await rowsNotStored(document.id, rows);
-    expect(copied.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
+    const unstored = await rowsNotStored(document.id, rows);
+    expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
+    gate = await holdDocumentLock(document.id, Date.now() + STORE_GATE_WAIT_MS);
     const x = await alice.newPage();
-    // IndexedDB refuses each new row this tab writes: the transaction that adds it aborts. The tab
-    // types nothing, so each row it adds is a copy its replay records.
+    // IndexedDB refuses each new row this tab writes: the transaction that adds it aborts.
     await x.addInitScript(() => {
       const add = IDBObjectStore.prototype.add;
       IDBObjectStore.prototype.add = function (this: IDBObjectStore, value, key) {
         const request = add.call(this, value, key);
-        if (this.name === "edits") {
-          this.transaction.abort();
-          Object.assign(window, {
-            __refusedCopies: Number(Reflect.get(window, "__refusedCopies") ?? 0) + 1,
-          });
-        }
+        if (this.name === "edits") this.transaction.abort();
         return request;
       };
     });
     await openWritable(x, document);
     await expect(documentEditor(x), "tab X's replay applied Y's rows").toContainText(typed);
-    await expect
-      .poll(() => x.evaluate(() => Number(Reflect.get(window, "__refusedCopies") ?? 0)), {
-        message: "IndexedDB refused the copies tab X's replay wrote",
-      })
-      .toBeGreaterThan(0);
-    await rowsStay(x, document.id, copied, "the source row stays");
+    const held = gate;
+    // The store stays held for WATCH_MS while the rows are watched, then is let go: a row that goes
+    // while it is held goes with its edit outside doc_updates, which the watch below refuses.
+    const letGo = sleep(WATCH_MS)
+      .then(() => held.commit())
+      .catch((error: unknown) => error);
+    const gone = new Set<string>();
+    for (const deadline = Date.now() + 60_000; gone.size < unstored.length; ) {
+      expect(Date.now(), "every unstored row of Y went once the store held its edit").toBeLessThan(
+        deadline
+      );
+      for (const name of await missingRows(x, document.id, unstored)) {
+        if (gone.has(name)) continue;
+        gone.add(name);
+        const row = unstored.filter((candidate) => rowName(candidate) === name);
+        expect(
+          await clocksNotStored(document.id, row),
+          "the edit is in doc_updates when the row goes"
+        ).toEqual([]);
+      }
+      // A row goes with nothing on the page to say so, so the store is read again and again; a
+      // twentieth of a second between reads finds a row soon after it went.
+      await sleep(50);
+    }
+    const committed = await letGo;
+    if (committed instanceof Error) throw committed;
     const clients = new Set(rows.map((row) => row.clientId));
     expect(
       (await storedRows(x, document.id)).filter((row) => !clients.has(row.clientId)),
       "no copy of the rows is stored"
     ).toEqual([]);
   } finally {
+    await gate?.close();
     await alice.close();
   }
 });
