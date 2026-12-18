@@ -93,8 +93,9 @@ describe("a provider's own refusal text", () => {
  * `50f3686d`, one text in all three; dispatch://LINUX-2309/artifact/refused-turns-md, part 2). */
 const CYBER_POLICY_REFUSAL =
   "cyber_policy: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. Otherwise, confirm that the access_programs.cyber parameter is set to the appropriate tier, and note that some cybersecurity requests are still limited, even when Daybreak is on.";
-/** The error of a call the host's hold held (`cyberPolicyHoldMessage`,
- * `packages/coding-agent/src/session/cyber-policy-closure.ts:13-18` at Oh My Pi `7d9fff6d`). */
+/** The error of a call the hold of an older build held (`cyberPolicyHoldMessage`,
+ * `packages/coding-agent/src/session/cyber-policy-closure.ts:13-18` at Oh My Pi `7d9fff6d`); the
+ * pinned build has no hold. */
 const CYBER_POLICY_HOLD =
   "OpenAI refused content of this session (cyber_policy); no request goes to openai/gpt-6.2-sol or another OpenAI route until the root session's next input from outside it.";
 const CYBER_POLICY: ProviderTurnOutcome = { kind: "content-filter", category: "cyber_policy" };
@@ -109,9 +110,10 @@ describe("OpenAI's cyber_policy texts", () => {
   });
 
   test("the host's cyber_policy reasons are a content filter, wrapped or not", () => {
-    // The reason of the host's switch before a call on a held route
-    // (`session/turn-recovery.ts:2630-2642` at Oh My Pi `7d9fff6d`), and of its walk after the
-    // refused call (`Request failed: <errorMessage>`, `:3241`).
+    // The reason of the switch an older build, Oh My Pi `7d9fff6d`, made before a call on a held
+    // route (`session/turn-recovery.ts:2630-2642` there), and of the walk after a refused call
+    // (`Request failed: <errorMessage>`, `:3241` there and `:3832` at
+    // v18.18.6-sami.20261215-204018), or after that older build's held call.
     for (const reason of [
       "OpenAI refused this turn's content (cyber_policy)",
       `Request failed: ${CYBER_POLICY_REFUSAL}`,

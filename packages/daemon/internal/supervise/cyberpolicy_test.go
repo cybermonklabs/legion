@@ -15,9 +15,9 @@ import (
 
 // The cases of this file hold the daemon to one rule for every model fallback
 // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98). A refusal OpenAI gives a
-// session's content for cyber policy clears, as every model failure the plugin falls back from
-// does: the turn goes on in the same session on the next model of its chain, and the refused
-// model's cooldown, which no prompt of the daemon's ends, decides when the session goes back to it.
+// session's content for cyber policy clears, as every model failure Oh My Pi falls back from does:
+// the turn goes on in the same session on a model of another family in its chain, where one is
+// left, and the pinned Oh My Pi itself cools no route for the refusal (session/refusal-scope.ts).
 // A claim a daemon before this one failed for such a refusal, and held, is retried as any claim
 // failed for a provider error that cannot clear, resuming its recorded session.
 
