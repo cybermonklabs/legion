@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/record",

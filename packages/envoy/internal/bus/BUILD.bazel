@@ -60,6 +60,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/contracts",
@@ -340,8 +341,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cistore",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",

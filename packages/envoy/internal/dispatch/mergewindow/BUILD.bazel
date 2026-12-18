@@ -20,9 +20,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/buildversion",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",
@@ -96,7 +96,6 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",

@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/wakepace",
+        "//packages/envoy/clock",
         "//packages/envoy/fileerr",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",

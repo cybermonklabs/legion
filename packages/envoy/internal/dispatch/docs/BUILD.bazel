@@ -118,7 +118,6 @@ go_library(
         "storedorder.go",
         "task_progress.go",
         "testhooks.go",
-        "testhooks_late_publication.go",
         "testhooks_rooms.go",
         "testhooks_task_progress.go",
         "tree.go",
