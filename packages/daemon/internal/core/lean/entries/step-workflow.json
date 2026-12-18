@@ -5535,6 +5535,21 @@
       "test": "TestLean_Faults_OnMainOutside_facts"
     },
     {
+      "name": "Workflow.Main9982Rules.merged_gate_asks_no_read",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_merged_gate_asks_no_read"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.merged_gate_asks_no_read",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_merged_gate_asks_no_read"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.open_gate_asks_read",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_open_gate_asks_read"
+    },
+    {
       "name": "Workflow.Faults.MergedSentBack.outside_fires",
       "module": "Cores.Workflow.Faults.MergedSentBack",
       "test": "TestLean_Faults_MergedSentBack_outside_fires"
@@ -7349,6 +7364,16 @@
       "test": "TestLean_Faults_OnMainOutside_refutes",
       "valid": "Workflow.Faults.OnMainOutside.controls",
       "valid_test": "TestLean_Faults_OnMainOutside_controls"
+    },
+    {
+      "id": "merged-gate-reads",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedGateReads",
+      "refutes": "Workflow.Main9982Rules.merged_gate_asks_no_read",
+      "witness": "Workflow.Faults.MergedGateReads.refutes",
+      "test": "TestLean_Faults_MergedGateReads_refutes",
+      "valid": "Workflow.Faults.MergedGateReads.control",
+      "valid_test": "TestLean_Faults_MergedGateReads_control"
     },
     {
       "id": "returns-on-main-outside",

@@ -3389,6 +3389,36 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// Main's #9982 rule 7b (22fa0ba1, workflow/attestation.go:867-871, read through onMain), the copy's
+			// Witnesses/MergedGate.lean merged_unread_moves: m at its merge's gate, its own pull request #7 merged
+			// to main and loaded as the issue's, no read of its head h, a done: the gate asks no read of merged
+			// work, and m stands as merged: verifying at its merge. A Go that asks the read at the gate
+			// (attest.go mergeAttested before 7b) answers read_attestations first.
+			name:   "merged_gate_no_read_moves",
+			start:  gateMergedUnread(false),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged gate with no read of its head", effects[0], workflow.EffectNotice,
+					workflow.EffectTakeMerge, workflow.EffectEndStep)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskVerifying || m.At != 2 {
+					t.Fatalf("the settle left m %s at %d; want it verifying at its merge, 2", m.State, m.At)
+				}
+			},
+		},
+		{
+			// Rule 7b, the copy's Witnesses/Main9982.lean merged_gate_asks_no_read: the same with o running, so the
+			// gate stays shut: no read of m's merged head is asked, and nothing moves.
+			name:   "merged_gate_shut_asks_no_read",
+			start:  gateMergedUnread(true),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a shut merged gate with no read of its head", effects[0])
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Wait != workflow.WaitAttestation {
+					t.Fatalf("the settle left m %s at %d waiting %q; want it waiting for attestation at 1", m.State, m.At, m.Wait)
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
 			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
 			// carried it): its read can never be asked, so the settle returns c to its implementation step.
@@ -3508,6 +3538,18 @@ func gateMergedHead(intoBase, loaded bool) workflow.State {
 	if loaded {
 		s.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h", Repo: "o/r", Number: 7, Task: "m",
 			MergedIntoIssueBase: intoBase}
+	}
+	return s
+}
+
+// gateMergedUnread is gateMergedHead(false, true) with no read of m's head h, and, where shut, a task o
+// that implements and runs, so the gate stays shut: Witnesses/MergedGate.lean's and Main9982.lean's fixture.
+func gateMergedUnread(shut bool) workflow.State {
+	s := gateMergedHead(false, true)
+	s.Tasks[1].JoinedInputs = nil
+	if shut {
+		impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
+		s.Tasks = append(s.Tasks, workflow.Task{ID: "o", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning})
 	}
 	return s
 }

@@ -500,6 +500,7 @@ MODULES = {
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.MergedGateReads",
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
         "Cores.Workflow.Faults.MergedHeadProves",
@@ -557,6 +558,7 @@ MODULES = {
         "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
+        "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.MergedNeverBackReport",
@@ -595,6 +597,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
+        "Cores.Workflow.Witnesses.Main9982",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.NoFailedInputs",
@@ -772,6 +775,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.MergedGateReads": [
+        "Cores.Workflow.Main9982Rules",
+        "Cores.Workflow.Witnesses.Main9982",
     ],
     "Cores.Workflow.Faults.MergedGateUnloaded": [
         "Cores.Workflow.MergedGate",
@@ -969,6 +976,9 @@ MODULES = {
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.Main9982Rules": [
+        "Cores.Workflow.GateRules",
+    ],
     "Cores.Workflow.MergedGate": [
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Rows.EnterExact",
@@ -987,6 +997,7 @@ MODULES = {
     ],
     "Cores.Workflow.MergedNeverBackWalk": [
         "Cores.Workflow.C5",
+        "Cores.Workflow.GateRules",
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.Rows.Inputs",
     ],
@@ -1183,6 +1194,9 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.Workflow.Witnesses.Main9982": [
+        "Cores.Workflow.Witnesses.MergedGate",
     ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",

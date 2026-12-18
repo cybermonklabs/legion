@@ -2004,3 +2004,34 @@ func TestLean_Faults_MergedHeld_refutes_settled(t *testing.T) {
 func TestLean_Faults_MergedHeld_refutes_report(t *testing.T) {
 	faultsMergedHeld.Check(t, "Workflow.Faults.MergedHeld.refutes_report")
 }
+
+var main9982Rules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Main9982Rules",
+	"Workflow.Main9982Rules.merged_gate_asks_no_read")
+
+func TestLean_Main9982Rules_merged_gate_asks_no_read(t *testing.T) {
+	main9982Rules.Check(t, "Workflow.Main9982Rules.merged_gate_asks_no_read")
+}
+
+var witnessesMain9982 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Main9982",
+	"Workflow.Witnesses.Main9982.merged_gate_asks_no_read",
+	"Workflow.Witnesses.Main9982.open_gate_asks_read")
+
+func TestLean_Witnesses_Main9982_merged_gate_asks_no_read(t *testing.T) {
+	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.merged_gate_asks_no_read")
+}
+
+func TestLean_Witnesses_Main9982_open_gate_asks_read(t *testing.T) {
+	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.open_gate_asks_read")
+}
+
+var faultsMergedGateReads = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedGateReads",
+	"Workflow.Faults.MergedGateReads.control",
+	"Workflow.Faults.MergedGateReads.refutes")
+
+func TestLean_Faults_MergedGateReads_control(t *testing.T) {
+	faultsMergedGateReads.Check(t, "Workflow.Faults.MergedGateReads.control")
+}
+
+func TestLean_Faults_MergedGateReads_refutes(t *testing.T) {
+	faultsMergedGateReads.Check(t, "Workflow.Faults.MergedGateReads.refutes")
+}

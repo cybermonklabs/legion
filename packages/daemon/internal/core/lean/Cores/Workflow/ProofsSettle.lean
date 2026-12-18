@@ -484,6 +484,13 @@ theorem whole_finishRounds : ∀ (fuel : Nat) (st : Stepping), Whole st (finishR
 
 theorem whole_finishAttested (st : Stepping) : Whole st (finishAttested st) := whole_finishRounds _ st
 
+/-- The gate's read (`mergeAttested`): none for a task whose work is on main, else `queueAttestationRead`. -/
+theorem same_gateQueue (F : Stepping) (t : Task) :
+    Same F (if onMain t = true then F else queueAttestationRead F F.s t) := by
+  split
+  · exact Same.refl _
+  · exact same_queue _ _ _
+
 theorem whole_mergeAttested (st : Stepping) (ti : Nat) : Whole st (mergeAttested st ti).2 := by
   unfold mergeAttested
   simp only [Id.run_bind]
@@ -495,11 +502,11 @@ theorem whole_mergeAttested (st : Stepping) (ti : Nat) : Whole st (mergeAttested
       split
       · refine ⟨_, Or.inr rfl, fun h => ?_⟩
         cases h
-        exact (whole_finishAttested st).trans (same_queue _ _ _).whole
+        exact (whole_finishAttested st).trans (same_gateQueue _ _).whole
       · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
     · intro h
       cases h
-  · exact (whole_finishAttested st).trans (same_queue _ _ _).whole
+  · exact (whole_finishAttested st).trans (same_gateQueue _ _).whole
 
 /-! ### `passAttested`: the pass recorded, then the merge's gate -/
 

@@ -95,6 +95,9 @@ import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
 import Cores.Workflow.Faults.GateUnreadWaits
 import Cores.Workflow.Faults.AttesterUnreadWaits
+import Cores.Workflow.Witnesses.Main9982
+import Cores.Workflow.Main9982Rules
+import Cores.Workflow.Faults.MergedGateReads
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.Witnesses.EntryZeroRuns
 import Cores.Workflow.Witnesses.StationaryMove
