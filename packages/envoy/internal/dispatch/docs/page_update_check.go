@@ -203,16 +203,23 @@ func (instance *roomInstance) refuseSuffix(client crdt.ClientID, from uint64) {
 }
 
 // refusedSuffixesOf is, of the suffixes the instance knows refused, those ranges holds a struct
-// of: each client with the first clock of its refused suffix, sorted by client; nil for none.
+// of (refusedSuffixesIn).
 func (instance *roomInstance) refusedSuffixesOf(ranges []guardedRange) [][2]uint64 {
 	instance.refusedMu.Lock()
 	defer instance.refusedMu.Unlock()
-	if len(instance.refused) == 0 {
+	return refusedSuffixesIn(instance.refused, ranges)
+}
+
+// refusedSuffixesIn is, of refused (by client, the first clock of each refused suffix), the
+// suffixes ranges holds a struct of: each client with the first clock of its refused suffix,
+// sorted by client; nil for none.
+func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) [][2]uint64 {
+	if len(refused) == 0 {
 		return nil
 	}
 	hit := make(map[crdt.ClientID]uint64)
 	for _, r := range ranges {
-		if from, ok := instance.refused[r.client]; ok && r.clock+r.length > from {
+		if from, ok := refused[r.client]; ok && r.clock+r.length > from {
 			hit[r.client] = from
 		}
 	}
@@ -224,6 +231,31 @@ func (instance *roomInstance) refusedSuffixesOf(ranges []guardedRange) [][2]uint
 		pairs = append(pairs, [2]uint64{uint64(client), hit[client]})
 	}
 	return pairs
+}
+
+// guardedPartRefused reports whether update, a guarded entry its append has just stored in part,
+// holds a struct of a suffix the document refused, as doc_refused_clients records it once that
+// append has returned. The append's cut read that table under the document's lock
+// (cutRefusedGuards), so this read sees every refusal that cut a part of update. A refusal that
+// committed after the cut counts as well, and so does a read that fails: each costs the frame only
+// its 1, and the page sends its row again, which the room then refuses with the message.
+func (s *Service) guardedPartRefused(room string, update []byte) bool {
+	ranges, err := insertedRanges(update)
+	if err != nil {
+		s.log().Error("dispatch: read the structs of a guarded document update after its append", "room", room, "error", LoggedFault(err))
+		return true
+	}
+	rooms, err := s.store.Pool.Rooms()
+	if err != nil {
+		s.log().Error("dispatch: reach the document store after a guarded append", "room", room, "error", LoggedFault(err))
+		return true
+	}
+	refused, err := readRefusedSuffixes(context.Background(), rooms, room)
+	if err != nil {
+		s.log().Error("dispatch: read the document's refused clients after a guarded append", "room", room, "error", LoggedFault(err))
+		return true
+	}
+	return len(refusedSuffixesIn(refused, ranges)) > 0
 }
 
 // refuseRefusedSuffixes refuses at once a page's update that carries a struct of a suffix the

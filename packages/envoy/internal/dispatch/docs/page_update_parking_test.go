@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,17 +44,29 @@ func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusF
 	return service, room, a, b, f, logs
 }
 
-// U's append is already waiting inside appendRoomTx on the document's advisory lock when
-// another page supplies P. The refusal uses a one-connection pool whose session holds that
-// lock, so its transaction can reacquire it and commit while the append remains blocked.
-// Reading refused clients before acquiring the advisory lock would miss that committed
-// refusal and store U after the lock is released.
-func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) {
-	t.Parallel()
+// inflightGuardedRefusal is the rig of the in-flight refusal tests, at the moment a landing's
+// refusal has committed while the sender's guarded append still waits for the document's lock.
+type inflightGuardedRefusal struct {
+	database                *store.Store
+	room                    string
+	service                 *Service
+	server                  *httptest.Server
+	sender, predecessorPage *statusFramePage
+	// release gives the document's lock back, so the sender's append continues.
+	release func()
+}
+
+// holdInflightGuardedRefusal stores f's base and opens two writable pages. The sender sends
+// frame, whose guarded part waits for P, and its append is already waiting inside appendRoomTx on
+// the document's advisory lock when the other page supplies P. The refusal uses a one-connection
+// pool whose session holds that lock, so its transaction can reacquire it and commit while the
+// append remains blocked. Reading refused clients before acquiring the advisory lock would miss
+// that committed refusal and store U after the lock is released.
+func holdInflightGuardedRefusal(t *testing.T, f guardedHistory, frame []byte) inflightGuardedRefusal {
+	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	room := createDocument(t, database, "Earlier.")
-	f := makeGuardedHistory(t, true)
 	lockStore := storetest.SingleConnection(t, database)
 	versioned := NewPgVersioned(lockStore)
 	logs, logger := testLogger(slog.LevelWarn)
@@ -100,7 +114,7 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 		refused <- refusalResult{won: won, err: err}
 	}
 
-	sender.sendSync(ygsync.EncodeUpdate(f.update))
+	sender.sendSync(ygsync.EncodeUpdate(frame))
 	testwait.Until(t, "U's guarded append to wait inside the durable append path", func() (string, bool) {
 		var waiting int
 		err := database.Pool.QueryRow(ctx, `
@@ -134,7 +148,20 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	if lines := logs.Lines("dispatch: refuse a parked part"); strings.Count(lines, "dispatch: refuse a parked part") != 1 {
 		t.Fatalf("the overlapping landing did not log its one winning refusal: %s", lines)
 	}
-	release()
+	return inflightGuardedRefusal{
+		database: database, room: room, service: service, server: server,
+		sender: sender, predecessorPage: predecessorPage, release: release,
+	}
+}
+
+func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := makeGuardedHistory(t, true)
+	rig := holdInflightGuardedRefusal(t, f, f.update)
+	database, room, service, server := rig.database, rig.room, rig.service, rig.server
+	sender, predecessorPage := rig.sender, rig.predecessorPage
+	rig.release()
 	// INFRA-9179 R1/R3 (the decision is recorded on LINUX-3245): U's append waited behind the
 	// lock while P's landing refused U's client, so the append cut U to nothing and stored
 	// nothing. #8370 answered U's frame 1, and the page deletes a row on a 1, so it deleted a row
@@ -208,6 +235,54 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	if !sameStoredState(legacy, copyPageDocument(t, checked.Update, 953)) {
 		t.Fatal("the checked and old-build-style raw loads disagree after restart")
 	}
+}
+
+// INFRA-9179 R1/R3 (the decision is recorded on LINUX-3245): the frame's guarded part holds U
+// and another client's valid V, both waiting for P. P's landing refuses U while the frame's
+// append waits, so the append cuts U and stores V. The frame still gets no 1: the page deletes a
+// row on a 1 to a frame that carried it, and that row holds U, which Postgres never holds. The
+// appender closes the sender with the refused-update close, and the page's next connection's
+// resend of the frame is refused at once with the message, since it carries U's refused suffix.
+func TestAnInflightGuardedAppendThatARefusalCutsInPartGetsNoOne(t *testing.T) {
+	t.Parallel()
+	f := makeGuardedHistory(t, true)
+	state, err := mergeUpdates([][]byte{f.base, f.predecessor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := copyPageDocument(t, state, 74)
+	text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "requirement"))
+	valid := docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Insert(tx, text.Len(), " landed by V", nil) })
+	frame, err := mergeUpdates([][]byte{f.update, valid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := holdInflightGuardedRefusal(t, f, frame)
+	rig.release()
+	rig.sender.readToTheEnd("the sender after its append cut U and stored V")
+	requireRefusedUpdateClose(t, rig.sender, 1)
+	rig.predecessorPage.readUntil("P's answer after its append may continue", func() bool { return len(rig.predecessorPage.statuses) == 2 })
+	if rig.predecessorPage.statuses[1] != 1 {
+		t.Fatalf("predecessor P answers = %v, want ordinary acknowledgement", rig.predecessorPage.statuses)
+	}
+	again := dialWritableStatusFramePage(t, rig.server.URL, rig.room)
+	again.handshake()
+	answered := len(again.statuses)
+	again.sendSync(ygsync.EncodeUpdate(frame))
+	again.readToTheEnd("the frame's resend on the page's next connection")
+	requireRefusedUpdateClose(t, again, answered)
+	requireRefusalMessage(t, again, f.client, f.clock)
+	waitForLandedAppends(t, rig.service, rig.room)
+	var parts [][]byte
+	for _, row := range storedRows(t, rig.database, rig.room) {
+		requireGuardedClient(t, row.update, f.client, f.clock, false)
+		parts = append(parts, row.update)
+	}
+	stored, err := mergeUpdates(parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGuardedClient(t, stored, 74, 0, true)
 }
 
 func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {

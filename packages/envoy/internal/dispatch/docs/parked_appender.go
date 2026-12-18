@@ -156,6 +156,14 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		return
 	}
 	if version > 0 {
+		// A refusal that committed while the append waited can cut a part of a guarded entry and
+		// leave the rest to store (cutRefusedGuards). The frame that carried the entry must still
+		// get no 1 (spec R1, R3): the page deletes a row on a 1 to a frame that carried it, and
+		// that row holds the cut part, which Postgres never holds. So the sender is closed as for
+		// an entry cut to nothing (below) before the entry counts as stored.
+		if entry.guarded && s.guardedPartRefused(room, entry.update) {
+			s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+		}
 		entry.instance.storedParked(entry.seq)
 		return
 	}
