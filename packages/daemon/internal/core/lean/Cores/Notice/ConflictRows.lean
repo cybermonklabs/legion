@@ -16,12 +16,17 @@ of those rows, checked by `decide` over the copy:
   controller at once.
 - `denied_to_controller`: the listener's grant denies the forward: `refused denied`; the controller
   at once.
-- `no_session_to_controller`: no session holds the role: holder `none`; the controller at once.
+- `no_subscriber_kept_then_controller`: the owner's claim is live and its role topic has no
+  subscriber: holder `running`, Envoy keeps the publish (`held`); the controller at the keep's end.
+- `no_claim_to_controller`: a role with no claim: holder `none`; the controller at once.
 - `released_delivers_and_starts`: the role's claim is released: holder `startable`; delivered, and a
   start asked.
 - `paused_to_controller` and `paused_with_controller_to_outage`: the project is paused: holder not
   eligible; the controller at once, or the outage item when the controller is paused too.
-- `pause_order`: the two holder events of one project pause, in either order.
+- `paused_controller_first_never_published`: one project pause, the controller's holder event told
+  first, as the runner tells them: the outage item, with no publish to the paused controller.
+- `paused_owner_first_publishes`: the same pause told the other way, which the runner does not do:
+  the paused controller gets a publish before the outage item.
 
 The conflict notice goes to a role: the phase owner's claim (`conflict_notice.go:19-41` at that
 head), or the architect for a merge forward's checks-red notice of a conflict. That role is role 1
@@ -114,11 +119,29 @@ info: 'Notice.ConflictRows.denied_to_controller' does not depend on any axioms
 -/
 #guard_msgs in #print axioms denied_to_controller
 
-/-- #9473's "no session" (`smNoHolder`: the listener answers `notify.ErrNoHolder`,
-`stall_model_delivery_test.go:1190-1192`). Core input: the role's holder `none`, eligible or not.
-The core sends the notice to the controller at once: at the raise (attempt 1), and when the holder
-goes while the notice waits at the role (attempt 2). -/
-theorem no_session_to_controller :
+/-- #9473's "no session" (`smNoHolder`: a live claim whose role topic has no subscriber, so the
+listener answers `notify.ErrNoHolder`, `stall_model_delivery_test.go:1190-1192`). Core input: the
+holder `running`, since Envoy is between connections, and Envoy's answer `held` to the publish, which
+carries the keep. The core keeps the notice at the role until the keep's end (tick 10), and then
+sends it to the controller. -/
+theorem no_subscriber_kept_then_controller :
+    lastEffects raised = [.deliver 1 1 1] ∧
+    lastEffects (raised ++ [.result 1 1 .held 1]) = [] ∧
+    waiting (raised ++ [.result 1 1 .held 1]) = [(1, r1)] ∧
+    lastEffects (raised ++ [.result 1 1 .held 1, .tick 9]) = [] ∧
+    lastEffects (raised ++ [.result 1 1 .held 1, .tick 9, .tick 10]) = [.escalate 1 2] ∧
+    waiting (raised ++ [.result 1 1 .held 1, .tick 9, .tick 10]) = [(1, .controller)] := by
+  decide
+
+/--
+info: 'Notice.ConflictRows.no_subscriber_kept_then_controller' does not depend on any axioms
+-/
+#guard_msgs in #print axioms no_subscriber_kept_then_controller
+
+/-- A role with no claim (holder `none`, eligible or not). The core sends the notice to the
+controller at once: at the raise (attempt 1), and when the claim goes while the notice waits at the
+role (attempt 2). -/
+theorem no_claim_to_controller :
     (∀ el ∈ [false, true],
       lastEffects [ctlUp, role1 ⟨.none, el⟩, .raise 1 r1 .plain 0] = [.escalate 1 1] ∧
       waiting [ctlUp, role1 ⟨.none, el⟩, .raise 1 r1 .plain 0] = [(1, .controller)] ∧
@@ -127,9 +150,9 @@ theorem no_session_to_controller :
   decide
 
 /--
-info: 'Notice.ConflictRows.no_session_to_controller' depends on axioms: [propext]
+info: 'Notice.ConflictRows.no_claim_to_controller' depends on axioms: [propext]
 -/
-#guard_msgs in #print axioms no_session_to_controller
+#guard_msgs in #print axioms no_claim_to_controller
 
 /-- #9473's "released claim" (`smReleased`: an idle-released claim, no session at the listener,
 `stall_model_delivery_test.go:1193-1195`). Core input: the role's holder `startable` and eligible.
@@ -167,8 +190,9 @@ info: 'Notice.ConflictRows.paused_to_controller' does not depend on any axioms
 #guard_msgs in #print axioms paused_to_controller
 
 /-- The paused row's second half: the controller is paused too (not eligible, whatever its state).
-At the raise the core writes the notice into the outage item and holds nothing. `pause_order` gives
-the pause that comes while the notice waits at the role. -/
+At the raise the core writes the notice into the outage item, holds nothing and publishes to no
+controller. `paused_controller_first_never_published` gives the pause that comes while the notice
+waits at the role. -/
 theorem paused_with_controller_to_outage :
     ∀ st ∈ states, ∀ ct ∈ states,
       lastEffects [.holder .controller ⟨ct, false⟩ 0, role1 ⟨st, false⟩, .raise 1 r1 .plain 0] =
@@ -181,25 +205,37 @@ info: 'Notice.ConflictRows.paused_with_controller_to_outage' does not depend on 
 -/
 #guard_msgs in #print axioms paused_with_controller_to_outage
 
-/-- One project pause makes the role and the controller not eligible (R14; `State.lean`'s
-`Holder`), and the runner tells the core each as a holder event while the notice waits at the role.
-Their order decides whether the controller gets a publish. The controller's first: no effect, since
-the role still takes the notice, which stays there; then the role's writes it into the outage item.
-The role's first: the notice goes to the controller (attempt 2); then the controller's writes it into
-the outage item. Both orders end in the outage item with nothing held. -/
-theorem pause_order :
+/-- One project pause makes the owner and the controller not eligible (R14; `State.lean`'s
+`Holder`). The runner tells the core the controller's holder event first, and then each role's. While
+the notice waits at the owner, the controller's event changes nothing, since the owner still takes
+the notice; the owner's event writes it into the outage item. No event of the run publishes the
+notice to the controller. -/
+theorem paused_controller_first_never_published :
     lastEffects (raised ++ [ctlPaused]) = [] ∧
     waiting (raised ++ [ctlPaused]) = [(1, r1)] ∧
     lastEffects (raised ++ [ctlPaused, rolePaused]) = [.outage 1] ∧
     waiting (raised ++ [ctlPaused, rolePaused]) = [] ∧
+    ∀ i ∈ List.range 5, ∀ f ∈ effectsAt step l (raised ++ [ctlPaused, rolePaused]) i,
+      f.escalates 1 = false := by
+  decide
+
+/--
+info: 'Notice.ConflictRows.paused_controller_first_never_published' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms paused_controller_first_never_published
+
+/-- Why the runner tells the controller's pause first: told the other way, the owner's event sends
+the notice to the paused controller (attempt 2), and the controller's event then writes it into the
+outage item. -/
+theorem paused_owner_first_publishes :
     lastEffects (raised ++ [rolePaused]) = [.escalate 1 2] ∧
     lastEffects (raised ++ [rolePaused, ctlPaused]) = [.outage 1] ∧
     waiting (raised ++ [rolePaused, ctlPaused]) = [] := by
   decide
 
 /--
-info: 'Notice.ConflictRows.pause_order' does not depend on any axioms
+info: 'Notice.ConflictRows.paused_owner_first_publishes' does not depend on any axioms
 -/
-#guard_msgs in #print axioms pause_order
+#guard_msgs in #print axioms paused_owner_first_publishes
 
 end Notice.ConflictRows
