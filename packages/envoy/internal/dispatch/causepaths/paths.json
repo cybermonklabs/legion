@@ -327,6 +327,15 @@
       "frames": ["delivery.RecordDeploy", "delivery.RecordProductionDeploys"]
     },
     {
+      "id": "ci-merged-head-lock",
+      "title": "a merged head's kept CI runs lock (delivery.RecordMergedHeadCI, the head's mergedHeadKey)",
+      "role": "moved-wait",
+      "wait": "ci-merged-head",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'ci-merged-head:'"],
+      "frames": ["delivery.RecordMergedHeadCI"]
+    },
+    {
       "id": "session-groups-lock",
       "title": "the delivery session groups' lock (delivery.lockSessionGroups, the head's sessionGroupsKey)",
       "role": "moved-wait",
@@ -895,7 +904,7 @@
       "role": "census",
       "kinds": ["search"],
       "statements": ["<=>"],
-      "frames": ["api.beginMeaningScan"]
+      "frames": ["api.beginMeaningScan", "api.beginMeaningRead"]
     },
     {
       "id": "keyword-search",
@@ -1036,6 +1045,7 @@
       "api.writeUserAgentState",
       "api.writeUserIssueState",
       "delivery.RecordDeploy",
+      "delivery.RecordMergedHeadCI",
       "delivery.WindowReconcile.answerApprovalCheckAsks",
       "delivery.WindowReconcile.markApprovalsUnread",
       "delivery.WindowReconcile.markReviewsUnread",

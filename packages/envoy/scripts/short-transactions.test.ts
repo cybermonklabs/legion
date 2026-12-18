@@ -11069,20 +11069,20 @@ test("a clock query in flight at the planned stop is classified by its bounded f
 });
 
 /**
- * The R3 path of a meaning transaction's opening from caller, as each build logs it
- * (meaningOpening): the head's beginMeaningScan calls beginSearchScan through beginSearchRead.
+ * The R3 path of a meaning transaction's opening from caller, as each build logs it: the head's
+ * search opens it through beginMeaningRead, and a related-item check through beginMeaningScan.
  */
 const MEANING_STACKS = {
   base: (caller: string) =>
     `dispatch/api.(*server).beginSearchScan search.go:1223 < dispatch/api.(*server).beginMeaningScan < dispatch/api.(*server).${caller}`,
   head: (caller: string) =>
-    `dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).beginSearchRead < dispatch/api.(*server).beginMeaningScan < dispatch/api.(*server).${caller}`,
+    `dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).${caller === "runMeaningSearch" ? "beginMeaningRead" : "beginMeaningScan"} < dispatch/api.(*server).${caller}`,
 };
 
 /** The R3 path of a keyword scan's opening, as each build logs it. */
 const KEYWORD_STACKS = {
   base: "dispatch/api.(*server).beginSearchScan search.go:1223 < dispatch/api.(*server).beginKeywordScan < dispatch/api.(*server).runKeywordSearch < dispatch/api.(*server).runKeywordsOnly",
-  head: "dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).beginSearchRead < dispatch/api.(*server).runKeywordSearch < dispatch/api.(*server).runKeywordsOnly",
+  head: "dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).beginKeywordRead < dispatch/api.(*server).runKeywordSearch < dispatch/api.(*server).runKeywordsOnly",
 };
 
 /**
@@ -11158,7 +11158,7 @@ function meaningCase(tx: Tx, kind: "restart" | "failover" = "failover"): Case {
 
 for (const build of ["base", "head"] as const) {
   for (const caller of ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"]) {
-    test(`v25: the ${build}'s R3 beginMeaningScan path from ${caller} ties by its initiating search alone`, () => {
+    test(`v25: the ${build}'s R3 meaning opener's path from ${caller} ties by its initiating search alone`, () => {
       const tx: Tx = {
         ...MARGIN_TX,
         query: MEANING.query,

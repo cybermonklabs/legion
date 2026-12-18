@@ -291,7 +291,8 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
 // in two changed after the cut, each for every reader and for a reader who may see few. With
 // nothing changed and every reader, it plants the two controls of rule 6 that read every arm
-// (cutControlReadsMainAsHead, cutControlReadsExtraScan), and in each case for every reader the
+// (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
+// cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case for every reader the
 // control that makes the comment arm's check twice (cutControlReadsDoubledCheck).
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
@@ -332,8 +333,10 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // than under main's statement of the same search at the same cut (cutReadsCostProblems). Each
 // rule has a control, which plants the rule's fault on a copy of what the head's side gave and
 // fails unless that rule's checker finds it (cutControl, cutControlReadsExtraScan); rule 6 has a
-// second, which runs main's statement on both sides and fails unless its checker finds nothing
-// (cutControlReadsMainAsHead), and a third, which makes the comment arm's check twice for each
+// second, which runs main's statement on both sides and fails unless its checker finds nothing and
+// each arm reads the same blocks (cutControlReadsMainAsHead), with its own control, which plants a
+// read of one block in each arm and fails unless that comparison finds it
+// (cutControlReadsPlantedRead), and a third, which makes the comment arm's check twice for each
 // window and fails unless its checker finds that arm reading more than main's
 // (cutControlReadsDoubledCheck).
 //
@@ -2295,23 +2298,84 @@ func cutReadsHold(t *testing.T, database *store.Store, live, main explaintest.St
 // that run one statement: main, main's statement of a search at a cut, read again
 // (cutReadsArmBlocks) as the head's side, against mainReads, the reads of main the case read as
 // main's side. It fails the test, naming the arm and both numbers, unless the checker finds no
-// problem and each meaning arm reads the same blocks on both sides, a ratio of exactly 1: a
-// checker that finds a problem where both sides run one statement, or a count that moves from one
-// run of a statement to the next, would judge noise. label names the case.
+// problem and each meaning arm reads the same blocks on both sides, a ratio of exactly 1
+// (cutReadsUnequalArms): a checker that finds a problem where both sides run one statement, or a
+// count that moves from one run of a statement to the next, would judge noise. label names the
+// case. It then plants a read of one more block in each arm of a copy of main and requires that
+// comparison to find every arm of the copy (cutControlReadsPlantedRead), so that equality does not
+// come from a comparison that lets a few blocks pass.
 func cutControlReadsMainAsHead(t *testing.T, database *store.Store, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of rule 6 with main's statement as the head's"
 	again := cutReadsArmBlocks(t, database, main)
 	problems := cutReadsCostProblems(t, again, mainReads, label)
+	unequal := cutReadsUnequalArms(again, mainReads)
 	for _, kind := range searchIndexedKinds {
 		if problem, found := problems[kind]; found {
 			t.Errorf("%s: the checker found a problem where both sides run main's statement: %s", label, problem)
 		}
-		head, mainArm := again[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
-		if head.blocks != mainArm.blocks {
-			t.Errorf("%s: the %s arm reads %.0f blocks as the head's side and %.0f as main's, a ratio of %.3f, want exactly 1; the counted runs read %v blocks of the catalogs as the head's side and %v as main's",
-				label, kind, head.blocks, mainArm.blocks, head.blocks/mainArm.blocks, head.catalogReads, mainArm.catalogReads)
+		if problem, found := unequal[kind]; found {
+			t.Errorf("%s: %s", label, problem)
 		}
+	}
+	cutControlReadsPlantedRead(t, database, main, mainReads, label)
+}
+
+// cutReadsUnequalArms answers, by the arm's kind, the text of a problem for each meaning arm that
+// reads a different number of blocks in reads than in mainReads, two readings of one statement
+// (cutReadsArmBlocks): it names both numbers, their ratio and the blocks of the catalogs each
+// side's counted runs read. An arm that reads the same blocks on both sides has none.
+func cutReadsUnequalArms(reads, mainReads map[string]cutReadsArm) map[string]string {
+	problems := make(map[string]string)
+	for _, kind := range searchIndexedKinds {
+		arm, mainArm := reads[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
+		if arm.blocks != mainArm.blocks {
+			problems[kind] = fmt.Sprintf("the %s arm reads %.0f blocks as the head's side and %.0f as main's, a ratio of %.3f, want exactly 1; the counted runs read %v blocks of the catalogs as the head's side and %v as main's",
+				kind, arm.blocks, mainArm.blocks, arm.blocks/mainArm.blocks, arm.catalogReads, mainArm.catalogReads)
+		}
+	}
+	return problems
+}
+
+// cutReadsPlantedRead is the test cutControlReadsPlantedRead plants in the walk of each meaning
+// arm: true of every window, through an uncorrelated subquery that counts the rows of projects, a
+// table of a few rows in one block. The walk keeps the windows it kept, and the arm reads that
+// block once more, beside the thousands it reads.
+const cutReadsPlantedRead = "(select count(*) from public.projects planted) >= 0"
+
+// cutControlReadsPlantedRead is the control of the exact comparison of cutControlReadsMainAsHead
+// (cutReadsUnequalArms): it plants cutReadsPlantedRead beside the test of the window kind in the
+// walk of each meaning arm of a copy of main, main's statement of a search at a cut, by its text,
+// which main must hold once for each arm, so that a plant that did not take fails the test. It
+// reads the copy as cutReadsArmBlocks reads main, and fails the test unless the comparison, against
+// mainReads, the reads of main, finds that every arm of the copy reads more blocks than main's,
+// naming the arm and both numbers where it does not; label names the case. As in
+// cutControlReadsExtraScan, PostgreSQL plans the subquery as an InitPlan of the walk's own select,
+// part of that arm's subtree alone, and runs it once, so each arm reads the block of projects once
+// more. Two readings of one statement differed by as few blocks before explainSearchSamples read
+// each block of a read stream on its own (explainOneBlockReads), so a comparison that let such a
+// difference pass would let this one pass too.
+func cutControlReadsPlantedRead(t *testing.T, database *store.Store, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
+	t.Helper()
+	label += ", with a read of projects planted in each arm's walk"
+	planted := main
+	for _, kind := range searchIndexedKinds {
+		walk := cutWalkTest(kind)
+		if count := strings.Count(planted.SQL, walk); count != 1 {
+			t.Fatalf("%s: main's statement holds %d of the %s arm's walk test %q, want 1: the control has nothing to plant on", label, count, kind, walk)
+		}
+		planted.SQL = strings.Replace(planted.SQL, walk, walk+" and "+cutReadsPlantedRead, 1)
+	}
+	reads := cutReadsArmBlocks(t, database, planted)
+	unequal := cutReadsUnequalArms(reads, mainReads)
+	for _, kind := range searchIndexedKinds {
+		copied, mainArm := reads[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
+		if problem, found := unequal[kind]; found && copied.blocks > mainArm.blocks {
+			t.Logf("%s: the control planted a read of projects in the %s arm's walk, and the comparison found it, %.0f blocks more: %s", label, kind, copied.blocks-mainArm.blocks, problem)
+			continue
+		}
+		t.Errorf("%s: the control planted a read of projects in the %s arm's walk, and the comparison did not find the arm reading more: the copy's arm reads %.0f blocks and main's %.0f",
+			label, kind, copied.blocks, mainArm.blocks)
 	}
 }
 

@@ -42,9 +42,9 @@ import (
 // The meaning-scan catalog: every statement sent in a transaction that a search by meaning opens,
 // whichever caller asks for it, each with the query id Postgres gives it, so that a reader of
 // pg_stat_activity samples can tell which samples belong to such a transaction, and the
-// statement bound its meaning statement runs under. Those transactions are the one
-// beginMeaningScan opens for runMeaningSearch, relatedMeaningSearch or relatedOtherProjects, with
-// its bm25 read, its meaning statement and a cancel after its bound, and the keyword fallback
+// statement bound its meaning statement runs under. Those transactions are the one beginMeaningRead
+// opens for runMeaningSearch, or beginMeaningScan for relatedMeaningSearch or relatedOtherProjects,
+// with its bm25 read, its meaning statement and a cancel after its bound, and the keyword fallback
 // transaction runKeywordSearch opens for the same search, after the meaning statement's bound
 // (runMeaningSearchWithFallback) or beside it (runHedgedMeaningSearch). An entry names the
 // statement's kind, bm25-read, meaning, fallback or other (settings, savepoints and the fill's
@@ -106,12 +106,14 @@ var (
 
 // The functions the catalog is about, by the names the runtime gives them: read from the methods
 // themselves, so a rename breaks the build here rather than leaving a name that matches no frame.
-// Both scans open their transaction through beginSearchRead, so a transaction is told apart by the
-// frame that called it: beginMeaningScan for a meaning transaction, and runKeywordSearch, the one
-// function that opens a keyword transaction, for a keyword one, which is a search by meaning's
-// keyword fallback where runMeaningSearchWithFallback or runHedgedMeaningSearch called it.
+// Every scan opens its transaction through beginSearchScan, so a transaction is told apart by the
+// frame that called it: beginMeaningRead for a search's meaning transaction, beginMeaningScan for
+// a related-item check's, and runKeywordSearch, the one function that opens a keyword transaction,
+// for a keyword one, which is a search by meaning's keyword fallback where
+// runMeaningSearchWithFallback or runHedgedMeaningSearch called it.
 var (
-	meaningCatalogOpener        = meaningCatalogFuncName((*server).beginMeaningScan)
+	meaningCatalogSearchOpener  = meaningCatalogFuncName((*server).beginMeaningRead)
+	meaningCatalogCheckOpener   = meaningCatalogFuncName((*server).beginMeaningScan)
 	meaningCatalogKeywordOpener = meaningCatalogFuncName((*server).runKeywordSearch)
 	meaningCatalogFallback      = meaningCatalogFuncName((*server).runMeaningSearchWithFallback)
 	meaningCatalogHedge         = meaningCatalogFuncName((*server).runHedgedMeaningSearch)
@@ -125,6 +127,21 @@ var (
 	meaningCatalogOthers  = meaningCatalogShortName(meaningCatalogCallers[2])
 )
 
+// meaningCatalogOpenerFor is the function that opens the transactions of function, a caller the
+// catalog names or, where fallback is true, the keyword fallback's: beginMeaningRead for a search's
+// meaning transaction, beginMeaningScan for a related-item check's, runKeywordSearch for the
+// fallback's.
+func meaningCatalogOpenerFor(function string, fallback bool) string {
+	switch {
+	case fallback:
+		return meaningCatalogKeywordOpener
+	case function == meaningCatalogSearch:
+		return meaningCatalogSearchOpener
+	default:
+		return meaningCatalogCheckOpener
+	}
+}
+
 func meaningCatalogFuncName(method any) string {
 	return runtime.FuncForPC(reflect.ValueOf(method).Pointer()).Name()
 }
@@ -135,37 +152,40 @@ func meaningCatalogShortName(function string) string {
 	return function[strings.LastIndex(function, ".")+1:]
 }
 
-// meaningCatalogSettings is the statement beginSearchScan sends first on a transaction
-// beginMeaningScan opens under bound for a search of the present or a related-item check:
-// searchMeaningScan's settings and searchMeaningTransactionTimeout after the bound's
-// statement_timeout (searchScanSettings), joined into one Exec as beginSearchScan joins them. For
-// a search of the present, beginSearchRead appends the bm25 read's plan settings and bound to them
-// in that same Exec (meaningCatalogOwnSettings takes them off). It is what a transaction of the
-// catalog is recognised by, beside the frames that opened it, and what says the bound its meaning
-// statement ran under: readBM25 gives the meaning statement what the read left of it.
+// meaningCatalogSettings is the statement beginSearchScan sends first on a meaning transaction
+// opened under bound for a search of the present or a related-item check: searchMeaningScan's
+// settings and searchMeaningTransactionTimeout after the bound's statement_timeout
+// (searchScanSettings), joined into one Exec as beginSearchScan joins them. For a search of the
+// present, searchReadScan appends the bm25 read's settings to them in that same Exec
+// (meaningCatalogOwnSettings takes them off). It is what a transaction of the catalog is
+// recognised by, beside the frames that opened it, and what says the bound its meaning statement
+// ran under: readBM25 gives the meaning statement what the read left of it.
 func meaningCatalogSettings(bound time.Duration) string {
 	return strings.Join(searchScanSettings(append(slices.Clip(searchMeaningScan), searchMeaningTransactionTimeout), bound), "; ")
 }
 
 // meaningCatalogOwnSettings is first, the statement a scan's transaction starts with, less the
-// bm25 read's settings where they end it: searchBM25ReadPlanSettings, then the read's bound
-// (searchBM25ReadBound) where the scan's own bound is longer. beginSearchRead appends them to the
-// scan's own settings for a search of the present, and to no other transaction's. Where anything
-// else follows the scan's settings, first comes back whole, and so matches no scan's settings.
+// bm25 read's settings where they end it: searchBM25ReadPlanSettings, then searchCountWorkMem for a
+// search that names a project or several, then the read's bound (searchBM25ReadBound) where the
+// scan's own bound is longer. searchReadScan appends them to the scan's own settings for a search
+// of the present, and to no other transaction's. Where anything else follows the scan's settings,
+// first comes back whole, and so matches no scan's settings.
 func meaningCatalogOwnSettings(first string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(first, "; "+(&server{}).searchBM25ReadBound()), "; "+searchBM25ReadPlanSettings)
+	first = strings.TrimSuffix(first, "; "+(&server{}).searchBM25ReadBound())
+	return strings.TrimSuffix(strings.TrimSuffix(first, "; "+searchCountWorkMem), "; "+searchBM25ReadPlanSettings)
 }
 
-// meaningCatalogBound is the statement bound beginMeaningScan applies to a meaning transaction of
-// a search of the present on s, read from the code that applies it: searchBounds for a context
-// with no cut, which is also the context of every related-item check. It fails unless that bound
-// is SearchStatementBound, the bound every deployment runs, with no test's shortening of s's bound
-// in force (endSearchStatementsAt), so the catalog never records a bound a test set.
+// meaningCatalogBound is the statement bound a meaning transaction of a search of the present
+// opens under on s, read from the code that gives it to beginMeaningRead and beginMeaningScan:
+// searchBounds for a context with no cut, which is also the context of every related-item check.
+// It fails unless that bound is SearchStatementBound, the bound every deployment runs, with no
+// test's shortening of s's bound in force (endSearchStatementsAt), so the catalog never records a
+// bound a test set.
 func meaningCatalogBound(t *testing.T, s *server) time.Duration {
 	t.Helper()
 	bound, _ := s.searchBounds(context.Background())
 	if bound != SearchStatementBound {
-		t.Fatalf("beginMeaningScan bounds a search of the present at %v, want SearchStatementBound %v: a test's bound is in force",
+		t.Fatalf("searchBounds bounds a search of the present at %v, want SearchStatementBound %v: a test's bound is in force",
 			bound, SearchStatementBound)
 	}
 	return bound
@@ -263,12 +283,13 @@ func meaningCatalogSources() map[string][]string {
 
 // meaningCatalogExclusive is the evidence for outside_exclusion_shared false, for each meaning
 // text the server builds: whether every source of the text is read, in the package's non-test
-// code at the tested commit, only by code that callers of beginMeaningScan alone reach. It parses
-// that code from the package's directory: the working directory, where go test and Bazel run the
-// test, or else the directory this file was built from, where a generator's test binary runs
-// elsewhere. A name read anywhere else, read from a function nothing names, or read in a cycle
-// leaves the text shared. A source tree it cannot read is an error, and the caller then marks
-// every meaning statement shared: missing evidence is no evidence of exclusivity.
+// code at the tested commit, only by code that the callers of beginMeaningRead and
+// beginMeaningScan alone reach. It parses that code from the package's directory: the working
+// directory, where go test and Bazel run the test, or else the directory this file was built from,
+// where a generator's test binary runs elsewhere. A name read anywhere else, read from a function
+// nothing names, or read in a cycle leaves the text shared. A source tree it cannot read is an
+// error, and the caller then marks every meaning statement shared: missing evidence is no evidence
+// of exclusivity.
 func meaningCatalogExclusive() (map[string]meaningCatalogSourceEvidence, error) {
 	dirs := []string{"."}
 	if _, file, _, ok := runtime.Caller(0); ok {
@@ -341,8 +362,8 @@ func meaningCatalogExclusive() (map[string]meaningCatalogSourceEvidence, error) 
 			}
 		}
 	}
-	if parsed == 0 || referrers["beginMeaningScan"] == nil {
-		return nil, fmt.Errorf("%s holds no api package source that calls beginMeaningScan", dir)
+	if parsed == 0 || referrers["beginMeaningRead"] == nil || referrers["beginMeaningScan"] == nil {
+		return nil, fmt.Errorf("%s holds no api package source that calls beginMeaningRead and beginMeaningScan", dir)
 	}
 	roots := map[string]bool{}
 	for _, caller := range meaningCatalogCallers {
@@ -392,7 +413,8 @@ func meaningCatalogExclusive() (map[string]meaningCatalogSourceEvidence, error) 
 }
 
 // meaningCatalogSourceEvidence is what meaningCatalogExclusive found of one meaning text: whether
-// only callers of beginMeaningScan read its sources, and the sentence that says so.
+// only the callers of beginMeaningRead and beginMeaningScan read its sources, and the sentence that
+// says so.
 type meaningCatalogSourceEvidence struct {
 	exclusive bool
 	note      string
@@ -406,9 +428,10 @@ func withMeaningCatalogShape(ctx context.Context, shape string) context.Context 
 	return context.WithValue(ctx, meaningCatalogShapeKey{}, shape)
 }
 
-// meaningCatalogTransaction is one transaction beginMeaningScan or runKeywordSearch opened on a
-// traced connection: the frame that opened it, the frame that called that one, the shape whose
-// context it ran on, and every statement sent on it after its begin, in order.
+// meaningCatalogTransaction is one transaction beginMeaningRead, beginMeaningScan or
+// runKeywordSearch opened on a traced connection: the frame that opened it, the frame that called
+// that one, the shape whose context it ran on, and every statement sent on it after its begin, in
+// order.
 type meaningCatalogTransaction struct {
 	pid        uint32
 	opener     string
@@ -420,9 +443,10 @@ type meaningCatalogTransaction struct {
 
 // meaningCatalogTracer is the pgx tracer of the test's pool (storetest.Traced). For each
 // connection it follows the transaction a begin opens: where the begin's own frames hold
-// beginMeaningScan or runKeywordSearch, it records the transaction and each statement sent on it
-// until its commit or rollback, and nothing of any other transaction. It also keeps the statement
-// each connection has in flight, which the live reading matches a waiting backend to.
+// beginMeaningRead, beginMeaningScan or runKeywordSearch, it records the transaction and each
+// statement sent on it until its commit or rollback, and nothing of any other transaction. It also
+// keeps the statement each connection has in flight, which the live reading matches a waiting
+// backend to.
 type meaningCatalogTracer struct {
 	mu       sync.Mutex
 	open     map[*pgx.Conn]*meaningCatalogTransaction
@@ -474,10 +498,10 @@ func (r *meaningCatalogTracer) TraceQueryEnd(_ context.Context, conn *pgx.Conn, 
 }
 
 // meaningCatalogOpenerOf reads the calling goroutine's frames for the function that opens the
-// transaction a begin starts: beginMeaningScan or runKeywordSearch, the first of them out from the
-// begin, and the frame that called it. A hedged search runs its keyword read in a goroutine of a
-// closure of runHedgedMeaningSearch, which is named its caller. Both are empty for any other
-// transaction.
+// transaction a begin starts: beginMeaningRead, beginMeaningScan or runKeywordSearch, the first of
+// them out from the begin, and the frame that called it. A hedged search runs its keyword read in a
+// goroutine of a closure of runHedgedMeaningSearch, which is named its caller. Both are empty for
+// any other transaction.
 func meaningCatalogOpenerOf() (opener, caller string) {
 	pcs := make([]uintptr, 512)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
@@ -489,7 +513,7 @@ func meaningCatalogOpenerOf() (opener, caller string) {
 			}
 			return opener, frame.Function
 		}
-		if frame.Function == meaningCatalogOpener || frame.Function == meaningCatalogKeywordOpener {
+		if frame.Function == meaningCatalogSearchOpener || frame.Function == meaningCatalogCheckOpener || frame.Function == meaningCatalogKeywordOpener {
 			opener = frame.Function
 		}
 		if !more {
@@ -530,7 +554,7 @@ func (r *meaningCatalogTracer) inflightOf(shape string) []meaningCatalogFlight {
 	var flights []meaningCatalogFlight
 	for conn, open := range r.open {
 		text, flying := r.inflight[conn]
-		if flying && open.opener == meaningCatalogOpener && open.shape == shape {
+		if flying && open.opener != meaningCatalogKeywordOpener && open.shape == shape {
 			flights = append(flights, meaningCatalogFlight{pid: open.pid, caller: open.caller, text: text})
 		}
 	}
@@ -638,8 +662,9 @@ func (f *meaningCatalogFixture) send(t *testing.T, handler http.Handler, shape, 
 	return response
 }
 
-// meaningCatalogShape is one request shape that reaches a caller of beginMeaningScan, or for the
-// negative control one that reaches only runKeywordSearch, and where it comes from.
+// meaningCatalogShape is one request shape that reaches a caller of beginMeaningRead or
+// beginMeaningScan, or for the negative control one that reaches only runKeywordSearch, and where
+// it comes from.
 type meaningCatalogShape struct {
 	name   string
 	source string
@@ -994,10 +1019,10 @@ func planMeaningStatements(t *testing.T, conn *pgx.Conn, texts []string, where s
 
 // meaningCatalog is the catalog file, in the shape the recipe's analysis reads.
 // MeaningStatementBoundMS is the statement_timeout, in milliseconds, under which a deployment's
-// meaning transactions run their meaning statement: the bound beginMeaningScan applies to a
-// search of the present and to a related-item check (meaningCatalogBound). Every catalogued meaning
-// transaction's settings set it, but those of the timeout shapes, which a test's shorter bound
-// ends and which send the same texts.
+// meaning transactions run their meaning statement: the bound searchBounds gives the meaning
+// transaction of a search of the present and of a related-item check (meaningCatalogBound). Every
+// catalogued meaning transaction's settings set it, but those of the timeout shapes, which a test's
+// shorter bound ends and which send the same texts.
 type meaningCatalog struct {
 	Commit                  string                 `json:"commit"`
 	BinarySHA256            string                 `json:"binary_sha256"`
@@ -1021,16 +1046,17 @@ type meaningCatalogDatabase struct {
 }
 
 // meaningCatalogEntry is one statement a search by meaning sends, by the function whose
-// transaction sends it: a caller of beginMeaningScan, or for the keyword fallback the search's
-// runMeaningSearchWithFallback or runHedgedMeaningSearch, whose transaction runKeywordSearch
-// opens. Statement is one of meaningCatalogKinds. QueryID is its query id on the catalog's
+// transaction sends it: a caller of beginMeaningRead or beginMeaningScan, or for the keyword
+// fallback the search's runMeaningSearchWithFallback or runHedgedMeaningSearch, whose transaction
+// runKeywordSearch opens. Statement is one of meaningCatalogKinds. QueryID is its query id on the catalog's
 // database as decimal text, and null for a setting or a savepoint, which EXPLAIN cannot plan.
 // KeywordOnlyShared says the keyword-only negative control sends the same query id.
 // OutsideExclusionShared says a transaction outside the exclusion of a search by meaning may send
 // it, so a sample of it ties no transaction alone: true for every statement but a meaning
 // statement that the keyword-only control does not send and whose every source only callers of
-// beginMeaningScan read at the tested commit (meaningCatalogExclusive), and true wherever that
-// evidence is missing. SharingEvidence says how OutsideExclusionShared was established.
+// beginMeaningRead and beginMeaningScan read at the tested commit (meaningCatalogExclusive), and
+// true wherever that evidence is missing. SharingEvidence says how OutsideExclusionShared was
+// established.
 type meaningCatalogEntry struct {
 	Function               string  `json:"function"`
 	OpenedBy               string  `json:"opened_by"`
@@ -1097,10 +1123,7 @@ func meaningCatalogEntries(
 	byKey := map[[2]string]meaningCatalogEntry{}
 	for function, texts := range statements {
 		fallback := meaningCatalogFallsBack(function)
-		opener := meaningCatalogOpener
-		if fallback {
-			opener = meaningCatalogKeywordOpener
-		}
+		opener := meaningCatalogOpenerFor(function, fallback)
 		for _, text := range texts {
 			sum := sha256.Sum256([]byte(text))
 			entry := meaningCatalogEntry{
@@ -1214,7 +1237,7 @@ func writeMeaningCatalog(t *testing.T, path string, catalog meaningCatalog) {
 // every field named and none of any other name, every field filled and well formed, each text's
 // digest its own, each entry's kind, opener and sharing consistent with its function and its
 // query id, which only a setting or a savepoint lacks, the entries sorted, and an entry for every
-// caller of beginMeaningScan and for each keyword fallback.
+// caller of beginMeaningRead or beginMeaningScan and for each keyword fallback.
 func readMeaningCatalog(t *testing.T, path string) meaningCatalog {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -1267,10 +1290,7 @@ func readMeaningCatalog(t *testing.T, path string) meaningCatalog {
 		}
 		sum := sha256.Sum256([]byte(entry.Text))
 		fallback := meaningCatalogFallsBack(entry.Function)
-		opener := meaningCatalogShortName(meaningCatalogOpener)
-		if fallback {
-			opener = meaningCatalogShortName(meaningCatalogKeywordOpener)
-		}
+		opener := meaningCatalogShortName(meaningCatalogOpenerFor(entry.Function, fallback))
 		if entry.QueryID != nil {
 			if _, err := strconv.ParseInt(*entry.QueryID, 10, 64); err != nil {
 				faults = append(faults, fmt.Sprintf("entry %d's query_id %q is not an int64: %v", index, *entry.QueryID, err))
@@ -1358,7 +1378,7 @@ func meaningCatalogRunOf(t *testing.T) meaningCatalogRun {
 		server = from
 	}
 	if os.Getenv(server) == "" {
-		t.Fatalf("%s is unset: the generator runs the callers of beginMeaningScan on a database of its own on the server it names", server)
+		t.Fatalf("%s is unset: the generator runs the callers of beginMeaningRead and beginMeaningScan on a database of its own on the server it names", server)
 	}
 	if info, err := os.Stat(filepath.Dir(run.out)); err != nil || !info.IsDir() {
 		t.Fatalf("%s %s: its directory is not there (%v)", meaningCatalogOutEnv, run.out, err)
@@ -1369,17 +1389,17 @@ func meaningCatalogRunOf(t *testing.T) meaningCatalogRun {
 // TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID builds the catalog of the
 // statements the transactions a search by meaning opens send, and proves what the catalog claims.
 //
-// It runs the real code of every caller of beginMeaningScan (runMeaningSearch,
+// It runs the real code of every caller of beginMeaningRead and beginMeaningScan (runMeaningSearch,
 // relatedMeaningSearch, relatedOtherProjects) for each request shape that reaches one: the
 // recipe's search load, of one word and of two words, plain and hedged, every
 // route that runs the related-item check, each under both answers of the embeddings project_key
 // fill, and the search load, plain and hedged, with its meaning statement held past a shortened
 // bound, so that runMeaningSearchWithFallback and runHedgedMeaningSearch run their keyword
-// fallback. A tracer on the servers' pool records each transaction whose begin beginMeaningScan's
-// or runKeywordSearch's frame sent, by the caller in the frame above it, and every statement sent
-// on it. Each meaning transaction must start with exactly the settings beginSearchScan sends for
-// searchMeaningScan under its bound, SearchStatementBound outside the timeout shapes, followed by
-// nothing or by the bm25 read's plan settings, or the test fails.
+// fallback. A tracer on the servers' pool records each transaction whose begin beginMeaningRead's,
+// beginMeaningScan's or runKeywordSearch's frame sent, by the caller in the frame above it, and
+// every statement sent on it. Each meaning transaction must start with exactly the settings
+// beginSearchScan sends for searchMeaningScan under its bound, SearchStatementBound outside the
+// timeout shapes, followed by nothing or by the bm25 read's settings, or the test fails.
 //
 // It then runs each caller again while the smallest index of embeddings is held, so that every
 // meaning statement waits in its planning, and reads each waiting backend's
@@ -1455,12 +1475,15 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 			case recorded.shape == "":
 				faults = append(faults, fmt.Sprintf("%s opened a meaning transaction outside every shape the test ran", meaningCatalogShortName(recorded.caller)))
 			case !slices.Contains(meaningCatalogCallers, recorded.caller):
-				faults = append(faults, fmt.Sprintf("%q: beginMeaningScan was called by %s, which the catalog does not name", recorded.shape, recorded.caller))
+				faults = append(faults, fmt.Sprintf("%q: %s was called by %s, which the catalog does not name", recorded.shape, meaningCatalogShortName(recorded.opener), recorded.caller))
+			case recorded.opener != meaningCatalogOpenerFor(meaningCatalogShortName(recorded.caller), false):
+				faults = append(faults, fmt.Sprintf("%q: %s opened its meaning transaction through %s, want %s", recorded.shape, meaningCatalogShortName(recorded.caller),
+					meaningCatalogShortName(recorded.opener), meaningCatalogShortName(meaningCatalogOpenerFor(meaningCatalogShortName(recorded.caller), false))))
 			case !bounded || (transactionBound != bound && !fallbackShapes[recorded.shape]):
-				faults = append(faults, fmt.Sprintf("%q: a transaction beginMeaningScan opened set no statement_timeout of %v, the bound beginMeaningScan applies: %q", recorded.shape, bound, recorded.statements))
+				faults = append(faults, fmt.Sprintf("%q: a transaction %s opened set no statement_timeout of %v, the bound searchBounds gives it: %q", recorded.shape, meaningCatalogShortName(recorded.opener), bound, recorded.statements))
 			case meaningCatalogOwnSettings(recorded.statements[0]) != meaningCatalogSettings(transactionBound):
-				faults = append(faults, fmt.Sprintf("%q: a transaction beginMeaningScan opened did not start with searchMeaningScan's settings under its %v bound, %q, followed by nothing or by searchBM25ReadPlanSettings: %q",
-					recorded.shape, transactionBound, meaningCatalogSettings(transactionBound), recorded.statements))
+				faults = append(faults, fmt.Sprintf("%q: a transaction %s opened did not start with searchMeaningScan's settings under its %v bound, %q, followed by nothing or by the bm25 read's settings: %q",
+					recorded.shape, meaningCatalogShortName(recorded.opener), transactionBound, meaningCatalogSettings(transactionBound), recorded.statements))
 			}
 		}
 		function := meaningCatalogShortName(recorded.caller)
@@ -1646,7 +1669,7 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 		}
 	}
 	if again := meaningCatalogBound(t, f.checks); again != bound {
-		t.Fatalf("beginMeaningScan's bound moved from %v to %v while the test ran", bound, again)
+		t.Fatalf("the meaning transactions' bound moved from %v to %v while the test ran", bound, again)
 	}
 	writeMeaningCatalog(t, path, meaningCatalog{
 		Commit: commit, BinarySHA256: binary, Generator: generator, Database: database,

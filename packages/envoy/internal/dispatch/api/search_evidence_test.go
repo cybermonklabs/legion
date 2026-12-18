@@ -32,18 +32,20 @@ func searchEvidenceFrame(method any) string {
 	return strings.TrimPrefix(runtime.FuncForPC(reflect.ValueOf(method).Pointer()).Name(), "github.com/sjawhar/envoy/internal/")
 }
 
-// The frames that tell a search's transactions apart: beginMeaningScan, below runMeaningSearch,
-// opens the transaction of a search by meaning; runKeywordSearch opens every keyword one, below
-// runMeaningSearchWithFallback for the keyword fallback after a meaning statement its bound ended,
-// and below runKeywordsOnly or runKeywordFallback for a search by keywords alone.
+// The frames that tell a search's transactions apart: beginMeaningRead, below runMeaningSearch,
+// opens the transaction of a search by meaning, and beginMeaningScan a related-item check's;
+// runKeywordSearch opens every keyword one, below runMeaningSearchWithFallback for the keyword
+// fallback after a meaning statement its bound ended, and below runKeywordsOnly or
+// runKeywordFallback for a search by keywords alone.
 var (
-	evidenceMeaningScan     = searchEvidenceFrame((*server).beginMeaningScan)
+	evidenceMeaningRead     = searchEvidenceFrame((*server).beginMeaningRead)
 	evidenceMeaningSearch   = searchEvidenceFrame((*server).runMeaningSearch)
 	evidenceWithFallback    = searchEvidenceFrame((*server).runMeaningSearchWithFallback)
 	evidenceKeywordSearch   = searchEvidenceFrame((*server).runKeywordSearch)
 	evidenceKeywordsOnly    = searchEvidenceFrame((*server).runKeywordsOnly)
 	evidenceMeaningSearches = []string{
-		evidenceMeaningScan, evidenceMeaningSearch, evidenceWithFallback,
+		evidenceMeaningRead, evidenceMeaningSearch, evidenceWithFallback,
+		searchEvidenceFrame((*server).beginMeaningScan),
 		searchEvidenceFrame((*server).runHedgedMeaningSearch),
 		searchEvidenceFrame((*server).relatedMeaningSearch),
 		searchEvidenceFrame((*server).relatedOtherProjects),
@@ -124,13 +126,13 @@ func requireEvidenceOfHeldTransaction(t *testing.T, database *store.Store, what 
 // identity Postgres gives the transaction, read while it is still held.
 //
 //   - A search by meaning: its transaction, held on embeddings (holdMeaningStatements), names
-//     beginMeaningScan and runMeaningSearch.
+//     beginMeaningRead and runMeaningSearch.
 //   - A search by keywords alone (keywords_only), held on message_blocks
 //     (holdKeywordStatements): its transaction names runKeywordSearch and runKeywordsOnly, and
 //     no function of a search by meaning.
 //   - The keyword fallback after a meaning statement its bound ended: with the bound at 2 s and
 //     both tables held, the fallback's transaction names runKeywordSearch and
-//     runMeaningSearchWithFallback, and neither beginMeaningScan nor runMeaningSearch. The
+//     runMeaningSearchWithFallback, and neither beginMeaningRead nor runMeaningSearch. The
 //     fallback's allowance is past the run, so the keyword half's own bound (searchKeywordBound)
 //     holds it.
 //
@@ -167,7 +169,7 @@ func TestEachSearchTransactionsEvidenceNamesTheSearchThatOpenedIt(t *testing.T) 
 	release := holdMeaningStatements(t, raw)
 	answered := search("q=" + hedgeQuery)
 	meaning := searchEvidence(t, logged, "the evidence record of the search by meaning's transaction",
-		[]string{evidenceMeaningScan, evidenceMeaningSearch}, nil)
+		[]string{evidenceMeaningRead, evidenceMeaningSearch}, nil)
 	requireEvidenceOfHeldTransaction(t, raw, "the search by meaning", meaning)
 	release()
 	requireSearchAnswered(t, testwait.Receive(t, "the search by meaning to answer", answered), "", issue.Key)
@@ -186,7 +188,7 @@ func TestEachSearchTransactionsEvidenceNamesTheSearchThatOpenedIt(t *testing.T) 
 	releaseMeaning, releaseKeyword := holdMeaningStatements(t, raw), holdKeywordStatements(t, raw)
 	answered = search("q=" + hedgeQuery)
 	fallback := searchEvidence(t, logged, "the evidence record of the keyword fallback's transaction",
-		[]string{evidenceKeywordSearch, evidenceWithFallback}, []string{evidenceMeaningScan, evidenceMeaningSearch})
+		[]string{evidenceKeywordSearch, evidenceWithFallback}, []string{evidenceMeaningRead, evidenceMeaningSearch})
 	requireEvidenceOfHeldTransaction(t, raw, "the keyword fallback", fallback)
 	releaseMeaning()
 	releaseKeyword()

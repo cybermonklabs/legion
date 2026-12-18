@@ -5651,7 +5651,7 @@ before any meaning statement, and its fallback's bm25 read is cancelled too. Eac
 transactions are found within its span by the text they bind as `$1` (where a transaction binds
 none, by the ranked text its bm25 read names), each by its backend and virtual transaction, with
 its evidence line's `initiating_path`, and each told positively: a meaning transaction by
-`beginMeaningScan`'s index settings, its meaning statement or its initiating path; a keyword one by
+`searchMeaningScan`'s index settings, its meaning statement or its initiating path; a keyword one by
 its bm25 read or an initiating path through `runKeywordSearch`; the request's prelude, its reading
 of the query (`readSearchEngine`, which binds the text as `$1` outside the search's transaction),
 is its own kind and never a witness. The diagnostic summary judges the case against the meaning
@@ -7190,6 +7190,13 @@ mark every document and item owed a block index and windows (`refs/rebuild.go:14
 flood the window-write path, an R1 group. Its Go test is
 `TestTheRebuildAndTheExcerptMarkingWaitForTheirOwnersOutsideTheirTransactions`.
 
+`ci-merged-head` (`delivery.RecordMergedHeadCI`, the keep of a merged pull request's final head's
+CI runs) is not driven. A drive would publish a merged pull request's `closed` envelope, or a
+checks settlement of its final head, beside the listener's CI record of that head, and no drive
+stages a merged head with a record. Its Go test is
+`TestTheKeptCIRunsOfAMergedHeadWaitForTheHeadsLockOutsideTheirTransaction`, which holds the head's
+lock as the build before this one takes it, inside its transaction.
+
 ### Additional distinct entry points
 
 `project-proven-sessions` creates a project for each attempt before its held PUT.
@@ -7564,15 +7571,15 @@ The `<=>` census pattern labels a query but never proves an exclusion.
 A transaction is excluded where one of these ties it to a search by meaning:
 
 1. Its initiating search path, tied by its own backend session and virtualtransaction (pid,
-   backend start and vxid): `beginMeaningScan` under `runMeaningSearch`, `relatedMeaningSearch` or
-   `relatedOtherProjects`, or the fallback's `runKeywordSearch` under
+   backend start and vxid): `beginMeaningRead` under `runMeaningSearch`, `beginMeaningScan` under
+   `relatedMeaningSearch` or `relatedOtherProjects`, or the fallback's `runKeywordSearch` under
    `runMeaningSearchWithFallback` or a `runHedgedMeaningSearch` closure (a new transaction with a
    new vxid, possibly on the same backend).
    R3's own four-frame path ties only where it already names one of those initiators; otherwise
    the evidence line does: `dispatch: transaction open past the evidence threshold`, which every
    boot of the run logs once for each transaction open 2.5 s, with its `initiating_path`
    (`DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms`, below).
-   `beginSearchScan`, `beginSearchRead` or `Pool.BeginTx` alone never ties, and a keyword-only
+   `beginSearchScan`, `beginKeywordRead` or `Pool.BeginTx` alone never ties, and a keyword-only
    search (`runKeywordSearch` under `runKeywordsOnly` or `runKeywordFallback`) stays in.
 2. A `query_id` sampled active in that same backend session and virtualtransaction that a valid
    catalog proves exclusive: one of its entries is a `bm25-read`, `meaning` or `fallback`
@@ -7611,7 +7618,7 @@ The recorded ratio is the fixture's actual `embeddings_cosine/shared_buffers`, b
   },
   "entries": [{
     "function": "<actual-caller>",
-    "opened_by": "beginMeaningScan",
+    "opened_by": "beginMeaningRead | beginMeaningScan | runKeywordSearch",
     "query_id": "<signed-int64-string, or null for an unplannable other statement>",
     "statement": "bm25-read | meaning | fallback | other",
     "keyword_only_shared": false,

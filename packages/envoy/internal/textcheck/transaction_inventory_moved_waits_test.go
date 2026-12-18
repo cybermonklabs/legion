@@ -99,7 +99,11 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"inside it reads the head row the delivery row follows, the candidates of the completion's inputs (the head write's own read of them) and upserts the delivery row by key; no statement_timeout"}},
 	"internal/dispatch/delivery.(*Intake).endGitHubAuthority": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "the delivery's claim, then each write of store.EndGitHubAuthority a try (store.TryWrite, lock_timeout 1 ms): a generation, connection or proof row another transaction holds is waited for in rolled-back tries outside it; " +
-			"its update of every repository's generation row, for an event that names every repository, reads the table whole; no statement_timeout"}},
+			"its update of every repository's generation row, for an event that names every repository, reads the table whole; its github_repository.invalidated is an ownerless event, which takes no owner lock and locks no row; no statement_timeout"}},
+	"internal/dispatch/delivery.RecordMergedHeadCI": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
+		why: "the head's lock (mergedHeadKey), which the build before this one takes inside its transaction, is held before BEGIN and taken at once in its first round trip; " +
+			"inside it reads whether pull_request_heads holds the pull request merged at the head, the head's kept runs, one row a check name, and upserts the changed ones in one statement, " +
+			"rows only a write under the same lock writes; no network call; no statement_timeout"}},
 	"internal/dispatch/cireconcile.(*Reconciler).stampGivenUp": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "its update of the head row by key is a try (store.TryWrite, lock_timeout 1 ms), and a held row rolls the stamp and its mark back for the next pass to give the head up again (givenUp); the mark inserts rows no other writer locks; no statement_timeout"}},
 	"internal/dispatch/architecture.(*Importer).markDue": {way: "Pool.Begin", bound: transactionBound{text: "none",

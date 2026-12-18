@@ -29449,7 +29449,7 @@ const SEARCH_HOLD_LIMIT_MS = 60_000;
 /** The meaning-search path's statement patterns: a statement any of them names is a meaning statement. */
 const MEANING_PATTERNS = PATHS.find((path) => path.id === "meaning-search")?.patterns ?? [];
 
-/** searchMeaningScan's own setting, which only a transaction beginMeaningScan opens makes. */
+/** searchMeaningScan's own setting, which only a transaction a meaning opener opens makes. */
 const MEANING_SCAN_SETTING = /set local hnsw\.ef_search\b/;
 
 /** The bm25 read (searchBM25ReadSQL), which pgx's simple protocol logs with its ranked text written in. */
@@ -29481,10 +29481,11 @@ export interface TableHold {
 }
 
 /**
- * What a search transaction is, told positively (searchKind): one beginMeaningScan opened, the
- * meaning search's (its index settings, its meaning statement or its initiating path); a keyword
- * search's (its bm25 read or an initiating path through runKeywordSearch); the request's prelude,
- * its reading of the query (SEARCH_PRELUDE); or none of these.
+ * What a search transaction is, told positively (searchKind): one a meaning opener
+ * (MEANING_OPENERS) opened, the meaning search's (its index settings, its meaning statement or its
+ * initiating path); a keyword search's (its bm25 read or an initiating path through
+ * runKeywordSearch); the request's prelude, its reading of the query (SEARCH_PRELUDE); or none of
+ * these.
  */
 export type SearchKind = "meaning" | "keyword" | "prelude" | "other";
 
@@ -29523,7 +29524,7 @@ function boundText(statement: string): string | null {
 export function searchKind(statements: string[], path: string | null): SearchKind {
   const functions = path === null ? [] : pathFunctions(path);
   if (
-    functions.includes("beginMeaningScan") ||
+    MEANING_OPENERS.some((opener) => functions.includes(opener)) ||
     statements.some(
       (statement) =>
         MEANING_SCAN_SETTING.test(statement) ||
@@ -31180,17 +31181,20 @@ function pathFunctions(path: string): string[] {
   );
 }
 
+/** The functions that open a meaning transaction: a search's, and a related-item check's. */
+const MEANING_OPENERS = ["beginMeaningRead", "beginMeaningScan"];
+
 /**
  * initiatingSearch is whether an opening path (an R3 line's, or an evidence line's
  * initiating_path) names the search that began its transaction as one by meaning (Verification
- * v25): beginMeaningScan under runMeaningSearch,
+ * v25): beginMeaningRead under runMeaningSearch, beginMeaningScan under
  * relatedMeaningSearch or relatedOtherProjects, or the fallback's runKeywordSearch under
  * runMeaningSearchWithFallback or a runHedgedMeaningSearch closure. runKeywordSearch under
  * runKeywordFallback or runKeywordsOnly is a keyword-only search and ties nothing.
  */
 function initiatingSearch(path: string): { caller: string } | null {
   const functions = pathFunctions(path);
-  const meaning = functions.indexOf("beginMeaningScan");
+  const meaning = functions.findIndex((fn) => MEANING_OPENERS.includes(fn));
   const meaningCaller = functions
     .slice(meaning + 1)
     .find((fn) =>
