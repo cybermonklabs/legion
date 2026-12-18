@@ -160,6 +160,8 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "this stacked pull request does not include its current lower layer"
 	case mergebot.LeftNotReady:
 		reason = "it was not ready when the merge bot read it again"
+	case mergebot.LeftDiscarded:
+		reason = "its group ahead can no longer merge as this staging tested it. This pull request is not at fault and goes into the next group"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
@@ -184,6 +186,14 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		evidence = left.Detail
 	case mergebot.LeftStaleStack:
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
+	case mergebot.LeftDiscarded:
+		// The bot wrote the reason: it names the group ahead's staging, its ending and its run.
+		if left.Run > 0 {
+			body += fmt.Sprintf("Run of the group ahead: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
+		} else {
+			body += "Run of the group ahead: none (it started no run)\n"
+		}
+		body += fmt.Sprintf("Discard: %s.\n", left.Test)
 	case mergebot.LeftCancelledThrice:
 		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
 	case mergebot.LeftNotReady:
@@ -194,11 +204,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	suffix := ""
 	if mode == mergebot.ModeStage {
 		suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."
-		if left.Reason == mergebot.LeftStalled || left.Reason == mergebot.LeftStaleStack {
+		if left.Reason == mergebot.LeftStalled || left.Reason == mergebot.LeftStaleStack || left.Reason == mergebot.LeftDiscarded {
 			suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests."
 		}
 	}
-	if left.Reason == mergebot.LeftStaleStack {
+	if left.Reason == mergebot.LeftStaleStack || left.Reason == mergebot.LeftDiscarded {
 		return body + suffix, nil
 	}
 	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
