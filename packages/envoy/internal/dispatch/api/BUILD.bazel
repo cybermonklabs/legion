@@ -1419,11 +1419,16 @@ go_test_part(
 
 # The counted test binary of this package (bazel/go/counted_test_binary.bzl): its test binary
 # with atomic coverage counters over the package and the standard library's slices, sort and maps
-# (countedWalkPackages in spec_form_terms_counted_test.go), built by one action from the module's
-# files and the workspace's module proxy, so Bazel caches it and api_norace_counted_test builds none.
+# (countedWalkPackages in spec_form_terms_counted_test.go), built by one action from the sources
+# of the package and of the packages it imports (api_counted_walk_srcs), the module files and the
+# workspace's module proxy, so Bazel caches it, api_norace_counted_test builds none, and an edit
+# elsewhere under packages/envoy neither rebuilds it nor selects that part.
 go_counted_test_binary(
     name = "api_counted_walk_binary",
-    srcs = ["//packages/envoy:tree"],
+    srcs = [
+        ":api_counted_walk_srcs",
+        "//:go_work",
+    ],
     coverpkg = [
         "github.com/sjawhar/envoy/internal/dispatch/api",
         "maps",
@@ -1432,6 +1437,14 @@ go_counted_test_binary(
     ],
     module = "packages/envoy",
     package = "internal/dispatch/api",
+)
+
+# The sources the counted binary's build reads: the package's own, its tests' and its embedded
+# files, and those of every package of this repository its tests import (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "api_counted_walk_srcs",
+    deps = [":api_norace_test_inner"],
 )
 
 # The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
