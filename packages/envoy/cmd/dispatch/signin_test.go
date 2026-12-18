@@ -70,7 +70,7 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 		if ends.Equal(bound) {
 			armedThere = 2
 		}
-		fake.AwaitArmedCountAt(t, fmt.Sprintf("the bound of revocation %d, idtoken.TokenTimeout on the code flow's clock", held), ends, armedThere)
+		fake.AwaitArmedCountAt(t, fmt.Sprintf("the bound of revocation %d, oidc.TokenTimeout on the code flow's clock", held), ends, armedThere)
 		if sent := len(pool.RevocationRequests()); sent != held {
 			t.Fatalf("the pool received %d revocations while it held revocation %d, before its bound; want %d", sent, held, held)
 		}

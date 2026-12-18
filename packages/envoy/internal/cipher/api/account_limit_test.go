@@ -4,7 +4,7 @@
 // and a listed caller's ordinary traffic across the class fits inside it. That bucket is keyed on
 // one address, so the file also drives what bounds a flood spread over many addresses, which every
 // address's own bucket admits in full: the key cache the verifier reads through
-// (internal/oidc/idtoken.Keys), whose MinRefresh costs the issuer one read of its key set per window
+// (internal/oidc.Keys), whose MinRefresh costs the issuer one read of its key set per window
 // however many tokens naming keys it never published arrive. The approval page's own routes and
 // GET /signin/status spend that same bucket, and each refuses in its own shape.
 package api_test
@@ -219,7 +219,7 @@ func forgedFlood(t *testing.T, issuer *oidctest.Issuer, claims map[string]any, c
 // TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute: the bucket above bounds one
 // address, and a flood spread over many defeats it — each address gets its own burst, so every
 // forgery passes the limit and is verified. What bounds the issuer's cost then is the key cache
-// the account verifier reads through (internal/oidc/idtoken.Keys): sixty tokens signed by keys the issuer
+// the account verifier reads through (internal/oidc.Keys): sixty tokens signed by keys the issuer
 // never published, every one from a different address through the trusted proxy header, are each
 // refused 401 ACCOUNT_TOKEN_INVALID — so the flood really did reach the verification this counts —
 // and together cost the issuer one read of its key set, not one per request.
@@ -250,9 +250,9 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 		t.Fatalf("verifications for the flood = %d, want %d: one address per token, so every address's own bucket admits its one request and every forgery reaches the verifier", got, floodTokens)
 	}
 	// One read, and the arithmetic is this. The set the request above cached is younger than
-	// idtoken.DefaultKeysLifetime (fifteen minutes), so no verification here re-reads the issuer for
+	// oidc.DefaultKeysLifetime (fifteen minutes), so no verification here re-reads the issuer for
 	// staleness. Each forgery names a key id that set does not hold, which is a miss, and
-	// idtoken.DefaultKeysMinRefresh (a minute) lets a miss prompt a read once per minute: the first
+	// oidc.DefaultKeysMinRefresh (a minute) lets a miss prompt a read once per minute: the first
 	// forgery opens that window and costs the one read, and the other floodTokens-1 arrive inside
 	// the same window — sixty loopback requests take milliseconds, and the elapsed time is in the
 	// failure below if it ever does not — and cost nothing. 1 + 0 = 1. Without the window it would

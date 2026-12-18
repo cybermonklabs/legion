@@ -249,7 +249,7 @@ func TestANewKeyIDDuringASlowReadIsAnswered503(t *testing.T) {
 	if fetches := issuer.JWKSFetches(); fetches != 2 {
 		t.Fatalf("the key set was read %d times, want 2: the cached set's read and the one the first B token started, which the second joined", fetches)
 	}
-	// The token below may arrive before the released read lands, and joins it then (idtoken's
+	// The token below may arrive before the released read lands, and joins it then (oidc's
 	// settleMiss), or after, when the landed set answers it: either way, 204.
 	releaseKeys()
 	if got := testwait.Receive(t, "the answer to a token signed by B once the read is let go", server.send(t, tokenB)); got.err != nil || got.status != http.StatusNoContent {
