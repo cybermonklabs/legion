@@ -246,8 +246,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
 // A commit is its whole id in lowercase hex, 40 digits in a SHA-1 repository or 64 in a SHA-256
-// one (commitid.Valid): no ref name, no abbreviation, nothing an option. The same rule reads the
-// object ids git prints, since a clone takes its origin's object format (repository.objectFormat).
+// one: no ref name, no abbreviation, nothing an option. The same rule reads the object ids git
+// prints, since a clone takes its origin's object format (repository.objectFormat). It is
+// packages/contracts' COMMIT_ID_PATTERN, the rule envoy's commitid holds every Dispatch route to,
+// spelled here because this package depends on the standard library alone; a test holds the two
+// equal (TestTheWorkersCommitRuleIsTheSharedOne).
 var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.

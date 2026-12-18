@@ -2,21 +2,28 @@
 // of a SHA-1 repository, or 64, a commit of a SHA-256 one, as GitHub and git write each. A
 // repository has one object format, and GitHub names its commits, trees and merge bases in it, so
 // every reader that takes a commit from GitHub, git or a caller takes either length and no other.
-// The SQL checks on the columns that store a commit are held to Valid by the store's
-// check-constraint registry.
+// The rule is packages/contracts' COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS, generated into Go as
+// contracts.CommitIDPattern and contracts.CommitIDRule, so the tools a client calls and every
+// Dispatch route hold one rule and cannot drift. The SQL checks on the columns that store a commit
+// are held to Valid by the store's check-constraint registry.
 package commitid
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 // Words is Valid as a person reads it, the one spelling of the rule every refusal and route
 // description names.
-const Words = "40 lowercase hex characters, or 64 for a SHA-256 repository"
+const Words = contracts.CommitIDRule
 
-const lowerHex = "0123456789abcdef"
+var pattern = regexp.MustCompile(contracts.CommitIDPattern)
 
 // Valid reports whether id is a whole commit id: 40 or 64 lowercase hex digits.
 func Valid(id string) bool {
-	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, lowerHex) == ""
+	return pattern.MatchString(id)
 }
 
 // Zero reports whether id is GitHub's zero commit, the `before` of a push that created a branch and

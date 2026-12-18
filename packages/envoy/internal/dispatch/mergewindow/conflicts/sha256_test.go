@@ -3,7 +3,19 @@ package conflicts
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+// TestTheWorkersCommitRuleIsTheSharedOne: the worker spells the commit rule itself, since it
+// depends on the standard library alone, and the spelling is packages/contracts' COMMIT_ID_PATTERN
+// (contracts.CommitIDPattern), the rule every Dispatch route and the client's tools hold.
+func TestTheWorkersCommitRuleIsTheSharedOne(t *testing.T) {
+	t.Parallel()
+	if shaRule.String() != contracts.CommitIDPattern {
+		t.Fatalf("the worker's commit rule is %q, want contracts.CommitIDPattern, %q", shaRule.String(), contracts.CommitIDPattern)
+	}
+}
 
 // TestTheWorkerTakesACommitOfEitherObjectForm: a question names its commits in its repository's
 // object format, 40 hex digits in a SHA-1 repository and 64 in a SHA-256 one, and the worker takes
