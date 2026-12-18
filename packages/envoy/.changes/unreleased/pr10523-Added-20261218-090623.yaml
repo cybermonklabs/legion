@@ -16,4 +16,4 @@ body: |-
   configured, or when the GitHub App's private key is missing.
 time: 2026-12-18T09:06:23Z
 custom:
-    Issue: INFRA-7964
+    Issue: pr10523
