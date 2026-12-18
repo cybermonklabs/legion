@@ -219,10 +219,14 @@ func (s *Store) UnsettledMerges(ctx context.Context, repo string) ([]mergebot.Me
 		where repo=$1 and staging is not null and action in ('merge','success_posted') and confirmed_at is null order by id`, repo))
 }
 
+// JournalHeads reads the unit rows of repo's journal written after its latest drained row: the
+// drain that wrote that row read every head of the rows before it clear, and the bot posts each
+// later success on a row of its own.
 func (s *Store) JournalHeads(ctx context.Context, repo string) ([]mergebot.MergeLayer, error) {
 	rows, err := s.pool.Query(ctx, `select (l->>'number')::integer,l->>'head',max(l->>'commit')
 		from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
-		where a.repo=$1 group by 1,2 order by 1,2`, repo)
+		where a.repo=$1 and a.id > coalesce((select max(id) from merge_bot_merges where repo=$1 and action='drained'),0)
+		group by 1,2 order by 1,2`, repo)
 	if err != nil {
 		return nil, err
 	}
