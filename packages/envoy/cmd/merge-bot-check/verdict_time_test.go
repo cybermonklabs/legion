@@ -31,6 +31,7 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"label-missing", 1, "#12 changed to free"},
 		{"label-other-app", 1, "#12 changed to free"},
 		{"fork-push-missing", 1, "no journal row for github push of #14"},
+		{"missing-changes-requested", 1, "no journal row for github changes_requested of #14"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
