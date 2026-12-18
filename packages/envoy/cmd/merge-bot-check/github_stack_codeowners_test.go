@@ -81,7 +81,7 @@ func TestGithubStackCodeOwnersFromChangedPass(t *testing.T) {
 		}, 0, nil},
 		{"code owners required, and no read of CODEOWNERS", func(r map[string]any) {
 			stackSet(r, true, "main_rules", 0, "parameters", "require_code_owner_review")
-		}, 3, []string{"main's rules require a code owner's review (ruleset 12331919), and the record holds no read of CODEOWNERS"}},
+		}, 3, []string{"main's rules require a code owner's review (ruleset 28951581), and the record holds no read of CODEOWNERS"}},
 		{"a CODEOWNERS whose patterns miss the run's files", func(r map[string]any) {
 			requireCodeOwners(r, stackRunPaths, noOwnersFile(".github/CODEOWNERS"), noOwnersFile("CODEOWNERS"),
 				ownersFile("docs/CODEOWNERS", 200, "# Docs and Go code.\n/docs/ @acme/docs\n*.go @acme/go # not the run's\n\nskills/ @acme/skills\n"))

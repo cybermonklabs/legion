@@ -24,6 +24,7 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 		out.fail("the record is of %s, not a scratch repository", r.Repo)
 	}
 	checkStackRules(&out, r.MainRules)
+	checkCodeOwners(&out, r.MainRules, r.CodeOwners)
 	// bot is App 5341240's login as GitHub writes it, read from the App's own check run: the login
 	// that posts merge-bot and merges, and the approver's, since the approver is that App through its
 	// reviewer profile. While it is unread, no author, approval or merge login can be judged.

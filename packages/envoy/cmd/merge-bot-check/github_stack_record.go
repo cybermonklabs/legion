@@ -198,13 +198,33 @@ func (n *negativeCase) refused() bool {
 	return call.refused()
 }
 
+// codeOwnersRead is the run's read of CODEOWNERS at main's head, made before its first write
+// because main's rules require a code owner's review: each place GitHub looks, in GitHub's order, up
+// to the first answer that is not 404, and the files the run writes, which that file must leave
+// unowned.
+type codeOwnersRead struct {
+	Main  string           `json:"main"`
+	Paths []string         `json:"paths"`
+	Files []codeOwnersFile `json:"files"`
+}
+
+// codeOwnersFile is GitHub's answer for one place: 404 means no CODEOWNERS there. Text is the file
+// as GitHub gave it; nil means GitHub gave no text the run could read.
+type codeOwnersFile struct {
+	Path       string  `json:"path"`
+	HTTPStatus int     `json:"http_status"`
+	Text       *string `json:"text,omitempty"`
+}
+
 type githubStackRecord struct {
 	Repo   string `json:"repo"`
 	Layers int    `json:"layers"`
 	// MainRules are the rules GitHub applies to main. Nil means unread.
-	MainRules *[]branchRule  `json:"main_rules"`
-	App       *appIdentity   `json:"app"`
-	Group     *stackGroup    `json:"group"`
-	Negatives []negativeCase `json:"negatives"`
-	Writes    []writeRequest `json:"writes"`
+	MainRules *[]branchRule `json:"main_rules"`
+	// CodeOwners is the read of CODEOWNERS, made only when MainRules require a code owner's review.
+	CodeOwners *codeOwnersRead `json:"code_owners,omitempty"`
+	App        *appIdentity    `json:"app"`
+	Group      *stackGroup     `json:"group"`
+	Negatives  []negativeCase  `json:"negatives"`
+	Writes     []writeRequest  `json:"writes"`
 }

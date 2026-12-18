@@ -74,6 +74,15 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		return err
 	}
 	prefix := "merge-bot-stack-" + hex.EncodeToString(nonce[:])
+	if _, owners := codeOwnerReview(r.MainRules); owners {
+		if r.CodeOwners, err = c.readCodeOwners(ctx, o.repo, stackPaths(prefix, o.layers)); err != nil {
+			return err
+		}
+		checkCodeOwners(&unmet, r.MainRules, r.CodeOwners)
+		if len(unmet.unknown) > 0 {
+			return fmt.Errorf("the run's files must have no code owner, since main's rules require a code owner's review: %s", strings.Join(unmet.unknown, "; "))
+		}
+	}
 	r.Group = &stackGroup{}
 	if err := c.landGroup(ctx, &author, o, prefix+"/group", required, reviewToken, r); err != nil {
 		return err
@@ -334,6 +343,21 @@ func (c *apiClient) mainSHA(ctx context.Context, repo string) (string, error) {
 		return "", fmt.Errorf("main has no readable head")
 	}
 	return ref.Object.SHA, nil
+}
+
+// stackPaths answers every file the run writes under prefix: the group's plain pull request and
+// layers, each negative case's two layers, and moved-head's moved file. landGroup, openStack and
+// runNegative name them so.
+func stackPaths(prefix string, layers int) []string {
+	group := prefix + "/group"
+	paths := []string{group + "/plain.txt"}
+	for k := 1; k <= layers; k++ {
+		paths = append(paths, fmt.Sprintf("%s/layer-%d.txt", group, k))
+	}
+	for _, name := range negativeCases {
+		paths = append(paths, fmt.Sprintf("%s/%s/layer-1.txt", prefix, name), fmt.Sprintf("%s/%s/layer-2.txt", prefix, name))
+	}
+	return append(paths, prefix+"/"+caseMovedHead+"/moved.txt")
 }
 
 // openStack opens layers one-file pull requests, each based on the one below it and the first on
