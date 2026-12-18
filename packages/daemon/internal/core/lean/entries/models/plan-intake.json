@@ -1,0 +1,11 @@
+{
+  "id": "plan-intake",
+  "lean": {
+    "modules": [
+      "Cores.Workflow.PlanIntake",
+      "Cores.Workflow.PlanIntakeSim",
+      "Cores.Workflow.PlanIntakeRuns",
+      "Cores.Workflow.Faults.PlanIntakeSettleDrops"
+    ]
+  }
+}
