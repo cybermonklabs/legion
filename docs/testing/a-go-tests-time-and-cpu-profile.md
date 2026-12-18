@@ -1,6 +1,5 @@
 # A Go test's time and CPU profile
 
-No required CI job samples CPU or wraps a test binary.
 For a test target's time, read the build events that each test leg of `ci.yaml` keeps.
 For a CPU profile, run the test by hand with Go's own profiling flag.
 Do not add profiling to a required job.
@@ -42,7 +41,8 @@ Read `ordinary/`: a scheduled run's artifact also holds `fresh/`, its run from n
 
 Run one package by hand, on a development machine or another runner, and select the test to diagnose.
 Run it in the package's Go module, such as `packages/daemon` or `packages/envoy`, and start each service the test needs.
-A test that needs Postgres reads the server that [The server `LEGION_TEST_PG_DSN` names](the-server-legion_test_pg_dsn-names.md) describes.
+A test that needs Postgres reads its server from `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` or `BROKER_TEST_DATABASE_URL`, and CI sets all three to one server (`bazel/go/services.bzl`), so set all three.
+[The server `LEGION_TEST_PG_DSN` names](the-server-legion_test_pg_dsn-names.md) says how to start that server on a development machine.
 
 ```sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-profile.XXXXXX")
@@ -54,5 +54,6 @@ go tool pprof -top "$work/package.test" "$work/cpu.pprof"
 Read the test's own `PASS` line to confirm that the pattern selected it and that it did not skip.
 `-count=1` turns off Go's test-result cache for this run.
 `-cpuprofile` records the samples of the test process alone, not of a process that it starts or of a database server.
-Keep the test binary beside the profile, because `pprof` reads its symbols.
+The profile carries the symbols that `-top` prints.
+`-o` keeps the test binary for `pprof`'s `-disasm` view, which reads the binary's instructions.
 A profiled run costs more than an unprofiled one, so compare no profiled time with a time from CI.
