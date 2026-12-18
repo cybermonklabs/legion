@@ -475,9 +475,17 @@ test("applying kept rows deletes no row where the store refuses one of the new r
   // transaction, the source's delete with it, aborts.
   const taken = await open(artifact, 4242, 1, alice);
   await taken.record(edit(4242, "t")).written;
-  const random = spyOn(crypto, "getRandomValues").mockImplementation(<T>(array: T): T => {
-    (array as unknown as Uint32Array).fill(4242);
-    return array;
+  // Replaced through its descriptor and put back the same way, as tests/uuid.test.ts does: bun's
+  // spyOn leaves crypto.getRandomValues unconfigurable once restored, so a later file of the same
+  // run could not replace it again.
+  const own = Object.getOwnPropertyDescriptor(crypto, "getRandomValues");
+  Object.defineProperty(crypto, "getRandomValues", {
+    configurable: true,
+    value: <T>(array: T): T => {
+      (array as unknown as Uint32Array).fill(4242);
+      return array;
+    },
+    writable: true,
   });
 
   try {
@@ -485,7 +493,8 @@ test("applying kept rows deletes no row where the store refuses one of the new r
       applyKeptRows([newFormKey(artifact, 121, 1)], { deleteCount: 1, login: "alice" })
     ).rejects.toMatchObject({ name: "ConstraintError" });
   } finally {
-    random.mockRestore();
+    if (own === undefined) Reflect.deleteProperty(crypto, "getRandomValues");
+    else Object.defineProperty(crypto, "getRandomValues", own);
   }
 
   expect((await storedRowsOf(artifact)).map((row) => [row.clientId, row.seq, row.deletes])).toEqual(
