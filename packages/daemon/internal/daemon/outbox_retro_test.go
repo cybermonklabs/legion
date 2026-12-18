@@ -37,10 +37,13 @@ import (
 // retroRunningTree is the root of a tree the workflow still runs, and retroClosedChild its child
 // a close took out of the workflow on its second run: the issue a retro after a close runs on
 // when its tree goes on working. The start of that retro runs where a phase start finishes
-// without acting, since the child stands in no phase and out of the workflow.
+// without acting, since the child stands in no phase and out of the workflow. The root carries
+// Legion's label (HandedOver), as every root admission records does: a root in the workflow
+// without it stops every issue below it (record's ancestorStoppedColumn), so the child's start
+// would wait for it to come back.
 func retroRunningTree() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+		Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
 }
 
 func retroClosedChild() record.Issue {
@@ -902,10 +905,12 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 		t.Fatalf("the woken architect's process was sent %+v, want the one wake task naming its role topic token %s", prompts, architectToken)
 	}
 
-	// The architect's turn on the finding ends and the daemon suspends it, which the root's pod
-	// suspension, ahead of the tree's close in the root's lane, waits for.
+	// The architect's turn on the finding ends and the daemon ends its session, which the root's pod
+	// suspension, ahead of the tree's close in the root's lane, waits for. The architect is queued
+	// from here on, so its state no longer says whether the tree's close has run: the loop below
+	// reads the close's own mark, the lifecycle's confirmed cleanup.
 	if err := architect.Handle(r.ctx, supervise.RequestEnd{Claim: architectToken, Reason: "the architect's turn ended"}); err != nil {
-		t.Fatalf("suspend the woken architect: %v", err)
+		t.Fatalf("end the woken architect's session: %v", err)
 	}
 	drain("the root's pod suspension")
 
@@ -917,12 +922,12 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 			t.Fatalf("bring the tree's close and the rows ahead of it due: %v", err)
 		}
 		drain("the tree's close the hour after its last retro ended")
-		if architect.Claim().State == supervise.StateQueued {
+		if lc := r.lifecycle(root.Tree); lc.CleanupStarted && !lc.CleanupConfirmedAt.IsZero() {
 			break
 		}
 	}
 	if got := architect.Claim().State; got != supervise.StateQueued {
-		t.Fatalf("the architect once the hour has passed = %s, want retired: the tree closed again", got)
+		t.Fatalf("the architect once the hour has passed = %s, want queued: the tree closed again", got)
 	}
 	if lc := r.lifecycle(root.Tree); !lc.CleanupStarted || lc.CleanupConfirmedAt.IsZero() || lc.Epoch != 2 {
 		t.Fatalf("the lifecycle once the hour has passed = %+v, want epoch 2's cleanup confirmed", lc)

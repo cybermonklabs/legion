@@ -30,16 +30,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// k1: a pause holds every start of the project but the controller's, and stops every role it
+// k1: an operator's pause holds every start of the project, the controller's too (design row 32
+// of dispatch://INFRA-3570: a person stops the controller by pausing its project; the
+// controller's own pause, which leaves the controller running, is supervise's
+// TestAnOperatorsPauseHoldsTheControllersLaunchAndItsOwnPauseDoesNot), and stops every role it
 // holds the right way. Project P has role A of issue X in a turn whose session reports background
 // work, role B of X idle, role C of Y suspended by the daemon, which the boot's resume by rule
 // starts again and whose launch waits in the pacing when the pause stops it, role D of W in a turn
-// a provider will refuse, role E of V whose relaunch the wake pacing has parked, the controller,
-// and, once the pause stands, issue Z admissible in the admission line; the same database holds a
-// queued row of project Q. The test pauses P, then delivers a listener report for B, which marks
-// its claim and holds no row, a CI settlement for C, a notice for A, a handoff of A that moves X
-// to implementing and a task for the controller, ends A's turn and D's turn, and advances the
-// clock thirty minutes.
+// a provider will refuse, role E of V whose relaunch the wake pacing has parked, the controller
+// idle, and, once the pause stands, issue Z admissible in the admission line; the same database
+// holds a queued row of project Q. The test pauses P, then delivers a listener report for B, which
+// marks its claim and holds no row, a CI settlement for C, a notice for A, a handoff of A that
+// moves X to implementing and a task for the controller, which waits for the resume, ends A's turn
+// and D's turn, and advances the clock thirty minutes.
 //
 // The negative control is the pause's check taken out of the admission pass
 // (admit.operation.promoteHolds): Z is then admitted while P is paused, and the test fails at that
@@ -52,7 +55,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	C := r.token(Y, claim.RoleImplementer)
 	D, E := r.token(W, claim.RoleImplementer), r.token(V, claim.RoleImplementer)
 	controller := r.controller()
-	stopped := []claim.Token{A, B, C, D, E}
+	stopped := []claim.Token{A, B, C, D, E, controller}
 
 	// A plans X, in a turn of its confirmed planning task; B, X's architect, is idle in the same pod.
 	now := r.clock.Now().UTC()
@@ -105,6 +108,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if got := r.rt.suspendedOf(B); got != 1 {
 		t.Fatalf("B's process was stopped %d times, want once", got)
 	}
+	// The controller is stopped as B is: an operator's pause holds it too.
+	r.awaitState(controller, supervise.StateQueued, "an operator's pause stops the idle controller")
 	for _, token := range []claim.Token{C, E} {
 		r.awaitState(token, supervise.StateQueued, "the pause stops a launch the pacing parked")
 	}
@@ -125,8 +130,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.applyFact("dispatch", "issue-z", intake.DispatchIssue{Key: Z, Seq: 1, Type: "task", Status: "todo", Title: Z, Rank: "U",
 		HandedOver: true, ResolvedRepo: liveRepo})
 	r.deliver(controller, "Read the state and report.")
-	r.startTurn(controllerShim, "Read the state and report.")
-	r.awaitState(controller, supervise.StateWorking, "the controller's task is delivered while the project is paused")
+	r.noPrompt(controllerShim, "the controller is sent nothing while an operator's pause holds it")
 
 	// Ten minutes in, no deadline has cut A's or D's turn off.
 	r.advance(10 * time.Minute)
@@ -156,18 +160,22 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if background := r.count(`select count(*) from claims where token = $1 and activity_background`, string(A)); background != 1 {
 		t.Fatalf("A's claim records no background work, want the report its session made")
 	}
-	// D's turn ends in the provider's refusal of its prompt. D stops, and its stop, the daemon's,
-	// retires the phase task the provider refused: the ready of the resume's relaunch gives D its
-	// phase's task again (supervise's suspend).
+	// D's turn ends in the provider's refusal of its prompt. D stops, and its stop, the daemon's end,
+	// retires the phase task the provider refused (supervise's endRetires, settled in the end's own
+	// decision): the next launch is handed the task its own start brings.
 	r.handle(D, supervise.StreamTurnEnd{Claim: D})
 	// The prompt's request id carries its delivery's id (the worker stream's promptDelivery), which
 	// is what the stream hands the machine.
 	dDelivery, _, _ := strings.Cut(dPrompt.ID, ".")
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
-	d := r.awaitState(D, supervise.StateQueued, "D stops when its turn ends")
-	if d.Pending != nil {
-		t.Fatalf("D after its turn = %s holding %+v; want it queued with its phase task retired", d.State, d.Pending)
-	}
+	// The end's write of the queued claim publishes it before the same decision retires the task
+	// (supervise's putClaim, then settle), so the wait is for both: a read of the state alone can
+	// land between the two.
+	r.eventually(fmt.Sprintf("%s to be queued with its phase task %s retired: D stops when its turn ends", D, dDelivery), func() bool {
+		d := r.claim(D)
+		return d.State == supervise.StateQueued && d.Pending == nil &&
+			r.count(`select count(*) from claims where token = $1 and state = $2`, string(D), string(supervise.StateQueued)) == 1
+	})
 
 	// Twenty minutes more: every timer the turns' ends armed fires.
 	r.advance(20 * time.Minute)
@@ -243,19 +251,14 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("%d `%s` lines, want one for each of the %d roles the pause stopped", len(lines), pauseStoppedLine, len(stopped))
 	}
 
-	// No turn started after the pause but the controller's, whose task was delivered.
+	// No turn started after the pause, the controller's included.
 	started := r.linesAfter(paused, turnStartedLine())
-	for _, line := range started {
-		if line["claim"] != string(controller) {
-			t.Fatalf("a turn started after the pause for %v, want none but the controller's: %v", line["claim"], line)
-		}
-	}
-	if len(started) == 0 {
-		t.Fatal("no turn of the controller started after the pause, want the one its task started")
+	if len(started) != 0 {
+		t.Fatalf("%d turns started after the pause (%v), want none: an operator's pause holds the controller too", len(started), started)
 	}
 
 	stops := len(r.linesAfter(paused, pauseStoppedLine))
-	t.Logf("k1: held rows=%d, stopped roles=%d, turns started after the pause=%d (controller's)",
+	t.Logf("k1: held rows=%d, stopped roles=%d, turns started after the pause=%d",
 		len(held), stops, len(started))
 	if len(held) == 0 || stops == 0 {
 		t.Fatalf("k1 read %d held rows and %d stopped roles, want both above 0", len(held), stops)
