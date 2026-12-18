@@ -517,7 +517,7 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
     return (st.s, [])
   let pr := p.pullRequest
   if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
+    if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
@@ -679,7 +679,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then

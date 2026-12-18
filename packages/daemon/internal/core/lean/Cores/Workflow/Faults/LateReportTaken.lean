@@ -13,20 +13,23 @@ answers false for an empty list (`:182-188`). ClassifyC's row 5a.1 measured the 
 5c204dbd with "409 FAILED_INPUTS_ON_MAIN task c fails only implementation inputs [a]"
 (`local/classify-ClassifyC.md`, row 5a.1).
 
-`attestCodeOld` is the copy's rule 14c before this change (`infra-6532/cutover-copy-1-on-main` 498990ec, kept as the
-shared follow-up's copy on `infra-6532/row7-late-refusal`): its two FAILED_INPUTS_ON_MAIN branches read no `late`.
-`TakesLateReport` states the narrowed rule over any such code function. The copy keeps it; the old one does not, at
-the state ClassifyC measured.
+`attestCodeOld` is the copy's rule 14c without this change: the merged `attestCode` (with held completion's `Settled`
+handoff clause, LEGION 2026-12-18 09:36Z and 15:40Z) with only row 7's clause reverted, so its second
+FAILED_INPUTS_ON_MAIN branch reads no `late`, as at `infra-6532/cutover-copy-1-on-main` 498990ec and on the shared
+follow-up `infra-6532/row7-late-refusal`. `TakesLateReport` states the narrowed rule over any such code function. The
+copy keeps it; the old one does not, at the state ClassifyC measured.
 -/
 
 namespace Workflow.Faults.LateReportTaken
 
 open Workflow AttestRules
 
-/-- The copy's rule 14c at 498990ec: the same as `attestCode`, with both on-main refusals reading no `late`. -/
+/-- The copy's rule 14c without row 7's narrowing: the merged `attestCode`, with its second on-main refusal reading no
+`late`. -/
 def attestCodeOld (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
-  else if current = true ∧ standing t = Implementing ∧ ¬ LetsMove s.pullRequest then "HANDOFF_NO_PULL_REQUEST"
+  else if current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r then
+    "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
   else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
