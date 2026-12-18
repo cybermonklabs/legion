@@ -58,6 +58,7 @@ go_test(
         "goal_build_test.go",
         "goal_history_test.go",
         "goal_journal_test.go",
+        "goal_live_test.go",
         "goal_rules_test.go",
         "goal_runs_test.go",
         "goal_test.go",
