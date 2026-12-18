@@ -21,6 +21,7 @@ What a test needs beyond `bazel test --config=ci` is an attribute of its target:
 `//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
 `//packages/envoy:code_rules_vet` runs the module's code-rule analyzers (`packages/envoy/internal/lint`, through `cmd/code-rules`) as `go vet -vettool` on Linux, once for each tag set `.github/scripts/go_build_tags.py . linux <arch>` prints, from an empty Go build cache ([the lint notes](../../.github/ci-notes/ci-job-lint.md#the-code-rule-vet)).
+`//.github/scripts:check_test_sleeps` runs the sleep rule of every Go module's tests (`packages/envoy/internal/lint/testsleep`) over each test file's syntax, against the list `sleeps.txt` and the list at `LEGION_BASE_SHA` ([the lint notes](../../.github/ci-notes/ci-job-lint.md#the-sleep-rule-of-the-go-tests)).
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.

@@ -164,13 +164,21 @@ The code rules under `internal/lint` run only through the vet tool `cmd/code-rul
 `go vet ./...` runs none of them, so the last line builds the tool and vets the module with
 it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
 files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
-file its build leaves out, which `gatenames`, `livecommits`, `paralleltests`, `storewriters` and
-`testsleep` also read. CI runs the same vet with `GOOS=linux` as the Bazel test
+file its build leaves out, which `gatenames`, `livecommits`, `paralleltests` and `storewriters`
+also read. CI runs the same vet with `GOOS=linux` as the Bazel test
 `//packages/envoy:code_rules_vet`, once for each tag set that
 `.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
 that linux builds under some tags. It starts from an empty `GOCACHE` under its own
 `TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
 root).
+
+The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file
+of the repository's four Go modules by its syntax, and `.github/scripts/check-test-sleeps.sh`
+runs it (the Bazel test `//.github/scripts:check_test_sleeps`). A sleep that stays is a line of
+`internal/lint/testsleep/sleeps.txt` with its reason; a change that removes one lowers or deletes
+its line. Run it from the repository root with `CI_COMPARISON_KIND=none
+.github/scripts/check-test-sleeps.sh`, or with `TEST_SLEEPS_BASE=<commit>` to compare the list
+with that commit's.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,

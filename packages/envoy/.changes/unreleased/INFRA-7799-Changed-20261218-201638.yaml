@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  `internal/lint/testsleep` now reads the tests of all four Go modules of the repository
+  (`packages/daemon`, `packages/envoy`, `packages/envoy/infra` and `tools`), not the Dispatch
+  server's alone, and it is no longer an analyzer of `cmd/code-rules`: it reads each test file by
+  its syntax, and the Bazel test `//.github/scripts:check_test_sleeps` runs it through
+  `.github/scripts/check-test-sleeps.sh`. A sleep inside a function literal passed to
+  `synctest.Test` or `testwait.Bubble` advances the bubble's clock and is no longer counted. A
+  sleep that stays is a line of `internal/lint/testsleep/sleeps.txt`, `<path> <count> <category>
+  <reason>`, with paths from the repository root; the check refuses each sleep past its file's
+  allowance, each allowance above the file's sleeps, and any file or allowance that the list at
+  the change's base does not hold. Two categories are temporary: `pending` (a sleep whose reason
+  is not yet written) and `convertible` (a sleep whose conversion another issue carries, which its
+  reason names first), each allowed only within the census in
+  `internal/lint/testsleep/seed.txt`.
+time: 2026-12-18T20:16:38Z
+custom:
+    Issue: INFRA-7799
