@@ -240,7 +240,7 @@ func TestOpenMarkerAnswersAtItsBudgetWhileNATSHoldsTheConnectionLock(t *testing.
 		url := testnats.URL(t)
 		admin := testnats.Connect(t, url)
 		t.Cleanup(admin.Close)
-		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 			t.Fatal(err)
 		}
 		hold := testnats.StartHandshakeHold(t, url)
