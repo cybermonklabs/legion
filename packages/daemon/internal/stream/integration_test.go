@@ -423,10 +423,14 @@ type fakeOMPShim struct {
 // the shim adopts (LEGION_WORKSPACE) and the home its jj reads its configuration from; a test
 // that needs neither passes nil.
 func startFakeOMPShim(t *testing.T, legion, addr string, env []string, flags ...string) *fakeOMPShim {
+	return startFakeOMPShimAs(t, legion, addr, integrationToken, env, flags...)
+}
+
+func startFakeOMPShimAs(t *testing.T, legion, addr, bootToken string, env []string, flags ...string) *fakeOMPShim {
 	t.Helper()
 	work := t.TempDir()
 	tokenPath := filepath.Join(work, "boot-token")
-	if err := os.WriteFile(tokenPath, []byte(integrationToken+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(tokenPath, []byte(bootToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	self := fakeOMPCopy(t)
@@ -656,7 +660,7 @@ func bridge(t *testing.T, legion, addr string) {
 	}
 
 	// The daemon goes away. The connection's Closed is the last thing the listener reports.
-	if rest := first.close(t); !reflect.DeepEqual(rest, []stream.Event{stream.Closed{Claim: integrationClaim}}) {
+	if rest := first.close(t); !reflect.DeepEqual(rest, []stream.Event{stream.Closed{Claim: integrationClaim, Generation: integrationGeneration}}) {
 		t.Fatalf("after the listener closed, its last events were %#v, want only Closed", rest)
 	}
 	if lines := first.warnings(); len(lines) != 0 {
@@ -712,7 +716,7 @@ func bridge(t *testing.T, legion, addr string) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 	second.expectFinalTotals(t)
-	second.expect(t, stream.Closed{Claim: integrationClaim})
+	second.expect(t, stream.Closed{Claim: integrationClaim, Generation: integrationGeneration})
 	testwait.Receive(t, "the shim's exit after the daemon's shutdown", shim.exited)
 	var exit *exec.ExitError
 	if !errors.As(shim.waitErr, &exit) || exit.ExitCode() != 128+int(syscall.SIGTERM) {
@@ -772,12 +776,45 @@ func TestTheRealShimRedialsAHelloTheDaemonCouldNotResolve(t *testing.T) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 	d.expectFinalTotals(t)
-	d.expect(t, stream.Closed{Claim: integrationClaim})
+	d.expect(t, stream.Closed{Claim: integrationClaim, Generation: integrationGeneration})
 	testwait.Receive(t, "the shim's exit after the daemon's shutdown", shim.exited)
 
 	lines := d.log.lines()
 	if len(lines) != 1 || !strings.Contains(lines[0], "worker-stream: could not resolve a hello's boot token; the shim redials") ||
 		!strings.Contains(lines[0], "read claim: context deadline exceeded") {
 		t.Fatalf("the listener logged %q, want only the failed read", lines)
+	}
+}
+
+func TestTheRealShimOfAnOlderGenerationStopsSoTheNewerBinds(t *testing.T) {
+	const newerToken = integrationToken + "-newer"
+	legion := buildLegion(t)
+	d := listen(t, "tcp://127.0.0.1:0", func(token string) (claim.Token, uint64, bool, bool, error) {
+		switch token {
+		case integrationToken:
+			return integrationClaim, 4, false, true, nil
+		case newerToken:
+			return integrationClaim, 5, false, true, nil
+		}
+		return "", 0, false, false, nil
+	})
+	older := startFakeOMPShimAs(t, legion, d.listener.Addr(), integrationToken, nil)
+	d.expect(t, stream.Hello{Claim: integrationClaim, Generation: 4})
+	testwait.Eventually(t, "the older shim's child to start", older.childStarted)
+	newer := startFakeOMPShimAs(t, legion, d.listener.Addr(), newerToken, nil)
+	select {
+	case <-older.exited:
+		var exit *exec.ExitError
+		if !errors.As(older.waitErr, &exit) || exit.ExitCode() != 143 {
+			t.Fatalf("older shim exited with %v, want exit 143", older.waitErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("older shim did not stop; output:\n%s", older.output.String())
+	}
+	d.expectFinalTotals(t)
+	d.expect(t, stream.Closed{Claim: integrationClaim, Generation: 4}, stream.Hello{Claim: integrationClaim, Generation: 5})
+	testwait.Eventually(t, "the newer shim's child to start", newer.childStarted)
+	if out, ok := d.listener.LockedOut(integrationClaim); ok {
+		t.Fatalf("newer shim bound with a lock-out still open: %#v", out)
 	}
 }
