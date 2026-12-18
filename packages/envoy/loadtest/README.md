@@ -4103,7 +4103,7 @@ named at render and never in the repository, which is public:
 
 ```bash
 cd packages/envoy/loadtest/job
-head=<the pushed head, 40 hex> dispatch=5273c550e7a7d3c1280d9857ee3099dc906ab573 run=base-1
+head=<the pushed head, 40 hex> dispatch=<the head's merge base with main, 40 hex> run=base-1
 image=<the worker image the issue pod runs, by digest> bucket=gs://<build bucket>/out/infra-7293
 dump_in= dump_out=  # empty, or one of them set as lists-job.yaml's header says
 boot=10800  # LISTS_CORPUS_BOOT_SECONDS: up to 86400 for a run that seeds the corpus

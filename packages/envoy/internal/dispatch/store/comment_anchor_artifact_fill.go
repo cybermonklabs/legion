@@ -10,9 +10,9 @@ const CommentAnchorArtifactFillBatch = 500
 
 // FillCommentAnchorArtifacts fills comments.anchor_artifact_id for the comments stored before its
 // trigger went live (migration 20261218171513), and answers how many comments it passed. The boot
-// runs it after the migrations and before the server listens (cmd/dispatch/main.go): GET
-// /api/v2/issues/{key}/comments?artifact= reads that column alone, so a process serving with it
-// unfilled would answer the list without the comments stored before this release.
+// runs it after the migrations and before the server listens (cmd/dispatch/startup_database.go):
+// GET /api/v2/issues/{key}/comments?artifact= reads that column alone, so a process serving with
+// it unfilled would answer the list without the comments stored before this release.
 //
 // A fill already finished costs one read of an empty cursor table: the last batch deleted the row
 // 20261218171514 inserts. Otherwise it loops, each batch one statement and so one short

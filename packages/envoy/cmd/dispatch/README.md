@@ -7861,7 +7861,7 @@ Each item below names a field of the line, then what it holds.
   A client that gave up waiting closes the same way, so a `499` also covers a request the web page abandoned at its 30-second deadline, one a proxy timed out, and one whose commit the close interrupted with its outcome unknown: its `elapsed_ms` tells a slow request (about `30000` for the page) from a page that moved on.
   For cancellations initiated by the server, `writeHandlerError` in [`handler_errors.go`](../../internal/dispatch/api/handler_errors.go) determines the response status and log line.
   A keyed write (`Idempotency-Key`, Keyed writes above) runs independently of its client's connection, so its line keeps the status the write answered.
-  A `499` also covers an agents list whose client closed while it waited on the shared roster fetch (`writeEnvoyError`), and a request of `/auth/*`, the RUM forward or `/api/github/rest/...` whose client closed during its session lookup (`router.login`); a real `IDENTITY_ERROR` store failure with a live client stays `500` and logs a WARN line naming the error.
+  A `499` also covers an agents list whose client closed while it waited on the shared roster fetch (`writeEnvoyError`), and a request of `/auth/*`, the RUM forward or `/api/github/rest/...` whose client closed during its session lookup (`writeLoginError`); a real `IDENTITY_ERROR` store failure with a live client stays `500` and logs a WARN line naming the error.
 
 - `elapsed_ms`
 

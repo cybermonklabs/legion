@@ -15,10 +15,10 @@ const AgentActivityFillBatch = 1000
 // from the roster row stored before 20261218171505 (agent_roster_fill), and agent_activity for
 // every session that wrote an event or an ask before 20261218171502, 20261218171503 and
 // 20261218171504 (agent_activity_fill_batch). The boot runs it after the migrations and before the
-// server serves (cmd/dispatch/main.go): both versions of the agents list read agent_activity
-// alone, and /api/v2's page reads agent_roster alone, so a process serving with them unfilled
-// would answer every earlier session with no open ask and no activity, and refuse every page
-// until the roster is stored again.
+// server serves (cmd/dispatch/startup_database.go): both versions of the agents list read
+// agent_activity alone, and /api/v2's page reads agent_roster alone, so a process serving with them
+// unfilled would answer every earlier session with no open ask and no activity, and refuse every
+// page until the roster is stored again.
 //
 // A fill already finished costs a read of the roster row and of an empty cursor table: the last
 // batch deleted the row 20261218171501 creates. Otherwise it loops, each batch one statement and

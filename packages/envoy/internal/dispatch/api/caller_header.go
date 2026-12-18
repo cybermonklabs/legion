@@ -65,9 +65,10 @@ func holdCaller(ctx context.Context, actor model.Actor, human bool) {
 }
 
 // HoldSignedInPerson records login, the person a request's sign-in resolved, as the caller its
-// answer names, as optionalActor resolves a sign-in (signedInPerson). The routes package's login,
-// which resolves the caller of GET /auth/whoami, POST /auth/logout and the GitHub proxy, calls it
-// where it names that person on the request's access-log line.
+// answer names, as optionalActor resolves a sign-in (signedInPerson). The routes package calls it
+// where it names that person on the request's access-log line: in its login, which resolves the
+// caller of POST /auth/logout, the RUM forward and the GitHub proxy, and in GET /auth/whoami and
+// the GitHub link's start and completion.
 func HoldSignedInPerson(ctx context.Context, login string) {
 	holdCaller(ctx, signedInPerson(login), true)
 }
@@ -121,7 +122,8 @@ func (held *heldCaller) value(r *http.Request) (string, bool) {
 // written - a refusal after the caller resolved, a keyed replay, a kept list answer, a 304, the
 // handler's own - and changes no byte of the body the line counts. register mounts every row of
 // the table and both sockets behind it; the routes package mounts its own routes that resolve a
-// caller behind it, GET /auth/whoami, POST /auth/logout and the GitHub proxy.
+// caller behind it, GET /auth/whoami, POST /auth/logout, the RUM forward, the GitHub link's start
+// and completion and the GitHub proxy.
 func NameCaller(handler http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &callerWriter{ResponseWriter: w, request: r}

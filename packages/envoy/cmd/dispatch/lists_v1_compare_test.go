@@ -8,7 +8,7 @@ package main
 // why no CI job runs it): it builds the server at the commit BASELINE_SHA names (baseBuild), so it
 // runs from a git clone that holds that commit, by name, as
 //
-//	BASELINE_SHA=5273c550e7a7d3c1280d9857ee3099dc906ab573 go test -tags basebuild ./cmd/dispatch/ -run '^TestEveryChangedV1ReadAnswersTheBaseBytes$' -count=1 -v
+//	BASELINE_SHA=<the head's merge base with main> go test -tags basebuild ./cmd/dispatch/ -run '^TestEveryChangedV1ReadAnswersTheBaseBytes$' -count=1 -v
 //
 // With V1_SAME_NEGATIVE_CONTROL=1 it runs its negative control: one comment's text is changed
 // between the head's reads and the base's, and the comparison must name the bodies that carry it.

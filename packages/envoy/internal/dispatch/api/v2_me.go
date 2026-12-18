@@ -789,9 +789,10 @@ func agentIDsCTE(canonicalParam, rawParam, textParam string) string {
 	)`
 }
 
-// markKindTotalExpr is the index-only count expression for one kind. Ordering the subquery by the
-// index's second key keeps PostgreSQL on an index-only scan even when one caller owns almost every
-// row of a narrow table, where a plain `count(*)` chooses a sequential scan on a custom plan.
+// markKindTotalExpr is the count expression for one kind, from the kind's index alone but for a
+// document mark's probe of artifact_deletions (kept). Ordering the subquery by the index's second
+// key keeps PostgreSQL on an index-only scan even when one caller owns almost every row of a
+// narrow table, where a plain `count(*)` chooses a sequential scan on a custom plan.
 func markKindTotalExpr(spec marksPageSpec, canonicalParam, rawParam, textParam, uuidParam string) string {
 	if spec.kind == "agent" {
 		return `(select count(*) from agent_ids)`
@@ -1071,9 +1072,10 @@ func scanMarksPageRow(rows pgx.Rows) (total int, mark markV2, ok bool, err error
 // listMarksV2 answers GET /api/v2/me/marks: one page of the caller's stored marks of the kind kind=
 // names, or of every kind, on the targets id= names, or on every target, in markKinds order and
 // within each kind in that kind's base order (issue by issue_key, agent in byte order through
-// collate "C", uuid kinds by id). Each page is one SQL statement whose ids and total come from
-// indexes alone and whose rows are read by primary key with the page's ids bound as an array, so a
-// page reads at most its own rows of each mark table on both custom and generic plans.
+// collate "C", uuid kinds by id). Each page is one SQL statement whose ids and total come from the
+// kinds' indexes, a document mark's leaving out a deleted document (kept), and whose rows are each
+// read through their table's (login, id) order (markKindHydrateArm), so a page reads at most its
+// own rows of each mark table on both custom and generic plans.
 func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

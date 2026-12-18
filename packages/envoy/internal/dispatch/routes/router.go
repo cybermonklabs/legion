@@ -897,9 +897,9 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 }
 
 // login is the signed-in person the request's cookie names, the caller its access-log line names
-// and the caller its answer's Dispatch-Caller names (api.HoldSignedInPerson): the RUM forward and
-// the GitHub proxy resolve their caller here, and whoami and the GitHub link's start and completion
-// through browserPrincipal, each answering a failure with writeLoginError.
+// and the caller its answer's Dispatch-Caller names (api.HoldSignedInPerson): POST /auth/logout,
+// the RUM forward and the GitHub proxy resolve their caller here, and whoami and the GitHub link's
+// start and completion through browserPrincipal, each answering a failure with writeLoginError.
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := r.ctx.Identity.Login(req)
 	if err != nil {

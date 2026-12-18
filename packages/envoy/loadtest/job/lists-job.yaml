@@ -16,8 +16,8 @@
 #                            reports to it (SKILL.md, "Name your session")
 #   ${OMP_SESSION_TITLE}     that session's title, with every ' doubled (it sits in single quotes)
 #   ${LISTS_HARNESS_COMMIT}  the 40-hex commit whose harness runs (the pushed head of the branch)
-#   ${LISTS_DISPATCH_COMMIT} the 40-hex commit Dispatch and cmd/dispatch-seed are built at: the base
-#                            5273c550e7a7d3c1280d9857ee3099dc906ab573, or the head
+#   ${LISTS_DISPATCH_COMMIT} the 40-hex commit Dispatch and cmd/dispatch-seed are built at: the base,
+#                            the head's merge base with main, or the head
 #   ${LISTS_RUN}             the run's name, the last part of the bucket prefix the results go to
 #   ${LISTS_IMAGE}           the worker image the issue pod runs, by digest: Go, git, curl, jq,
 #                            gcloud, and PostgreSQL 18 with its clients, pgvector, btree_gin and

@@ -509,23 +509,36 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
 }
 
-// fillReusedAsOfCorpus fills issue_sessions on a copy an earlier run derived, which deriveAsOfCorpus
-// does not derive again. A copy that a build before 20261204124950 derived holds its events and no
-// (issue, session) pair, and the Migrate that brought it to this head found those events and wrote
-// the fill's progress row (20261204124952), so the table answers main's group by over the events
-// only once store.FillIssueSessions has run, as a server's boot runs it before any reader of the
-// table. On a copy this head derived the fill finds no progress row and writes nothing.
+// fillReusedAsOfCorpus runs the boot's fills on a copy an earlier run derived, which
+// deriveAsOfCorpus does not derive again, in the order a server's boot runs them before any reader
+// of their tables (cmd/dispatch/startup_database.go). A copy that a build before 20261204124950
+// derived holds its events and no (issue, session) pair, and the Migrate that brought it to this
+// head found those events and wrote the fill's progress row (20261204124952), so issue_sessions
+// answers main's group by over the events only once store.FillIssueSessions has run; such a copy
+// likewise owes agent_activity, user_agent_unread and comments.anchor_artifact_id
+// (20261218171501 through 20261218171515). On a copy this head derived each fill finds no progress
+// row and writes nothing.
 func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
-	started := time.Now()
-	written, err := database.FillIssueSessions(t.Context())
-	if err != nil {
-		t.Fatalf("fill issue_sessions on the copy an earlier run derived: %v", err)
+	for _, fill := range []struct {
+		table string
+		run   func(context.Context) (int64, error)
+	}{
+		{"issue_sessions", database.FillIssueSessions},
+		{"agent_activity", database.FillAgentProjection},
+		{"user_agent_unread", database.FillUserAgentUnread},
+		{"comments", database.FillCommentAnchorArtifacts},
+	} {
+		started := time.Now()
+		written, err := fill.run(t.Context())
+		if err != nil {
+			t.Fatalf("fill %s on the copy an earlier run derived: %v", fill.table, err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public."+fill.table); err != nil {
+			t.Fatalf("vacuum public.%s: %v", fill.table, err)
+		}
+		t.Logf("filled %s on the copy an earlier run derived: %d rows in %v", fill.table, written, time.Since(started).Round(time.Millisecond))
 	}
-	if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public.issue_sessions"); err != nil {
-		t.Fatalf("vacuum public.issue_sessions: %v", err)
-	}
-	t.Logf("filled issue_sessions on the copy an earlier run derived: %d rows in %v", written, time.Since(started).Round(time.Millisecond))
 }
 
 // asOfSearchItemsPrepared is what fillAsOfSearchItems did: whether it ran the fill, the search

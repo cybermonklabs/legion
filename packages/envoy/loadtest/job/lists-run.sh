@@ -14,7 +14,7 @@
 #   LISTS_HARNESS_COMMIT      the repository commit whose harness (stack.sh, run-step.sh, loadgen) runs;
 #                             40 hex digits. Required.
 #   LOADTEST_DISPATCH_COMMIT  the commit envoy-dispatch and cmd/dispatch-seed are built at; 40 hex
-#                             digits. Required. One manifest runs the base (5273c550...) and the head.
+#                             digits. Required. One manifest runs the base and the head.
 #   LISTS_RUN                 the run's name, the bucket prefix's last part: letters, digits, '.', '_'
 #                             and '-'. Required.
 #   LISTS_CPUS                the container's CPU limit (the manifest's resourceFieldRef), Dispatch's

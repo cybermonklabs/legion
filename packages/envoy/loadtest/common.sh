@@ -1326,8 +1326,8 @@ run_dispatch_seed() {
 # seed-polls and the links of their reply chains), with CORPUS the list seed and the people's
 # tokens (loadgen seed-lists) and a boot after it (list_seed_boot), and last loadgen seed-finish,
 # which waits for the outbox and the block index and installs the commit recorder; then Dispatch
-# stops. Each step but the corpus's is seed_step NAME [ARG], which stack.sh defines (a test
-# defines its own), and so is seed_database_url, the URL of that database.
+# stops. Each step but the corpus's is seed_step NAME [ARG], which stack.sh defines, and so is
+# seed_database_url, the URL of that database.
 #
 # The corpus can come from a dump instead (README.md, "The ten-times corpus and the list seed"):
 # with LOADTEST_CORPUS_DUMP_OUT, the database cmd/dispatch-seed filled is dumped there before
