@@ -355,13 +355,15 @@ demo's in every line of text.
 Rewrite with instructions laid beside its approved preview (check c-card of
 dispatch://INFRA-8756) is `e2e/rewrite-instructions-pictures.e2e.ts`, which runs
 in the same project and only where `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW`
-names the preview's single file, which `e2e/rewrite-instructions-demo/single-file.ts`
-of the prototype branch builds. It walks the same screens in the preview and in the
-build at 1280 px and 390 px, the preview's PANE-5 ask seeded into the stack, and
-compares each card picture twice: as the preview draws it, and with the
-preview's line "Enter sends · Esc closes" taken out of its layout, the one line
-the build leaves out. Both pictures come from the same browser, so no font setup
-is needed.
+names the agreed preview's single file, the file `rewrite-instructions-demo.html`
+of INFRA-8756; a file built again from the prototype branch holds other bytes.
+It walks the same screens in the preview and in the build at 1280 px and
+390 px, each window tall enough for the whole card, the preview's PANE-5 ask
+seeded into the stack, and compares each card picture twice: as the preview
+draws it, and with the preview's line "Enter sends · Esc closes" taken out of
+its layout, the one line the build leaves out. A matching picture may differ by
+0.01% of its pixels; three runs measured 0. Both pictures come from the same
+browser, so no font setup is needed.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack

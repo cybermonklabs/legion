@@ -118,9 +118,13 @@ const SCREENS: readonly { name: string; context: BrowserContextOptions }[] = [
  *  with no count beside them, where the preview draws `KEYS_HINT`. */
 const SHOTS = ["menu", "box", "box-typed", "box-too-long", "rewritten", "failed", "reopened"];
 const HINTED: Readonly<Record<string, true>> = { box: true, "box-typed": true, reopened: true };
-/** The most of a picture that may differ where the two draw the same screen: anti-aliasing that
- *  pixelmatch's own threshold leaves. */
-const SAME_SHARE = 0.001;
+/** The most of a picture that may differ where the two draw the same screen. Measured at
+ *  1184a6a4 in three runs (`--repeat-each=3`): every comparison that should match, with the line
+ *  of keys hidden and the screens that never show it, changed 0 pixels at both widths. The bound
+ *  stands just above that, at 0.01% (5 pixels of the menu's picture, the smallest, and 33 of the
+ *  smallest card's), and well below the smallest difference the line of keys made, 334 pixels,
+ *  0.082%, on the 1280 px box opened again. */
+const SAME_SHARE = 0.0001;
 
 /** Takes one picture of `target` into `file`. */
 async function shot(target: Locator, file: string): Promise<void> {
@@ -328,12 +332,17 @@ for (const screen of SCREENS) {
       expect(one.sizeMismatch, shares(hidden)).toBe(false);
       expect(one.share, shares(hidden)).toBeLessThanOrEqual(SAME_SHARE);
     }
-    // As it draws them, only the screens that show that line differ, and each of those does.
+    // As it draws them, only the screens that show that line differ, and each of those does: by
+    // its pixels where the line stands beside the ready choices (1280 px), or by its height where
+    // it takes a line of its own (390 px).
     for (const one of drawn) {
       const hinted = HINTED[one.name.slice(screen.name.length + 1)] === true;
-      expect(one.sizeMismatch, shares(drawn)).toBe(false);
-      if (hinted) expect(one.share, shares(drawn)).toBeGreaterThan(SAME_SHARE);
-      else expect(one.share, shares(drawn)).toBeLessThanOrEqual(SAME_SHARE);
+      if (hinted) {
+        expect(one.sizeMismatch || one.share > SAME_SHARE, shares(drawn)).toBe(true);
+      } else {
+        expect(one.sizeMismatch, shares(drawn)).toBe(false);
+        expect(one.share, shares(drawn)).toBeLessThanOrEqual(SAME_SHARE);
+      }
     }
   });
 }
