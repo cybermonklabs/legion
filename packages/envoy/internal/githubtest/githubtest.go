@@ -78,11 +78,11 @@ type ownPath struct{}
 // owns holds the own path of each fake still serving, for Path.
 var owns sync.Map
 
-// Path is path, a request's URL path as the client sends it (URL.Path, or URL.EscapedPath), as
-// the fake that answers it sees it: without the fake's own part, the base itself as the root "/".
-// It is for a transport a test puts between a client and a fake, which reads the request before
-// the fake takes its own part off; a path that begins with no fake's own part is answered as it
-// is.
+// Path is path, a request's URL path as the client sends it (URL.Path, or URL.EscapedPath), with
+// a serving fake's own part taken off where that part is the whole first segment, as the fake
+// sees the request: the base itself as the root "/". It is for a transport a test puts between a
+// client and a fake, which reads the request before the fake takes its own part off. Any other
+// path, a join that lacks its slash (<base>repos) among them, is answered as it is.
 func Path(path string) string {
 	first, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	if _, serving := owns.Load("/" + first); !serving {
