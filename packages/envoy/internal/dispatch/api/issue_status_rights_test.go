@@ -372,9 +372,12 @@ func TestOnlyAPersonOrTheControllerMovesAChildToAHeldStatusOrDone(t *testing.T) 
 }
 
 // TestOnlyTheManagingArchitectSetsAnUnstartedChildToTodo (design row 14, plan v73's p-tree): an
-// agent session sets a child Legion runs to todo only as the architect of an issue above it, proven by its own
-// broker credential, and only while the child is in triage: not started, and not parked by a person
-// or the controller. Any other agent session, an architect of another tree and the managing
+// agent session sets a child Legion runs to todo only as the architect of an issue above it in the
+// child's own Legion tree, proven by its own broker credential, and only while the child is in
+// triage: not started, and not parked by a person or the controller. The issues of that tree are
+// the child's ancestors of its own project, up to the highest that carries the legion label, its
+// Legion root, as the daemon walks them. Any other agent session, an architect of another tree, of
+// an issue above the Legion root or of another project's issue above the child, and the managing
 // architect's session named on the shared token among them, and the managing architect's todo on a
 // parked or started child, are 403 STATUS_WRITE_NOT_PERMITTED with nothing written. A person, the
 // controller and the project's daemon set a parked child to todo.
@@ -413,6 +416,36 @@ func TestOnlyTheManagingArchitectSetsAnUnstartedChildToTodo(t *testing.T) {
 		other := rig.issue(t, nil, "", "in_progress")
 		rig.publishRoles(t, other, architectOf("ses-architect-of-another-tree"))
 		refusedTodo(t, rig.provenSession(t, "ses-architect-of-another-tree"), "triage")
+	})
+	t.Run("an architect of an issue above the Legion root", func(t *testing.T) {
+		above := rig.issue(t, nil, "", "in_progress")
+		rig.publishRoles(t, above, architectOf("ses-architect-above-the-root"))
+		root := rig.issue(t, []string{"legion"}, above, "in_progress")
+		child := rig.issue(t, nil, root, "triage")
+		before := detachWritten(t, rig.database, root, child)
+		requireStatusWriteRefused(t, rig.provenSession(t, "ses-architect-above-the-root").send(t, http.MethodPatch,
+			"/api/v1/issues/"+child, map[string]any{"status": "todo"}))
+		if after := detachWritten(t, rig.database, root, child); after != before {
+			t.Errorf("the refused todo wrote %v, want %v", after, before)
+		}
+	})
+	t.Run("an architect of another project's issue above the child", func(t *testing.T) {
+		const other = "OTHERTREE"
+		requireTaken(t, "create project "+other, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+			map[string]any{"key": other, "name": other}), http.StatusCreated)
+		parent := createdIssue(t, "make "+other+"'s issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": other, "title": rig.title(), "force": true})).Key
+		requireTaken(t, "move "+parent+" into work", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent,
+			map[string]any{"status": "in_progress"}), http.StatusOK)
+		requireTaken(t, other+"'s daemon publishes the architect of "+parent, rig.bearer("agent-token", daemonSessionOf(other))(t, http.MethodPut,
+			"/api/v1/issues/"+parent+"/role-holders", map[string]any{"holders": []issueRoleHolder{architectOf("ses-architect-of-another-project")}}), http.StatusOK)
+		child := rig.issue(t, []string{"legion"}, parent, "triage")
+		before := detachWritten(t, rig.database, parent, child)
+		requireStatusWriteRefused(t, rig.provenSession(t, "ses-architect-of-another-project").send(t, http.MethodPatch,
+			"/api/v1/issues/"+child, map[string]any{"status": "todo"}))
+		if after := detachWritten(t, rig.database, parent, child); after != before {
+			t.Errorf("the refused todo wrote %v, want %v", after, before)
+		}
 	})
 	t.Run("the managing architect's session named on the shared token", func(t *testing.T) {
 		refusedTodo(t, rig.unprovenArchitect(), "triage")
