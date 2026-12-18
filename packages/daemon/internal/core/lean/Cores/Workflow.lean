@@ -89,7 +89,7 @@ import Cores.Workflow.Faults.OnMainHolds
 import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
 import Cores.Workflow.Faults.MergedGateWaits
-import Cores.Workflow.Faults.MergedGateUnloaded
+import Cores.Workflow.Witnesses.MergedGateUnloaded
 import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
@@ -153,6 +153,15 @@ import Cores.Workflow.MergedNeverBackWalk
 import Cores.Workflow.MergedNeverBackReport
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.Faults.MergedSentBack
+import Cores.Workflow.DoneKept
+import Cores.Workflow.DoneKeptWalk
+import Cores.Workflow.DoneKeptStep
+import Cores.Workflow.MergeDoneWalk
+import Cores.Workflow.MergeDoneStep
+import Cores.Workflow.Faults.DropsTasks
+import Cores.Workflow.Faults.DoneEarly
+import Cores.Workflow.Faults.MergeTakenOffMain
+import Cores.Workflow.Witnesses.DoneUnattested
 import Cores.Workflow.Faults.LateReportTaken
 import Cores.Workflow.Faults.FirstStartRejoin
 import Cores.Workflow.Faults.FlagOutlivesHead

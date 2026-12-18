@@ -505,10 +505,14 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	// holds gives each its zero value: passedHeadOnMain (Mark p+21), the ancestry fact the loader reads with
 	// each task, whose one write in the copy (passAttested) only drops it, so from false it stays false and
 	// the comparison cannot see that write; readCompared and readComparedKnown (p+22, p+23), the inputs the
-	// read of the task's own head compared (main's #9982).
+	// read of the task's own head compared (main's #9982); pullRepo and pullNumber (p+24, p+25), the task's
+	// own pull request (LEGION 2026-12-18 01:51Z), so the copy's take_merge and tell_close_holds name an
+	// empty pull request where the Go names the event's.
 	w.Bool(false)
 	leancodec.List(w, []workflow.Input(nil), PutInput)
 	w.Bool(false)
+	w.String("")
+	w.Int64(0)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -520,11 +524,14 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
-	// passedHeadOnMain, readCompared and readComparedKnown, which this Task does not hold (PutTask). A step of
-	// the copy that writes one differs from Go's encoding, so the comparison still fails on it.
+	// passedHeadOnMain, readCompared, readComparedKnown, pullRepo and pullNumber, which this Task does not
+	// hold (PutTask). A step of the copy that writes one differs from Go's encoding, so the comparison still
+	// fails on it.
 	r.Bool()
 	leancodec.ReadList(r, GetInput)
 	r.Bool()
+	r.String()
+	r.Int64()
 	return t
 }
 

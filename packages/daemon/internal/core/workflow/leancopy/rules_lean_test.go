@@ -785,21 +785,16 @@ func TestLean_Faults_MergedGateWaits_refutes(t *testing.T) {
 	faultsMergedGateWaits.Check(t, "Workflow.Faults.MergedGateWaits.refutes")
 }
 
-var faultsMergedGateUnloaded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedGateUnloaded",
-	"Workflow.Faults.MergedGateUnloaded.unloaded_owes_merger",
-	"Workflow.Faults.MergedGateUnloaded.control",
-	"Workflow.Faults.MergedGateUnloaded.refutes")
+var witnessesMergedGateUnloaded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergedGateUnloaded",
+	"Workflow.Witnesses.MergedGateUnloaded.unloaded_takes_merge",
+	"Workflow.Witnesses.MergedGateUnloaded.control")
 
-func TestLean_Faults_MergedGateUnloaded_unloaded_owes_merger(t *testing.T) {
-	faultsMergedGateUnloaded.Check(t, "Workflow.Faults.MergedGateUnloaded.unloaded_owes_merger")
+func TestLean_Witnesses_MergedGateUnloaded_unloaded_takes_merge(t *testing.T) {
+	witnessesMergedGateUnloaded.Check(t, "Workflow.Witnesses.MergedGateUnloaded.unloaded_takes_merge")
 }
 
-func TestLean_Faults_MergedGateUnloaded_control(t *testing.T) {
-	faultsMergedGateUnloaded.Check(t, "Workflow.Faults.MergedGateUnloaded.control")
-}
-
-func TestLean_Faults_MergedGateUnloaded_refutes(t *testing.T) {
-	faultsMergedGateUnloaded.Check(t, "Workflow.Faults.MergedGateUnloaded.refutes")
+func TestLean_Witnesses_MergedGateUnloaded_control(t *testing.T) {
+	witnessesMergedGateUnloaded.Check(t, "Workflow.Witnesses.MergedGateUnloaded.control")
 }
 
 var unreadRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.UnreadRules",
