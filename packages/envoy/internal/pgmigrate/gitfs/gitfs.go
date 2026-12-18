@@ -29,7 +29,8 @@ import (
 // In a partial clone, which CI's checkout is (.github/scripts/fetch-main-history.sh), git fetches
 // a blob the repository lacks when a read reaches it, one request to the remote per blob: a base
 // whose files a change edits by the hundred would cost as many requests, each of which can fail.
-// Read first fetches every blob of dir the repository lacks in one request (fetchMissing).
+// Read first fetches every blob of dir the repository lacks, with one request to each promisor
+// remote it tries until none is missing (fetchMissing).
 func Read(repository, commit, dir string) (fstest.MapFS, error) {
 	tree := commit + ":" + dir
 	listing, err := git(repository, nil, "ls-tree", "-z", tree)
