@@ -79,7 +79,7 @@ type IdleClaim struct {
 	State supervise.ClaimState
 	// HasProcess is whether the claim's row still records a locator, the process its role was
 	// last launched as. It is read beside the state because the two can disagree: a claim the
-	// supervisor has already marked failed, retired or suspended whose locator is still there is
+	// supervisor has already marked failed or queued whose locator is still there is
 	// one the teardown's own fence refuses (claimMayRun in internal/store/claims.go, read through
 	// issueStopFences in internal/store/issue_suspend.go, which waits rather than acts while any
 	// claim of the issue may still hold a process). A rule that could not see it would mark a
@@ -113,8 +113,8 @@ type IdleClaim struct {
 }
 
 // Live is whether the claim still holds its place in the pod: one that runs or whose launch is
-// under way. A queued claim, whose session the daemon ended or whose launch has not begun, a
-// failed one and a retired one hold no pod.
+// under way. A queued claim, whose session the daemon ended or whose launch has not begun, and a
+// failed one hold no pod.
 func (c IdleClaim) Live() bool {
 	switch c.State {
 	case supervise.StateQueued, supervise.StateFailed:

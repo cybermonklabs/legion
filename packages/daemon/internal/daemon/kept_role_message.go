@@ -84,7 +84,7 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 // change, and nil while the message may still be delivered, read from launch, the claim's one
 // read of this attempt (claimLaunchOf). publishKeptToRole runs it at the top of every attempt,
 // before anything publishes. Two ends:
-//   - A role whose claim has failed or was retired gets no session that holds the role again.
+//   - A role whose claim has failed gets no session that holds the role again.
 //   - A message whose hour has passed: keptRoleMessageHoldBound from the later of the row's making
 //     and the role's last ready (supervise.Claim.LastReady). So the hour a launched session has is
 //     its own, as the kept copy's was counted from its publish. While the wake pacing holds the
@@ -118,7 +118,7 @@ func (r *outbox) keptRoleMessageEnded(row record.OutboxRow, launch claimLaunch, 
 // reads the role's claim once (claimLaunchOf), then:
 //
 //   - The row's end, read before anything publishes (keptRoleMessageEnded): a role whose claim
-//     failed or was retired, or an hour that passed with no launch held by the wake pacing. It is
+//     failed, or an hour that passed with no launch held by the wake pacing. It is
 //     answered as the *keptRoleMessageUndelivered, with no error, and the executor words the end.
 //   - A launch the wake pacing holds is waited for until it runs, the claim read again at its turn
 //     or parkedWakeBound on, whichever comes first (parkedWait).
@@ -179,9 +179,9 @@ func (r *outbox) keptRoleMessageEnded(row record.OutboxRow, launch claimLaunch, 
 // (notify.ErrRefusedByHolder) or a forward the listener's own NATS grant denies
 // (notify.ErrPublishDenied); mergeQueueRemoval, the merger's message of a removal from the merge
 // queue, holds the row for a topic with no holder and for an unresponsive holder while the
-// merger's claim has neither failed nor retired, and retries every other failure
+// merger's claim has not failed, and retries every other failure
 // (merge_queue_removal.go); mergeForwardMessage, a message of a merge forward, holds its row the
-// same way while the role's claim has neither failed nor retired and the merge forward still
+// same way while the role's claim has not failed and the merge forward still
 // stands at the row's head (merge_forward.go), those two publishing through the deliverHeld they
 // share; and controllerNotice, every notice told to the project's controller, publishes only once
 // the registered controller session holds the controller's role live, and holds its row for a

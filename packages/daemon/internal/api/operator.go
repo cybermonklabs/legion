@@ -572,7 +572,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		// The stop is part of the close the operator asked for (RequestStop.Asked): a close asked
-		// again stops the tree's other claims again, and each writes a retirement its row refused
+		// again stops the tree's other claims again, and each writes the end its row refused
 		// before, which the tree's cleanup waits on (pendingTreeClaims).
 		if err := m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.AskedByOperator, Asked: true}); err != nil {
 			s.logFailure("api: stop a claim of a tree the operator closed", "claim", other, "error", err)

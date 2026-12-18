@@ -666,7 +666,7 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 // the issue itself over the architect claims this transaction reads (record.ReadOwnerWalk). So a
 // root's architect is not asked to accept an issue whose own architect, or an architect between
 // the two, holds its role, and is asked to accept one whose architects up to the root have all
-// failed, retired, never started, or been suspended by anyone but the idle release — the workflow,
+// failed, never started, or been suspended by anyone but the idle release — the workflow,
 // the operator or the controller alike — whose suspended claim still holds its role
 // (supervise.HoldsRole). An issue whose key makes no claim token has no architect, so the walk
 // makes it the tree root's to accept. No claim is read when nothing waits.

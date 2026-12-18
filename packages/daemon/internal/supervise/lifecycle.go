@@ -110,7 +110,7 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // decision is refused and the claim left as it was. A refused admission leaves the session and the
 // record of its agent as they were, as it leaves the rest of the claim, so the agent that session
 // is of still resumes it at its own next start. It runs only on a claim that runs nothing —
-// queued, failed or retired — so the forget writes no record of a process that still runs.
+// queued or failed — so the forget writes no record of a process that still runs.
 //
 // The claims it starts — spawned, retried, given a fresh session — record no process, so its
 // launch lets none go and records nothing of one (noEnd). Each was raised by a request, which the
@@ -450,7 +450,7 @@ func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 // only such a claim may move to another tree.
 func (c Claim) RunsNothing() bool { return RunsNothingState(c.State) }
 
-// Gone is whether the claim is failed or retired (GoneStates): its process has been let go, and a
+// Gone is whether the claim is failed (GoneStates): its process has been let go, and a
 // plain start does not launch it.
 func (c Claim) Gone() bool { return IsGone(c.State) }
 

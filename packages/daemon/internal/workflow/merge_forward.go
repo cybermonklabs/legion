@@ -341,7 +341,7 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // to it, and the row's end sends the ask to a later launch the row did not reach
 // (MergeForwardAskEnded). Where the launch read is behind the live one - a relaunch in flight, or
 // a claim write still owed - the row waits for the later launch's session and is credited to the
-// launch it reaches. A claim the store holds failed or retired, and one it holds none of, read as
+// launch it reaches. A claim the store holds failed, and one it holds none of, read as
 // launch 0, as the executor reads them (the daemon's claimEnded), so nothing is sent and the ready
 // of the next launch asks; a stopped claim reads as its launch, and the row wakes it.
 //
@@ -445,7 +445,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // names it (record.Store.PullRequestRowOfRun), none where it names none, and for a claim that runs
 // none the first row of the task agentRun answers among each task's
 // (record.Store.TaskPullRequestRows): its row alone, which no caller writes back, nil where it
-// sent nothing. Launch 0 is no launch: a claim that failed or retired, or one the daemon holds
+// sent nothing. Launch 0 is no launch: a claim that failed, or one the daemon holds
 // none of, is asked at the ready of its next launch. A pull request that is not open and a tree
 // that lingers tell nobody. Its callers are a launch's ready (askAgainAtLaunch) and the move into
 // merging (askMergerAtEntry), each with the claim of the worker on role's step (RoleWorker) and
@@ -582,7 +582,7 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
 // claim the delivery reached, which the executor reads before the publish, and 0 for a row that
 // ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
-// has failed or retired or the daemon holds none. It answers whether it sent the ask again.
+// has failed or the daemon holds none. It answers whether it sent the ask again.
 //
 // Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
 // row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and

@@ -44,7 +44,7 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 // pod its claims record goes on, drift or no drift, until it replaces or keeps its pod, or the pod
 // is gone (reconcileIssuePodUpdate).
 //
-// It reads the issue as the sweep groups it — every claim of the issue that has not retired — and
+// It reads the issue as the sweep groups it — every claim of the issue that is not over — and
 // answers, in this order:
 //
 //   - a sweep's walk holding the turn the request waits for (podUpdateWalk) until ctx ends, or
@@ -164,7 +164,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	defer func() { <-turn }()
 	// The request's limit counts open rounds across the project, so it reads the project's live
-	// claims (store.LiveClaims): the walk's groups drop every retired claim (podUpdateGroups).
+	// claims (store.LiveClaims): the walk's groups drop every claim that is over (podUpdateGroups).
 	claims, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the claims of %s: %w", issue, err)
@@ -173,7 +173,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	group := byIssue[issue]
 	if len(group) == 0 {
 		return refusePodUpdate(api.PodUpdateNoClaim,
-			"this daemon supervises no claim of %s that has not retired, so it runs no pod of that issue", issue)
+			"this daemon supervises no claim of %s that is not over, so it runs no pod of that issue", issue)
 	}
 	now := s.plan.clock.Now()
 	sweep := s.readPodUpdateSweep(now, byIssue)
@@ -314,7 +314,7 @@ func (s *supervision) podRoundUnrecorded(ctx context.Context, issue, round strin
 		round, issue, bound, issue)}
 }
 
-// podRoundRecorded is whether a claim of issue that has not retired records round in the store.
+// podRoundRecorded is whether a claim of issue that is not over records round in the store.
 func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string) (bool, error) {
 	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {

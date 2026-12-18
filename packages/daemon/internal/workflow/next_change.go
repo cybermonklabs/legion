@@ -44,7 +44,7 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // the judge of the close (startChangeIfDue), for a reason found after the merge, which starts the
 // change where the issue stands (ChangeInPlace).
 //
-// In order: an open production check of the issue is closed as not run, with no claim retirement
+// In order: an open production check of the issue is closed as not run, with no end of a claim's session
 // and no IssueSuspend, since the change's own roles work in that pod; the reasons are marked as
 // carried by the new generation, so the merge of this change ends them and no later reason starts
 // a second change for them; the record takes its next generation in place, at admitted with the
