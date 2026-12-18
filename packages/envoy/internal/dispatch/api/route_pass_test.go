@@ -178,8 +178,7 @@ type routePassRow struct {
 	// tables that have their live policy: a reading only a complete walk proves.
 	vacuous bool
 	// unresolved is each call the walk could not follow, with the function that makes it: a call
-	// of a function value of unknown origin, or a dispatch through http.ServeMux, an
-	// http.HandlerFunc or an http.Handler.
+	// of a function value it cannot trace, or a dispatch through http.ServeMux or an http.Handler.
 	unresolved []string
 	// composes is each route, "GET <pattern>", the route serves through a mux (routePassDispatches).
 	composes []string
