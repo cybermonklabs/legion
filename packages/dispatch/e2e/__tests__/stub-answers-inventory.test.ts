@@ -1480,6 +1480,15 @@ function eventTreeFailures(
   event: RecordedEvent,
   fields?: Pick<InventoryEntry, "compare" | "minted">
 ): string[] {
+  return eventsTreeFailures([event], fields);
+}
+
+/** Row 6's failures for an issue's event answer that holds `events`, each laid over the first
+ *  event of the inventory's answer, so it keeps the members a case does not name. */
+function eventsTreeFailures(
+  events: readonly RecordedEvent[],
+  fields?: Pick<InventoryEntry, "compare" | "minted">
+): string[] {
   return treeFailuresForBody(
     "/api/v1/issues/{key}/events",
     (body) => {
@@ -1488,10 +1497,20 @@ function eventTreeFailures(
       if (first === null || typeof first !== "object" || Array.isArray(first)) {
         throw new Error("The event answer must hold an event");
       }
-      return [{ ...first, ...event }];
+      return events.map((event) => ({ ...first, ...event }));
     },
     fields
   );
+}
+
+/** `result` of each case, keyed by its name, so one assertion shows every case a change breaks
+ *  and not only the first. */
+function eachCase<C>(
+  cases: readonly C[],
+  result: (each: C) => unknown,
+  name: (each: C) => string
+): Record<string, unknown> {
+  return Object.fromEntries(cases.map((each) => [name(each), result(each)]));
 }
 
 /** The inventory entry `id`, with its answer under its state's fixed ids. */
@@ -1593,6 +1612,138 @@ describe("the inventory's display-tree checks cover answer values", () => {
     };
     expect(eventTreeFailures(event)).toEqual([]);
     expect(eventTreeFailures({ ...event, type: "comment.created" }).length).toBeGreaterThan(0);
+  });
+
+  // The cases of #9352, which held recorded events to this boundary: an attribution move's own
+  // top-level reason is the one text the check exempts, so a near-miss type, a nested reason, the
+  // event's other Markdown fields and another event's text each still need their tree.
+  const literalReason = `the body's trailer "Dispatch: CORE-2"`;
+  const movedPayload = {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    from: "CORE-1",
+    to: "CORE-2",
+    source: "title_body",
+    reason: literalReason,
+  };
+  const moved = {
+    id: 1,
+    type: "issue.pull_request_attribution_changed",
+    payload: movedPayload,
+    trees: {},
+  };
+  const emptyTree = { type: "doc", content: [] };
+
+  /** Row 6's failures for `event` with no tree, with an empty tree at `at` and with a tree at
+   *  `at`. */
+  function treeCases(event: RecordedEvent, at: string) {
+    return {
+      none: eventTreeFailures({ ...event, trees: {} }),
+      empty: eventTreeFailures({ ...event, trees: { [at]: emptyTree } }),
+      tree: eventTreeFailures({ ...event, trees: { [at]: tree } }),
+    };
+  }
+
+  /** What `treeCases` gives for an event whose text at `at` needs its tree. */
+  function needsTree(event: RecordedEvent, at: string) {
+    const missing = [
+      expect.stringContaining(
+        `event ${event.id} (${event.type}) missing non-empty display tree for ${at}`
+      ),
+    ];
+    return { none: missing, empty: missing, tree: [] };
+  }
+
+  test("an attribution move's reason needs no tree, whatever Markdown or references it quotes", () => {
+    const reasons = [
+      undefined,
+      "",
+      literalReason,
+      "**bold** _emphasis_ `code` [link](https://example.com/path?q=a&b=c)",
+      "CORE-2 dispatch://CORE-2/artifact/spec#b-choice @reviewer acme/widgets#42",
+      String.raw`the body's trailer "Dispatch: CORE-2 \"quoted\" \\branch\tname"`,
+    ];
+    const name = (reason: string | undefined) => JSON.stringify(reason) ?? "undefined";
+    expect(
+      eachCase(
+        reasons,
+        (reason) => eventTreeFailures({ ...moved, payload: { ...movedPayload, reason } }),
+        name
+      )
+    ).toEqual(eachCase(reasons, () => [], name));
+  });
+
+  test("the same reason on another event type, a near-miss of the name included, needs its tree", () => {
+    const types = [
+      "comment.created",
+      "result.retracted",
+      "issue.claimed",
+      "issue.released",
+      "future.event",
+      "issue.pull_request_attribution_change",
+      "issue.pull_request_attribution_changed.extra",
+      "issue.pull_request_attribution_changed ",
+    ];
+    const at = "payload.reason";
+    expect(eachCase(types, (type) => treeCases({ ...moved, type }, at), JSON.stringify)).toEqual(
+      eachCase(types, (type) => needsTree({ ...moved, type }, at), JSON.stringify)
+    );
+  });
+
+  test("a reason nested in an attribution move needs its tree", () => {
+    const nested = [
+      ["payload.details.reason", { details: { reason: literalReason } }],
+      ["payload.history.0.reason", { history: [{ reason: literalReason }] }],
+    ] as const;
+    const event = (added: object) => ({ ...moved, payload: { ...movedPayload, ...added } });
+    const name = ([at]: (typeof nested)[number]) => at;
+    expect(eachCase(nested, ([at, added]) => treeCases(event(added), at), name)).toEqual(
+      eachCase(nested, ([at, added]) => needsTree(event(added), at), name)
+    );
+  });
+
+  test("the other Markdown fields of an attribution move need their trees", () => {
+    const fields = [
+      ["payload.body", { body: "Stored body." }],
+      ["payload.question", { question: "Stored question." }],
+      ["payload.options.0.label", { options: [{ label: "Stored option." }] }],
+    ] as const;
+    const event = (added: object) => ({ ...moved, payload: { ...movedPayload, ...added } });
+    const name = ([at]: (typeof fields)[number]) => at;
+    expect(eachCase(fields, ([at, added]) => treeCases(event(added), at), name)).toEqual(
+      eachCase(fields, ([at, added]) => needsTree(event(added), at), name)
+    );
+  });
+
+  test("an attribution move hides no other event's missing or empty tree, in either order", () => {
+    const comment = { id: 2, type: "comment.created", payload: { body: "Stored comment." } };
+    const answers = [{}, { "payload.body": emptyTree }].flatMap((trees) => {
+      const bare = { ...comment, trees };
+      return [
+        [moved, bare],
+        [bare, moved],
+      ];
+    });
+    const name = (events: readonly RecordedEvent[]) =>
+      events.map((event) => `${event.type} ${JSON.stringify(event.trees)}`).join(", ");
+    const missing = [
+      expect.stringContaining(
+        "event 2 (comment.created) missing non-empty display tree for payload.body"
+      ),
+    ];
+    expect(eachCase(answers, (events) => eventsTreeFailures(events), name)).toEqual(
+      eachCase(answers, () => missing, name)
+    );
+    expect(eventsTreeFailures([moved, { ...comment, trees: { "payload.body": tree } }])).toEqual(
+      []
+    );
+  });
+
+  test("an attribution move still answers the event schema", () => {
+    expect(eventTreeFailures(moved)).toEqual([]);
+    const badId = { ...moved, id: "not-an-event-id" } as unknown as RecordedEvent;
+    expect(eventTreeFailures(badId)).toEqual([expect.stringContaining("/0/id must be integer")]);
   });
 
   test("a tree, a list of trees or an event's tree that no value comparison reads fails", () => {
