@@ -20,13 +20,14 @@ import (
 )
 
 // servedSeams is the bridge side of the served rows' seam rows (scripts/e2e/claude-served-rows.ts):
-// it wires four of Config's test seams to a control socket the driver drives, for the local
+// it wires five of Config's test seams to a control socket the driver drives, for the local
 // faults no release bridge can be given from outside: journalFile, whose syncs of the journal's
 // local file (and of a rewrite's new file, apart) it fails or holds; syncTranscript, whose fsyncs
 // of the native transcript it fails or holds; rewriteEvery, which makes the journal rewrite
-// itself every SERVED_ROWS_REWRITE_EVERY appends; and journalReady, which gives it the journal, so
-// that holding the rewrite seam also starts a rewrite. Each act goes to seams.jsonl in its
-// directory.
+// itself every SERVED_ROWS_REWRITE_EVERY appends; journalReady, which gives it the journal, so
+// that holding the rewrite seam also starts a rewrite; and answeringStop, which it holds while the
+// answer seam is held, so a stop's answer waits until the driver lets it go or kills the bridge.
+// Each act goes to seams.jsonl in its directory.
 type servedSeams struct {
 	dir     string
 	mu      sync.Mutex
@@ -61,7 +62,21 @@ func (s *servedSeams) wait(seam, file string) error {
 	return nil
 }
 
-// control serves one request: {"seam": "journal"|"rewrite"|"transcript", "mode": "pass"|"fail"|"hold"}.
+// hold is what a stop's answer meets: while the driver holds the seam `seam`, a wait until it sets
+// the seam back to pass.
+func (s *servedSeams) hold(seam string) {
+	s.mu.Lock()
+	mode, free := s.mode[seam], s.free[seam]
+	s.mu.Unlock()
+	if mode != "hold" {
+		return
+	}
+	s.event("held", map[string]any{"seam": seam})
+	<-free
+	s.event("released", map[string]any{"seam": seam})
+}
+
+// control serves one request: {"seam": "journal"|"rewrite"|"transcript"|"answer", "mode": "pass"|"fail"|"hold"}.
 // A request that holds the rewrite seam also starts a rewrite of the journal (rewrite).
 func (s *servedSeams) control(conn net.Conn) {
 	defer conn.Close()
@@ -250,6 +265,7 @@ func TestServedRowsSeamBridge(t *testing.T) {
 		s.journal = j
 		s.mu.Unlock()
 	}
+	cfg.answeringStop = func() { s.hold("answer") }
 	if every := os.Getenv("SERVED_ROWS_REWRITE_EVERY"); every != "" {
 		var n int
 		if err := json.Unmarshal([]byte(every), &n); err != nil || n < 1 {

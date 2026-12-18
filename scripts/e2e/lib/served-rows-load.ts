@@ -1,6 +1,14 @@
 // c-output-durability's Load row, part (b), on one real session: the journal's size while one
 // delivery stays owed and 200 Sends are taken by their echo, and the never-written variant.
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { UNDECIDED_LINE } from "./served-rows-held";
 import { handoverOf, sendAgentMessage } from "./served-rows-held-kit";
@@ -82,8 +90,9 @@ function sampler(session: Session, owned: (record: Record<string, unknown>) => b
   };
 }
 
-/** Sends `count` Sends from the view, each once the turn before has ended, so each is taken by
- *  its echo, and gives how many went through before `until` held or 25 minutes passed. */
+/** Sends `count` Sends from the view, each once the turn before has ended at the bridge and on the
+ *  page, so each is taken by its echo, and gives how many went through before `until` held or 25
+ *  minutes passed. */
 async function stream(
   ctx: RowContext,
   session: Session,
@@ -97,6 +106,7 @@ async function stream(
   let sent = 0;
   for (let i = 1; i <= count && Date.now() - started < 25 * 60_000 && !until(); i++) {
     const t = token(`${label}${i}`);
+    await view.stopGone(`the page to end the turn before ${label} Send ${i}`);
     await view.send(`Load row ${label} Send ${i}: reply with ${t}.`);
     await ctx.answeredAndDrawn(view, t);
     await waitFor(
@@ -230,7 +240,11 @@ export async function loadStream(ctx: RowContext): Promise<void> {
         { fRows }
       );
       await watch.sample();
-      mkdirSync(join(sidechains, session.id, "subagents", "poison.jsonl"), { recursive: true });
+      // Claude Code's retention sweep removes every empty directory under projects/, whatever its
+      // age, and keeps a file younger than its retention period, so the plant holds one.
+      const poisoned = join(sidechains, session.id, "subagents", "poison.jsonl");
+      mkdirSync(poisoned, { recursive: true });
+      writeFileSync(join(poisoned, "keep"), "");
       chmodSync(poison, 0o700);
       swappedAt = Date.now();
       firstGood = await waitFor(
@@ -325,7 +339,8 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       { liftedAt, decided }
     );
   } finally {
-    chmodSync(poison, 0o700);
+    // Once lifted, the first plant is an empty directory, which Claude Code's sweep may remove.
+    if (existsSync(poison)) chmodSync(poison, 0o700);
     rmSync(sidechains, { recursive: true, force: true });
     ctx.provider.release(f);
   }

@@ -234,7 +234,7 @@ async function readCard(
 
 /** Kills the bridge (SIGKILL; Claude Code and claude-envoy end with it), runs `between`, starts the
  *  next bridge on the same session and waits for its registration. Gives when it started. */
-async function killAndRestart(
+export async function killAndRestart(
   session: Session,
   between: () => void | Promise<void> = () => {}
 ): Promise<number> {

@@ -251,6 +251,13 @@ export class LiveView {
     return (await this.page.getByRole("button", { exact: true, name: "Stop" }).count()) > 0;
   }
 
+  /** Waits until the page offers no Stop: the turn before has ended on the page. Stop stands
+   *  beside Send while a turn runs, and its removal moves Send, so a press made while Stop may
+   *  still go can land on the button that then stands where Send was. */
+  async stopGone(what: string): Promise<void> {
+    await this.until(what, async () => !(await this.stopOffered()), 60_000);
+  }
+
   /** Presses Stop and gives Dispatch's answer to it, with the time of the press and of the answer. */
   async stop(): Promise<{ pressedAt: number; answeredAt: number; status: number; body: unknown }> {
     const path = `/api/v1/agents/${this.session}/interrupts`;

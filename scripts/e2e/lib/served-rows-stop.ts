@@ -5,6 +5,7 @@
 // kill once it has given back what it took out, and by a crash before its outcome.
 import { join } from "node:path";
 import { openCard } from "./served-rows-held-kit";
+import { killAndRestart } from "./served-rows-held-stop";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
 import { check, field, jsonLines, sleep, token, waitFor } from "./served-rows-stack";
@@ -13,7 +14,7 @@ import type { OwnedProcess } from "./session-recovery-host";
 
 /** How the Stop meets the journal: writable; the store blocked at the press; a rewrite of the
  *  journal in progress at the press (one the seam bridge starts as the row holds its rewrite
- *  seam); or the bridge killed once its cancel is sent, and restarted. */
+ *  seam); or the bridge killed once it has answered the Stop, and restarted. */
 export type StopVariant = "writable" | "stall" | "rewrite" | "restart";
 
 const STOP_HOOK_SECONDS = 8;
@@ -41,39 +42,13 @@ function bridgeAnswer(session: Session, since: number): BridgeAnswer | undefined
     : undefined;
 }
 
-/**
- * Stop, with F queued in Claude Code: Claude Code runs a Stop hook of 8 s after each turn and reads
- * no input meanwhile, so F, a person's Send the bridge writes once W's turn ends, waits in Claude
- * Code's own queue; the row checks that premise (no take of F, no row of F) before it presses Stop.
- *
- * - writable: the Stop's turn record, its intents and F's withdrawal record are durable before
- *   the cancel and the interrupt go out, and they go out within 1 s of the press; Dispatch answers
- *   stopped within 4 s and names F, F's row says Not run.
- * - stall and rewrite: the cancel and the interrupt go out 1 s after the press with the records
- *   pending; Dispatch answers within 4 s and names F only where its withdrawal record is durable.
- * - restart: the bridge is killed once the cancel is sent and restarted; F is not handed over
- *   again.
- *
- * In each, Claude Code's turn ends within 2 s of the press, the view shows "The turn stopped.", F
- * never runs, and the next message works in the same session. With F handed over, the bridge
- * answers stopped only on Claude Code's own lines that end the step it stopped, held or acted on,
- * so its answer line, read as S6 reads it, shows that end; so does its turns watch, but a stalled
- * store or a held rewrite keeps the bridge's loop, and with it that watch, from the end until the
- * row ends the fault, so a report after that shows the row's release, not Claude Code's turn.
- */
-async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> {
-  const { session, view } = await ctx.anchored({
-    stopHookSeconds: STOP_HOOK_SECONDS,
-    ...(variant === "rewrite"
-      ? {
-          seam: {
-            name: "rewrite: a rewrite of the journal the seam bridge starts just before the press, its sync held until after the Stop's answer",
-          },
-        }
-      : {}),
-  });
-  const turns = await session.watchTurns();
-  const claudeBefore = session.claude();
+/** W's turn, then F, a person's Send the bridge writes once W's turn ends, which waits in Claude
+ *  Code's own queue behind the 8 s Stop hook; the premise is read 500 ms after F's handover. */
+async function queueBehindStopHook(
+  ctx: RowContext,
+  session: Session,
+  view: LiveView
+): Promise<{ f: string; sentF: SentMessage; handover: Record<string, unknown> }> {
   const [w, f] = [token("W"), token("F")];
   await view.send(`Stop row W: reply with ${w}.`);
   await ctx.answeredAndDrawn(view, w);
@@ -99,6 +74,43 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
     "F waits in Claude Code's own queue at the press: handed over, not taken, no row, no model request",
     premise
   );
+  return { f, sentF, handover };
+}
+
+/**
+ * Stop, with F queued in Claude Code: Claude Code runs a Stop hook of 8 s after each turn and reads
+ * no input meanwhile, so F, a person's Send the bridge writes once W's turn ends, waits in Claude
+ * Code's own queue; the row checks that premise (no take of F, no row of F) before it presses Stop.
+ *
+ * - writable: the Stop's turn record, its intents and F's withdrawal record are durable before
+ *   the cancel and the interrupt go out, and they go out within 1 s of the press; Dispatch answers
+ *   stopped within 4 s and names F, F's row says Not run.
+ * - stall and rewrite: the cancel and the interrupt go out 1 s after the press with the records
+ *   pending; Dispatch answers within 4 s and names F only where its withdrawal record is durable.
+ * - restart: the bridge is killed once Dispatch holds the Stop's answer, and restarted; F is not
+ *   handed over again. A kill between the cancel and the answer is stopRestartBeforeAnswer's.
+ *
+ * In each, Claude Code's turn ends within 2 s of the press, the view shows "The turn stopped.", F
+ * never runs, and the next message works in the same session. With F handed over, the bridge
+ * answers stopped only on Claude Code's own lines that end the step it stopped, held or acted on,
+ * so its answer line, read as S6 reads it, shows that end; so does its turns watch, but a stalled
+ * store or a held rewrite keeps the bridge's loop, and with it that watch, from the end until the
+ * row ends the fault, so a report after that shows the row's release, not Claude Code's turn.
+ */
+async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> {
+  const { session, view } = await ctx.anchored({
+    stopHookSeconds: STOP_HOOK_SECONDS,
+    ...(variant === "rewrite"
+      ? {
+          seam: {
+            name: "rewrite: a rewrite of the journal the seam bridge starts just before the press, its sync held until after the Stop's answer",
+          },
+        }
+      : {}),
+  });
+  const turns = await session.watchTurns();
+  const claudeBefore = session.claude();
+  const { f, sentF } = await queueBehindStopHook(ctx, session, view);
   if (variant === "stall") ctx.store.set("stall");
   if (variant === "rewrite") {
     const asked = Date.now();
@@ -127,12 +139,13 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
   let restartedAt: number | undefined;
   if (variant === "restart") {
     await waitFor(
-      "the bridge's cancel of F",
-      () =>
-        session.lines(/stop \S+ cancels \S+, a frame Claude Code has not started/, pressedAt)[0],
+      "the bridge's answer to the Stop",
+      () => bridgeAnswer(session, pressedAt),
       10_000,
       20
     );
+    // Dispatch's answer follows the bridge's answer line, so the kill cannot overtake the answer.
+    await stopPromise;
     restartedAt = await session.relaunch("bridge");
   }
   const stop = await stopPromise;
@@ -230,8 +243,8 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
     );
   }
   if (variant === "restart") {
-    // With the journal writable the Stop's whole answer can come before the kill, so the order of
-    // its records and its cancel is judged here as in the writable variant, not by the restart.
+    // The Stop answers before the kill, so the order of its records and its cancel is judged here
+    // as in the writable variant, not by the restart.
     check(
       log.durable !== undefined && log.cancel !== undefined && log.durable <= log.cancel,
       "the Stop's records are durable before its cancel and interrupt go out",
@@ -244,7 +257,7 @@ async function stopQueued(ctx: RowContext, variant: StopVariant): Promise<void> 
   // it logs as those held lines end its step does.
   const shown = [log.settled, turnEnded].filter((at): at is number => at !== undefined);
   const claudeEnded = shown.length > 0 ? Math.min(...shown) : undefined;
-  // The restart variant's bridge, and Claude Code's turn with it, ends at the kill.
+  // The restart variant's Claude Code ends with its bridge at the kill, if not before.
   const endedAt = variant === "restart" ? (restartedAt ?? claudeEnded) : claudeEnded;
   check(
     endedAt !== undefined && endedAt - pressedAt <= 2_000,
@@ -276,6 +289,146 @@ export async function stopRewrite(ctx: RowContext): Promise<void> {
 
 export async function stopRestart(ctx: RowContext): Promise<void> {
   await stopQueued(ctx, "restart");
+}
+
+/** The seam bridge's hold of a stop's answer (claude-served-rows/seams_test.go.txt, answer seam). */
+const ANSWER_HELD = {
+  name: "answer: a stop's answer held as the bridge comes to give it, so the kill lands between the stop's cancel and its answer",
+};
+
+/**
+ * Stop, the restart variant's other timing, on stop-writable's set-up: the seam bridge holds the
+ * Stop's answer as the bridge comes to give it, after its records are durable and its cancel of F
+ * is sent, and the bridge is killed there and restarted. A crash before the Stop's outcome leaves
+ * its withdrawals standing: Dispatch answers that the Stop could not stop, and the view never shows
+ * "The turn stopped."; the restarted bridge withdraws F for good, and F's card shows "Failed: Claude
+ * Code did not run this message: the Legion bridge withdrew it (…). Send it again to run it." once,
+ * never Delivered; F is not handed over again and never runs.
+ */
+export async function stopRestartBeforeAnswer(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored({
+    stopHookSeconds: STOP_HOOK_SECONDS,
+    seam: ANSWER_HELD,
+  });
+  const { f, sentF, handover } = await queueBehindStopHook(ctx, session, view);
+  await session.seamMode("answer", "hold");
+  await view.until("the view to offer Stop", () => view.stopOffered(), 10_000);
+  const answered = view.stop();
+  const pressedAt = Date.now();
+  const seams = join(session.seamDir, "seams.jsonl");
+  const heldAt = await waitFor(
+    "the seam bridge to hold the bridge's answer to the Stop",
+    () =>
+      jsonLines(seams).find(
+        (event) =>
+          event.event === "held" && event.seam === "answer" && Number(event.at_ms) >= pressedAt
+      )?.at_ms,
+    10_000,
+    20
+  ).catch(() => undefined);
+  const log = {
+    durable: session.lines(/stop \S+ holds the records of its turn durable/, pressedAt)[0]?.at,
+    cancel: session.lines(/stop \S+ cancels \S+, a frame Claude Code has not started/, pressedAt)[0]
+      ?.at,
+    held: heldAt === undefined ? undefined : Number(heldAt),
+    answer: bridgeAnswer(session, pressedAt),
+  };
+  const restartedAt = await killAndRestart(session, () => session.seamMode("answer", "pass"));
+  const stop = await answered;
+  const outcome = await view
+    .until("the view to say what came of the Stop", () => view.stopOutcome(), 10_000)
+    .catch(() => null);
+  await view.reload();
+  const lateAt = await view
+    .until(
+      "F's card to show the late withdrawal",
+      async () =>
+        (await view.rowOf(sentF.id))?.notices.some((notice) =>
+          notice.includes("the Legion bridge withdrew it")
+        )
+          ? Date.now()
+          : undefined,
+      120_000
+    )
+    .catch(() => undefined);
+  await view.shot("stop-restart-before-answer");
+  const restart = session
+    .lines(
+      new RegExp(
+        `the restart (takes|withdraws|keeps|leaves|hands) attempt ${String(handover.uuid)}`
+      )
+    )
+    .map((line) => line.line);
+  const withdrawal = session
+    .journalFile()
+    .find(
+      (record) =>
+        record.kind === "withdrawn" && record.message === sentF.id && record.provisional !== true
+    );
+  const attempt = await ctx.dispatch.latest(sentF.id);
+  const row = await view.rowOf(sentF.id);
+  const error = attempt?.error ?? "";
+  const shown = (row?.notices ?? []).filter(
+    (notice) => error !== "" && notice.includes(`Failed: ${error}`)
+  ).length;
+  const ran = {
+    requests: ctx.provider.reaching(f).length,
+    userRows: session.userRows(f).length,
+    handovers: session
+      .journalFile()
+      .filter((record) => record.kind === "handover" && record.message === sentF.id).length,
+  };
+  Object.assign(ctx.facts, {
+    pressedAt,
+    log,
+    restartedAt,
+    stop,
+    outcome,
+    lateAt,
+    restart,
+    withdrawal,
+    attempt,
+    row,
+    shown,
+    ran,
+  });
+  check(
+    log.durable !== undefined &&
+      log.cancel !== undefined &&
+      log.held !== undefined &&
+      log.durable <= log.cancel &&
+      log.cancel <= log.held &&
+      log.answer === undefined,
+    "the bridge dies between the Stop's cancel and its answer: its records are durable before its cancel, and the seam holds its answer, which no line of the bridge gives before the kill",
+    log
+  );
+  check(
+    stop.status === 200 &&
+      field(stop.body, "outcome") === "cannot_stop" &&
+      outcome !== null &&
+      !outcome.includes("The turn stopped."),
+    'Dispatch answers that the Stop could not stop the turn, and the view never shows "The turn stopped."',
+    { stop, outcome }
+  );
+  check(
+    restart.some((line) => /hands attempt \S+ over no more|withdraws attempt/.test(line)) &&
+      withdrawal !== undefined,
+    "the restarted bridge withdraws F for good: the journal holds the Stop's withdrawal of F",
+    { restart, withdrawal }
+  );
+  check(
+    attempt?.state === "failed" &&
+      LATE_WITHDRAWAL.test(error) &&
+      shown === 1 &&
+      !(row?.text ?? "").includes("Delivered"),
+    `F's card shows "Failed: Claude Code did not run this message: the Legion bridge withdrew it (…). Send it again to run it." once and never Delivered`,
+    { attempt, row }
+  );
+  check(
+    ran.requests === 0 && ran.userRows === 0 && ran.handovers === 1,
+    "F is not handed over again after the restart and never runs",
+    ran
+  );
 }
 
 /** What one frozen Stop of S6 gave: Dispatch's answer, the bridge's answer line and give-back

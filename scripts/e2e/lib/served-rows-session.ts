@@ -68,7 +68,7 @@ export interface SessionOptions {
   pluginStderr?: boolean;
 }
 
-type SeamName = "journal" | "rewrite" | "transcript";
+type SeamName = "journal" | "rewrite" | "transcript" | "answer";
 type SeamMode = "pass" | "fail" | "hold";
 
 export interface StderrLine {
@@ -292,8 +292,9 @@ export class Session {
     return join(this.dir, "managed");
   }
 
-  /** Sets the seam bridge's seam `seam` (journal, rewrite or transcript) to `mode`; while no bridge
-   *  of the session runs, the mode its next launch starts with, as after a crash ended a fault. */
+  /** Sets the seam bridge's seam `seam` (journal, rewrite, transcript or a stop's answer) to
+   *  `mode`; while no bridge of the session runs, the mode its next launch starts with, as after a
+   *  crash ended a fault. */
   async seamMode(seam: SeamName, mode: SeamMode): Promise<void> {
     if (!this.options.seam)
       throw new Error("the session runs the release bridge, which has no seams");

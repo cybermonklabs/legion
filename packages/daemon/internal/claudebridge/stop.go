@@ -1466,6 +1466,9 @@ func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err
 	if p.answer != nil {
 		return
 	}
+	if b.cfg.answeringStop != nil {
+		b.cfg.answeringStop()
+	}
 	answer := InboxAnswer{OK: err == nil, Outcome: outcome}
 	label := outcome
 	if err != nil {

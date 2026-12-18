@@ -440,6 +440,7 @@ export async function clock(ctx: RowContext): Promise<void> {
     const samples: { token: string; displayMs?: number; toClaudeMs?: number }[] = [];
     for (let i = 1; i <= 20; i++) {
       const t = token(`clock${i}`);
+      await view.stopGone(`the page to end the turn before Clock ${cohort.name} ${i}`);
       await view.send(`Clock ${cohort.name} ${i}: reply with ${t}.`);
       const drawn = await ctx.answeredAndDrawn(view, t).catch(() => undefined);
       const row = session
@@ -503,6 +504,7 @@ async function syncDiagnosis(ctx: RowContext): Promise<Record<string, unknown>> 
   const view = await ctx.view(session);
   for (let i = 1; i <= 20; i++) {
     const t = token(`syncdiag${i}`);
+    await view.stopGone(`the page to end the turn before Clock sync diagnosis ${i}`);
     await view.send(`Clock sync diagnosis ${i}: reply with ${t}.`);
     await ctx.answeredAndDrawn(view, t).catch(() => undefined);
   }

@@ -116,6 +116,7 @@ import {
   stopFrozen,
   stopPastUndecided,
   stopRestart,
+  stopRestartBeforeAnswer,
   stopRewrite,
   stopStall,
   stopWritable,
@@ -380,9 +381,18 @@ const ROWS: Row[] = [
   {
     name: "stop-restart",
     check: "c-output-durability",
-    procedure: "Stop: the restart variant, the bridge killed once the cancel is sent",
+    procedure:
+      "Stop: the restart variant, the bridge killed once it has answered the Stop, after its cancel",
     hooks: "yes, by design: as stop-writable",
     run: stopRestart,
+  },
+  {
+    name: "stop-restart-before-answer",
+    check: "c-output-durability",
+    procedure:
+      "Stop: the restart variant's other timing, the bridge killed between the Stop's cancel and its answer (seam bridge, answer seam)",
+    hooks: "yes, by design: as stop-writable",
+    run: stopRestartBeforeAnswer,
   },
   {
     name: "stop-frozen",
@@ -810,6 +820,7 @@ const CONTROLS: Record<string, string[]> = {
   "stop-interrupt-before-records": ["stop-writable", "stop-restart"],
   "stop-no-press-bound": ["stop-stall", "stop-rewrite", "stop-fault"],
   "rewrite-not-started": ["stop-rewrite"],
+  "restart-forgets-stop": ["stop-restart-before-answer"],
   "recovery-reads-nothing": ["transcript-survives"],
   "started-frame-bounded": ["held-started-no-bound"],
   "record-line-missing": ["held-record-unsaved", "held-cut-final"],

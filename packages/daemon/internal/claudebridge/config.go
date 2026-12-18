@@ -265,6 +265,10 @@ type Config struct {
 	// recordingSyncFailure, where set, runs before the record of each failed fsync of the
 	// transcript is appended, so a test can hold that record back (transcriptRows.record).
 	recordingSyncFailure func()
+	// answeringStop, where set, runs as the bridge comes to answer a stop and before it answers, so
+	// a test can hold the answer back and end the bridge between the stop's cancel and its answer
+	// (answerStop).
+	answeringStop func()
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has
