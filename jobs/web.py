@@ -45,7 +45,7 @@ def body(job):
         job.run('agent-view-' + name, ['bun', 'run', 'test:web', 'web/src/features/agent-view/' + name], dispatch)
     for name in ['conversation/MentionComposer.test.tsx', 'issue-page/IssueComposer.test.tsx', 'issue-page/threads/MessageBox.test.tsx']:
         job.run('merged-composer-' + Path(name).stem, ['bun', 'run', 'test:web', 'web/src/features/' + name], dispatch)
-    job.run('rows-driver-tests', ['bun', 'test', 'scripts/e2e/lib/dispatch-browser-rows-job.test.ts', 'scripts/e2e/lib/start-settings.test.ts'], src)
+    job.run('rows-driver-tests', ['bun', 'test', 'scripts/e2e/lib/dispatch-spec-job.test.ts', 'scripts/e2e/lib/start-settings.test.ts'], src)
     job.run('web-build', ['bun', 'run', 'build:web'], dispatch)
     proof = src / 'packages/proof-editor'
     job.run('proof-typecheck', ['bun', 'run', 'typecheck'], proof)
