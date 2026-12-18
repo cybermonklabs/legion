@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A test's held bus client (`bustest.Held`, `bustest.HeldClient`) now gives each jetstream handle
+  the bus opens on its connection the time left to the test's give-up as nats.go's default timeout,
+  through the new client option `bus.WithJetStreamDefaultTimeout`. A write's acknowledgement or a
+  read of a key whose context names no deadline on a bucket handle of such a client
+  (`CreateWithin`, `UpdateWithin`, `PutWithin`, `DeleteWithin`, `GetWithin`) waits until that
+  give-up, where it ended at nats.go's own five seconds on the wall clock, which a loaded machine
+  can pass. Under `go test -timeout 0` the client keeps the request wait the bus gives such a
+  handle otherwise. The option is not
+  `bus.WithRequestWait`, which test builds of the listener set, and no deployed client sets it, so
+  it changes no deployed client's waits. A handle opened with a wait of its own
+  (`bus.OpenKeyValueWaiting`, the known-session store's serve wait) waits that wait instead.
+time: 2026-12-16T01:50:29Z
+custom:
+    Issue: held-client-jetstream-timeout

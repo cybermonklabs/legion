@@ -1,0 +1,5 @@
+kind: Added
+body: '`@legion/envoy-client/shell-quote` exports `shellQuote`, which quotes a value as one POSIX shell word: bare when it is nonempty and every character is in `[A-Za-z0-9_@%+=:,./-]`, else single-quoted.'
+time: 2026-12-09T15:59:25.726496807Z
+custom:
+    Issue: pr7089

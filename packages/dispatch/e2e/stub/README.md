@@ -6,7 +6,7 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 
 `bun run e2e:stub` runs the stubbed layer: the rows of the `*.stub.e2e.ts` files, in a real browser with no Go server, Postgres or fake in the run.
 Each file declares its `test` with `stubbed<Scene>()` (`e2e/stub/stub-test.ts`), which answers its rows from the typed builders of `e2e/stub/answers/`:
-each row's list in `e2e/stub/answers/rows/` names the inventory entries it is served, `bun run e2e:stub:inventory` prints every entry with its route, status and builder, and `bun run e2e:stub:values` (CI's `stub-values` job) checks each entry against the real server.
+each row's list in `e2e/stub/answers/rows/` names the inventory entries it is served, `bun run e2e:stub:inventory` prints every entry with its route, status and builder, and `bun run e2e:stub:values` (CI's `//packages/dispatch:e2e_stub_values` target) checks each entry against the real server.
 Nothing records: no row replays a recording, and no command writes one.
 
 The HTTP fixture uses a native URL prefilter, so unrelated page and asset URLs do not enter Playwright's route handler.
@@ -28,7 +28,7 @@ fault points of `e2e/stub/answers/faults.ts`, or through the harness's seed help
 refuses.
 `bun run e2e:stub:values` runs `e2e/stub/answers/values.ts`, which starts a real harness stack, so it runs in CI or in a builds Job, never in an issue pod.
 Its cookie-authenticated `/ws/live` checks send `web_build=dev`, the development-client identity the server accepts, while retaining the entry's principal and frame comparisons.
-State `proof-build-poll` (`e2e/stub/answers/states/proof.ts`) reads `web/dist/index.html`: CI's `stub-values` job places the dashboard artifact there, and a run anywhere else, a builds Job among them, fails on that missing file unless `bun run build:web` in `packages/dispatch` built `web/dist` first.
+State `proof-build-poll` (`e2e/stub/answers/states/proof.ts`) reads the `index.html` of the web dist the server is handed: `DISPATCH_E2E_WEB_DIST`, which the `e2e_stub_values` target sets to the dist Bazel built, else `web/dist`, so a run anywhere else, a builds Job among them, fails on that missing file unless `bun run build:web` in `packages/dispatch` built `web/dist` first.
 `bun run e2e:stub:inventory` reads no server and runs anywhere.
 
 The table of writes (`e2e/stub/answers/writes.ts`) names the reads that each write a stubbed row can send
@@ -60,8 +60,9 @@ Four kinds of claim stay on the real stack: what the server decides, a read of t
 `bun e2e/tools/row-map.ts` generates the row map and prints it.
 Git does not keep the map.
 `--write` writes it to `e2e/row-map.md`, which git ignores, so no commit keeps the file.
-`e2e/__tests__/row-map.test.ts` generates the map on each run and fails on each refusal of the tool.
-CI generates the map in each run of `dispatch-ui-harness`, the job of `.github/workflows/ci-job-dispatch-ui.yaml` that runs that test.
+`e2e/__tests__/row-map.test.ts` generates the map on each run and fails on each refusal of the
+tool. CI generates the map in each run of //packages/dispatch:bun_test_harness_cached, the target
+that runs that test in ci.yaml's test-arm64 legs.
 
 Each spec file declares in its own header whether its rows run stubbed or on the real stack:
 a JSDoc tag that is the last part of the `/**` comment starting at the file's first byte.

@@ -110,7 +110,7 @@ async function main(): Promise<void> {
   // The e2e modules read the ports when they are first imported, so they are imported only now.
   Object.assign(process.env, harness.env);
   const { baseUrl, listAgents, listBroadcasts, userHeaders } = await import("./api");
-  const { resetDatabase } = await import("./seed");
+  const { resetDatabase } = await import("./reset");
   const { seedWorkspace } = await import("./workspace");
   const { workspaceSessionIds } = await import("./workspace-texts");
 

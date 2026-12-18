@@ -353,11 +353,11 @@ func (r *busyRelaunchLive) seed() {
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		keys := make([]string, 0, len(r.panes))
 		for _, pane := range r.panes {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: pane.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: pane.issue,
 				Project: r.cfg.Project, Title: pane.title, Phase: pane.at, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, pane.at); err != nil {
 				return err
 			}
 			keys = append(keys, pane.issue)
@@ -434,12 +434,13 @@ func (r *busyRelaunchLive) fails(assertion, format string, args ...any) {
 // ---- the steps ----------------------------------------------------------------------------------
 
 // busyLateTurn is R4's measured case: a phase worker's task whose turn waits on a held recall,
-// past the daemon's own wait for it. That wait runs out and takes the task back, the next sweep
-// sends it again into the recall, Oh My Pi answers that send busy, and the turn of the first
-// prompt starts late. At this head that late turn is the task's own: at most one busy answer, the
-// turn confirms the task while it runs and its prompt's result retires it, and nothing is sent
-// after it. The base drops that result at the fence and sends the task again at the turn's end
-// (stale-result).
+// past the daemon's own wait for it. That wait runs out and takes the task back, and the next
+// sweep sends it again under its one delivery id, which the worker shim answers from its record
+// of the first prompt (a release before the stable delivery id sent it under a new id into the
+// recall, and Oh My Pi answered that send busy); the turn of the first prompt starts late. At this
+// head that late turn is the task's own: at most one busy answer, the turn confirms the task while
+// it runs and its prompt's result retires it, and nothing is sent after it. The base drops that
+// result at the fence and sends the task again at the turn's end (stale-result).
 func (r *busyRelaunchLive) busyLateTurn() {
 	pane := r.pane(r.late)
 	r.awaitQuiet(pane.token, 3*time.Minute)

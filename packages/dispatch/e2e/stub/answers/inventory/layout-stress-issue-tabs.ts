@@ -216,7 +216,7 @@ const READY_CHECK = checkAttributes(
 const LONG_PATH_CHECK = checkAttributes(
   "r2",
   "cli",
-  "bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh",
+  "bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh",
   "Point it at a skeleton and it fails."
 );
 
@@ -827,10 +827,10 @@ const resultsAnswer = (ids: IdMap) =>
           "issue-header-layout-check-long-path",
           "r2",
           "cli",
-          "bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh",
+          "bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh",
           "Point it at a skeleton and it fails.",
           2,
-          "8ec88eecd74cdae35cf5900fa22bbfb65d6a851242695f60f117b179c1be855c"
+          "36028ce71bd24556ae5ccfe24b5f5ca4a38b9a6d853a0b4f5cceea495c4b8c6f"
         ),
         artifact_id: ids.verificationCore1,
         results: [],

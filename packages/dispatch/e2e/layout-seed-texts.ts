@@ -217,8 +217,8 @@ export const CHECK_RESULT = {
  *  of this shape made the Verification tab 428 px wide. It serves requirement `r2` of the issue's
  *  requirements document, `slug`. */
 export const longPathCheck = (issue: string, slug: string): string =>
-  `:::check{#c-long-path serves="dispatch://${issue}/artifact/${slug}#b-r2" surface="cli" run="bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
-  "Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::";
+  `:::check{#c-long-path serves="dispatch://${issue}/artifact/${slug}#b-r2" surface="cli" run="bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
+  "Before READY, against production, bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh\n:::";
 
 /** The options of the answered ask whose question is `PULL_TABLE_QUESTION`; the first is chosen. */
 export const TABLE_OPTIONS = [

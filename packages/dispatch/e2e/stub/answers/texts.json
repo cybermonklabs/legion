@@ -1203,7 +1203,7 @@
   },
   {
     "name": "issue-header-layout-verification-text",
-    "markdown": "How CORE-1 is proved.\n\n:::check{#c-routes serves=\"dispatch://CORE-1/artifact/requirements-md#b-r1\" surface=\"cli\" run=\"bun test e2e/__tests__/review-routes.test.ts\" when=\"before_merge\" negative_control=\"Drop a row and the test names the route it no longer covers.\"}\nEvery route of the router is reviewed or excluded.\n:::\n\n:::check{#c-ready serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"browser\" run=\"bunx playwright test --config e2e/playwright.config.ts\" when=\"before_merge\" negative_control=\"Point a row at a skeleton and the run times out on it.\"}\nEach page is read once it is drawn.\n:::\n\n:::check{#c-long-path serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"cli\" run=\"bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\" when=\"before_merge\" negative_control=\"Point it at a skeleton and it fails.\"}\nBefore READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::\n",
+    "markdown": "How CORE-1 is proved.\n\n:::check{#c-routes serves=\"dispatch://CORE-1/artifact/requirements-md#b-r1\" surface=\"cli\" run=\"bun test e2e/__tests__/review-routes.test.ts\" when=\"before_merge\" negative_control=\"Drop a row and the test names the route it no longer covers.\"}\nEvery route of the router is reviewed or excluded.\n:::\n\n:::check{#c-ready serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"browser\" run=\"bunx playwright test --config e2e/playwright.config.ts\" when=\"before_merge\" negative_control=\"Point a row at a skeleton and the run times out on it.\"}\nEach page is read once it is drawn.\n:::\n\n:::check{#c-long-path serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"cli\" run=\"bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh\" when=\"before_merge\" negative_control=\"Point it at a skeleton and it fails.\"}\nBefore READY, against production, bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh\n:::\n",
     "reading": "DisplayLatest"
   },
   {
@@ -1253,7 +1253,7 @@
   },
   {
     "name": "issue-header-layout-check-long-path",
-    "markdown": "Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh",
+    "markdown": "Before READY, against production, bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh",
     "reading": "DisplayLatest"
   },
   {
@@ -1378,7 +1378,7 @@
   },
   {
     "name": "issue-header-layout-check-long-path-block",
-    "markdown": ":::check{#c-long-path serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"cli\" run=\"bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\" when=\"before_merge\" negative_control=\"Point it at a skeleton and it fails.\"}\nBefore READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::",
+    "markdown": ":::check{#c-long-path serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"cli\" run=\"bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh\" when=\"before_merge\" negative_control=\"Point it at a skeleton and it fails.\"}\nBefore READY, against production, bash packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh\n:::",
     "reading": "DisplayLatest"
   },
   {

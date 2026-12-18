@@ -218,45 +218,6 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
 }
 
-// testHookNames is every route the table mounts only with Deps.TestHooksEnabled, by its name at
-// its /api/v1 path.
-var testHookNames = []string{
-	"POST /api/v1/live/_test/disconnect",
-	"POST /api/v1/live/_test/rotate",
-	"POST /api/v1/artifacts/_test/quiesce",
-	"POST /api/v1/artifacts/{id}/_test/outside-schema",
-	"POST /api/v1/artifacts/{id}/_test/newer-content",
-	"POST /api/v1/artifacts/{id}/_test/emptied-task",
-	"POST /api/v1/agents/{session_id}/stream/_test/publish",
-	"GET /api/v1/artifacts/_test/rooms",
-	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
-	"GET /api/v1/artifacts/{id}/_test/room-counters",
-	"POST /api/v1/artifacts/{id}/_test/hold-persistence",
-	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"POST /api/v1/writes/_test/slow",
-	"POST /api/v1/settings/new-issue/_test",
-	"GET /api/v1/messages/_test/queued",
-	"POST /api/v1/issues/{key}/_test/ask-repair",
-	"PUT /api/v1/_test/faults/{point}",
-	"DELETE /api/v1/_test/faults/{point}",
-}
-
-// testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its
-// /api/v1 path, or at its /api/v2/_test path (testHookV2Pattern).
-func testHookNamesAt(version apiVersion) []string {
-	names := slices.Clone(testHookNames)
-	if version == apiV1 {
-		return names
-	}
-	for index, name := range names {
-		method, pattern, _ := strings.Cut(name, " ")
-		names[index] = method + " " + testHookV2Pattern(pattern)
-	}
-	return names
-}
-
 // requireRouteNames fails t naming each route of want that got, the routes what names, does not
 // hold, and each route got holds that want does not, so a set that loses one route and gains
 // another fails naming both.
@@ -910,6 +871,11 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/people/{login}/nodes",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
+		// A person's agree marks are INFRA-8121's own rows, and the person's as the answers
+		// above them are: a mark is the person's word on an answer given for them, and only that
+		// person writes or reads their own marks.
+		"GET /api/v1/me/agreements",
+		"PUT /api/v1/asks/{id}/agreement",
 		"GET /api/v1/me/replies",
 		"GET /api/v1/me/reviews",
 		"PUT /api/v1/me/threads/{id}/read",
@@ -943,6 +909,8 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The review that names the version its caller read is the person's, as the review above
 		// it is: it records the same review in the person's name.
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+		// A document made by mistake is removed by the person whose credential it is.
+		"DELETE /api/v1/artifacts/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
 		"GET /api/v1/me/agents/state",

@@ -9,8 +9,8 @@
 # `exec -a` gives argv[0] any name, so a process is told by the program the kernel records it runs
 # (/proc/<pid>/exe).
 #
-# Sourced, never run, by lib/rig.sh, by lib/leftovers.sh when no script has sourced it yet (for
-# proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh.
+# Sourced, never run, by lib/rig.sh, lib/live-rig.sh and lib/leftovers.sh (for proc_walk_complaint,
+# when no script has sourced it yet).
 # It needs nothing of its caller's.
 
 # record_pid_sh is the POSIX sh a tmux pane's command runs as

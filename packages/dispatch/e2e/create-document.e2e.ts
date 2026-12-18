@@ -15,7 +15,7 @@ import { documentEditor } from "./editor";
 import { barAction } from "./filters";
 import { watchWrites } from "./keyed-writes";
 import { navigateInApp } from "./navigate";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {

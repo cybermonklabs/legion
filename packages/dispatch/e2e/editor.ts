@@ -1,14 +1,66 @@
 import type { ParagraphReading } from "@legion/proof-editor/reading";
-import { type Browser, expect, type Locator, type Page } from "@playwright/test";
+import { Y } from "@legion/proof-editor/sync-wire";
+import { type Browser, expect, type JSHandle, type Locator, type Page } from "@playwright/test";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
+import type { EditorHandle } from "../web/src/features/doc/editor";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
+import { type ClientClockRange, carriesClocks, updateClocks } from "./document-frames";
 import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
   return page.getByRole("textbox", { name: "Document editor" });
+}
+
+/** The whole model a browser check reads on demand: serialized document text, with the model's
+ *  selection beside it so a missing link can be told from a held or empty selection. */
+export interface EditorModel {
+  readonly markdown: string;
+  readonly selection: { readonly from: number; readonly to: number; readonly empty: boolean };
+}
+
+/** Reads the whole editor model through its own Markdown serializer, and its selection from the
+ *  editor's state, without moving the caret or copying a selection, which the outline's editor
+ *  can hold to one block. It reads the handle the editor enters in `__dispatchEditorHandles` once
+ *  it has finished binding, so it waits for that handle before sampling. The map is opt-in: a
+ *  spec installs it with `installEditorHandles` before the page navigates, and a page without it
+ *  fails here at once, since no handle can arrive there. */
+export async function editorDocument(scope: Locator): Promise<EditorModel> {
+  let read: EditorModel | "no map" | undefined;
+  await expect
+    .poll(async () => {
+      read = await scope.evaluate((element): EditorModel | "no map" | undefined => {
+        const handles = window.__dispatchEditorHandles;
+        if (handles === undefined) return "no map";
+        const root = element.matches(".ProseMirror")
+          ? element
+          : element.querySelector(".ProseMirror");
+        const handle = root === null ? undefined : handles.get(root);
+        if (handle === undefined || handle.view.isDestroyed) return undefined;
+        const { from, to, empty } = handle.view.state.selection;
+        return { markdown: handle.getMarkdown(), selection: { from, to, empty } };
+      });
+      return read !== undefined;
+    }, "the editor's whole model is available")
+    .toBe(true);
+  if (read === "no map") {
+    throw new Error(
+      "the page has no window.__dispatchEditorHandles: the spec must install it with installEditorHandles before the page loads"
+    );
+  }
+  if (read === undefined) throw new Error("the editor's whole model is unavailable");
+  return read;
+}
+
+/** Installs on `page` the map each editor enters its handle in once bound, which `editorDocument`
+ *  reads: an init script, so the map stands before the page's own scripts on every document the
+ *  page loads. Call it before the page's first navigation. */
+export async function installEditorHandles(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.__dispatchEditorHandles = new WeakMap();
+  });
 }
 
 /** Reads document text without non-editable chrome, such as a collaborator's cursor label. */
@@ -441,6 +493,90 @@ export function openDocumentSockets(page: Page): () => number {
     });
   });
   return () => open;
+}
+
+/** The editor mounted now on a page `installEditorHandles` set up, once there is one: the handle of
+ *  the page's own editor, whose commands (`retypeBlock`, `blockMenuItems` and the rest) a row runs
+ *  with `evaluate`. After a refusal the page mounts another editor, which a row takes by calling
+ *  this again: `documentEditor(page)` resolves the editor mounted now. */
+export async function mountedEditorHandle(page: Page): Promise<JSHandle<EditorHandle>> {
+  await expect
+    .poll(() =>
+      documentEditor(page).evaluate((dom) => window.__dispatchEditorHandles?.has(dom) === true)
+    )
+    .toBe(true);
+  return documentEditor(page).evaluateHandle((dom) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    if (handle === undefined) throw new Error("the page's document editor has no handle");
+    return handle;
+  });
+}
+
+/** What the page's mounted editor holds in its Yjs document, its memory of the document: each
+ *  client's next clock, the structs and deletions it parks (each a Yjs v2 update, or null), and its
+ *  own client id. It reads the editor's sync plugin state (`y-sync$`), whose `doc` is the
+ *  connection's document. */
+export interface EditorMemory {
+  readonly clientID: number;
+  readonly state: ReadonlyMap<number, number>;
+  readonly pendingStructs: Uint8Array | null;
+  readonly pendingDeletes: Uint8Array | null;
+}
+
+export async function editorMemory(page: Page): Promise<EditorMemory> {
+  const read = await documentEditor(page).evaluate((dom) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    if (handle === undefined) throw new Error("the page's document editor has no handle");
+    // EditorState keeps each plugin's state under its key, which its type does not name: the
+    // sync plugin's is `y-sync$`, whose `doc` is the connection's document.
+    const pluginStates = handle.view.state as unknown as Record<
+      string,
+      { doc?: Y.Doc } | undefined
+    >;
+    const doc = pluginStates["y-sync$"]?.doc;
+    if (doc === undefined) throw new Error("the page's document editor holds no Yjs document");
+    const encoded = (bytes: Uint8Array | null | undefined) => {
+      if (bytes === null || bytes === undefined) return null;
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      return btoa(binary);
+    };
+    return {
+      clientID: doc.clientID,
+      pendingDeletes: encoded(doc.store.pendingDs),
+      pendingStructs: encoded(doc.store.pendingStructs?.update),
+      state: [...doc.store.clients].map(([client, structs]): [number, number] => {
+        const last = structs.at(-1);
+        return [client, last === undefined ? 0 : last.id.clock + last.length];
+      }),
+    };
+  });
+  const bytes = (text: string | null) =>
+    text === null ? null : Uint8Array.from(Buffer.from(text, "base64"));
+  return {
+    clientID: read.clientID,
+    pendingDeletes: bytes(read.pendingDeletes),
+    pendingStructs: bytes(read.pendingStructs),
+    state: new Map(read.state),
+  };
+}
+
+/** Whether `memory` holds any struct of `range`, integrated or parked. */
+export function memoryHolds(memory: EditorMemory, range: ClientClockRange): boolean {
+  if ((memory.state.get(range.client) ?? 0) > range.from) return true;
+  if (memory.pendingStructs === null) return false;
+  return Y.decodeUpdateV2(memory.pendingStructs).structs.some(
+    (struct) =>
+      !(struct instanceof Y.Skip) &&
+      struct.id.client === range.client &&
+      struct.id.clock < range.to &&
+      range.from < struct.id.clock + struct.length
+  );
+}
+
+/** Whether the Yjs update `update` holds any struct of `range`. */
+export function updateHolds(update: Uint8Array, range: ClientClockRange): boolean {
+  return carriesClocks(updateClocks(update), range);
 }
 
 export interface Clipboard {

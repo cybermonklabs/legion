@@ -8,11 +8,13 @@ import { sessionIds } from "../../../session-ids";
 import { entryChunkFromIndexHtml } from "../builders/shell";
 import { defineState } from "../types";
 
-/** Reads the built SPA's entry chunk from the `index.html` the job placed in `web/dist`, which is
- *  the build `run-server.sh` hands the server as `DISPATCH_WEB_DIST`. */
+/** Reads the built SPA's entry chunk from the `index.html` of the web dist `run-server.sh` hands
+ *  the server as `DISPATCH_WEB_DIST`: `DISPATCH_E2E_WEB_DIST` where a Bazel target names the dist
+ *  it built (.github/scripts/dispatch-browser-built-inputs.sh), else `web/dist`. */
 function readPlacedEntryChunk(): string {
   const dispatchRoot = fileURLToPath(new URL("../../../..", import.meta.url));
-  const html = readFileSync(resolve(dispatchRoot, "web/dist/index.html"), "utf8");
+  const dist = process.env.DISPATCH_E2E_WEB_DIST || resolve(dispatchRoot, "web/dist");
+  const html = readFileSync(resolve(dist, "index.html"), "utf8");
   return entryChunkFromIndexHtml(html);
 }
 
