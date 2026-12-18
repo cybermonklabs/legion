@@ -174,7 +174,7 @@ func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (
 		return *recorded, "", nil
 	}
 	for _, file := range files {
-		if strings.HasSuffix(file.Name, ".pack") {
+		if workspace.IsPackEntry(file.Name) && strings.HasSuffix(file.Name, ".pack") {
 			snapshot.Packs = append(snapshot.Packs, file.Name+" "+file.Sum)
 		}
 	}
