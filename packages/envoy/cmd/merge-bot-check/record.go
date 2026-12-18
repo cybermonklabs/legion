@@ -246,16 +246,28 @@ type stagingRead struct {
 	} `json:"pushes"`
 }
 
-type treeCheck struct {
-	Kind    string `json:"kind"`
-	HeadSHA string `json:"head_sha"`
-	Verdict string `json:"verdict"`
-	Staging string `json:"staging"`
-	CIRun   int64  `json:"ci_run"`
-	Members []struct {
-		Number int    `json:"number"`
-		Head   string `json:"head"`
-	} `json:"members"`
+// goalJournalRow is one row of the merge bot's merge journal (GET /api/v2/merge-bot/journal): the
+// bot's merge of pull request Number at the tested Head, a member of staging Staging. Commit is the
+// squash commit the merge made, set once the merge is confirmed (ConfirmedAt); Failure is GitHub's
+// refusal of the merge call; RevokedAt is when merge-bot went back to failure on the head; StackTop
+// is the top layer of the native stack the merge rode in, 0 for a plain pull request. Each JSON
+// name is one tag, so a renamed field is a one-line edit.
+type goalJournalRow struct {
+	Staging     string     `json:"staging"`
+	Number      int        `json:"number"`
+	Head        string     `json:"head"`
+	Commit      string     `json:"commit"`
+	StackTop    int        `json:"stack_top"`
+	Failure     string     `json:"failure"`
+	At          time.Time  `json:"at"`
+	ConfirmedAt *time.Time `json:"confirmed_at"`
+	RevokedAt   *time.Time `json:"revoked_at"`
+}
+
+// goalJournalDay is the journal route's answer for one UTC day: every row intended, confirmed or
+// revoked on it.
+type goalJournalDay struct {
+	Rows []goalJournalRow `json:"entries"`
 }
 
 type runEvidence struct {
@@ -267,10 +279,11 @@ type runEvidence struct {
 }
 
 type landedRecord struct {
-	Commit       string              `json:"commit"`
-	Tree         string              `json:"tree"`
-	MergedAt     time.Time           `json:"merged_at"`
-	Check        treeCheck           `json:"check"`
+	Commit   string    `json:"commit"`
+	Tree     string    `json:"tree"`
+	MergedAt time.Time `json:"merged_at"`
+	// Staging is the staging whose merges this landing is: Commit is the last of them on main.
+	Staging      string              `json:"staging"`
 	Evidence     runEvidence         `json:"evidence"`
 	EvidenceTree string              `json:"evidence_tree"`
 	Publications []recordPublication `json:"publications"`
@@ -304,5 +317,7 @@ type goalRecord struct {
 	JobMinutes      json.RawMessage `json:"job_minutes,omitempty"`
 	JobMinutesError string          `json:"job_minutes_error,omitempty"`
 	Stagings        []stagingRead   `json:"stagings"`
-	Landed          []landedRecord  `json:"landed"`
+	// Journal is every row of the merge journal read over the days of the groups and stagings.
+	Journal []goalJournalRow `json:"journal"`
+	Landed  []landedRecord   `json:"landed"`
 }

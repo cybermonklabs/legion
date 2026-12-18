@@ -10,7 +10,7 @@
       "base": "main",
       "created_at": "2026-12-08T00:30:00Z",
       "merged_at": "2026-12-09T07:00:00Z",
-      "merge_commit_sha": "landed-c"
+      "merge_commit_sha": "landed-1"
     },
     {
       "number": 2,
@@ -18,7 +18,7 @@
       "base": "main",
       "created_at": "2026-12-09T05:40:00Z",
       "merged_at": "2026-12-09T07:00:00Z",
-      "merge_commit_sha": "landed-c"
+      "merge_commit_sha": "landed-2"
     },
     {
       "number": 3,
@@ -36,9 +36,9 @@
     "tip_committed_at": "2026-12-16T06:00:00Z",
     "commits": [
       {
-        "sha": "0000000000000000000000000000000000000001",
+        "sha": "0000000000000000000000000000000000000003",
         "committed_at": "2026-12-09T07:00:00Z",
-        "number": 1
+        "number": 3
       },
       {
         "sha": "0000000000000000000000000000000000000002",
@@ -46,9 +46,9 @@
         "number": 2
       },
       {
-        "sha": "0000000000000000000000000000000000000003",
+        "sha": "0000000000000000000000000000000000000001",
         "committed_at": "2026-12-09T07:00:00Z",
-        "number": 3
+        "number": 1
       },
       {
         "sha": "0000000000000000000000000000000000000091",
@@ -216,32 +216,47 @@
       ]
     }
   ],
+  "journal": [
+    {
+      "staging": "019b0234-1234-7000-8000-000000000001",
+      "number": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "commit": "landed-1",
+      "stack_top": 0,
+      "failure": "",
+      "at": "2026-12-09T06:59:50Z",
+      "confirmed_at": "2026-12-09T07:00:00Z",
+      "revoked_at": null
+    },
+    {
+      "staging": "019b0234-1234-7000-8000-000000000001",
+      "number": 2,
+      "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "commit": "landed-2",
+      "stack_top": 0,
+      "failure": "",
+      "at": "2026-12-09T06:59:50Z",
+      "confirmed_at": "2026-12-09T07:00:00Z",
+      "revoked_at": null
+    },
+    {
+      "staging": "019b0234-1234-7000-8000-000000000001",
+      "number": 3,
+      "head": "cccccccccccccccccccccccccccccccccccccccc",
+      "commit": "landed-c",
+      "stack_top": 0,
+      "failure": "",
+      "at": "2026-12-09T06:59:50Z",
+      "confirmed_at": "2026-12-09T07:00:00Z",
+      "revoked_at": null
+    }
+  ],
   "landed": [
     {
       "commit": "landed-c",
       "tree": "tree-c",
       "merged_at": "2026-12-09T07:00:00Z",
-      "check": {
-        "kind": "merge_group",
-        "head_sha": "landed-c",
-        "verdict": "tested_tree",
-        "staging": "019b0234-1234-7000-8000-000000000001",
-        "ci_run": 0,
-        "members": [
-          {
-            "number": 1,
-            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          },
-          {
-            "number": 2,
-            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-          },
-          {
-            "number": 3,
-            "head": "cccccccccccccccccccccccccccccccccccccccc"
-          }
-        ]
-      },
+      "staging": "019b0234-1234-7000-8000-000000000001",
       "evidence": {
         "run": {
           "id": 201,

@@ -103,10 +103,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   floor, the smaller of the week before's merges a day and the window's newly ready pull requests
   a day, which is 0 after a week before with no merges, so the floor cannot fail then; when more
   pull requests are ready and not merged at the end than at the start;
-  when 20% or more of group runs are cancelled; or when a landed tree adds a failed test not on
-  `main`'s record. A window with no ready pull request gives UNKNOWN. The report also prints the
-  median wait of the merged pull requests and the runner job-minutes of both weeks, from
-  `--job-minutes-file` (below); these gate nothing.
+  when 20% or more of group runs are cancelled; or when a commit the bot merged adds a failed test
+  not on `main`'s record. A window with no ready pull request gives UNKNOWN. The report also
+  prints the median wait of the merged pull requests and the runner job-minutes of both weeks,
+  from `--job-minutes-file` (below); these gate nothing.
   Merged pull requests come from one GitHub search per day, `is:merged base:main`, so merges a day
   count merges into `main`; group runs come from separate push and merge-group queries per day. A
   day at GitHub's 1,000-result limit gives UNKNOWN rather than a partial verdict.
@@ -119,11 +119,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   than once, which a recorded file can hold, also gives UNKNOWN.
   Both merged searches are held to main's own first-parent history, which goal reads with `git log
   --first-parent` at `--main-ref` (`origin/main` by default) in the checkout it runs in, at no
-  GitHub cost; fetch the ref first. The queue squash-merges, so each landed pull request is one
+  GitHub cost; fetch the ref first. The bot squash-merges, so each landed pull request is one
   commit whose subject ends `(#N)`. `main` moves forward through its first-parent commits in
   order, so a pull request merges no earlier than its commit's committer date and no later than
-  the merge of any commit `main` reached after it; the queue commits a group before `main` moves
-  to it, and on cybermonklabs/legion a merge came up to 9 hours after its commit. Each such commit
+  the merge of any commit `main` reached after it; the merge queue committed a group before `main`
+  moved to it, and on cybermonklabs/legion a merge came up to 9 hours after its commit. Each such commit
   committed in the week before or the window, by committer date, that `main` reached no later than
   the newest merge a search lists (or, when the searches list none, committed before the window)
   must be listed by a merged search, or its own facts must merge it after the window's end. Any
@@ -134,9 +134,21 @@ Both help forms accept `-h` and exit successfully without reading an API.
   ref, git fails) or whose
   tip is older than the window's end gives UNKNOWN. Commits with no `(#N)`, direct pushes, are
   listed in the report and counted nowhere. goal records the history, so `--from-file` replays it.
-  Failed targets must occur at the same input key in the complete main record selected at the
-  landed commit's merge time. Evidence comes from the exact tree's bound staging run or its own CI
-  run, never a later descendant.
+  The bot's merges are read from its merge journal (`GET /api/v2/merge-bot/journal`, one row per
+  merge: staging, number, head, commit, stack top, failure, and when it was intended, confirmed and
+  revoked), over the same days as the groups and stagings, and recorded. Each pull request merged
+  into `main` in the window links to the one journal row whose commit is its squash commit,
+  confirmed and not revoked, at its merged head, and then to that row's staging, of which it must
+  be a member. A merge whose call GitHub refused and that the bot then found done at the tested head
+  counts as the bot's ("A merge found done"); a revoked row does not, since `merge-bot` went back to
+  failure on its head. A merged pull request with no such row, with two, with a row at another head
+  or naming a staging the record does not hold gives UNKNOWN naming it. `main`'s first-parent
+  history orders a staging's merges; the last one's commit must carry the staging's tested tree:
+  its tree, the tree of the staging's commit and the tree of the staging's last push's run are one,
+  so a staging whose members only partly landed gives UNKNOWN. Failed targets of that run must
+  occur at the same input key in the complete main record selected at the last merge's time, else
+  the check fails naming the last commit, the staging and its merged pull requests. Evidence never
+  comes from a later descendant.
   Every GitHub core read of the collection keeps 5,000 calls of the shared App budget for other
   sessions: once a response of GitHub's core budget, whose `X-RateLimit-Resource` is `core` or
   absent, says 5,000 calls or fewer remain, the next read waits until a second after the reset that

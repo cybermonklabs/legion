@@ -275,9 +275,13 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			history = append(history, commit{fmt.Sprintf("work (#%d)", pr.Number), *pr.MergedAt})
 		}
 	}
-	slices.SortFunc(history, func(a, b commit) int { return a.at.Compare(b.at) })
+	// Main reached the window's merges in their number order: #3, the staging's last member, last.
+	slices.SortStableFunc(history, func(a, b commit) int { return a.at.Compare(b.at) })
 	history = append(history, commit{"a direct push", fixture.From.Add(3 * 24 * time.Hour)})
 	t.Chdir(goalGitRepo(t, history))
+	// #1's merge was intended the evening before it was confirmed, so the journal serves its row on
+	// both days and the collection keeps it once.
+	fixture.Journal[0].At = fixture.Journal[0].At.Add(-8 * time.Hour)
 	var saturated atomic.Bool
 	// pullFails, when set, is the pull request whose facts the stand-in answers 500.
 	var pullFails atomic.Int64
@@ -396,12 +400,21 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
-		case path == "/api/v2/merge-bot/tree-checks":
-			checks := []treeCheck{}
-			if r.URL.Query().Get("day") == "2026-12-09" {
-				checks = append(checks, fixture.Landed[0].Check)
+		case path == "/api/v2/merge-bot/journal":
+			// A journal row is served on each day it was intended, confirmed or revoked, as the
+			// route serves it.
+			day := r.URL.Query().Get("day")
+			rows := []goalJournalRow{}
+			for _, row := range fixture.Journal {
+				on := row.At.Format(time.DateOnly) == day
+				for _, at := range []*time.Time{row.ConfirmedAt, row.RevokedAt} {
+					on = on || at != nil && at.Format(time.DateOnly) == day
+				}
+				if on {
+					rows = append(rows, row)
+				}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"tree_checks": checks})
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": rows})
 		case path == "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
 			if saturated.Load() {
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1000, "workflow_runs": []workflowRun{}})
@@ -426,6 +439,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			zipJSON(t, w, "failed-targets.json", fixture.Landed[0].Evidence.FailedTargets["31"])
 		case path == "/repos/acme/widgets/git/commits/landed-c", path == "/repos/acme/widgets/git/commits/staged-c":
 			_, _ = fmt.Fprint(w, `{"tree":{"sha":"tree-c"}}`)
+		case strings.HasPrefix(path, "/repos/acme/widgets/git/commits/landed-"):
+			// An earlier merge of the staging holds part of its tree, not the tested one.
+			_, _ = fmt.Fprintf(w, `{"tree":{"sha":"tree-%s"}}`, strings.TrimPrefix(path, "/repos/acme/widgets/git/commits/"))
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
@@ -462,6 +478,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if len(collected.PullRequests) != 4 || collected.PullRequests[3].Number != 4 || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 3 || collected.Groups[0].ID != "older" || len(collected.Stagings) != 1 {
 		t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 3 merged and #4, %v, older, prior and ready, and 1",
 			collected.PullRequests, collected.MergedBefore, collected.Groups, len(collected.Stagings), fixture.MergedBefore)
+	}
+	// The journal's rows are recorded once each, and the landing is linked through them to its
+	// staging: the staging's last merge, #3's commit, carries the evidence.
+	if len(collected.Journal) != len(fixture.Journal) || len(collected.Landed) != 1 || collected.Landed[0].Staging != fixture.Stagings[0].ID || collected.Landed[0].Commit != "landed-c" {
+		t.Fatalf("collected journal %+v and landings %+v; want the %d rows once each and one landing of staging %s at landed-c", collected.Journal, collected.Landed, len(fixture.Journal), fixture.Stagings[0].ID)
 	}
 	// Every commit but the root and the direct push past the window's end is in the two weeks.
 	if collected.MainHistory == nil || collected.MainHistory.Ref != "origin/main" || len(collected.MainHistory.Commits) != len(history)-2 || collected.MainHistory.ReadError != "" {

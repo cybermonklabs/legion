@@ -32,7 +32,6 @@ func TestGoalFromFile(t *testing.T) {
 		{"incomplete-record", 3, "record"},
 		{"failed-target-no-key", 3, "key"},
 		{"added-then-fixed", 1, "landed-c"},
-		{"runs-ci-evidence", 0, ""},
 		{"evidence-unreadable", 3, "evidence"},
 		{"before-records", 3, "created"},
 		{"merged-at-null", 3, "#3 merge time is unreadable"},
@@ -169,7 +168,9 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 			r.Groups[1].Members[0].Rank = &goalRank{Known: true, HasIssue: true, IssueKey: "ACME-1", Project: "ACME", ResolvedPriority: &two, BoardRank: "a0"}
 			r.Groups[1].Members[2].Rank = &goalRank{Known: true, HasIssue: true, IssueKey: "ACME-3", Project: "ACME", ResolvedPriority: &one, BoardRank: "a9"}
 			late := r.Groups[1].PassAt.Add(2*time.Hour + 6*time.Minute)
+			// #3, the staging's last merge, merges later, and so does the landing its commit ends.
 			r.PullRequests[2].MergedAt = &late
+			r.Landed[0].MergedAt = late
 		}, "top-ranked 10% median wait 2h6m0s exceeds 2h", ""},
 		{"a staging in flight makes its members ready", func(r *goalRecord) { r.Groups[1].Members = nil }, "", "3 ready pull requests; median wait 55m0s"},
 	} {

@@ -154,10 +154,11 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 
 // collectGoal reads what goal's rules need for the window of o.days days from o.from, the cutover's
 // time: GitHub's merged pull requests of the window and of the week before; the bot's recorded
-// groups, stagings and tree checks from the day before the window through its end, and back to the
-// day before the earliest creation among the pull requests merged in the window or ready in it;
-// GitHub's facts of each of those pull requests; the window's group runs; and each landed commit's
-// exact-tree evidence and main record. It reads main's first-parent history at --main-ref with git
+// groups, stagings and merge journal from the day before the window through its end, and back to
+// the day before the earliest creation among the pull requests merged in the window or ready in
+// it; GitHub's facts of each of those pull requests; the window's group runs; and, for each landing
+// the merge journal links (goalLandings), its staging's exact-tree evidence and the main record at
+// its last merge. It reads main's first-parent history at --main-ref with git
 // in the checkout it runs in, at no GitHub cost (goalMainHistory), and records --job-minutes-file,
 // job-minutes.sh's file of each week's runner job-minutes from the spend dataset, as it is
 // (goalReadJobMinutes); it reads no job from GitHub. Every GitHub read keeps to the shared rate
@@ -207,7 +208,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err := fetch(merged); err != nil {
 		return err
 	}
-	var checks []treeCheck
 	read := func(first, last time.Time) error {
 		for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
 			var groups struct {
@@ -222,13 +222,11 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 				return err
 			}
 			r.Stagings = append(r.Stagings, staging.Stagings...)
-			var treeChecks struct {
-				Checks []treeCheck `json:"tree_checks"`
-			}
-			if err := c.dispatchGet(ctx, "tree-checks", o.repo, day.Format(time.DateOnly), &treeChecks); err != nil {
+			var journal goalJournalDay
+			if err := c.dispatchGet(ctx, "journal", o.repo, day.Format(time.DateOnly), &journal); err != nil {
 				return err
 			}
-			checks = append(checks, treeChecks.Checks...)
+			goalAddJournal(r, journal.Rows)
 		}
 		return nil
 	}
@@ -274,48 +272,18 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err != nil {
 		return err
 	}
-	seen := map[string]bool{}
+	// Each landing the merge journal links gets its evidence: the last merge's commit and tree, its
+	// staging's exact-tree evidence run and that run's tree, and the main record at the last merge.
+	// A pull request the journal does not link is left to checkGoal, which names it UNKNOWN.
 	recordBytes := map[int64][]byte{}
-	for _, pr := range r.PullRequests {
-		if !goalLanded(pr, r.From, end) {
-			continue
-		}
-		var matching []treeCheck
-		for _, check := range checks {
-			if check.Kind != "merge_group" || (check.Verdict != "tested_tree" && check.Verdict != "runs_ci") {
-				continue
-			}
-			for _, member := range check.Members {
-				if member.Number == pr.Number && member.Head == pr.Head {
-					matching = append(matching, check)
-					break
-				}
-			}
-		}
-		if len(matching) != 1 {
-			return fmt.Errorf("#%d maps to %d final tree checks", pr.Number, len(matching))
-		}
-		check := matching[0]
-		if seen[check.HeadSHA] {
-			continue
-		}
-		seen[check.HeadSHA] = true
-		land := landedRecord{Commit: check.HeadSHA, Check: check}
-		for _, member := range check.Members {
-			for _, p := range r.PullRequests {
-				if p.Number == member.Number && p.MergeCommitSHA == check.HeadSHA && p.MergedAt != nil {
-					land.MergedAt = *p.MergedAt
-				}
-			}
-		}
-		if land.MergedAt.IsZero() {
-			return fmt.Errorf("final group %s has no last member's merge time", check.HeadSHA)
-		}
+	landings, _ := goalLandings(r)
+	for _, landing := range landings {
+		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
 		land.Tree, err = c.tree(ctx, o.repo, land.Commit)
 		if err != nil {
 			return err
 		}
-		run, err := evidenceRun(check, r.Stagings)
+		run, err := goalStagingRun(landing.staging)
 		if err != nil {
 			return err
 		}
@@ -453,28 +421,6 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 	return e, nil
 }
 
-func evidenceRun(check treeCheck, stagings []stagingRead) (int64, error) {
-	if check.Verdict == "runs_ci" && check.CIRun > 0 {
-		return check.CIRun, nil
-	}
-	if check.Verdict == "tested_tree" {
-		for _, s := range stagings {
-			if s.ID == check.Staging {
-				n, run := 0, int64(0)
-				for _, push := range s.Pushes {
-					if push.N > n {
-						n, run = push.N, push.Run
-					}
-				}
-				if run > 0 {
-					return run, nil
-				}
-			}
-		}
-	}
-	return 0, fmt.Errorf("final tree check %s has no exact-tree evidence run", check.HeadSHA)
-}
-
 func selectRecordedMain(ctx context.Context, repo string, at time.Time, records []recordPublication, load func(context.Context, mergebotgithub.RecordPublication) ([]byte, error)) (mergebotgithub.MainRecord, error) {
 	publications := make([]mergebotgithub.RecordPublication, len(records))
 	for i, r := range records {
@@ -556,9 +502,10 @@ func goalCheckMerged(r *goalRecord, out *result) {
 
 // checkGoal judges R10 over the window: the population of pull requests ready at any time in it
 // (goalPopulation), R10's rules on it (goalJudgePopulation), the share of group runs cancelled, and
-// each landed commit's exact-tree evidence against the main record at its merge. A window with no
-// ready pull request is UNKNOWN. The report also gives the runner job-minutes of both weeks from the
-// recorded job-minutes file (goalJobMinutes), which gate nothing.
+// each landing the merge journal links, its staging's exact-tree evidence against the main record
+// at its last merge (goalCheckLandings). A window with no ready pull request is UNKNOWN. The report
+// also gives the runner job-minutes of both weeks from the recorded job-minutes file
+// (goalJobMinutes), which gate nothing.
 func checkGoal(r *goalRecord, _ options) result {
 	var out result
 	if r.From.IsZero() || r.Days < 1 {
@@ -606,25 +553,6 @@ func checkGoal(r *goalRecord, _ options) result {
 	}{{"the week before", from.Add(-goalWeek), from}, {"the window", from, end}} {
 		out.summary = append(out.summary, fmt.Sprintf("runner job-minutes, %s: %s", week.name, goalJobMinutes(r, week.name, week.from, week.to)))
 	}
-	bound := map[string]bool{}
-	for _, pr := range r.PullRequests {
-		if !goalLanded(pr, from, end) {
-			continue
-		}
-		matches := 0
-		for _, land := range r.Landed {
-			for _, member := range land.Check.Members {
-				if member.Number == pr.Number && member.Head == pr.Head {
-					matches++
-					bound[land.Commit] = true
-					break
-				}
-			}
-		}
-		if matches != 1 {
-			out.unread("#%d maps to %d final tree checks", pr.Number, matches)
-		}
-	}
 	if len(r.Runs) == 0 {
 		out.unread("window enumerated no group runs")
 	} else {
@@ -642,83 +570,6 @@ func checkGoal(r *goalRecord, _ options) result {
 			out.fail("%d of %d group runs cancelled (at least 20%%)", cancelled, len(r.Runs))
 		}
 	}
-	for _, land := range r.Landed {
-		if !bound[land.Commit] {
-			out.unread("landed commit %s has no merged member", land.Commit)
-			continue
-		}
-		check := land.Check
-		if check.Kind != "merge_group" || check.HeadSHA != land.Commit || land.Commit == "" || land.MergedAt.IsZero() {
-			out.unread("landed commit %s has no final tree check or merge time", land.Commit)
-			continue
-		}
-		run, err := evidenceRun(check, r.Stagings)
-		if err != nil || run != land.Evidence.Run.ID || land.Evidence.Run.Status != "completed" || land.Evidence.Run.Attempt != 1 {
-			out.unread("landed commit %s exact-tree evidence run is unreadable", land.Commit)
-			continue
-		}
-		if land.Tree == "" || land.EvidenceTree != land.Tree {
-			out.unread("landed commit %s evidence tree differs", land.Commit)
-			continue
-		}
-		if check.Verdict == "runs_ci" && land.Evidence.Run.HeadSHA != land.Commit {
-			out.unread("landed commit %s CI evidence is for another commit", land.Commit)
-			continue
-		}
-		if check.Verdict == "tested_tree" {
-			valid := false
-			for _, s := range r.Stagings {
-				if s.ID == check.Staging && s.Tree == land.Tree && s.SHA == land.Evidence.Run.HeadSHA {
-					valid = true
-				}
-			}
-			if !valid {
-				out.unread("landed commit %s staging evidence is not bound to its tree", land.Commit)
-				continue
-			}
-		}
-		record, err := selectRecordedMain(context.Background(), r.Repo, land.MergedAt, land.Publications, nil)
-		if err != nil {
-			out.unread("landed commit %s record: %v", land.Commit, err)
-			continue
-		}
-		if len(land.Evidence.Jobs) == 0 {
-			out.unread("landed commit %s evidence enumerated no jobs", land.Commit)
-			continue
-		}
-		for _, j := range land.Evidence.Jobs {
-			class := cievidence.Conclusion(j.Conclusion).Class()
-			if class == cievidence.ClassPass || class == cievidence.ClassNoResult || verdictJob(j.Name) {
-				continue
-			}
-			file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]
-			if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
-				out.unread("landed commit %s evidence job %s has no complete failed-target file", land.Commit, j.Name)
-				continue
-			}
-			for _, target := range file.Targets {
-				if len(target.FailedInputKeys) == 0 {
-					out.unread("landed commit %s evidence target %s has no failed input key", land.Commit, target.Label)
-					continue
-				}
-				for _, key := range target.FailedInputKeys {
-					if key == "" {
-						out.unread("landed commit %s evidence target %s has an empty failed input key", land.Commit, target.Label)
-						continue
-					}
-					known := false
-					for _, row := range record.FailingOnMain {
-						if row.Target == target.Label && row.InputKey == key {
-							known = true
-							break
-						}
-					}
-					if !known {
-						out.fail("landed commit %s added failed target %s at input key %s", land.Commit, target.Label, key)
-					}
-				}
-			}
-		}
-	}
+	goalCheckLandings(r, &out)
 	return out
 }

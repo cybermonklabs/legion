@@ -21,9 +21,10 @@ var goalNotMerged time.Time
 
 // goalBuild builds a goal record in memory: the window of 7 days from goalWeekStart, an empty
 // group the day before it so readiness is read from there, one group run that succeeded, and the
-// pull requests, groups and stagings a test adds. It holds no landed evidence, so a pull request
-// merged in the window reads "maps to 0 final tree checks"; the population rules are judged
-// before that, and the tests that use it read only the lines of the rule they test.
+// pull requests, groups and stagings a test adds. It holds no landed evidence and no merge journal,
+// so a pull request merged in the window reads "which no journal row of the merge bot holds"; the
+// population rules are judged before that, and the tests that use it read only the lines of the
+// rule they test.
 type goalBuild struct {
 	r     goalRecord
 	ranks map[int]*goalRank
@@ -51,6 +52,7 @@ func (b *goalBuild) pr(number, priority int, created, merged time.Time) *goalBui
 	pr := pullRequest{Number: number, Head: goalHead(number), Base: "main", CreatedAt: created}
 	if !merged.IsZero() {
 		pr.MergedAt = &merged
+		pr.MergeCommitSHA = fmt.Sprintf("merged-%d", number)
 	}
 	b.r.PullRequests = append(b.r.PullRequests, pr)
 	b.ranks[number] = goalPriorityRank(number, priority)
@@ -205,8 +207,9 @@ func goalJobMinutesFor(r *goalRecord, edit func(*goalJobMinutesDoc)) json.RawMes
 // and left out beyond_size by a group a minute before it and by each of 70 groups two hours apart
 // from 05:30, each of which holds 10 P2 pull requests; those are created 20 minutes before their
 // group and merge 50 minutes after it. The week before merged 350 (a floor of 50 a day against
-// 100), #1 waits at the start and at the end, and each group's landed commit has a passing CI run
-// of its own exact tree and a main record that names no failing test.
+// 100), #1 waits at the start and at the end, and each group lands from a staging whose last push's
+// run tested its tree and passed: the bot squash-merges its 10 members one by one, each journalled,
+// the last one's tree is the staging's, and the main record names no failing test.
 func goalTopStarvedRecord() *goalRecord {
 	const batches, size = 70, 10
 	one, two := 1, 2
@@ -232,26 +235,31 @@ func goalTopStarvedRecord() *goalRecord {
 	for k := range batches {
 		pass := goalAt(30*time.Minute + time.Duration(k)*2*time.Hour)
 		merged := pass.Add(50 * time.Minute)
-		commit, tree, ci := fmt.Sprintf("landed-%02d", k), fmt.Sprintf("tree-%02d", k), int64(1000+k)
+		tree, ci := fmt.Sprintf("tree-%02d", k), int64(1000+k)
 		group := groupRecord{ID: fmt.Sprintf("batch-%02d", k), PassAt: pass, Judgement: int64(3 + k), LeftOut: []goalLeftOut{starved}}
-		check := treeCheck{Kind: "merge_group", HeadSHA: commit, Verdict: "runs_ci", CIRun: ci}
+		staging := stagingRead{ID: fmt.Sprintf("staging-%02d", k), SHA: fmt.Sprintf("staged-%02d", k), Tree: tree, StartedAt: pass.Add(time.Minute), Pushes: []struct {
+			N   int   `json:"n"`
+			Run int64 `json:"run"`
+		}{{1, ci}}}
+		var last string
 		for j := range size {
 			n := 100 + k*size + j
-			r.PullRequests = append(r.PullRequests, pullRequest{Number: n, Head: goalHead(n), Base: "main", CreatedAt: pass.Add(-20 * time.Minute), MergedAt: &merged, MergeCommitSHA: commit})
+			last = fmt.Sprintf("landed-%02d-%d", k, j)
+			r.PullRequests = append(r.PullRequests, pullRequest{Number: n, Head: goalHead(n), Base: "main", CreatedAt: pass.Add(-20 * time.Minute), MergedAt: &merged, MergeCommitSHA: last})
 			r.Merged = append(r.Merged, n)
-			group.Members = append(group.Members, goalMember{Number: n, Head: goalHead(n), Rank: &goalRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", n), Project: "ACME", ResolvedPriority: &two, BoardRank: fmt.Sprintf("b%04d", n-100)}})
-			check.Members = append(check.Members, struct {
-				Number int    `json:"number"`
-				Head   string `json:"head"`
-			}{n, goalHead(n)})
+			member := goalMember{Number: n, Head: goalHead(n), Rank: &goalRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", n), Project: "ACME", ResolvedPriority: &two, BoardRank: fmt.Sprintf("b%04d", n-100)}}
+			group.Members = append(group.Members, member)
+			staging.Members = append(staging.Members, member)
+			r.Journal = append(r.Journal, goalJournalRow{Staging: staging.ID, Number: n, Head: goalHead(n), Commit: last, At: merged.Add(-10 * time.Second), ConfirmedAt: &merged})
 		}
 		r.Groups = append(r.Groups, group)
-		run := workflowRun{ID: int64(3000 + k), Event: "merge_group", HeadSHA: commit, Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: pass.Add(5 * time.Minute)}
+		r.Stagings = append(r.Stagings, staging)
+		run := workflowRun{ID: int64(3000 + k), Event: "merge_group", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: pass.Add(5 * time.Minute)}
 		r.Runs = append(r.Runs, run)
 		r.Landed = append(r.Landed, landedRecord{
-			Commit: commit, Tree: tree, MergedAt: merged, Check: check, EvidenceTree: tree, Publications: publications,
+			Commit: last, Tree: tree, MergedAt: merged, Staging: staging.ID, EvidenceTree: tree, Publications: publications,
 			Evidence: runEvidence{
-				Run:           workflowRun{ID: ci, Event: "workflow_dispatch", HeadSHA: commit, Attempt: 1, Status: "completed", Conclusion: "success"},
+				Run:           workflowRun{ID: ci, Event: "push", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success"},
 				Jobs:          []job{{ID: int64(5000 + k), Name: "test-x86_64 (2)", Status: "completed", Conclusion: "success"}},
 				FailedTargets: map[string]*mergebot.FailedTargetsFile{},
 			},
