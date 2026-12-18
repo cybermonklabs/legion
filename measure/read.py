@@ -353,7 +353,7 @@ class Shared:
         return None
 
 
-def read_log(path, resolver, shapes, shape_all):
+def read_log(path, resolver, shapes):
     """Two passes over one server log; resolver (Own or Shared) gives each entry's Row, or None."""
     per_db = collections.Counter()
     last_write = {}
@@ -398,7 +398,7 @@ def read_log(path, resolver, shapes, shape_all):
                 end = parse_time(stamp)
                 if bucket in ("clone", "create", "drop"):
                     requesters.append((end - timedelta(seconds=seconds, milliseconds=1), end + timedelta(milliseconds=1), row, bucket))
-            shapes[(row.label, "failed " + bucket, db.split("_")[0])][shape(text)] += 1
+            shapes[(row.label, "failed " + bucket, db.split("_")[0])][shape(text)][0] += 1
             continue
         _, stamp, db, app, ms, phase, text, pid = e
         per_db[db] += 1
@@ -436,8 +436,10 @@ def read_log(path, resolver, shapes, shape_all):
             row.clone_seconds[kind] += ms / 1000
             if kind.startswith("into test database"):
                 dbs.setdefault(into, [row, 0.0, 0.0, 0.0, False])[1] += ms / 1000
-        if phase in STATEMENT_PHASES and (shape_all or bucket not in ("test", "seed", "ambiguous")):
-            shapes[(row.label, bucket, db.split("_")[0])][shape(text)] += 1
+        if phase in STATEMENT_PHASES:
+            counted = shapes[(row.label, bucket, db.split("_")[0])][shape(text)]
+            counted[0] += 1
+            counted[1] += ms / 1000
         if bucket in ("clone", "create", "drop") or (phase in STATEMENT_PHASES and CHECKPOINT_STMT.match(text)):
             requesters.append((start - timedelta(milliseconds=1), end + timedelta(milliseconds=1), row, bucket if bucket != "test" else "checkpoint"))
     requesters.sort(key=lambda r: r[0])
@@ -498,7 +500,7 @@ def main():
     out, json_out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     shapes_out = pathlib.Path(sys.argv[sys.argv.index("--shapes") + 1]) if "--shapes" in sys.argv else None
     rows = {}
-    shapes = collections.defaultdict(collections.Counter)
+    shapes = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0.0]))
     own = []
     seed_path = out / "seed-sql.json"
     seed = json.loads(seed_path.read_text()) if seed_path.exists() else {"helper": [], "packages": {}}
@@ -519,12 +521,12 @@ def main():
                 for log in sorted(test_log.parent.glob(pattern))]
     servers = []
     for row, log in own:
-        summary, _ = read_log(log, Own(row), shapes, True)
+        summary, _ = read_log(log, Own(row), shapes)
         summary["kind"], summary["target"] = "own", row.label
         servers.append(summary)
     job = rows[JOB] = Row(JOB)
     for log in sorted(out.glob("shared-server/*")):
-        summary, requested = read_log(log, Shared({k: v for k, v in rows.items() if k != JOB}, job), shapes, False)
+        summary, requested = read_log(log, Shared({k: v for k, v in rows.items() if k != JOB}, job), shapes)
         summary["kind"] = "shared"
         servers.append(summary)
         for row in rows.values():
@@ -536,9 +538,9 @@ def main():
     json_out.write_text(json.dumps(result, indent=1, default=str) + "\n")
     if shapes_out:
         with open(shapes_out, "w") as f:
-            for (label, bucket, db), counter in shapes.items():
-                for s, n in counter.most_common(40):
-                    f.write(f"{label}\t{bucket}\t{db}\t{n}\t{s}\n")
+            for (label, bucket, db), counted in shapes.items():
+                for s, (n, secs) in sorted(counted.items(), key=lambda kv: -kv[1][1])[:40]:
+                    f.write(f"{label}\t{bucket}\t{db}\t{n}\t{secs:.3f}\t{s}\n")
     for r in result["targets"]:
         print(r["label"], json.dumps(r["buckets"]), json.dumps(r["checkpoints"]["requested"]), r["checkpoints"]["other_binaries_same_server"])
     for s in servers:
