@@ -44,23 +44,12 @@
  *  and each page's scrollers reach the foot only with what the server holds: the review corpus, a
  *  margin of asks, a transcript the relay replays and a long Inbox document */
 import {
-  type FakeSession,
-  listedSession,
-  seedUnreadReply,
-  setLiveSessions,
-  setSessionLive,
-} from "./agents";
-import { createAsk, createIssue, createMessage, seedAgentStreamConversations } from "./api";
-import { expectTimeout } from "./expect-timeout";
-import {
   discardPending,
   dismissBanner,
   openWithFloats,
   refuseChanges,
   reloadWithBanner,
   routeFloats,
-  seedFillers,
-  seedRefusedMove,
   updateBanner,
 } from "./foot-floats";
 import {
@@ -75,23 +64,36 @@ import {
   type SidewaysReading,
   sampleFootRest,
 } from "./foot-probe";
+import {
+  AFTER_CODE,
+  AGENT_TITLES,
+  agentsSeed,
+  CODE_LINES,
+  CONVERSATION_MESSAGES,
+  inboxSeed,
+  LIVE_SESSION,
+  listsSeed,
+  liveSeed,
+  MARGIN_WORDS,
+  marginSeed,
+  reviewCorpus,
+  stickySeed,
+} from "./foot-sweep.seeds";
 import { inboxPane, selectedRow } from "./inbox-pane";
-import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
+import { APPROVAL_FOOT, inboxAt } from "./inbox-pane-scroll";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
-import { listedRequests, type ReviewSeed, routeRows, waitForRouteSettled } from "./review-routes";
-import { seedReviewRoutes } from "./review-seed";
-import { type BlockSeed, type Browser, expect, NO_SERVER_STATE, type Page, test } from "./test";
+import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
+import { type Browser, expect, NO_SERVER_STATE, type Page, test } from "./test";
 import { asUser } from "./users";
-import { reviewSessions } from "./workspace";
 
 // Every row but the last, which reads a page it writes itself, reads a state its seed writes
 // through the server, and the rows that read one state share it: each takes a copy of it from
-// `blockState` (e2e/test.ts) rather than seeding it again. The file's rows run in order in one
-// worker, so each state is seeded once in a run rather than once in each worker.
+// `blockState` (e2e/test.ts). The run seeds each state once, before the first row, and each stack
+// holds a copy of it (e2e/foot-sweep.seeds.ts, e2e/run-block-states.ts), so the rows run in any
+// worker, as the project runs them.
 test.use({ seededByBlock: true });
-test.describe.configure({ mode: "default" });
 
 /** A size of the window. */
 type Size = { readonly width: number; readonly height: number };
@@ -218,31 +220,10 @@ async function readEverySize(
 // ---------------------------------------------------------------------------------------------
 
 /** The most routes one row reads, so each row stays well inside the per-row budget
- *  (`testTimeout`, e2e/playwright.config.ts) after the corpus it seeds: a route costs a refused
- *  change on the issues table, two loads and three settled readings, measured at 8 s to 21 s on
- *  an issue pod, against 3.5 s for the corpus. */
+ *  (`testTimeout`, e2e/playwright.config.ts): a route costs a refused change on the issues table,
+ *  two loads and three settled readings, measured at 8 s to 21 s on an issue pod, against 3.5 s
+ *  for the corpus, which a row once seeded itself and now takes a copy of (`reviewCorpus`). */
 const ROUTES_PER_ROW = 2;
-
-/** The open issue of the review corpus whose change the rows by route group refuse
- *  (`e2e/workspace.ts` writes it): it stands under no epic, so taking it out of one changes
- *  nothing a reviewed page draws. */
-const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
-
-/** The review corpus every row by route group reads, and the key of its issue those rows refuse a
- *  change of. The seed's waits give up at the bound the rows' own assertions use, inside the
- *  first row's clock. The corpus's registry of live sessions is the fake Envoy's, which each row's
- *  reset of the fakes clears, so it is written again for each row. */
-const reviewCorpus: BlockSeed<{ readonly review: ReviewSeed; readonly refused: string }> = {
-  fakes: () => setLiveSessions(reviewSessions),
-  name: "foot-sweep review corpus",
-  params: {},
-  run: async (api) => {
-    const review = await seedReviewRoutes({ boundMs: expectTimeout });
-    const refused = (await api.listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
-    if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
-    return { refused: refused.key, review };
-  },
-};
 
 for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
@@ -317,64 +298,6 @@ async function sweepSurface(page: Page, refusedKey: string, surface: Surface): P
   await readEverySize(page, surface.name, [], { sizes });
 }
 
-/** The session that asks the margin's questions and writes the Conversation's messages. */
-const agent = {
-  actor: { id: "e2e-foot-sweep", kind: "session" as const },
-  as: "agent" as const,
-};
-
-/** Twelve words of the spec, each the anchor of one question in the margin. */
-const MARGIN_WORDS = [
-  "alpha",
-  "bravo",
-  "charlie",
-  "delta",
-  "echo",
-  "foxtrot",
-  "golf",
-  "hotel",
-  "india",
-  "juliet",
-  "kilo",
-  "lima",
-];
-
-/** An issue whose spec holds a paragraph for each of `MARGIN_WORDS` and a question anchored to
- *  each word, so its margin holds a card for each, as the foot row of `e2e/issues-table.e2e.ts`
- *  seeds the margin's column. Answers its key. */
-async function seedMarginIssue(): Promise<string> {
-  const issue = await createIssue({
-    project: "CORE",
-    spec: `${MARGIN_WORDS.map(
-      (word) => `The ${word} part holds one line of the review, long enough to wrap on a phone.`
-    ).join("\n\n")}\n`,
-    title: "Margin review",
-  });
-  // One at a time, so the margin lists the cards in the order the words stand.
-  for (const word of MARGIN_WORDS) {
-    await createAsk(
-      issue.key,
-      {
-        anchor: { artifact: "spec", quote: word },
-        options: [{ label: "Keep" }, { label: "Drop" }],
-        question: `Keep ${word}?`,
-      },
-      agent
-    );
-  }
-  return issue.key;
-}
-
-/** The issue page's two rows' state: the refused move and the issue of `seedMarginIssue`. */
-const marginSeed: BlockSeed<{ readonly refused: string; readonly reviewed: string }> = {
-  name: "foot-sweep margin issue",
-  params: {},
-  run: async () => {
-    const refused = await seedRefusedMove();
-    return { refused: refused.key, reviewed: await seedMarginIssue() };
-  },
-};
-
 /** What the rows of the issues table press and read: the table's checkbox for an issue, its
  *  selection bar, and the walk of the table's box and the document back to their start, where
  *  the rows a press picks are drawn. */
@@ -390,27 +313,6 @@ function tableControls(page: Page) {
       }),
   };
 }
-
-/** The state of the rows that read a long list: the issues table's, the Board's, the
- *  Conversation's and the moment's. The refused move, one issue more, the fillers that run the
- *  table's box and the Board's Triage column past the window, and an issue whose Conversation the
- *  forty messages run past it (`seedLongConversation`). Each row reads only its part; the four
- *  seeds this one replaced made the same forty-odd issues three times over, which was most of the
- *  file's seed time (INFRA-8839 B0's timing of each seed). */
-const listsSeed: BlockSeed<{
-  readonly conversation: string;
-  readonly other: string;
-  readonly refused: string;
-}> = {
-  name: "foot-sweep long lists",
-  params: {},
-  run: async () => {
-    const refused = await seedRefusedMove();
-    const other = await createIssue({ project: "CORE", title: "Ship the parser" });
-    await seedFillers();
-    return { conversation: await seedLongConversation(), other: other.key, refused: refused.key };
-  },
-};
 
 /**
  * Opens the issues table `table` seeded (`listsSeed`) on a page of `browser` with the update
@@ -549,44 +451,7 @@ test("the floats leave the foot of the Agents page clear in every combination at
   blockState,
   browser,
 }) => {
-  const titles = Array.from(
-    { length: 14 },
-    (_, index) => `Agent ${String(index + 1).padStart(2, "0")}`
-  );
-  const endedSession = "01a04731-0c07-7000-8000-000000000400";
-  const sessions = [
-    ...titles.map((title, index) =>
-      listedSession(
-        `01a04731-0c07-7000-8000-0000000004${String(index + 1).padStart(2, "0")}`,
-        title
-      )
-    ),
-    listedSession(endedSession, "Ended"),
-  ];
-  // The registry is the fake Envoy's, which each row's reset of the fakes clears: `fakes` writes
-  // it again, with the ended session no longer live.
-  const registry = async (): Promise<void> => {
-    await setLiveSessions(sessions);
-    await setSessionLive(endedSession, false);
-  };
-  const { refused } = await blockState({
-    fakes: registry,
-    name: "foot-sweep agents",
-    params: {},
-    // The Agents setup and the issues setup touch nothing in common, so each chain goes out
-    // beside the other, and each keeps its own order.
-    run: async () => {
-      const [, move] = await Promise.all([
-        (async () => {
-          await setLiveSessions(sessions);
-          await seedUnreadReply(endedSession);
-          await setSessionLive(endedSession, false);
-        })(),
-        seedRefusedMove(),
-      ]);
-      return { refused: move.key };
-    },
-  });
+  const { refused } = await blockState(agentsSeed);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -598,7 +463,7 @@ test("the floats leave the foot of the Agents page clear in every combination at
         await expect(
           page.getByRole("region", { name: "Replied, no longer connected" })
         ).toBeVisible();
-        for (const title of titles.slice(0, 3)) {
+        for (const title of AGENT_TITLES.slice(0, 3)) {
           await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
         }
         await expect(
@@ -674,14 +539,7 @@ test("the floats leave the foot of the Inbox clear in every combination at seven
   blockState,
   browser,
 }) => {
-  const { approvalAskId, refused } = await blockState({
-    name: "foot-sweep inbox",
-    params: {},
-    run: async () => {
-      const [move, approval] = await Promise.all([seedRefusedMove(), seedApprovalPlace()]);
-      return { approvalAskId: approval.approvalAskId, refused: move.key };
-    },
-  });
+  const { approvalAskId, refused } = await blockState(inboxSeed);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -697,39 +555,6 @@ test("the floats leave the foot of the Inbox clear in every combination at seven
     await context.close();
   }
 });
-
-/** The live session the live view rows read. Its id is a UUID, which Dispatch's agent routes
- *  require. */
-const LIVE_SESSION = "01a04731-0c07-7000-8000-000000000500";
-
-/** The live session, whose conversation is at the stream's limit, seen five seconds ago. */
-function liveSession(): FakeSession {
-  return {
-    capabilities: ["aside", "btw", "steer"],
-    dir: "/workspaces/foot-sweep",
-    last_seen: Date.now() - 5_000,
-    machine_id: "foot-sweep-host",
-    roles: [],
-    session_id: LIVE_SESSION,
-    title: "Sweep",
-  };
-}
-
-/** The live view's two rows' state, as the live view row of `e2e/issues-table.e2e.ts` seeds it:
- *  the refused move, and the live session's transcript at the stream's limit. Only the move is in
- *  the database the copy carries. The session is the fake Envoy's, which each row's reset of the
- *  fakes clears, and its transcript is the replay the server's agent stream answers a viewer
- *  with, which no copy of the database carries either: both are published again for each row,
- *  after its copy (`fakes`). */
-const liveSeed: BlockSeed<{ readonly refused: string }> = {
-  fakes: async () => {
-    await setLiveSessions([liveSession()]);
-    await seedAgentStreamConversations([LIVE_SESSION]);
-  },
-  name: "foot-sweep live view",
-  params: {},
-  run: async () => ({ refused: (await seedRefusedMove()).key }),
-};
 
 /** Reads an agent's live view, its transcript at the stream's limit, at `sizes` (`sweepSurface`). */
 async function sweepLiveView(
@@ -775,22 +600,6 @@ test("the floats leave the foot of an agent's live view clear in every combinati
   await sweepLiveView(browser, refused, SURFACE_SIZES.slice(4));
 });
 
-/** How many messages the Conversation row seeds: forty run the tab thousands of pixels past a
- *  desktop window (`e2e/conversation.e2e.ts` measured 2,700 px at 1280x720). */
-const CONVERSATION_MESSAGES = 40;
-
-/** An issue whose Conversation holds `CONVERSATION_MESSAGES` messages, the newest last written.
- *  Answers its key. */
-async function seedLongConversation(): Promise<string> {
-  const issue = await createIssue({ project: "CORE", title: "A long conversation" });
-  // One at a time: the server appends one event at a time per issue, so a burst costs the same,
-  // and the tab lists the messages in the order they were written.
-  for (let index = 1; index <= CONVERSATION_MESSAGES; index += 1) {
-    await createMessage(issue.key, { body: `Conversation message ${index}` }, agent);
-  }
-  return issue.key;
-}
-
 // An issue's Conversation tab, run past the window by forty messages, with its composer: docked
 // at the foot below `sm`, and stuck at the top from `sm` up. Its `Jump to latest` is a float of
 // the foot's top layer, which shows once the reader leaves the top, where the newest turn is
@@ -824,31 +633,6 @@ test("the floats leave the foot of an issue's Conversation clear in every combin
 // ---------------------------------------------------------------------------------------------
 // The sticky, sideways and moment steps.
 // ---------------------------------------------------------------------------------------------
-
-/** The lines of a code block wider than any document column here, which the sideways step puts
- *  under the update banner. */
-const CODE_LINES = [
-  "const sideways = 'a line of code far wider than the column that holds the document, so the block scrolls sideways';",
-  "const under = 'the update banner lies over this block while the step reads its height';",
-];
-
-/** The paragraph right after the code block, which must not move. */
-const AFTER_CODE = "The paragraph after the code block stays where it stands.";
-
-/** A spec with the code block in its middle: enough paragraphs above it that the window can
- *  scroll it down to the banner, and below it that the window can scroll that far. */
-const CODE_SPEC = [
-  ...Array.from(
-    { length: 24 },
-    (_, index) => `Lead paragraph ${index + 1} holds a sentence of the spec before the code.`
-  ),
-  ["```ts", ...CODE_LINES, "```"].join("\n"),
-  AFTER_CODE,
-  ...Array.from(
-    { length: 24 },
-    (_, index) => `Trailing paragraph ${index + 1} holds a sentence of the spec after the code.`
-  ),
-].join("\n\n");
 
 /**
  * Fails unless, on the issue page `page` shows with Pending changes over its Review margin, the
@@ -951,8 +735,9 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
   }
 }
 
-/** Reads the code block of `CODE_SPEC` on `page` through the probe (`readSidewaysBox`). Where
- *  `toBanner`, scrolls the document first so the block's middle stands at the banner's. */
+/** Reads the code block of the sideways issue's spec (`stickySeed`) on `page` through the probe
+ *  (`readSidewaysBox`). Where `toBanner`, scrolls the document first so the block's middle stands
+ *  at the banner's. */
 function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
   return page.evaluate(readSidewaysBox, { after: AFTER_CODE, code: CODE_LINES[0], toBanner });
 }
@@ -973,16 +758,7 @@ test("a float over a sticky column leaves body without end room and the Navigati
   blockState,
   browser,
 }) => {
-  const { coded, plain, refused } = await blockState({
-    name: "foot-sweep sticky and sideways",
-    params: {},
-    run: async () => {
-      const move = await seedRefusedMove();
-      const shipped = await createIssue({ project: "CORE", title: "Ship the parser" });
-      const code = await createIssue({ project: "CORE", spec: CODE_SPEC, title: "Sideways code" });
-      return { coded: code.key, plain: shipped.key, refused: move.key };
-    },
-  });
+  const { coded, plain, refused } = await blockState(stickySeed);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
