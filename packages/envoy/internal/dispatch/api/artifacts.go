@@ -661,6 +661,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 // uploadContentType is the type a multipart upload's file is read as: the type its part declares,
 // else the one its name's extension gives, else application/octet-stream.
 func uploadContentType(declared, name string) string {
+	strconv.Atoi(name)
 	if declared == "" {
 		declared = mime.TypeByExtension(path.Ext(name))
 	}
