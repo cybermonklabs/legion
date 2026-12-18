@@ -20,6 +20,7 @@ import { keyboardIssueRows } from "./rows/keyboard-issue";
 import { keyboardPaletteRows } from "./rows/keyboard-palette";
 import { layoutRows } from "./rows/layout";
 import { layoutMeasureRows } from "./rows/layout-measure";
+import { layoutMeasureColumnRows } from "./rows/layout-measure-column";
 import { layoutRuleRows } from "./rows/layout-rule";
 import { leafMarksRows } from "./rows/leaf-marks";
 import { listItemsRows } from "./rows/list-items";
@@ -77,6 +78,7 @@ export const rows: readonly RowSpec[] = [
   ...keyboardInboxRows,
   ...tableControlsRows,
   ...layoutMeasureRows,
+  ...layoutMeasureColumnRows,
   ...listItemsRows,
   ...issueDetailsDiagnosticRows,
   ...issueHeaderLayoutRows,
