@@ -1,0 +1,433 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// parentReads counts the stand-in's reads of single pull requests, by "owner/repo#number", with
+// the installation each read's token names.
+type parentReads struct {
+	mu    sync.Mutex
+	reads map[string][]int64
+}
+
+func (p *parentReads) add(key string, installation int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reads == nil {
+		p.reads = map[string][]int64{}
+	}
+	p.reads[key] = append(p.reads[key], installation)
+}
+
+// of is the installations of each read of key, in the order made.
+func (p *parentReads) of(key string) []int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]int64(nil), p.reads[key]...)
+}
+
+// servePulls makes the stand-in answer GET /repos/{owner}/{repo}/pulls/{number} for each key of
+// pulls ("owner/repo#number") with its payload, counting each read in reads, and 404 for every
+// other pull request of those repositories.
+func servePulls(t *testing.T, fake *fakeGitHub, reads *parentReads, pulls map[string]map[string]any) {
+	t.Helper()
+	repositories := map[string]bool{}
+	for key := range pulls {
+		repo, _, _ := cutKey(key)
+		repositories[repo] = true
+	}
+	for repo := range repositories {
+		fake.handle("GET /repos/"+repo+"/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+			key := repo + "#" + r.PathValue("number")
+			reads.add(key, installationIDFromToken(r))
+			payload, served := pulls[key]
+			if !served {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+				return
+			}
+			mustEncode(t, w, payload)
+		})
+	}
+}
+
+// cutKey splits "owner/repo#number".
+func cutKey(key string) (string, int, bool) {
+	for index := len(key) - 1; index >= 0; index-- {
+		if key[index] == '#' {
+			number, err := strconv.Atoi(key[index+1:])
+			return key[:index], number, err == nil
+		}
+	}
+	return key, 0, false
+}
+
+// installationLookups counts the stand-in's installation lookups of each repository, answering
+// each as answerInstallation says, or the installation where it says nothing.
+type installationLookups struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func (l *installationLookups) of(repo string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.counts[repo]
+}
+
+// countLookups makes the stand-in count each installation lookup of repos.
+func countLookups(t *testing.T, fake *fakeGitHub, repos ...string) *installationLookups {
+	t.Helper()
+	lookups := &installationLookups{counts: map[string]int{}}
+	for _, repo := range repos {
+		fake.handle("GET /repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+			lookups.mu.Lock()
+			lookups.counts[repo]++
+			lookups.mu.Unlock()
+			if status := fake.installationAnswer(repo); status != 0 {
+				w.WriteHeader(status)
+				fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+				return
+			}
+			mustEncode(t, w, map[string]any{"id": fake.installID, "app_slug": "delivery-test", "permissions": fake.permissions})
+		})
+	}
+	return lookups
+}
+
+// storeForkKeyedRow writes, by SQL, a row under the fork's key as the release before this one keys
+// a parent's pull request a fork's commit read learned: the parent's url beside the fork's key, no
+// read_via, judged by this build's rule, so the head pass's rule arm does not offer it.
+func storeForkKeyedRow(t *testing.T, ctx context.Context, pool *store.Pool, number int, url, state, issue string, checkedAt time.Time) {
+	t.Helper()
+	merge, mergedAt := "", (*time.Time)(nil)
+	if state == "merged" {
+		merge, mergedAt = fmt.Sprintf("%040x", 0xa000+number), &checkedAt
+	}
+	var issueKey *string
+	if issue != "" {
+		issueKey = &issue
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at)
+		values ($1, $2, $3, 'legion/work', 'main', $4, $5, case when $5::text is null then 'none' else 'branch' end,
+			'the work', $6, $7, $7, $8, $9, $10)
+	`, forkRepo, number, fmt.Sprintf("%040x", number), state, issueKey, url, checkedAt, AttributionRuleVersion, merge, mergedAt); err != nil {
+		t.Fatalf("store (%s, %d): %v", forkRepo, number, err)
+	}
+}
+
+// parentURL is the url GitHub answers for pull request number of the parent.
+func parentURL(number int) string {
+	return fmt.Sprintf("https://github.com/%s/pull/%d", parentRepo, number)
+}
+
+// messagesOf is the records of logged whose msg is message.
+func messagesOf(logged []map[string]any, message string) []map[string]any {
+	var found []map[string]any
+	for _, record := range logged {
+		if record["msg"] == message {
+			found = append(found, record)
+		}
+	}
+	return found
+}
+
+// The rows the release before this one keyed under the fork, for a parent's pull request a fork's
+// commit read learned, move to the parent's own key at the reconcile's step, each once a guard read
+// of the url's pull request with the old key's token shows its head lives in the old key's
+// repository: the row's issue, read time, former heads and texts go with it, and a row the parent
+// already holds takes the fork's row onto it (rekeyAndDropHead), appending the move where the two
+// credit different issues. A repository the App is installed on (a rename) is not moved and is
+// remembered as installed; a row the guard refuses (a transfer: its head is another repository's)
+// is not moved, is named at WARN once, and is not read again. An installation lookup that finds no
+// installation is asked again at the next pass, so a row the release before writes during the roll
+// moves then.
+//
+// Mutants: no installation test (row 8's guard read, a second WARN); a plain update over a row the
+// parent holds (row 10, the primary key); a memo of every repository looked up (row 11 stays); no
+// guard read (row 12 moves); no memo of the rows the guard refused (row 12 read again).
+func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	moved, duplicateFork, duplicateParent := seedHeadIssue(t, ctx, pool, 3), seedHeadIssue(t, ctx, pool, 1), seedHeadIssue(t, ctx, pool, 3)
+	readAt := time.Date(2026, 12, 10, 5, 0, 0, 0, time.UTC)
+
+	storeForkKeyedRow(t, ctx, pool, 22415, parentURL(22415), "open", moved, readAt)
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 22415, $2, $3);
+	`, forkRepo, fmt.Sprintf("%040x", 0xf000), readAt); err != nil {
+		t.Fatalf("store the former head of (%s, 22415): %v", forkRepo, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body)
+		values ($1, 22415, $2, 'legion/work', $1, 'main', 'the work', '')
+	`, forkRepo, fmt.Sprintf("%040x", 22415)); err != nil {
+		t.Fatalf("store the texts of (%s, 22415): %v", forkRepo, err)
+	}
+	storeForkKeyedRow(t, ctx, pool, 9, parentURL(9), "merged", moved, readAt)
+	storeForkKeyedRow(t, ctx, pool, 5, "https://github.com/acme/widgets/pull/5", "open", moved, readAt)
+	storeForkKeyedRow(t, ctx, pool, 6, "", "open", moved, readAt)
+	storeForkKeyedRow(t, ctx, pool, 7, "https://github.com/ACME/Widgets/pull/7", "open", moved, readAt)
+	storeForkKeyedRow(t, ctx, pool, 8, "https://github.com/acme/renamed/pull/8", "open", moved, readAt)
+	storeForkKeyedRow(t, ctx, pool, 10, parentURL(10), "open", duplicateFork, readAt)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: parentRepo, Number: 10, HeadSHA: fmt.Sprintf("%040x", 10), HeadRef: "legion/work", BaseRef: "main", State: "open",
+		IssueKey: &duplicateParent, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: parentURL(10), EventAt: &readAt, CheckedAt: &readAt,
+	}); err != nil {
+		t.Fatalf("store (%s, 10): %v", parentRepo, err)
+	}
+	storeForkKeyedRow(t, ctx, pool, 12, "https://github.com/elsewhere/widgets/pull/12", "open", moved, readAt)
+
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	fake.answerInstallation("elsewhere/widgets", http.StatusNotFound)
+	lookups := countLookups(t, fake, parentRepo, "acme/renamed", "elsewhere/widgets")
+	reads := &parentReads{}
+	headOf := func(number int) string { return fmt.Sprintf("%040x", number) }
+	merged := parentPullJSON(9, "the work", "legion/work", headOf(9), "closed")
+	merged["merged_at"], merged["merge_commit_sha"] = "2026-12-04T00:00:00Z", fmt.Sprintf("%040x", 0xa009)
+	transferred := parentPullJSON(12, "the work", "legion/work", headOf(12), "open")
+	transferred["head"].(map[string]any)["repo"] = map[string]any{"full_name": "elsewhere/widgets"}
+	transferred["base"].(map[string]any)["repo"] = map[string]any{"full_name": "elsewhere/widgets"}
+	renamed := parentPullJSON(8, "the work", "legion/work", headOf(8), "open")
+	renamed["head"].(map[string]any)["repo"] = map[string]any{"full_name": "acme/renamed"}
+	renamed["base"].(map[string]any)["repo"] = map[string]any{"full_name": "acme/renamed"}
+	servePulls(t, fake, reads, map[string]map[string]any{
+		parentRepo + "#22415":  parentPullJSON(22415, "the work", "legion/work", headOf(22415), "open"),
+		parentRepo + "#9":      merged,
+		parentRepo + "#10":     parentPullJSON(10, "the work", "legion/work", headOf(10), "open"),
+		parentRepo + "#11":     parentPullJSON(11, "the work", "legion/work", headOf(11), "open"),
+		"elsewhere/widgets#12": transferred,
+		"acme/renamed#8":       renamed,
+	})
+
+	var buffer lockedBuffer
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
+	count, err := reconcile.moveParentPullRequests(ctx)
+	if err != nil || count != 3 {
+		t.Fatalf("the first move answered %d, %v; want 3 and no error", count, err)
+	}
+	for _, number := range []int{22415, 9, 10} {
+		if got := reads.of(fmt.Sprintf("%s#%d", parentRepo, number)); len(got) != 1 || got[0] != 1 {
+			t.Errorf("the guard read %s#%d with installations %v, want once with the fork's, 1", parentRepo, number, got)
+		}
+	}
+	if got := reads.of("acme/renamed#8"); len(got) != 0 {
+		t.Errorf("the move read acme/renamed#8 %d times, want none: the App is installed there, a rename", len(got))
+	}
+
+	row, held := readParentRow(t, ctx, pool, parentRepo, 22415)
+	if !held || row.readViaText() != forkRepo || creditedTo(row.issueKey) != moved || row.checkedAt == nil || !row.checkedAt.Equal(readAt) {
+		t.Fatalf("(%s, 22415) = %+v (held %v), want read_via %s, %s, read at %s", parentRepo, row, held, forkRepo, moved, readAt)
+	}
+	var formers, texts int
+	if err := pool.QueryRow(ctx, `
+		select (select count(*) from pull_request_former_heads where repo = $1 and number = 22415),
+			(select count(*) from pull_request_texts where repo = $1 and number = 22415)
+	`, parentRepo).Scan(&formers, &texts); err != nil || formers != 1 || texts != 1 {
+		t.Fatalf("(%s, 22415) holds %d former heads and %d texts (%v), want one of each", parentRepo, formers, texts, err)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, 9); !held || row.state != "merged" || row.readViaText() != forkRepo {
+		t.Fatalf("(%s, 9) = %+v (held %v), want merged, read via %s", parentRepo, row, held, forkRepo)
+	}
+	for _, number := range []int{5, 6, 7, 8, 12} {
+		if row, held := readParentRow(t, ctx, pool, forkRepo, number); !held || row.readVia != nil || creditedTo(row.issueKey) != moved {
+			t.Errorf("(%s, %d) = %+v (held %v), want it as stored", forkRepo, number, row, held)
+		}
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, 10); held {
+		t.Fatalf("(%s, 10) is still stored beside (%s, 10)", forkRepo, parentRepo)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, 10); !held || row.readViaText() != forkRepo || creditedTo(row.issueKey) != duplicateParent {
+		t.Fatalf("(%s, 10) = %+v (held %v), want read via %s, %s", parentRepo, row, held, forkRepo, duplicateParent)
+	}
+	for _, issue := range []string{duplicateFork, duplicateParent} {
+		if found := attributionEvents(t, ctx, pool, issue); len(found) != 1 || found[0].Payload.Number != 10 {
+			t.Errorf("%s carries %+v, want the one move of #10 the drop appended", issue, found)
+		}
+	}
+	for repo, want := range map[string]int{parentRepo: 1, "acme/renamed": 1, "elsewhere/widgets": 1} {
+		if got := lookups.of(repo); got != want {
+			t.Errorf("the first move looked up the installation of %s %d times, want %d", repo, got, want)
+		}
+	}
+	refused := messagesOf(loggedRecords(&buffer), "dispatch delivery: a row names another repository that is no parent of it")
+	if len(refused) != 1 || refused[0]["number"] != float64(12) || refused[0]["url_repo"] != "elsewhere/widgets" {
+		t.Fatalf("the refusals logged = %v, want one, of row 12", refused)
+	}
+
+	// The release before writes #11 under the fork during the roll.
+	storeForkKeyedRow(t, ctx, pool, 11, parentURL(11), "open", moved, readAt)
+	count, err = reconcile.moveParentPullRequests(ctx)
+	if err != nil || count != 1 {
+		t.Fatalf("the second move answered %d, %v; want 1 and no error", count, err)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, 11); !held || row.readViaText() != forkRepo {
+		t.Fatalf("(%s, 11) = %+v (held %v), want read via %s", parentRepo, row, held, forkRepo)
+	}
+	for repo, want := range map[string]int{parentRepo: 2, "acme/renamed": 1, "elsewhere/widgets": 1} {
+		if got := lookups.of(repo); got != want {
+			t.Errorf("after the second move the installation of %s was looked up %d times, want %d", repo, got, want)
+		}
+	}
+	if got := reads.of("elsewhere/widgets#12"); len(got) != 1 {
+		t.Errorf("row 12's pull request was read %d times, want once: the refusal is remembered", len(got))
+	}
+}
+
+// A parent's pull request is read on the reconcile's timer once its last read is an hour old,
+// from its own repository, with the installation token of the repository it was learned through
+// (read_via): a merged one closes, with its merge commit on its base branch, and an open one whose
+// head moved takes the new head. The step's line counts what it read.
+//
+// Mutants: the refresh mints for the row's own repository (the parent's installation lookup answers
+// 404, so the row is stamped and stays open); runOnce does not call the step.
+func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	const (
+		head      = "2241500000000000000000000000000000000001"
+		movedHead = "1912600000000000000000000000000000000002"
+		was19126  = "1912600000000000000000000000000000000001"
+		merge     = "2241500000000000000000000000000000000003"
+	)
+	readAgo := time.Now().Add(-2 * time.Hour)
+	updated := time.Date(2026, 12, 10, 5, 13, 17, 0, time.UTC)
+	for number, sha := range map[int]string{22415: head, 19126: was19126} {
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: parentRepo, Number: number, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+			IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+			URL: parentURL(number), ReadVia: forkRepo, EventAt: &updated, CheckedAt: &readAgo,
+		}); err != nil {
+			t.Fatalf("store (%s, %d): %v", parentRepo, number, err)
+		}
+	}
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	reads := &parentReads{}
+	mergedPull := parentPullJSON(22415, "the work", "legion/"+issue, head, "closed")
+	mergedPull["merged"], mergedPull["merged_at"], mergedPull["merge_commit_sha"] = true, "2026-12-14T00:00:00Z", merge
+	mergedPull["updated_at"] = "2026-12-14T00:00:00Z"
+	movedPull := parentPullJSON(19126, "the work", "legion/"+issue, movedHead, "open")
+	movedPull["updated_at"] = "2026-12-14T02:16:04Z"
+	servePulls(t, fake, reads, map[string]map[string]any{parentRepo + "#22415": mergedPull, parentRepo + "#19126": movedPull})
+
+	var buffer lockedBuffer
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
+	reconcile.runOnce(ctx)
+
+	closed, held := readParentRow(t, ctx, pool, parentRepo, 22415)
+	if !held || closed.state != "merged" || closed.mergeCommit != merge || closed.mergedAt == nil || creditedTo(closed.issueKey) != issue ||
+		closed.readViaText() != forkRepo || closed.checkedAt == nil || closed.checkedAt.Before(readAgo.Add(time.Hour)) {
+		t.Fatalf("(%s, 22415) = %+v (held %v), want merged as %s, %s, read via %s, read by the pass", parentRepo, closed, held, merge, issue, forkRepo)
+	}
+	var onBranch bool
+	if err := pool.QueryRow(ctx, `select on_branch from branch_commits where repo = $1 and branch = 'main' and sha = $2`,
+		parentRepo, merge).Scan(&onBranch); err != nil || !onBranch {
+		t.Fatalf("the merge commit on %s's main = %v, %v; want on the branch", parentRepo, onBranch, err)
+	}
+	var ciRead *string
+	if err := pool.QueryRow(ctx, `select head_sha, ci_read_sha from pull_request_heads where repo = $1 and number = 19126`,
+		parentRepo).Scan(new(string), &ciRead); err != nil {
+		t.Fatal(err)
+	}
+	if moved, _ := readParentRow(t, ctx, pool, parentRepo, 19126); moved.headSHA != movedHead || ciRead != nil {
+		t.Fatalf("(%s, 19126) is at %s with ci_read_sha %v, want the moved head and no CI read", parentRepo, moved.headSHA, ciRead)
+	}
+	for _, number := range []int{22415, 19126} {
+		if got := reads.of(fmt.Sprintf("%s#%d", parentRepo, number)); len(got) != 1 || got[0] != 1 {
+			t.Errorf("%s#%d was read with installations %v, want once with the fork's, 1", parentRepo, number, got)
+		}
+	}
+	lines := messagesOf(loggedRecords(&buffer), "dispatch delivery: parent pull requests pass")
+	if len(lines) != 1 {
+		t.Fatalf("the pass logged %d parent pull requests lines, want one", len(lines))
+	}
+	for field, want := range map[string]float64{"moved": 0, "due": 2, "read": 2, "changed": 2, "closed": 1, "unreadable": 0, "failed": 0} {
+		if got := lines[0][field]; got != want {
+			t.Errorf("the line's %s = %v, want %v: %v", field, got, want, lines[0])
+		}
+	}
+}
+
+// The timer reads no merged or closed parent row, no row read less than an hour ago, and no row
+// with no read_via; the row read 61 minutes ago is the control that the stand-in sees a read.
+//
+// Mutants: no state test (9 and 10 read), no period (11 read), no read_via test (12 read).
+func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	now := time.Now()
+	updated := time.Date(2026, 12, 10, 5, 13, 17, 0, time.UTC)
+	for _, row := range []struct {
+		number  int
+		state   string
+		readVia string
+		readAgo time.Duration
+	}{
+		{9, "merged", forkRepo, 2 * time.Hour},
+		{10, "closed", forkRepo, 2 * time.Hour},
+		{11, "open", forkRepo, 59 * time.Minute},
+		{12, "open", "", 2 * time.Hour},
+		{13, "open", forkRepo, 61 * time.Minute},
+	} {
+		repo, url := parentRepo, parentURL(row.number)
+		if row.readVia == "" {
+			repo, url = forkRepo, fmt.Sprintf("https://github.com/%s/pull/%d", forkRepo, row.number)
+		}
+		readAt := now.Add(-row.readAgo)
+		head := PullRequestHead{
+			Repo: repo, Number: row.number, HeadSHA: fmt.Sprintf("%040x", row.number), HeadRef: "legion/" + issue, BaseRef: "main",
+			State: row.state, IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+			URL: url, ReadVia: row.readVia, EventAt: &updated, CheckedAt: &readAt,
+		}
+		if row.state == "merged" {
+			head.MergeCommitSHA, head.MergedAt = fmt.Sprintf("%040x", 0xa000+row.number), &updated
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("store (%s, %d): %v", repo, row.number, err)
+		}
+	}
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	reads := &parentReads{}
+	pulls := map[string]map[string]any{}
+	for number := 9; number <= 13; number++ {
+		pulls[fmt.Sprintf("%s#%d", parentRepo, number)] = parentPullJSON(number, "the work", "legion/"+issue, fmt.Sprintf("%040x", number), "open")
+		own := parentPullJSON(number, "the work", "legion/"+issue, fmt.Sprintf("%040x", number), "open")
+		own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+		pulls[fmt.Sprintf("%s#%d", forkRepo, number)] = own
+	}
+	servePulls(t, fake, reads, pulls)
+
+	NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).runOnce(ctx)
+
+	for number := 9; number <= 12; number++ {
+		for _, repo := range []string{parentRepo, forkRepo} {
+			if got := reads.of(fmt.Sprintf("%s#%d", repo, number)); len(got) != 0 {
+				t.Errorf("the pass read %s#%d %d times, want none", repo, number, len(got))
+			}
+		}
+	}
+	if got := reads.of(parentRepo + "#13"); len(got) != 1 {
+		t.Fatalf("the pass read %s#13 %d times, want once: the control, read 61 minutes ago", parentRepo, len(got))
+	}
+}
