@@ -49,10 +49,13 @@ type roomInstance struct {
 	// (refuseRetiredClients).
 	retired map[crdt.ClientID]struct{}
 	// refused is, by client, the first clock of the suffix the document refused of that client
-	// (doc_refused_clients): the room's load reads it (readRefusedSuffixes) and each refusal this
-	// process wins adds to it (refuseGuardedLater). A page's update that carries a struct of a
-	// refused suffix is refused at once, with the refusal message (refuseRefusedSuffixes), as a
-	// resent refused part is: such a struct can never integrate, and its frame must get no 1.
+	// (doc_refused_clients): the room's load reads it (readRefusedSuffixes), each refusal this
+	// process stores adds what the table holds for its clients, won here or by another process
+	// (refuseGuardedLater), and each append whose cut took a refused suffix adds that suffix
+	// (storeParkedEntry), the one way this process learns a refusal another process committed. A
+	// page's update that carries a struct of a refused suffix is refused at once, with the refusal
+	// message (refuseRefusedSuffixes), as a resent refused part is: such a struct can never
+	// integrate, and its frame must get no 1.
 	refusedMu sync.Mutex
 	refused   map[crdt.ClientID]uint64
 

@@ -130,6 +130,11 @@ func refusalLogFields(err error, client uint64) (block, typ, inserted, rule stri
 // the still-marked part again. items holds every struct the landing dropped, across both of its
 // attempts. Each client's suffix from its first dropped clock can never integrate again, because a
 // Yjs client's later clocks wait for that one.
+//
+// The room's instance learns the refusal doc_refused_clients holds for every client of items,
+// whether this call or another process's landing won it (RefuseGuarded): a process that lost the
+// insert is told of the other's refusal by nothing else, and its room would otherwise take a later
+// frame of that client as guarded, cut it at its append, and close its page with no message.
 func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
 	if !s.admit(&s.refusals) {
 		return
@@ -137,7 +142,7 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 	items = slices.Clone(items)
 	go func() {
 		defer s.refusals.Done()
-		won, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
+		won, refused, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
 		if err != nil {
 			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
 		}
@@ -147,11 +152,11 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
 				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}
-		// The room refuses at once a page's later update of a suffix refused here
+		// The room refuses at once a page's later update of a suffix refused here or elsewhere
 		// (refuseRefusedSuffixes); a room loaded from now on reads it from the store.
 		if live := s.srv.GetDoc(room); live != nil {
 			if instance := s.instanceOf(live); instance != nil {
-				for _, id := range won {
+				for _, id := range refused {
 					instance.refuseSuffix(id.Client, id.Clock)
 				}
 			}
@@ -231,31 +236,6 @@ func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) 
 		pairs = append(pairs, [2]uint64{uint64(client), hit[client]})
 	}
 	return pairs
-}
-
-// guardedPartRefused reports whether update, a guarded entry its append has just stored in part,
-// holds a struct of a suffix the document refused, as doc_refused_clients records it once that
-// append has returned. The append's cut read that table under the document's lock
-// (cutRefusedGuards), so this read sees every refusal that cut a part of update. A refusal that
-// committed after the cut counts as well, and so does a read that fails: each costs the frame only
-// its 1, and the page sends its row again, which the room then refuses with the message.
-func (s *Service) guardedPartRefused(room string, update []byte) bool {
-	ranges, err := insertedRanges(update)
-	if err != nil {
-		s.log().Error("dispatch: read the structs of a guarded document update after its append", "room", room, "error", LoggedFault(err))
-		return true
-	}
-	rooms, err := s.store.Pool.Rooms()
-	if err != nil {
-		s.log().Error("dispatch: reach the document store after a guarded append", "room", room, "error", LoggedFault(err))
-		return true
-	}
-	refused, err := readRefusedSuffixes(context.Background(), rooms, room)
-	if err != nil {
-		s.log().Error("dispatch: read the document's refused clients after a guarded append", "room", room, "error", LoggedFault(err))
-		return true
-	}
-	return len(refusedSuffixesIn(refused, ranges)) > 0
 }
 
 // refuseRefusedSuffixes refuses at once a page's update that carries a struct of a suffix the

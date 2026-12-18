@@ -81,6 +81,9 @@ type BrowserUpdate struct {
 	Observed       time.Time
 	guarded        []guardedRange
 	landed         []guardedRange
+	// refusedCut, where set, is where the append's cut of refused suffixes reports the ones the
+	// guarded update held a struct of (cutRefusedGuards, AppendGuardedUpdate).
+	refusedCut *[][2]uint64
 }
 
 // AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory

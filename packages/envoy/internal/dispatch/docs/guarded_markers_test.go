@@ -91,7 +91,7 @@ func storeGuardedHistory(t *testing.T, invalid, complete bool) (*store.Store, *P
 	p := NewPgVersioned(db)
 	f := makeGuardedHistory(t, invalid)
 	appendUpdates(t, p, room, f.base)
-	if _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
 		t.Fatal(err)
 	}
 	if complete {
@@ -385,7 +385,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	}
 	// The other process stores both rows after this room loaded: the catch-up reads the marked
 	// row, applies its kept bytes as a remote batch, and hands its guarded bytes to the landing.
-	if _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor)
@@ -482,7 +482,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 		}},
 		{"a refused range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
 			db, p, room, f := storeGuardedHistory(t, true, true)
-			won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership"))
+			won, _, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership"))
 			if err != nil || len(won) != 1 {
 				t.Fatalf("refusal = %v, %v", won, err)
 			}
@@ -573,7 +573,7 @@ func TestTheCatchUpStatementReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 		}},
 		{"a refused range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
 			db, p, room, f := storeGuardedHistory(t, true, true)
-			if won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil || len(won) != 1 {
+			if won, _, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil || len(won) != 1 {
 				t.Fatalf("refusal = %v, %v", won, err)
 			}
 			return db, p, room
@@ -698,7 +698,7 @@ func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testi
 		}
 	}
 	before := storedRows(t, db, room)
-	won, err := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: from}}, errors.New("membership"))
+	won, _, err := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: from}}, errors.New("membership"))
 	if err != nil || len(won) != 1 {
 		t.Fatalf("refusal = %v, %v", won, err)
 	}
@@ -827,7 +827,7 @@ func TestACompactionThatReadBeforeARefusalDropsItsWrite(t *testing.T) {
 	db, p, room, f := storeGuardedHistory(t, true, true)
 	ageUpdatesThrough(t, db, room, everyVersion, time.Hour)
 	duringCompactionFold(p, room, func() {
-		if _, err := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
+		if _, _, err := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -1082,10 +1082,10 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewPgVersioned(storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
+	if _, _, err := NewPgVersioned(storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.AppendGuardedUpdate(context.Background(), room, mixed); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, mixed); err != nil {
 		t.Fatal(err)
 	}
 	rows := storedRows(t, db, room)
@@ -1144,7 +1144,7 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.AppendParkedUpdate(context.Background(), room, trusted); err != nil {

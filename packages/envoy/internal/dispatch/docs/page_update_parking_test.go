@@ -442,7 +442,7 @@ func TestAResentRefusedPartIsRefusedAtOnce(t *testing.T) {
 func TestTheRefusedClientsLaterUpdateIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	db, p, room, f := storeGuardedHistory(t, true, true)
-	if _, e := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); e != nil {
+	if _, _, e := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); e != nil {
 		t.Fatal(e)
 	}
 	s := newTestServiceOn(t, db)

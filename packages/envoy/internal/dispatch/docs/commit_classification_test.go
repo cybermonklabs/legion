@@ -1789,7 +1789,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("decode the stored fixture: %v", err)
 			}
 			waits, predecessor := parkedParagraph(t, stored, "blk-restored", "A paragraph restored at load.")
-			if _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
+			if _, _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
 				t.Fatalf("store the paragraph's text guarded: %v", err)
 			}
 			room.load(t)

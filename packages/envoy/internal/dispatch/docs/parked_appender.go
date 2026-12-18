@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -156,10 +157,13 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	}
 	err := s.failNextAppend(room)
 	var version persistence.Version
+	// cut is the refused suffixes a guarded append found the entry holds a struct of and cut out
+	// under the document's lock (cutRefusedGuards): all of the entry, or part of it.
+	var cut [][2]uint64
 	if err == nil {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
 		if entry.guarded {
-			version, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
+			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
 		} else {
 			version, err = s.persistence.AppendParkedUpdate(ctx, room, entry.update)
 		}
@@ -168,45 +172,45 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		s.appendFailed(room, entry.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		return
 	}
-	if version > 0 {
-		// A refusal that committed while the append waited can cut a part of a guarded entry and
-		// leave the rest to store (cutRefusedGuards). The frame that carried the entry must still
-		// get no 1 (spec R1, R3): the page deletes a row on a 1 to a frame that carried it, and
-		// that row holds the cut part, which Postgres never holds. So the sender is refused as for
-		// an entry cut to nothing (below) before the entry counts as stored.
-		if entry.guarded && s.guardedPartRefused(room, entry.update) {
-			s.refuseCutSender(entry)
-		}
-		entry.instance.storedParked(entry.seq)
+	if len(cut) > 0 {
+		// A refusal that committed while the append waited cut this guarded entry, all of it, or
+		// part of it with the rest stored. The frame that carried the entry must get no 1 (spec
+		// R1, R3): the page deletes a row on a 1 to a frame that carried it, and that row holds
+		// the cut part, which Postgres never holds. So the sender is refused before the entry
+		// counts as stored (or, cut to nothing, as settled, so no other socket's SyncStatus waits
+		// on it and the room does not fail).
+		s.refuseCutSender(entry, cut)
+	} else if version == 0 {
+		// An instance the append found marked answers version 0, and is failed instead
+		// (droppedRefusal); so is a failed room.
 		return
 	}
-	// An instance the append found marked answers version 0 too, and is failed instead
-	// (droppedRefusal); so is a failed room.
-	if !entry.guarded || entry.instance.cursor.droppedRefusal() || s.roomFailed(room) {
-		return
-	}
-	// Every struct of this guarded entry belongs to a suffix a refusal committed while the append
-	// waited, so the append cut it to nothing and stored nothing (cutRefusedGuards, under the
-	// document's lock): those bytes are refused and never stored. Their frame must get no 1 (spec
-	// R1, R3): the sender is refused first, and only then is the entry counted settled, so no
-	// other socket's SyncStatus waits on it and the room does not fail.
-	s.refuseCutSender(entry)
 	entry.instance.storedParked(entry.seq)
 }
 
-// refuseCutSender refuses the sender of entry, a guarded entry a refusal cut all or part of while
-// its append waited, before the entry counts as stored (storedParked), so the frame that carried it
-// gets no 1 (spec R1, R3). Under Server.AnswerOnceStored, ygo's ClosePeer does not close at once:
-// it queues the close behind every SyncStatus the peer is owed for frames it sent before the call.
-// The cut frame's own SyncStatus can still be in ygo's own wait for the store of the sender's
-// earlier frames, which the room's batch lingers over, so the hold has not been offered it yet,
-// and once storedParked counts the entry the hold would let it go as a 1 before the close. So the
-// sender is marked refused first (refuseSender): the hold keeps every SyncStatus the sender is
-// offered from then on, and every one it holds already, and the refused-update close drops them.
-// ClosePeer sends no refusal message, so the page keeps the row as unsent; its next connection's
-// resend of it is refused at once with the message (refuseRefusedSuffixes, from the suffix the
-// refusal added), and the page parks it then: one reconnect later, with no typing lost.
-func (s *Service) refuseCutSender(entry parkedBytes) {
+// refuseCutSender refuses the sender of entry, a guarded entry the refused suffixes cut took all
+// or part of while its append waited, before the entry counts as stored (storedParked), so the
+// frame that carried it gets no 1 (spec R1, R3).
+//
+// The room's instance learns the suffixes first (refuseSuffix). A refusal another process
+// committed reaches this room by nothing else, and without them a frame of that suffix on the
+// page's next connection would be guarded and cut again, with no refusal message: with them it is
+// refused at once, with the message (refuseRefusedSuffixes), and the page parks the row.
+//
+// Under Server.AnswerOnceStored, ygo's ClosePeer does not close at once: it queues the close
+// behind every SyncStatus the peer is owed for frames it sent before the call. The cut frame's own
+// SyncStatus can still be in ygo's own wait for the store of the sender's earlier frames, which
+// the room's batch lingers over, so the hold has not been offered it yet, and once storedParked
+// counts the entry the hold would let it go as a 1 before the close. So the sender is marked
+// refused first (refuseSender): the hold keeps every SyncStatus the sender is offered from then
+// on, and every one it holds already, and the refused-update close drops them. ClosePeer sends no
+// refusal message, so the page keeps the row as unsent; its next connection's resend of it is
+// refused at once with the message, and the page parks it then: one reconnect later, with no
+// typing lost.
+func (s *Service) refuseCutSender(entry parkedBytes, cut [][2]uint64) {
+	for _, pair := range cut {
+		entry.instance.refuseSuffix(crdt.ClientID(pair[0]), pair[1])
+	}
 	entry.instance.refuseSender(entry.admission)
 	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
 }

@@ -142,22 +142,31 @@ func TestACutFrameWhoseAnswerWaitsForItsPagesEarlierFramesGetsNoOne(t *testing.T
 }
 
 // openRoomRefusedElsewhere opens a service on a document that holds f's base, with a page keeping
-// its room resident, and then records a refusal of f.client's suffix as another process's landing
-// records it: PgVersioned.RefuseGuarded on the shared database, which tells no other process. The
-// room's instance loaded before the refusal, so it does not know it.
-func openRoomRefusedElsewhere(t *testing.T, f guardedHistory) (database *store.Store, room string, service *Service, url string) {
+// its room resident, and records a refusal of f.client's suffix as another process's landing
+// records it: PgVersioned.RefuseGuarded on the shared database, which tells no other process.
+// With before, the refusal commits before the room loads, which reads it; without, the room's
+// instance loaded before the refusal, so it does not know it.
+func openRoomRefusedElsewhere(t *testing.T, f guardedHistory, before bool) (database *store.Store, room string, service *Service, url string) {
 	t.Helper()
 	_, logger := testLogger(slog.LevelWarn)
 	database = storetest.Open(t)
 	room = createDocument(t, database, "Earlier.")
 	appendUpdates(t, NewPgVersioned(database), room, f.base)
+	refuse := func() {
+		if _, _, err := NewPgVersioned(database).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if before {
+		refuse()
+	}
 	service = newTestServiceOnTo(t, database, logger)
 	service.settle = time.Hour
 	server := newTestServer(t, service)
 	resident := dialWritableStatusFramePage(t, server.URL, room)
 	resident.handshake()
-	if _, err := NewPgVersioned(database).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
-		t.Fatal(err)
+	if !before {
+		refuse()
 	}
 	return database, room, service, server.URL
 }
@@ -181,7 +190,7 @@ func TestACutFrameBehindALingeringFrameGetsNoOne(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f := makeGuardedHistory(t, true)
-			database, room, service, url := openRoomRefusedElsewhere(t, f)
+			database, room, service, url := openRoomRefusedElsewhere(t, f, false)
 			frame := f.later
 			if row.partial {
 				state, err := mergeUpdates([][]byte{f.base, f.predecessor})
