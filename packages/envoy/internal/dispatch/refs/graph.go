@@ -1148,15 +1148,22 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 // itemIDs is each of ids that is a uuid in its canonical spelling (canonicalUUID), the one an
 // ask's, a comment's or a message's id is stored, linked and answered in, for a loader that reads
 // the item's table by its uuid key: the rest name no item, as they matched no row when the read
-// compared the key's text, and a cast of one to uuid would fail the read.
+// compared the key's text, and a cast of one to uuid would fail the read. Where it drops none it
+// answers ids itself, nil for nil, so a loader binds the list it was passed and copies nothing.
 func itemIDs(ids []string) []string {
-	canonical := make([]string, 0, len(ids))
-	for _, id := range ids {
+	for at, id := range ids {
 		if spelled, ok := canonicalUUID(id); ok && spelled == id {
-			canonical = append(canonical, id)
+			continue
 		}
+		canonical := append(make([]string, 0, len(ids)-1), ids[:at]...)
+		for _, rest := range ids[at+1:] {
+			if spelled, ok := canonicalUUID(rest); ok && spelled == rest {
+				canonical = append(canonical, rest)
+			}
+		}
+		return canonical
 	}
-	return canonical
+	return ids
 }
 
 // loadStoreNodes resolves the kinds the node and tuple store holds itself: a person, a session,

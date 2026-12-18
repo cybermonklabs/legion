@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,6 +12,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+// itemIDs, which the ask, comment and message loaders bind as their uuid key, keeps each id in
+// the canonical spelling a uuid is stored in and drops the rest, and hands back the very list it
+// was passed where it drops nothing: nil for nil, as the loaders bound before it, which
+// statement_timing_test.go's check that a loader binds the ids it was passed compares with
+// reflect.DeepEqual, where an empty list it made itself would differ.
+func TestItemIDsKeepsTheCanonicalUUIDsAndTheListItWasPassed(t *testing.T) {
+	t.Parallel()
+	if got := itemIDs(nil); got != nil {
+		t.Errorf("itemIDs(nil) = %#v, want nil", got)
+	}
+	canonical := []string{"00000000-0000-4000-8000-000000000001", "7c9e6679-7425-40de-944b-e07fc1f90ae7"}
+	if got := itemIDs(canonical); len(got) != 2 || &got[0] != &canonical[0] {
+		t.Errorf("itemIDs of two canonical uuids = %#v, want the list it was passed", got)
+	}
+	mixed := []string{
+		"00000000-0000-4000-8000-000000000001",
+		"not-a-uuid",
+		"7C9E6679-7425-40DE-944B-E07FC1F90AE7",
+		"7c9e6679742540de944be07fc1f90ae7",
+		"",
+		"7c9e6679-7425-40de-944b-e07fc1f90ae7",
+	}
+	if got, want := itemIDs(mixed), []string{"00000000-0000-4000-8000-000000000001", "7c9e6679-7425-40de-944b-e07fc1f90ae7"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("itemIDs(%q) = %q, want %q", mixed, got, want)
+	}
+}
 
 // Each loader the references read names its nodes with that changed beside its statements - an
 // artifact's, an issue's, a comment's, a message's and an ask's - reads the store's row of each
