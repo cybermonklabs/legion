@@ -3,12 +3,15 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -153,16 +156,33 @@ func holdMaintenanceLock(t *testing.T, db *Store, pause time.Duration) *maintena
 
 // A step that finds another session holding its index's maintenance lock waits for it no longer
 // than its lock_timeout and ends with 55P03, holding nothing, where it would otherwise wait out the
-// whole hold. The wait is seen on the maintenance lock itself (an object lock in pg_am's subid 3,
-// src/segment/compaction.c), not on the index's relation lock, which VACUUM's ROW EXCLUSIVE
-// leaves free. The holder pauses 4 s in the lock, so a step bounded by anything but its 100 ms
-// lock_timeout ends past 1 s.
+// whole hold. The holder pauses 4 s in the lock, so a step bounded by anything but its 100 ms
+// lock_timeout ends past 1 s. The step's own backend names the lock it waits on: under
+// log_lock_waits it reports the wait once deadlock_timeout, here 1 ms, has passed in it, and its
+// connection takes the report at client_min_messages log, before the step's answer. A sample of
+// pg_locks from another session can fall wholly outside a wait of 100 ms on a loaded machine. The
+// report names the index's object in pg_am and not its subid; the step asks for no lock of that
+// object before the maintenance lock (subid 3, tp_compact_index_step in pg_textsearch's
+// src/access/compaction_api.c), so a wait on it is a wait on that lock, not on the index's
+// relation lock, which VACUUM's ROW EXCLUSIVE leaves free.
 func TestABM25StepRefusedByAHeldMaintenanceLockWaitsNoLongerThanItsLockTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
 	requireSuperuser(t, db)
 	seedSearchItemDocuments(t, db, 3)
+	var mu sync.Mutex
+	var reports []string
+	stepper := storeWithPool(t, db.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["log_lock_waits"] = "on"
+		config.ConnConfig.RuntimeParams["deadlock_timeout"] = "1ms"
+		config.ConnConfig.RuntimeParams["client_min_messages"] = "log"
+		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+			mu.Lock()
+			defer mu.Unlock()
+			reports = append(reports, notice.Message)
+		}
+	})
 	holder := holdMaintenanceLock(t, db, 4*time.Second)
 	holderPID := int32(holder.conn.PgConn().PID())
 	index := testwait.Until(t, "the VACUUM to hold a bm25 index's maintenance lock", func() (string, bool) {
@@ -172,34 +192,19 @@ func TestABM25StepRefusedByAHeldMaintenanceLockWaitsNoLongerThanItsLockTimeout(t
 			holderPID).Scan(&name)
 		return name, err == nil
 	})
-
-	var mu sync.Mutex
-	sawWait := false
-	stop := make(chan struct{})
-	sampled := make(chan struct{})
-	go func() {
-		defer close(sampled)
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-			var waiting bool
-			if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks l
-				where l.locktype = 'object' and l.classid = 'pg_am'::regclass and l.objid = $1::regclass and l.objsubid = 3
-				  and not l.granted and l.pid <> $2)`, index, holderPID).Scan(&waiting); err == nil && waiting {
-				mu.Lock()
-				sawWait = true
-				mu.Unlock()
-			}
-		}
-	}()
+	var maintenanceLock string
+	if err := db.Pool.QueryRow(ctx, `select format('ExclusiveLock on object %s of class %s of database %s',
+			$1::regclass::oid, 'pg_am'::regclass::oid, oid) from pg_database where datname = current_database()`,
+		index).Scan(&maintenanceLock); err != nil {
+		t.Fatalf("name the maintenance lock of %s: %v", index, err)
+	}
+	// Connected first, so the step's time holds no connect.
+	if _, err := stepper.Pool.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("connect the step's pool: %v", err)
+	}
 	started := time.Now()
-	_, err := db.CompactBM25Step(ctx, index, BM25Bounds{Statement: 2 * time.Second, Lock: 100 * time.Millisecond})
+	_, err := stepper.CompactBM25Step(ctx, index, BM25Bounds{Statement: 2 * time.Second, Lock: 100 * time.Millisecond})
 	took := time.Since(started)
-	close(stop)
-	<-sampled
 	if _, cancelErr := db.Pool.Exec(ctx, `select pg_cancel_backend($1)`, holderPID); cancelErr != nil {
 		t.Fatalf("end the holder: %v", cancelErr)
 	}
@@ -213,8 +218,13 @@ func TestABM25StepRefusedByAHeldMaintenanceLockWaitsNoLongerThanItsLockTimeout(t
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !sawWait {
-		t.Errorf("no sample saw the step of %s wait on the index's maintenance lock, so its refusal decided nothing about that lock", index)
+	reported := func(what string) bool {
+		return slices.ContainsFunc(reports, func(report string) bool {
+			return strings.Contains(report, what+" "+maintenanceLock+" after")
+		})
+	}
+	if !reported("still waiting for") || reported("acquired") {
+		t.Errorf("the step of %s reported %q; want a wait for its maintenance lock, %s, and no grant of it, so its refusal came from that lock", index, reports, maintenanceLock)
 	}
 }
 
