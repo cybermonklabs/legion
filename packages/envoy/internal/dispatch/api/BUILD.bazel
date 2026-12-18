@@ -1178,6 +1178,7 @@ go_test(
         "comment_document_authors_test.go",
         "comment_follow_node_order_test.go",
         "comment_list_rows_test.go",
+        "comment_list_scope_test.go",
         "comment_list_warm_test.go",
         "comment_list_watermark_test.go",
         "comment_mention_claim_model_checks_test.go",
