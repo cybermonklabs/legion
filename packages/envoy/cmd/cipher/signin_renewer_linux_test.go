@@ -104,10 +104,11 @@ type renewalRig struct {
 	lease        time.Duration
 }
 
-// newRenewalRig gives the broker's renewals lease, and the sign-in's initial enrollment setupLease.
-func newRenewalRig(t *testing.T, lease time.Duration) *renewalRig {
+// newRenewalRig gives the broker's renewals lease, and the sign-in's initial enrollment setupLease;
+// options are the broker's beside it.
+func newRenewalRig(t *testing.T, lease time.Duration, options ...ciphertest.Option) *renewalRig {
 	t.Helper()
-	broker := ciphertest.NewRig(t, ciphertest.WithLease(lease))
+	broker := ciphertest.NewRig(t, append([]ciphertest.Option{ciphertest.WithLease(lease)}, options...)...)
 	machine := newChainRig(t, chainBinary(t), nil)
 	machine.env["AGENT_SECRETS_URL"] = broker.URL
 	executable, err := filepath.EvalSymlinks(machine.binary)
