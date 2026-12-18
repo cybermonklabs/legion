@@ -28,7 +28,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { issueStatuses, statusLabel } from "./board-model";
+import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { AllInContext } from "./issues-table-columns";
@@ -84,17 +84,64 @@ const STRIP_COUNT = `text-lg leading-none tabular-nums ${textPrimaryOnCanvas}`;
 const STRIP_BAR = `h-11 rounded-md md:h-7 touch-floor:h-11 ${surfaceMutedBg}`;
 
 /** The legend's lines, under the bar, kept whether or not the bar draws the names itself: below
- *  `md`, two lines of 16 px, which hold every status's name whole on a phone, where no name has a
- *  tooltip; from `md` up one line of 16 px that never wraps. */
-const STRIP_LEGEND = `mt-2 h-8 overflow-hidden text-xs leading-4 md:h-4 ${textSecondaryOnCanvas}`;
+ *  `md`, as many lines of 16 px as every status's name takes, wrapped whole, at the box's width,
+ *  so a phone, where no name has a tooltip, draws each name whole however narrow it is; from `md`
+ *  up one line of 16 px that never wraps. No height is set on it: its height is that of the copy
+ *  of every status's name (`StripLegendReserve`), which stands in the one cell of its grid under
+ *  what the legend draws. */
+const STRIP_LEGEND = `mt-2 grid grid-cols-1 text-xs leading-4 ${textSecondaryOnCanvas}`;
+
+/** How the legend lays out its names, and its copy of every status's name too, in the legend's
+ *  one cell: wrapped whole below `md`, and from `md` up on one line, each name ending in an
+ *  ellipsis where the box is narrower than them all. */
+const STRIP_LEGEND_NAMES = "col-start-1 row-start-1 flex min-w-0 flex-wrap gap-x-3 md:flex-nowrap";
+
+/** One status's name in the legend, beside a swatch of its status's colour. The legend's copy of
+ *  every status's name (`StripLegendReserve`) draws the same, with the name as generated text,
+ *  which keeps a second of each name out of the page's text and out of every label. */
+function StripLegendName({ copy, status }: { copy?: boolean; status: IssueStatus }): ReactNode {
+  const name = statusLabel(status);
+  return (
+    <li className="flex items-center gap-1 md:min-w-0">
+      <span
+        className={`size-3 shrink-0 rounded-sm border ${borderDefault} ${issueStatusScale[status]}`}
+      />
+      {copy === true ? (
+        <span
+          className="whitespace-nowrap before:content-[attr(data-legend-name)] md:truncate"
+          data-legend-name={name}
+        />
+      ) : (
+        <span className="whitespace-nowrap md:truncate">{name}</span>
+      )}
+    </li>
+  );
+}
+
+/** The legend's copy of every status's name, laid out as the legend lays out its own and never
+ *  drawn, which sets the legend's height. The names the legend draws are some of these, in the
+ *  same order and at the same widths, so they never take more lines than the copy does: the strip
+ *  is one height whether the bar draws the names or the legend does, whichever statuses it counts
+ *  (nine at most), and while the rest of the issues loads, so nothing under it moves when the
+ *  legend fills. */
+function StripLegendReserve(): ReactNode {
+  return (
+    <ul aria-hidden className={`invisible ${STRIP_LEGEND_NAMES}`}>
+      {issueStatuses.map((status) => (
+        <StripLegendName copy key={status} status={status} />
+      ))}
+    </ul>
+  );
+}
 
 /** The test id both forms of the strip carry, so a test reads the one box in each. */
 export const STRIP_TEST_ID = "issues-table-status";
 
 /**
  * The table's counts and its status bar. Its groups, in this order, each on a line of its own and
- * each of a fixed height (`STRIP_BOX`): Counts (in Legion's queue, running, epics), on one line
- * that ends in an ellipsis where it is wider than the box; Statuses (the status bar); and Legend.
+ * each of a height that nothing the strip counts changes (`STRIP_BOX`): Counts (in Legion's
+ * queue, running, epics), on one line that ends in an ellipsis where it is wider than the box;
+ * Statuses (the status bar); and Legend.
  * The bar has one button per status that has issues - at most the nine statuses, never more -
  * each as wide as its share of the issues, on one row that never wraps. Each segment draws its
  * status's name and its count where the segments with their names fit the bar, and else its count
@@ -102,10 +149,10 @@ export const STRIP_TEST_ID = "issues-table-status";
  * count or a name still wider than its segment ends in an ellipsis inside it. Every segment keeps
  * its status's name and its count as its tooltip, and as its accessible name where it draws its
  * count alone, so every status stays in sight and named and nothing scrolls sideways. The legend
- * keeps two lines below `md`, on which the names wrap whole, and one line from `md` up, whose
- * names end in an ellipsis where the box is narrower than them all; its lines stand under the bar
- * whether or not it draws them, so the strip is one height whichever the bar draws and whatever
- * it counts.
+ * wraps its names whole below `md`, on as many lines as every status's name takes at the box's
+ * width, and keeps one line from `md` up, whose names end in an ellipsis where the box is
+ * narrower than them all; its lines stand under the bar whether or not it draws them, so the
+ * strip is one height whichever the bar draws and whatever it counts.
  */
 export function IssueTableStatus({
   table,
@@ -217,20 +264,17 @@ export function IssueTableStatus({
         })}
       </fieldset>
       {/* The names the segments no longer draw, in the bar's order, each beside a swatch of its
-          status's colour, on the lines the strip keeps for them. Each segment keeps its name as
-          its accessible name and its tooltip, so the legend is for the eye alone. */}
-      <ul aria-hidden className={`flex flex-wrap gap-x-3 md:flex-nowrap ${STRIP_LEGEND}`}>
-        {namesOverflow
-          ? shown.map((status) => (
-              <li className="flex items-center gap-1 md:min-w-0" key={status}>
-                <span
-                  className={`size-3 shrink-0 rounded-sm border ${borderDefault} ${issueStatusScale[status]}`}
-                />
-                <span className="whitespace-nowrap md:truncate">{statusLabel(status)}</span>
-              </li>
-            ))
-          : null}
-      </ul>
+          status's colour, over the copy of every status's name that keeps their lines. Each
+          segment keeps its name as its accessible name and its tooltip, so the legend is for the
+          eye alone. */}
+      <div className={STRIP_LEGEND}>
+        <StripLegendReserve />
+        <ul aria-hidden className={STRIP_LEGEND_NAMES}>
+          {namesOverflow
+            ? shown.map((status) => <StripLegendName key={status} status={status} />)
+            : null}
+        </ul>
+      </div>
     </div>
   );
 }
@@ -240,7 +284,7 @@ export function IssueTableStatus({
  * box and the three lines `IssueTableStatus` draws once every issue is in, at its heights, so the
  * rows under it stay where they first stood when the counts land. Nothing in it counts the rows
  * that are in, since they are not every issue: the Counts line says how many of them are in, the
- * bar's line is the bar's empty track, and the legend's line says what waits for the rest. After
+ * bar's line is the bar's empty track, and the legend's lines say what waits for the rest. After
  * a whole read that failed, the alert above it says so, with Retry, and the Counts line says how
  * many issues are in.
  */
@@ -266,9 +310,12 @@ export function IssueTableStatusWaiting({
         {counts}
       </p>
       <div aria-hidden className={STRIP_BAR} />
-      <p className={`truncate ${STRIP_LEGEND}`} title={waits}>
-        {waits}
-      </p>
+      <div className={STRIP_LEGEND}>
+        <StripLegendReserve />
+        <p className="col-start-1 row-start-1 min-w-0 truncate" title={waits}>
+          {waits}
+        </p>
+      </div>
     </div>
   );
 }
