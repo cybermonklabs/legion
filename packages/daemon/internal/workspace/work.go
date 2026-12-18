@@ -209,9 +209,8 @@ func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, err
 	}
 	issueCopy, err := issueLocation(dir, issue)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var copies []string
 	for _, name := range OutputLines(listed) {
 		copy, ok := copyNamed(issueCopy, name)
 		if !ok || filepath.Base(copy.Dir) != name {
@@ -221,7 +220,7 @@ func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, err
 		if _, err := os.Lstat(taskDir); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return nil, fmt.Errorf("the working copy of %s: %w", copy.Bookmark, err)
+			return fmt.Errorf("the working copy of %s: %w", copy.Bookmark, err)
 		}
 		if guard != nil {
 			if err := guard(taskDir); err != nil {

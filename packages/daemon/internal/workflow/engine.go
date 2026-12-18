@@ -1878,12 +1878,11 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// and it reports the phase of that role's own step: the reviewer of tester+reviewer reports
 	// reviewing while the task stands in testing, and the tester's second report of one run is none
 	// of a step that runs.
-	reported, run, err := e.reportedRun(ctx, tx, s, fact)
+	reported, ref, err := e.reportedRun(ctx, tx, s, fact)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	ref := run.Ref
-	current := reported == at && s.worksStep(run, fact.Role)
+	current := reported == at && s.stepIsOf(fact.Role)
 	joined := s.walk.joins() && at == s.walk.placePhase()
 	if joined {
 		running, err := e.running(ctx, tx, s)
@@ -4713,11 +4712,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// each open defect reported in this generation for the moving task (carryReturn), which the start
 	// task of the phase it reaches names, with each defect an earlier return carried for that task:
 	// the returned work takes them, and this generation's merge ends them (D7).
-	// A failed step's rerun of itself (Walk.reruns) counts the task's pass, which tells each attempt
-	// of the step from the last in the completion's key (api/handoff.go), and no round, no pair, no
-	// hook and no notice: its prompt carries the limit
-	// (dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32).
-	rerun := w.reruns(row)
 	var carried []record.Defect
 	if movedBack {
 		if err := e.recordPass(ctx, tx, s, at, row.To, pr, len(open) > 0); err != nil {

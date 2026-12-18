@@ -114,7 +114,6 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 	}
 }
 
-
 // refusableCheckLaunchStore wraps memStore's CheckLaunch so a test can make the launch path's
 // lifecycle recheck refuse on demand, the same way a reserved tree cleanup refuses a live launch.
 type refusableCheckLaunchStore struct {
