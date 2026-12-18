@@ -41,24 +41,30 @@ type Input struct {
 	Excluded     map[int][]string // number -> excluded heads
 }
 
-// Build is the group the bot would build at this pass: the first Size ready pull requests of the
-// window's admission list, in the order the group applies them (Order), each ready by every
-// required fact at its current head (Ready), with Size the configured maximum N. Every other
-// pull request of the admission list has one row in LeftOut, in judgement order, with its rank
-// and the code of the one fact that keeps it out: Ready's
-// code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a ready one after the first
-// Size, and LeftOutWaitsForLayer for a layer of a stack whose lower layer the group does not hold.
+// Build is the group the bot would build at this pass: the first ready units of the window's
+// admission list that fit its room, in the order the group applies them (Order), each pull request
+// ready by every required fact at its current head (Ready). A unit is one pull request, or a
+// stack's layers from the lowest unmerged one up to the highest layer that is ready with every
+// layer below it ready, bottom first, and each layer counts one place. A unit of one pull request
+// goes in while the group then holds at most Size, the configured maximum N; a unit of more layers
+// goes in while the group then holds at most N plus half of N, the room GitHub's own queue gives a
+// stack, so each group is one GitHub's queue would also build; a unit of more layers than that is
+// a group of its own. N is the only cap. The first unit that does not go in closes the group, so
+// no lower-ranked unit takes the room it leaves. Every other pull request of the admission list
+// has one row in LeftOut, in judgement order, with its rank and the code of the one fact that
+// keeps it out: Ready's code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a
+// ready one whose unit does not go in, and LeftOutWaitsForLayer for a layer whose lower layer the
+// group does not hold.
 //
-// A layer of a stack is one whose base branch is not the default branch: its change is made on
-// the head branch of the layer below it, and the group applies one squash commit for each pull
-// request on the default branch, so it holds a layer only right after the layer below it. A ready
-// layer whose lower layer is on the admission list and not judged yet has that layer judged first,
-// at its own place, as the window's order lends a ready upper layer's rank to the layers below it
-// (mergewindow, lend); the layer then goes in only if the group holds the lower one, and otherwise
-// waits for it (LeftOutWaitsForLayer, the lower layer in Behind). The lower layer is the one pull
-// request whose head branch is the layer's base branch, as the window walks a stack
-// (mergewindow, walk); a layer whose base branch no one pull request of the snapshot heads is
-// left out with its stack not read (LeftOutFactStack).
+// The bot takes a pull request whose trunk is the default branch, read as the window reads a stack
+// (mergewindow.Trunks): one based on it, or a layer of a GitHub stack whose trunk it is, on the run
+// of layers the stack shows down to it now. A pull request whose trunk is another branch merges
+// into that branch, not through the bot, so it has no row. One whose trunk or run was not read,
+// or whose lower layer another pull request of the list also stands on, is left out with its
+// stack not read (LeftOutFactStack). A ready layer has the layers below it judged first, at its
+// own place, as the window's order lends a ready upper layer's rank to the layers below it
+// (mergewindow, lend); a layer below it that is not ready, or not on the list, makes it and each
+// layer between them wait (LeftOutWaitsForLayer, the layer below in Behind).
 //
 // The group is a decision, not an action: in ModePrint the caller records it and does nothing
 // else, and no part of this answers for GitHub.
@@ -70,7 +76,6 @@ func Build(in Input) Group {
 	for _, p := range in.Snapshot.PullRequests {
 		prs[p.Number] = p
 	}
-	byHeadRef := headRefs(in.Snapshot.PullRequests)
 	admissions := in.Evaluation.Admissions
 	if in.Mode == ModeLand {
 		admissions = liftedAdmissions(in.Evaluation, heldAdmissions(in.Evaluation, in.PersonOrders), in.PersonOrders, prs)
@@ -84,105 +89,151 @@ func Build(in Input) Group {
 		admitted[a.Number] = a
 	}
 	lowers := lowerLayers(in.Evaluation)
+	trunks := mergewindow.Trunks(in.Snapshot)
+	uppers := upperLayers(trunks, admitted)
 	judged := make(map[int]bool, len(ordered))
-	member := make(map[int]bool, min(size, len(ordered)))
-	var judge func(admission mergewindow.Admission)
-	judge = func(admission mergewindow.Admission) {
-		if judged[admission.Number] {
-			return
+	ready := make(map[int]bool, len(ordered))
+	decided := make(map[int]bool, len(ordered))
+	closed := false
+	left := func(number int, out LeftOut) {
+		pr := prs[number]
+		out.Number, out.Head, out.Rank = number, pr.Head, pr.Rank
+		group.LeftOut = append(group.LeftOut, out)
+		decided[number] = true
+	}
+	// own judges the facts of admission's pull request alone, once: whether the bot may take it
+	// into a unit. One it may not take has its row, unless it is not the bot's.
+	own := func(admission mergewindow.Admission) bool {
+		number := admission.Number
+		if judged[number] {
+			return ready[number]
 		}
-		judged[admission.Number] = true
-		pr, held := prs[admission.Number]
-		left := func(out LeftOut) {
-			out.Number, out.Head, out.Rank = admission.Number, pr.Head, pr.Rank
-			group.LeftOut = append(group.LeftOut, out)
-		}
+		judged[number] = true
+		pr, held := prs[number]
 		if !held {
-			left(LeftOut{Reason: LeftOutNotJudged})
-			return
+			left(number, LeftOut{Reason: LeftOutNotJudged})
+			return false
+		}
+		trunk := trunks[number]
+		if trunk.Known && in.Snapshot.DefaultBranch != "" && trunk.Branch != in.Snapshot.DefaultBranch {
+			decided[number] = true
+			return false
 		}
 		if in.Mode == ModeLand && in.Snapshot.DefaultBranch != "" && pr.BaseRef != in.Snapshot.DefaultBranch {
-			left(LeftOut{Reason: LeftOutStackedWaitsForRetarget})
-			return
+			left(number, LeftOut{Reason: LeftOutStackedWaitsForRetarget})
+			return false
 		}
 		if in.Mode == ModeLand {
-			if order, ok := in.PersonOrders[admission.Number]; ok && order.Head == pr.Head && liftsHold(in.Evaluation, admission, order) {
+			if order, ok := in.PersonOrders[number]; ok && order.Head == pr.Head && liftsHold(in.Evaluation, admission, order) {
 				admission.Kind = mergewindow.Free
 			}
 		}
-		readiness := Ready(pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
 		if !readiness.Ready {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
 			if out.Reason == LeftOutWaitsForLayer {
-				out.Behind = lowers[admission.Number]
+				out.Behind = lowers[number]
 			}
-			left(out)
+			left(number, out)
+			return false
+		}
+		if slices.Contains(in.Excluded[number], pr.Head) {
+			left(number, LeftOut{Reason: LeftOutLeftStaging})
+			return false
+		}
+		if run := trunk.Run; !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1 {
+			left(number, LeftOut{Reason: LeftOutFactNotRead, Fact: LeftOutFactStack})
+			return false
+		}
+		ready[number] = true
+		return true
+	}
+	place := func(unit []int) {
+		limit := size
+		if len(unit) > 1 {
+			limit = size + size/2
+		}
+		switch held, k := len(group.Members), len(unit); {
+		case size <= 0 || closed:
+		case k > limit && held > 0, k <= limit && held+k > limit:
+			closed = true
+		default:
+			closed = k > limit
+			for _, number := range unit {
+				decided[number] = true
+				group.Members = append(group.Members, memberOf(in, prs[number], trunks[number].Run))
+			}
 			return
 		}
-		if slices.Contains(in.Excluded[pr.Number], pr.Head) {
-			left(LeftOut{Reason: LeftOutLeftStaging})
-			return
+		for _, number := range unit {
+			left(number, LeftOut{Reason: LeftOutBeyondSize})
 		}
-		var lower int
-		if pr.BaseRef != in.Snapshot.DefaultBranch {
-			var found bool
-			lower, found = byHeadRef[pr.BaseRef]
-			if !found {
-				left(LeftOut{Reason: LeftOutFactNotRead, Fact: LeftOutFactStack})
-				return
-			}
-			if a, ok := admitted[lower]; ok {
-				judge(a)
-			}
-			if !member[lower] {
-				left(LeftOut{Reason: LeftOutWaitsForLayer, Behind: lower})
-				return
-			}
-		}
-		if len(group.Members) == size {
-			left(LeftOut{Reason: LeftOutBeyondSize})
-			return
-		}
-		member[pr.Number] = true
-		m := Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank, Lower: lower}
-		if order, ok := in.PersonOrders[pr.Number]; ok && order.Head == pr.Head && in.Mode == ModeLand {
-			m.OrderLink = order.Link
-			for _, h := range in.Evaluation.Heads {
-				for _, v := range h.PullRequests {
-					if v.Number == pr.Number {
-						for _, holder := range v.Holders {
-							m.OrderHolders = append(m.OrderHolders, holder.Number)
-						}
-					}
-				}
-			}
-		}
-		group.Members = append(group.Members, m)
 	}
 	for _, admission := range ordered {
-		judge(admission)
+		if decided[admission.Number] || !own(admission) {
+			continue
+		}
+		run := trunks[admission.Number].Run
+		below := -1
+		for j := len(run) - 1; j >= 0 && below < 0; j-- {
+			if a, listed := admitted[run[j]]; !listed || decided[run[j]] || !own(a) {
+				below = j
+			}
+		}
+		if below >= 0 {
+			for j := below + 1; j < len(run); j++ {
+				if !decided[run[j]] {
+					left(run[j], LeftOut{Reason: LeftOutWaitsForLayer, Behind: run[j-1]})
+				}
+			}
+			continue
+		}
+		unit := slices.Clone(run)
+		for top := admission.Number; len(uppers[top]) == 1; top = uppers[top][0] {
+			if above := uppers[top][0]; decided[above] || !own(admitted[above]) {
+				break
+			}
+			unit = append(unit, uppers[top][0])
+		}
+		place(unit)
 	}
 	return group
 }
 
-// headRefs is the pull request that heads each branch, by branch: only a branch one pull request
-// heads, since the loader keeps a head branch only for the layer its read selected and two that
-// name one branch leave which one is the layer unknown, as the window reads them (newWindow).
-func headRefs(prs []mergewindow.PullRequest) map[string]int {
-	byHeadRef, ambiguous := map[string]int{}, map[string]bool{}
-	for _, p := range prs {
-		if p.HeadRef == "" {
-			continue
-		}
-		if _, seen := byHeadRef[p.HeadRef]; seen {
-			ambiguous[p.HeadRef] = true
-		}
-		byHeadRef[p.HeadRef] = p.Number
+// memberOf is pr as a member of the group, on the layer below it in its run, with the person's
+// order land mode follows at its head.
+func memberOf(in Input, pr mergewindow.PullRequest, run []int) Member {
+	m := Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank}
+	if len(run) > 1 {
+		m.Lower = run[len(run)-2]
 	}
-	for ref := range ambiguous {
-		delete(byHeadRef, ref)
+	if order, ok := in.PersonOrders[pr.Number]; ok && order.Head == pr.Head && in.Mode == ModeLand {
+		m.OrderLink = order.Link
+		for _, h := range in.Evaluation.Heads {
+			for _, v := range h.PullRequests {
+				if v.Number == pr.Number {
+					for _, holder := range v.Holders {
+						m.OrderHolders = append(m.OrderHolders, holder.Number)
+					}
+				}
+			}
+		}
 	}
-	return byHeadRef
+	return m
+}
+
+// upperLayers is, by layer, the pull requests of the admission list whose run stands on it: the
+// layer right below each one in its run. A layer two of them stand on is a fork no GitHub stack
+// makes, so neither is a layer of its unit.
+func upperLayers(trunks map[int]mergewindow.Trunk, admitted map[int]mergewindow.Admission) map[int][]int {
+	uppers := map[int][]int{}
+	for number, t := range trunks {
+		if _, listed := admitted[number]; listed && len(t.Run) > 1 {
+			lower := t.Run[len(t.Run)-2]
+			uppers[lower] = append(uppers[lower], number)
+		}
+	}
+	return uppers
 }
 
 func lowerLayers(e mergewindow.Evaluation) map[int]int {

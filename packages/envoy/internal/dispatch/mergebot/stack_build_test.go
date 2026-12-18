@@ -199,7 +199,9 @@ func TestMergeBotStackALayerThatLeavesTakesEveryLayerAboveIt(t *testing.T) {
 		reason mergebot.LeftOutReason
 	}{
 		{"its own failure, a conflict or a stale stack", func(in *mergebot.Input) { in.Excluded = map[int][]string{3: {botHead(3)}} }, mergebot.LeftOutLeftStaging},
-		{"not ready", func(in *mergebot.Input) { in.Snapshot.PullRequests[2].SuccessfulChecks = []string{"pr-title", "legion-verdict"} }, mergebot.LeftOutCIOKNotPassed},
+		{"not ready", func(in *mergebot.Input) {
+			in.Snapshot.PullRequests[2].SuccessfulChecks = []string{"pr-title", "legion-verdict"}
+		}, mergebot.LeftOutCIOKNotPassed},
 		{"held", func(in *mergebot.Input) { setKind(in, 3, mergewindow.Held) }, mergebot.LeftOutHeld},
 		{"a draft", func(in *mergebot.Input) { in.Snapshot.PullRequests[2].Draft = true }, mergebot.LeftOutDraft},
 	} {

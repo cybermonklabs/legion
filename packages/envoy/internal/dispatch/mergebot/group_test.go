@@ -141,29 +141,27 @@ func TestMergeBotBuildLeavesOutAnExcludedHead(t *testing.T) {
 	}
 }
 
-func TestMergeBotBuildSetsTheLowerLayerFromHeadRefs(t *testing.T) {
+func TestMergeBotBuildSetsTheLowerLayerFromTheStackRun(t *testing.T) {
 	t.Parallel()
-	prs := []mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 1), readyPull(3, 1)}
-	prs[1].BaseRef, prs[2].BaseRef = prs[0].HeadRef, prs[1].HeadRef
-	got := mergebot.Build(botInput(prs, 4))
+	got := mergebot.Build(botInput(githubStack(1, 3), 4))
 	if len(got.Members) != 3 {
 		t.Fatalf("stack members = %+v; want all three", got)
 	}
 	for i, want := range []int{0, 1, 2} {
 		if got.Members[i].Lower != want {
-			t.Errorf("member #%d Lower = %d; want %d from head refs without WaitsForLayer verdicts", got.Members[i].Number, got.Members[i].Lower, want)
+			t.Errorf("member #%d Lower = %d; want %d from the stack's run without WaitsForLayer verdicts", got.Members[i].Number, got.Members[i].Lower, want)
 		}
 	}
 }
 
 func TestMergeBotBuildRecordsAChangedLowerLayer(t *testing.T) {
 	t.Parallel()
-	in := botInput([]mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 1)}, 4)
+	in := botInput(plainPulls(1, 2), 4)
 	before := mergebot.Build(in)
-	in.Snapshot.PullRequests[1].BaseRef = in.Snapshot.PullRequests[0].HeadRef
+	in.Snapshot.PullRequests = githubStack(1, 2)
 	after := mergebot.Build(in)
-	if mergebot.SameGroup(before, after) {
-		t.Fatal("a changed lower layer was deduplicated, losing the staging builder's new parent")
+	if len(after.Members) != 2 || after.Members[1].Lower != 1 || mergebot.SameGroup(before, after) {
+		t.Fatalf("a changed lower layer was deduplicated, losing the staging builder's new parent: %+v", after)
 	}
 }
 
