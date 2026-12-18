@@ -18,10 +18,12 @@ Deploy Dispatch first, then the Legion release whose worker image carries the br
   A recovery refused so keeps the Send's reservation, and the write receipt is posted again later.
 
 - In a pane whose bridge takes receipts, the bridge writes a person's Send that the plugin accepted to Claude Code only once the plugin acknowledges the bridge's handoff line of it, which the plugin does once Dispatch holds the Send's handoff record (`recordHandoff` in `packages/claude-envoy/src/user-turn-router.ts`).
-  Where Dispatch's router refuses the record `404 NO_ROUTE`, the answer of a build that serves no handoff route, the plugin falls back: it acknowledges the line with no record, logs once that Dispatch has no route for a Send's handoff record, acknowledges each later handoff line with no record and asks Dispatch nothing for ten minutes after that answer, and then asks again with the next Send.
-  So against a Dispatch of the release before, each Send and every line behind it is written to Claude Code once and in order, with no handoff record, as before this release.
-  A Send written so while Dispatch already serves the route, in the ten minutes after Dispatch's deploy ends or after an older process of Dispatch's rolling deploy answered `404 NO_ROUTE`, has no handoff record there.
-  If that Send's session is gone at Dispatch's gone deadline, Dispatch expires its write receipt and the person reads it Not delivered, though Claude Code may hold it.
+  Where Dispatch's router refuses the record `404 NO_ROUTE`, the answer of a build that serves no handoff route, the plugin falls back: it acknowledges the line with no record, logs once that Dispatch has no route for a Send's handoff record, and for ten minutes after that answer acknowledges each later handoff line with no record and accepts each Send without asking Dispatch to hold its handoff pending; then it asks again with the next Send.
+  So against a Dispatch of the release before, each Send and every line behind it is written to Claude Code once and in order, with no handoff record, as before this release, but for a Send that a Dispatch of this release answered with its handoff pending.
+  The plugin saves such a Send in the turn file (`handoff_pending`) and reads a `404 NO_ROUTE` for its record as the answer of an older process of a rolling deploy, so it never falls back for that Send and asks for its record again.
+  If Dispatch is rolled back before the worker image while such a Send waits for its handoff, behind a running turn for example, that Send and every line behind it wait, as for any other refusal below, until Dispatch serves the route again.
+  A Send written with no record while Dispatch already serves the route, in the ten minutes after Dispatch's deploy ends or after an older process of Dispatch's rolling deploy answered `404 NO_ROUTE`, has no handoff record there.
+  If that Send's session is gone at Dispatch's gone deadline, Dispatch expires its write receipt, and unless the bridge reported it held `undecided_input` or `awaiting_take`, the person reads it Not delivered, though Claude Code may hold it.
   Any other refusal of the record, a 5xx, a timeout or a 404 without `NO_ROUTE`, leaves the line unacknowledged, and the line comes again on a receipts connection the plugin reopens after a wait that grows to 30 s (`packages/claude-envoy/src/legion-inbox.ts`): that Send stays held, neither lost nor written to Claude Code, and every line behind it waits with it, until Dispatch takes the record.
   Deploying Dispatch first keeps this from happening.
 
@@ -37,10 +39,15 @@ Under tmux the daemon and the claude-envoy plugin are installed apart, so a tmux
 A claude-envoy of the release before reads only the turn file's `handled`, `commands` and `rows` (`packages/claude-envoy/src/user-turn-state.ts`), so its next save drops every other list this release writes there.
 After an upgrade back, each dropped list costs this:
 
-- `handled_before_receipts`: each attempt the file holds handled reads as one an earlier release handled.
-  A frame of such an attempt that comes back becomes the person's turn only where Dispatch holds the attempt accepted with no write receipt, not withdrawn or failed, answered by nothing or by this session's moved-Send reply, and the transcript holds no row of its words (`handledTurn` in `packages/pi-shared/src/accept-user-turn.ts`).
+- `handled_before_receipts`: each attempt the file holds handled reads as one an earlier release handled, so a frame of any of them that comes back asks Dispatch what became of its attempt (`handledTurn` in `packages/pi-shared/src/accept-user-turn.ts`).
+  Where Dispatch holds the attempt accepted with a write receipt, which a plugin of this release asks for at every accept, the frame runs in no form: Claude Code gets nothing from it, no card shows and nothing is posted.
+  The frame becomes the person's turn where the attempt is this session's, not withdrawn or failed, and the transcript holds no row of its words, in two cases.
+  One is an attempt Dispatch holds accepted with no write receipt and answered by nothing or by this session's moved-Send reply.
+  The other is an attempt Dispatch never accepted and nothing answered: the plugin accepts it then, stating that an earlier release handled it, and Dispatch takes that accept past the minute it otherwise allows a first accept (`unacceptedHandledTurn`).
   Where a row holds its words, or Dispatch holds the reply reason `transcript_unread`, the frame hands Claude Code nothing and the attempt gets the cannot-tell reply.
-  Otherwise it stays a card.
+  While the transcript cannot be read, or Dispatch cannot be read or cannot tell what became of the attempt, the frame stays undecided: it hands Claude Code nothing and shows no card, and the plugin asks again each time the frame comes back.
+  The frame stays a card only where Dispatch holds the acceptance as no user turn, where the words check can match nothing of the Send, where the session has no Dispatch, or where Dispatch refuses that late accept for good, unless the refusal shows that the attempt failed or that another attempt of the Send is accepted or newer.
+  Every other frame runs in no form: one whose attempt Dispatch holds withdrawn, failed, answered otherwise or as another session's, or of which Dispatch answers that another attempt of the Send is accepted or that the Send does not exist.
 
 - `receipt_states`, `unknown_writes`, `take_pending`, `take_confirmed`, `late_accepts`, `handoff_pending`, `inbox_holds`, `host_queued`, `sync_failed` and `row_sync_failures`: the plugin holds no reservation any more, so it recovers none of those Sends and posts no write receipt for them, a saved take's write-receipt retry included.
   Each keeps the answer Dispatch already holds, and a frame of one that comes back is handled as above.

@@ -910,16 +910,21 @@ async function readReport(args: string[]) {
   // in the 20 s before the reading are the ones it may show. Dispatch's session_held.updated
   // event also refreshes the page as soon as Dispatch stores a count, which can be before the
   // driver's next read logs it. So a line the page drew at drawnAt may also show the count of the
-  // read that the change of the line makes at once, the first read that started after drawnAt,
-  // where it started within changeRead of it; a periodic read later than that may hold a count
-  // stored after the page drew the line, and a failed read logs nothing. A shot needs no later
-  // read: its own read just after reading the line comes before the shot's record.
+  // read that the change of the line makes at once: the first read that started at or after
+  // drawnAt, within changeRead of it. live starts that read right after it logs the line, with
+  // only that log write between them, and starts every other read after a screenshot or its
+  // 200 ms sleep, each longer than changeRead. So no count that only a later read found is
+  // admitted, and none a failed change read would have found, since a failed read logs nothing.
+  // Even so, no log tells a count Dispatch stored between the page's drawing and the change read
+  // from one it stored before the drawing, since the driver reads the line once a turn of its
+  // loop. A shot needs no later read: its own read just after reading the line comes before the
+  // shot's record.
   const pageLag = 20_000;
-  const changeRead = 250;
+  const changeRead = 10;
   const recordsAt = (moment: number, drawnAt?: number) => {
     const inForce = storedHeld.filter((item) => item.at <= moment - pageLag).at(-1);
     const first =
-      drawnAt === undefined ? undefined : reads.find((read) => read.startedAt > drawnAt);
+      drawnAt === undefined ? undefined : reads.find((read) => read.startedAt >= drawnAt);
     const next =
       first && drawnAt !== undefined && first.startedAt <= drawnAt + changeRead
         ? { at: first.startedAt, count: first.count, reason: first.reason }

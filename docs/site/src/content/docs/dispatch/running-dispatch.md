@@ -1013,31 +1013,44 @@ earlier version again.
 
 A session that accepts a person's Send or Aside reserves it as that session's user turn, but the acceptance does not prove that the host wrote the message to its transcript.
 A plugin that accepts with `?write_receipt=required` leaves the attempt `write_receipt=pending`, with a deadline stored on the attempt's row, and later confirms the write through the `write-receipts` route.
-An acceptance without it, as an older plugin makes, records no receipt and no deadline, and Dispatch never expires it.
-The [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) describes `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, and the [HTTP API reference](/legion/dispatch/reference/api/) describes `POST /api/v2/messages/{id}/deliveries/{attempt}/recover` and `…/write-receipts`, with each refusal they answer.
+A plugin that records its handoffs, as claude-envoy does in a pane whose bridge takes receipts, also accepts with `handoff=required`, which leaves the attempt `handoff=pending`.
+Before it hands the Send to its host, that plugin records the handoff through the `handoffs` route, and the attempt reads `handoff=recorded` from then on.
+An acceptance without `write_receipt=required`, as an older plugin makes, records no receipt and no deadline, and Dispatch never expires it.
+The [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) describes `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, and the [HTTP API reference](/legion/dispatch/reference/api/) describes `POST /api/v2/messages/{id}/deliveries/{attempt}/recover`, `…/handoffs` and `…/write-receipts`, with each refusal they answer.
 
 ### When Dispatch checks
 
 The first check of an accepted Send is due [`ENVOY_SESSION_GONE_HORIZON`](/legion/dispatch/reference/configuration/#envoy_session_gone_horizon) after its acceptance, one hour by default.
 At each check, Dispatch asks the Envoy listener at `ENVOY_URL` for the session's record, and waits at most 10 seconds for the answer.
 It expires the Send only when the listener answers that the session is gone, or that it holds no record of the session.
+A Send whose handoff is recorded is never expired: at that answer Dispatch drops its deadline and keeps the attempt's state and its pending receipt, since the session may still hold the Send.
 A live or unresponsive session keeps its Send pending however long its model step runs.
 A lookup that fails or times out is no answer, never a gone session.
 After any answer but gone, the next check is due `max(100ms, min(1m, ENVOY_SESSION_GONE_HORIZON / 10))` later, which is one minute at the default horizon; a pass that fails is tried again after the same wait.
 Two passes start at least 100 milliseconds apart.
-The listener reads a session gone one `ENVOY_SESSION_GONE_HORIZON` after its last registration, and Dispatch expires the Send at its first check after that.
+The listener reads a session gone one `ENVOY_SESSION_GONE_HORIZON` after its last registration, and Dispatch expires the Send, or drops the deadline of one whose handoff is recorded, at its first check after that.
 These are the times the checks are due, not a bound on when Dispatch expires a Send: while the listener or the database does not answer, the Send stays pending.
 
 ### What the person sees
 
-When the session is gone, Dispatch marks the attempt `failed`, with `write_receipt=unconfirmed` and `write_receipt_expired_at`, the time Dispatch recorded the expiry.
+When the session is gone, Dispatch marks an attempt whose handoff is not recorded `failed`, with `write_receipt=unconfirmed` and `write_receipt_expired_at`, the time Dispatch recorded the expiry.
 This is Dispatch's own outcome, not a refusal by the session.
 The person reads that the message was not delivered and may still arrive if the session resumes.
 They can send it again, and a resumed session can still take the original.
-A Send that a Claude Code session's bridge reported held `undecided_input` or `awaiting_take`, handed over or waiting in the bridge's queue and not yet decided, reads `Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.` instead, since it may already have arrived.
-Later evidence from the session replaces the expiry:
+An attempt accepted with `handoff=required` reads by its handoff record alone, whatever the bridge reported held:
+
+- One whose handoff is recorded is never expired: it keeps its state and `write_receipt=pending`, and once its session is gone reads `Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.`, since it may already have arrived.
+
+- One whose handoff is still `pending` is expired as above, and its notice reads `Not delivered: …` even where the bridge reported it held `undecided_input` or `awaiting_take`.
+
+An attempt accepted without `handoff=required`, which a Claude Code session's bridge reported held `undecided_input` or `awaiting_take`, handed over or waiting in the bridge's queue and not yet decided, is expired as above but reads the same `Held: …` line instead, since it may already have arrived.
+Later evidence from the session changes the outcome:
 
 - A written receipt moves the attempt to `sent` and clears `write_receipt_expired_at`.
+
+- A taken report, the session's report through `…/write-receipts` that it took the Send but its transcript record is missing, does the same and stores `write_receipt=taken`, and the person reads what the session reported of the take.
+
+- A handoff record that comes through `…/handoffs` after the expiry makes the attempt read the `Held: …` line, since the Send may already have arrived, and leaves it `failed`, with `write_receipt=unconfirmed` and `write_receipt_expired_at` as they are.
 
 - A failure the host reports replaces the expiry with that failure, and a reply the session stores marks the attempt `sent`; each clears `write_receipt_expired_at`.
 
@@ -1047,6 +1060,8 @@ Later evidence from the session replaces the expiry:
   A receipt that comes after the Stop records the write and leaves the withdrawal, the attempt's state and `write_receipt_expired_at` as they are.
 
 Read an expiry from `write_receipt_expired_at`, never from the attempt's error text, which is only what the person reads.
+Do not count a gone session's unconfirmed Sends by `write_receipt_expired_at` alone: a Send whose handoff was recorded before its session was gone has none, and keeps `handoff=recorded` and `write_receipt=pending` with no deadline, so count those by `handoff` and the session's state.
+A Send whose handoff record came after its expiry has both `write_receipt_expired_at` and `handoff=recorded`, and the person reads it held, not as not delivered.
 
 ### With more than one server
 
