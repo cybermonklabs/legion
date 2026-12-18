@@ -523,7 +523,7 @@ for (let group = 0; group < GROUPS; group++) {
       opened = await openTaskFormPages(browser, start.key);
     });
     test.afterAll(async () => {
-      await opened?.context.close();
+      for (const context of opened?.contexts ?? []) await context.close();
     });
     for (const [index, row] of rows.entries()) if (index % GROUPS === group) row(pages, made);
   });

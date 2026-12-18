@@ -24,10 +24,6 @@
  *  resets once and opens the pages every row of the group reads in, since each row writes only
  *  issues of its own.
  *
- *  One file keeps the reset and shares the browser context: e2e/textarea-undo.e2e.ts gives the
- *  rows of a worker one context, signed in again and its origin's storage emptied before each
- *  row, with a page of each row's own.
- *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
  *  are untouched: they take `{ browser }`, never instantiate the `context` fixture, and so never

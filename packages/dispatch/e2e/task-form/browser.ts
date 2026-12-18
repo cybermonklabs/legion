@@ -78,9 +78,11 @@ declare global {
 /** The pages one group of task-form rows reads in, each loaded once for the group: `editor`, a
  *  priority page whose writable Description keeps its live editor's `setMarkdown` receiver
  *  (`openMarkdownEditor`), and `issue`, where each row opens an issue's spec by in-app navigation
- *  (`openIssueSpec`). Both are in one context signed in as alice. */
+ *  (`openIssueSpec`). Each is in a context of its own signed in as alice, as a row's one page was:
+ *  the tabs of one context speak to each other over the sign-in channel (`SignInChannel`), and
+ *  the editor page's clock stands still. */
 export interface TaskFormPages {
-  readonly context: BrowserContext;
+  readonly contexts: readonly BrowserContext[];
   readonly editor: Page;
   readonly issue: Page;
 }
@@ -90,14 +92,15 @@ export async function openTaskFormPages(
   browser: Browser,
   issueKey: string
 ): Promise<TaskFormPages> {
-  const context = await asUser(browser, "alice");
-  const editor = await context.newPage();
+  const editorContext = await asUser(browser, "alice");
+  const editor = await editorContext.newPage();
   await openMarkdownEditor(editor);
-  const issue = await context.newPage();
+  const issueContext = await asUser(browser, "alice");
+  const issue = await issueContext.newPage();
   await issue.goto(`/issues/${issueKey}/spec`);
   await expect(documentEditor(issue)).toBeEditable();
   await expect(connectedDot(issue)).toHaveText("connected");
-  return { context, editor, issue };
+  return { contexts: [editorContext, issueContext], editor, issue };
 }
 
 /** The priority page's writable Description, which `readWithSetMarkdown` draws in. */
