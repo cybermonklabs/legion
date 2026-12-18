@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A launch with Dispatch off now carries each message of people's answers that an earlier launch
+  with Dispatch on sent, where it went, with its bytes (dispatch://INFRA-6536). It reads no list
+  and records none. Such a launch left those messages out, so its first request no longer repeated
+  the last request before it from the first such message on, and the provider wrote every message
+  after it to its cache again.
+time: 2026-12-14T06:41:23Z
+custom:
+  Issue: INFRA-6536

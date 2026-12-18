@@ -740,6 +740,9 @@ interface DaemonController {
   abort(): Promise<void>;
   /** Sends one RPC `compact`, Oh My Pi's own compaction, and resolves on its answer's data. */
   compact(): Promise<unknown>;
+  /** Sends one RPC `handoff`, Oh My Pi's hand-over to a new session, and resolves on its
+   *  answer's data. */
+  handoff(): Promise<unknown>;
   /**
    * Kills Oh My Pi with SIGKILL, as a process dies, and launches it again as before, against the
    * same stand-in and in the same scratch root, with `args` after its flags (`--resume <id>`
@@ -900,6 +903,9 @@ async function startDaemonController(
     },
     async compact() {
       return (await command({ type: "compact" })).data;
+    },
+    async handoff() {
+      return (await command({ type: "handoff" })).data;
     },
     async restart(args = []) {
       const { rpc } = life;

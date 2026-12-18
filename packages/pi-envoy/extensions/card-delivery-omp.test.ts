@@ -16,6 +16,8 @@ import {
   call,
   deleteRelayCapturingStreams,
   deliveryFor,
+  describeDifference,
+  firstRequestDifference,
   isSelfCheck,
   isSummarization,
   messageStream,
@@ -28,6 +30,7 @@ import {
   sendRelayFrame,
   serveStandin,
   spawnRpc,
+  textsOf,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
@@ -127,6 +130,12 @@ function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
+/** The text in `request`'s messages that holds `summary`, a card's, as the session sent it. */
+function cardTextIn(request: Request, summary: string): string | undefined {
+  const messages: unknown[] = Array.isArray(request.body.messages) ? request.body.messages : [];
+  return messages.flatMap(textsOf).find((piece) => piece.includes(summary));
+}
+
 function text(reply: string): Block {
   return { type: "text", text: reply };
 }
@@ -219,6 +228,12 @@ const RpcStateSchema = z.object({
   sessionFile: z.string().optional(),
   queuedMessages: z.object({ steering: z.array(z.string()) }),
 });
+
+/** Which delivery sources one life of the session enables. */
+interface LaunchSettings {
+  readonly inbound: boolean;
+  readonly dispatch: boolean;
+}
 
 /**
  * What one life of a session loads: `envoy`, the plugin's entry (`PLUGIN_ENTRY`); `untyped`, the
@@ -318,6 +333,12 @@ interface CardSession {
   state(): Promise<z.infer<typeof RpcStateSchema>>;
   /** Resolves once `get_state` reports the session settled. */
   settled(): Promise<void>;
+  /**
+   * Ends omp, which exits once its stdin closes, and starts it again over the same session
+   * (`--resume`) with `settings`, as a pod's next life resumes the session. Its requests join
+   * `turns`, and every command and wait goes to it from then on.
+   */
+  relaunch(settings: LaunchSettings): Promise<void>;
   /** The session file's `envoy-message` custom messages, as raw JSON lines, read once that file
    * ends on a finished line, so an exact count of them is not one short (`readCardLines`). */
   cardEntries(): Promise<string[]>;
@@ -384,6 +405,8 @@ async function startSession(
     readonly config?: readonly string[];
     readonly holdStartup?: boolean;
     readonly holdSetup?: boolean;
+    /** Invalid dates simulate a listener that has not supplied its clock yet. */
+    readonly listenerDate?: () => string;
     readonly plugin?: Plugin;
     readonly mainRecords?: boolean;
     readonly silentCommand?: boolean;
@@ -394,11 +417,14 @@ async function startSession(
     config = [],
     holdStartup = false,
     holdSetup = false,
+    listenerDate,
     plugin = "envoy",
     mainRecords = false,
     silentCommand = false,
     heldCommand = false,
   } = options;
+  const listenerAnswer = (): ResponseInit | undefined =>
+    listenerDate === undefined ? undefined : { headers: { date: listenerDate() } };
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "card-delivery-omp-", cleanup);
 
@@ -514,13 +540,16 @@ async function startSession(
       // Every registration the listener accepts is answered the consumer it gave the session,
       // and one it can give none is refused (INFRA-771): a session receives only what its own
       // consumer holds, and the plugin fails a registration answered no delivery.
-      return Response.json({
-        ...interest,
-        topics: [],
-        ...deliveryFor(url.pathname, body, id),
-      });
+      return Response.json(
+        {
+          ...interest,
+          topics: [],
+          ...deliveryFor(url.pathname, body, id),
+        },
+        listenerAnswer()
+      );
     }
-    return Response.json({ ...interest, topics: [] });
+    return Response.json({ ...interest, topics: [] }, listenerAnswer());
   });
   // A request still held at the end (an aborted one, a held registration or open-asks read) is
   // answered, so the server stops at once.
@@ -571,7 +600,11 @@ async function startSession(
   /** Starts omp over the session's directories with `which` loaded and `args` after the
    *  harness's flags. The end of a life fails the case only while it is the live one: a restart
    *  ends the life before it on purpose. */
-  const start = async (which: Plugin, args: readonly string[]): Promise<void> => {
+  const start = async (
+    which: Plugin,
+    args: readonly string[],
+    settings: LaunchSettings = { inbound: true, dispatch: true }
+  ): Promise<void> => {
     const extensions = await extensionsFor(which);
     const life = spawnRpc(
       binary,
@@ -582,9 +615,8 @@ async function startSession(
         sessions,
         env: {
           ENVOY_URL: base,
-          ENVOY_NATS_URL: nats,
-          DISPATCH_URL: base,
-          DISPATCH_TOKEN,
+          ...(settings.inbound ? { ENVOY_NATS_URL: nats } : {}),
+          ...(settings.dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN } : {}),
           // A held startup's registration pass gets the row's time left as its deadline, so the
           // pass never ends the hold, only the bounds `startupEnded` names.
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
@@ -822,6 +854,13 @@ async function startSession(
         async () => ((await session.state()).isSettled ? true : undefined),
         closed
       );
+    },
+    async relaunch(settings) {
+      const ending = live;
+      live = undefined;
+      await ending?.end();
+      await ending?.closed.catch(() => undefined);
+      await start("envoy", ["--resume", await resumeId(sessions)], settings);
     },
     async cardEntries() {
       // The pane's state is read before the file and never after: a read that caught half a
@@ -1275,6 +1314,76 @@ test.skipIf(skip)("a card that arrives while the session starts holds no RPC inp
   woken.reply([text("Read the startup cards.")]);
   await probe(session, woken.index + 1);
 });
+
+// Clock discovery after a showing must not invalidate the prefix; a new card still uses it.
+test.skipIf(skip)(
+  "INFRA-6536 L5: a card shown before the listener's clock was known reads the same after a listener reply shows this machine's clock an hour ahead",
+  async () => {
+    let listenerBehind = false;
+    const session = await startSession({
+      listenerDate: () =>
+        listenerBehind ? new Date(Date.now() - 3_600_000).toUTCString() : "no time",
+    });
+    const card = await session.card("l5");
+    const first = await session.nextTurn("the turn the card's wake started");
+    const shown = cardTextIn(first.request, card);
+    expect(shown).toContain("\n  delivered: ");
+    expect(shown).not.toContain("clocks:");
+
+    listenerBehind = true;
+    first.reply([call("envoy_role_get", { role: "card-delivery" })]);
+    const second = await session.nextTurn("the request after the listener call");
+    expect({
+      firstDifference: describeDifference(
+        firstRequestDifference(first.request.body, second.request.body)
+      ),
+      card: cardTextIn(second.request, card),
+    }).toEqual({ firstDifference: undefined, card: shown });
+    second.reply([text("Read the card.")]);
+    await session.settled();
+
+    const later = await session.card("l5-later");
+    const third = await session.nextTurn("the turn the later card started");
+    expect(cardTextIn(third.request, later)).toContain(
+      "this machine's clock runs 1 h 0 min ahead of the Envoy listener's"
+    );
+    expect({
+      firstDifference: describeDifference(
+        firstRequestDifference(second.request.body, third.request.body)
+      ),
+      card: cardTextIn(third.request, card),
+    }).toEqual({ firstDifference: undefined, card: shown });
+    third.reply([text("Read the later card.")]);
+    await session.settled();
+  }
+);
+
+// The listener alone registers the same tools but enables neither new cards nor Dispatch.
+test.skipIf(skip)(
+  "INFRA-6536 L8: a card an earlier launch showed with its delivered line keeps that line at a launch with Dispatch and Envoy's inbound messages both off",
+  async () => {
+    const session = await startSession();
+    const card = await session.card("l8");
+    const last = await session.nextTurn("the turn the card's wake started");
+    const shown = cardTextIn(last.request, card);
+    expect(shown).toContain("\n  delivered: ");
+    last.reply([text("Read the card.")]);
+    await session.settled();
+    expect(session.turns).toHaveLength(last.index + 1);
+
+    await session.relaunch({ inbound: false, dispatch: false });
+    await session.command({ type: "prompt", message: "Go on." });
+    const first = await session.nextTurn("the first request of the launch with both off");
+    expect({
+      firstDifference: describeDifference(
+        firstRequestDifference(last.request.body, first.request.body)
+      ),
+      card: cardTextIn(first.request, card),
+    }).toEqual({ firstDifference: undefined, card: shown });
+    first.reply([text("Went on.")]);
+    await session.settled();
+  }
+);
 
 // What people wrote to the session (src/session-answers-context.ts) is a list every model request
 // carries, and a person's Dispatch message to the session that its own delivery reached (a Send,

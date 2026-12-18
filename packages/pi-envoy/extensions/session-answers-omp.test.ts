@@ -16,6 +16,8 @@ import {
   type Block,
   type Cleanup,
   deliveryFor,
+  describeDifference,
+  firstRequestDifference,
   messageStream,
   ompRoot,
   ownMessages,
@@ -31,8 +33,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 
 // What people wrote to a session, on every request of the real Oh My Pi's main loop
-// (src/session-answers-context.ts), and on none of the other requests its
-// `context` handler runs for: a side turn, the handoff prompt and a remote compaction's request.
+// (src/session-answers-context.ts), and on the other requests its `context` handler runs for (a
+// side turn, the handoff prompt and a remote compaction's request) only as the main loop's
+// requests sent it: each answers message sent, where it went, and nothing read or added for them.
 // Oh My Pi keeps nothing a `context` handler returns, so what reaches the model, where the list
 // sits and where the binary puts its cache anchors can only be read off the requests it sends. One
 // stand-in is the model gateway, the Envoy listener and Dispatch, whose answers route serves a list
@@ -72,7 +75,8 @@ type OneRoute =
  *  next one: a prompt, a manual compaction, a `/btw` side question, a handoff, an Envoy delivery
  *  (`DELIVERER`) that starts a turn or, quiet, only joins the conversation, or a person's Send
  *  the session takes (`TAKER`). A restart ends omp and starts it again over the same session
- *  (`--resume`), as a pod's next life resumes the session its idle release left. */
+ *  (`--resume`), as a pod's next life resumes the session its idle release left; with `dispatch:
+ *  false` the next life starts with no Dispatch configured, and every life after it too. */
 type Step =
   | { readonly prompt: string }
   | { readonly compact: true }
@@ -81,7 +85,7 @@ type Step =
   | { readonly deliver: string; readonly quiet?: true }
   | { readonly take: { readonly id: string; readonly body: string } }
   | { readonly route: Route }
-  | { readonly restart: true };
+  | { readonly restart: true; readonly dispatch?: false };
 
 /**
  * An extension standing in for an Envoy delivery, which the stand-in's Envoy listener cannot
@@ -406,7 +410,10 @@ async function hiddenFailure(home: string): Promise<string> {
  * Runs an ordinary session (the Envoy extension from this checkout, Dispatch configured, no Legion
  * environment) through `steps` on the real Oh My Pi. Each turn is answered by `reply`, or `Answer
  * N.`; each compaction summary call with a fixed summary; every other side call with a label.
- * `reply` may change the answers route as the stand-in answers a turn. `methodOrder` is the
+ * `reply` may change the answers route as the stand-in answers a turn, and may answer with a
+ * promise, which the stand-in waits on at most until the case ends. `inputTokens` is the input
+ * token count the stand-in reports for a turn, enough of which starts a speculative compaction.
+ * `methodOrder` is the
  * compaction's (`[soft]` by default) and `model` lines go on the stand-in model's entry in
  * models.yml. With `twoCopies`, omp loads the extension twice: from this checkout and through a
  * hard link to it beside it, which both omp and Bun take for another file (omp loads a symlink and
@@ -424,7 +431,11 @@ async function runSession(
   binary: string,
   steps: readonly Step[],
   options: {
-    readonly reply?: (request: Request, setRoute: (route: Route) => void) => readonly Block[];
+    readonly reply?: (
+      request: Request,
+      setRoute: (route: Route) => void
+    ) => readonly Block[] | Promise<readonly Block[]>;
+    readonly inputTokens?: (request: Request) => number | undefined;
     readonly config?: readonly string[];
     readonly methodOrder?: string;
     readonly model?: readonly string[];
@@ -471,13 +482,16 @@ async function runSession(
     seen.push(request);
     if (url.pathname === "/anthropic/v1/messages") {
       answered += 1;
+      const nth = answered;
       if (isSideTurn(request)) sideTurnServed.resolve();
       const blocks: readonly Block[] = isSummarization(request)
         ? [{ type: "text", text: summary }]
         : !isTurn(request)
           ? [{ type: "text", text: "Label." }]
-          : (options.reply?.(request, setRoute) ?? [{ type: "text", text: `Answer ${answered}.` }]);
-      return new Response(messageStream(blocks, `msg_${answered}`), {
+          : ((await Promise.race([options.reply?.(request, setRoute), release.promise])) ?? [
+              { type: "text", text: `Answer ${nth}.` },
+            ]);
+      return new Response(messageStream(blocks, `msg_${nth}`, options.inputTokens?.(request)), {
         headers: { "content-type": "text/event-stream" },
       });
     }
@@ -598,6 +612,7 @@ async function runSession(
   /** omp over the session, with `args` after the harness's flags; its cleanup goes on `cleanup`
    *  after the stand-in's, so it is killed before the stand-in stops. Every life of the session
    *  appends to the one wait record. */
+  let dispatch = true;
   const start = (args: readonly string[]) =>
     spawnRpc(
       binary,
@@ -608,8 +623,7 @@ async function runSession(
         sessions,
         env: {
           ENVOY_URL: base,
-          DISPATCH_URL: base,
-          DISPATCH_TOKEN,
+          ...(dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN } : {}),
           [ANSWERS_WAIT_RECORD_FILE]: waitRecord,
           ...options.env,
         },
@@ -634,6 +648,7 @@ async function runSession(
       // omp exits once its stdin closes, as a pod's process ends at its idle release, and the
       // next process resumes the session from its transcript, as the pod's next life does.
       await rpc.end();
+      if (step.dispatch === false) dispatch = false;
       rpc = start(["--resume", await resumeId(sessions)]);
       continue;
     }
@@ -1393,7 +1408,7 @@ function shapeOf(messages: readonly unknown[]): [unknown, string][] {
 // "agent"}, ...history, {role: "user", content: [{type: "text", text: promptText}], attribution:
 // "agent"}]` (`#jr`), and must end with its prompt.
 test.skipIf(skipped)(
-  "(i) a /btw side turn keeps its prompt last, carries no list and starts no read; the turns around it carry the list",
+  "(i) a /btw side turn keeps its prompt last, carries the list sent where it went and starts no read; the turns around it carry the list",
   async () => {
     const item = answer("ask_i", "Side turns stay as they were.", 1);
     const session = await runSession(
@@ -1418,7 +1433,8 @@ test.skipIf(skipped)(
     const messages = messagesOf(side);
     expect(textOf(messages.at(-1))).toContain("Question:\nWhat is up?\n</btw>");
     expect(textOf(messages.at(-2))).toContain("Ephemeral side-channel turn");
-    expect(carriesList(side)).toBe(false);
+    // The list the first turn sent, where it went, with its bytes, and no other answers message.
+    expect(listsOf(side)).toEqual(listsOf(session.turns[0] as Seen));
     // The dispatch-first skill is on it as on every request.
     expect(JSON.stringify(messages)).toContain(DISPATCH_FIRST_MARKER);
     // No answers request between the /btw and its side turn: it read nothing and waited on nothing.
@@ -1445,7 +1461,7 @@ test.skipIf(skipped)(
 // The handoff converts `[...this.#e.agent.state.messages, {role: "user", content: [{type: "text",
 // text: b}], attribution: "agent", ...}]`, `b` the host's handoff prompt, and must end with it.
 test.skipIf(skipped)(
-  "(j) the handoff prompt stays last and carries no list; the turn after the handoff carries it",
+  "(j) the handoff prompt stays last and carries the list sent where it went; the turn after the handoff carries it",
   async () => {
     const item = answer("ask_j", "Hand it over as it is.", 1);
     const session = await runSession(binary(), [
@@ -1463,7 +1479,7 @@ test.skipIf(skipped)(
     expect(textOf(messagesOf(handoff).at(-1))).toStartWith(
       "<critical>\nWrite a handoff document for another instance of yourself."
     );
-    expect(carriesList(handoff)).toBe(false);
+    expect(listsOf(handoff)).toEqual(listsOf(session.turns[0] as Seen));
     const answersBetween = session.answers.filter(
       (read) => read.index >= (session.sentAfter[1] as number) && read.index < handoff.index
     );
@@ -1482,14 +1498,16 @@ test.skipIf(skipped)(
 //   const ve = (await this.convertMessagesToLlm(Se, ce, pe)).length;
 //   const Re = await this.agent.buildSideRequestContext(await this.convertMessagesToLlm([...Se, ...le], ce, pe));
 //   ... return { ...Re, messages: Re.messages.slice(0, Le) };
-// A list on the first conversion would make the request keep the first message past the cut. The
-// binary runs it for a model with `compat.supportsServerCompaction` that it takes for a
-// first-party endpoint (`i4`): `if (e.compat.bedrockMessagesApi === true && (jre(r) || r ===
-// _f(e.baseUrl))) return true;`, so the stand-in model sets both, and its compaction request is
-// the Messages request that carries `compaction`. The stand-in answers it with no compaction
-// block, so the binary goes on to summarize locally, as on a failed remote compaction.
+// Both conversions carry the answers messages sent where they went, so the count covers them in
+// each; a list appended after the first conversion's last message would make the request keep the
+// first message past the cut. The binary runs it for a model with `compat.supportsServerCompaction`
+// that it takes for a first-party endpoint (`i4`): `if (e.compat.bedrockMessagesApi === true &&
+// (jre(r) || r === _f(e.baseUrl))) return true;`, so the stand-in model sets both, and its
+// compaction request is the Messages request that carries `compaction`. The stand-in answers it
+// with no compaction block, so the binary goes on to summarize locally, as on a failed remote
+// compaction.
 test.skipIf(skipped)(
-  "(k) a remote compaction's request ends at its cut with no list, and the turn after it carries the list",
+  "(k) a remote compaction's request ends at its cut with the list sent where it went, and the turn after it carries the list",
   async () => {
     const item = answer("ask_k", "Compact it remotely.", 1);
     const session = await runSession(
@@ -1515,11 +1533,11 @@ test.skipIf(skipped)(
     if (third === undefined || fourth === undefined) throw new Error("want four turns");
     expect(rest).toEqual([]);
     // The cut falls between the third question and its answer: the compaction request is the third
-    // turn's request without its list, message for message, and carries none.
+    // turn's request, message for message, its list where it went.
     const compacted = messagesOf(compaction);
     expect(textOf(compacted.at(-1))).toBe("Third question.");
-    expect(shapeOf(compacted)).toEqual(shapeOf(withoutList(third)));
-    expect(carriesList(compaction)).toBe(false);
+    expect(shapeOf(compacted)).toEqual(shapeOf(messagesOf(third)));
+    expect(listsOf(compaction)).toEqual(listsOf(third));
     const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(third)).toBe(expected);
     expect(listOf(fourth)).toBe(expected);
@@ -1532,7 +1550,7 @@ test.skipIf(skipped)(
 // (`yu`). The cut search (`qge`) cuts where the role changes between assistant and not, so with
 // the newest turn kept the cut comes between the delivery and its reply.
 test.skipIf(skipped)(
-  "(m) a remote compaction cut right after a delivered message ends at it with no list, and keeps no message past it",
+  "(m) a remote compaction cut right after a delivered message ends at it with the list sent where it went, and keeps no message past it",
   async () => {
     const item = answer("ask_m", "Compact after the delivery.", 1);
     const session = await runSession(
@@ -1557,12 +1575,12 @@ test.skipIf(skipped)(
     const [, , delivered, fourth, ...rest] = session.turns;
     if (delivered === undefined || fourth === undefined) throw new Error("want four turns");
     expect(rest).toEqual([]);
-    // The delivery's turn ends at the delivery, then its list; the compaction request is that
-    // turn's request without its list, message for message: nothing of the reply after the cut.
+    // The delivery's turn ends at the delivery; the compaction request is that turn's request,
+    // message for message, its list where it went: nothing of the reply after the cut.
     const compacted = messagesOf(compaction);
     expect(textOf(compacted.at(-1))).toContain("ENVOY-DELIVERY: CI finished.");
-    expect(shapeOf(compacted)).toEqual(shapeOf(withoutList(delivered)));
-    expect(carriesList(compaction)).toBe(false);
+    expect(shapeOf(compacted)).toEqual(shapeOf(messagesOf(delivered)));
+    expect(listsOf(compaction)).toEqual(listsOf(delivered));
     const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(delivered)).toBe(expected);
     expect(listOf(fourth)).toBe(expected);
@@ -1576,7 +1594,7 @@ test.skipIf(skipped)(
 // branch's last message, while the session compacts (`isCompacting`, the manual compaction's
 // controller set).
 test.skipIf(skipped)(
-  "(n) a remote compaction that keeps no tail carries no list, and the turn after it carries the list",
+  "(n) a remote compaction that keeps no tail carries the list sent where it went, and the turn after it carries the list",
   async () => {
     const item = answer("ask_n", "Compact it all.", 1);
     const session = await runSession(
@@ -1601,12 +1619,13 @@ test.skipIf(skipped)(
     const [first, second, ...rest] = session.turns;
     if (first === undefined || second === undefined) throw new Error("want two turns");
     expect(rest).toEqual([]);
-    // The whole conversation, ending at the newest delivered message, with no list.
+    // The whole conversation, ending at the newest delivered message, with the list sent where it
+    // went.
     const compacted = messagesOf(compaction);
     expect(textOf(compacted.at(-1))).toContain("QUIET-TWO: another notice.");
     expect(JSON.stringify(compacted)).toContain("QUIET-ONE: a notice.");
     expect(JSON.stringify(compacted)).toContain("First question.");
-    expect(carriesList(compaction)).toBe(false);
+    expect(listsOf(compaction)).toEqual(listsOf(first));
     const expected = sentList(renderSessionAnswers([item], { now: Date.now() }).text);
     expect(listOf(first)).toBe(expected);
     expect(listOf(second)).toBe(expected);
@@ -1645,6 +1664,140 @@ test.skipIf(skipped)(
     // so neither copy waited a deadline of its own.
     expect(session.waits.length).toBeGreaterThan(0);
     expect(session.waits.filter((wait) => wait.endedBy !== "answered")).toEqual([]);
+  }
+);
+
+// Both conversions must preserve the main request's cached prefix, not merely its list text.
+test.skipIf(skipped)(
+  "INFRA-6536 L1: a /btw side turn and the handoff repeat the main request before them through the answers message it carries",
+  async () => {
+    const item = answer("ask_l1", "Keep the prefix.", 1);
+    const session = await runSession(binary(), [
+      { route: { kind: "list", items: [item] } },
+      { prompt: "First question." },
+      { prompt: "Second question." },
+      { btw: "What is up?" },
+      { handoff: true },
+    ]);
+
+    const [first, second, ...rest] = session.turns;
+    if (first === undefined || second === undefined) throw new Error("want two turns");
+    expect(rest).toEqual([]);
+    const model = session.seen.filter((request) => request.path === "/anthropic/v1/messages");
+    const sides = model.filter(isSideTurn);
+    const handoffs = model.filter(isHandoff);
+    expect([sides.length, handoffs.length]).toEqual([1, 1]);
+    const side = sides[0] as Seen;
+    const handoff = handoffs[0] as Seen;
+    const [placed] = listsOf(first);
+    if (placed === undefined) throw new Error("the first request carries no list");
+    expect(listsOf(second)).toEqual([placed]);
+    expect(textOf(messagesOf(second).at(-1))).toBe("Second question.");
+    expect({
+      sideTurn: describeDifference(firstRequestDifference(second.body, side.body)),
+      handoff: describeDifference(firstRequestDifference(second.body, handoff.body)),
+    }).toEqual({ sideTurn: undefined, handoff: undefined });
+    const after = (request: Request) => messagesOf(request).slice(messagesOf(second).length);
+    expect(textOf(after(side).at(-1))).toContain("Question:\nWhat is up?\n</btw>");
+    expect(textOf(after(handoff).at(-1))).toStartWith(
+      "<critical>\nWrite a handoff document for another instance of yourself."
+    );
+    for (const request of [side, handoff]) {
+      expect(after(request).filter((message) => isSessionAnswersText(textOf(message)))).toEqual([]);
+    }
+  }
+);
+
+// Holding the remote compaction until the tool result arrives proves the two requests overlap.
+test.skipIf(skipped)(
+  "INFRA-6536 L1: a main request made while a speculative compaction runs, and the compaction's own request, repeat the main request before them through the answers message it carries",
+  async () => {
+    const item = answer("ask_l1c", "Keep the prefix while compacting.", 1);
+    const nextArrived = Promise.withResolvers<void>();
+    const asked = (request: Request) =>
+      !isRemoteCompaction(request) && textOf(messagesOf(request).at(-1)) === "Second question.";
+    const session = await runSession(
+      binary(),
+      [
+        { route: { kind: "list", items: [item] } },
+        { prompt: "First question." },
+        { prompt: "Second question." },
+      ],
+      {
+        methodOrder: "[remote, soft]",
+        model: ["compat: {supportsServerCompaction: true, bedrockMessagesApi: true}"],
+        config: ["  thresholdTokens: 100000", "  modelThresholdsEnabled: false"],
+        inputTokens: (request) => (asked(request) ? 95_000 : undefined),
+        reply: (request) => {
+          if (isRemoteCompaction(request)) {
+            return nextArrived.promise.then((): readonly Block[] => [
+              { type: "text", text: "No compaction." },
+            ]);
+          }
+          if (asked(request)) {
+            return [
+              { type: "tool_use", name: "read", input: { i: "Reading the workspace", path: "." } },
+            ];
+          }
+          if (JSON.stringify(messagesOf(request)).includes('"tool_result"')) {
+            nextArrived.resolve();
+          }
+          return [{ type: "text", text: "Done." }];
+        },
+      }
+    );
+
+    const [first, second, during, ...rest] = session.turns;
+    if (first === undefined || second === undefined || during === undefined) {
+      throw new Error("want three main requests");
+    }
+    expect(rest).toEqual([]);
+    const compactions = session.seen.filter(isRemoteCompaction);
+    expect(compactions).toHaveLength(1);
+    const compaction = compactions[0] as Seen;
+    expect(compaction.index).toBeLessThan(during.index);
+    expect(JSON.stringify(messagesOf(during))).toContain('"tool_result"');
+    const [placed] = listsOf(first);
+    if (placed === undefined) throw new Error("the first request carries no list");
+    expect(listsOf(second)).toEqual([placed]);
+    expect(textOf(messagesOf(second).at(-1))).toBe("Second question.");
+    expect({
+      whileCompacting: describeDifference(firstRequestDifference(second.body, during.body)),
+      compaction: describeDifference(firstRequestDifference(second.body, compaction.body)),
+    }).toEqual({ whileCompacting: undefined, compaction: undefined });
+  }
+);
+
+// A life with Dispatch off reads nothing, yet its requests convert the conversation the earlier
+// lives' requests sent, and those carried the answers message the first life placed.
+test.skipIf(skipped)(
+  "K1 M1b: a session resumed with Dispatch off keeps its recorded answer messages at their places",
+  async () => {
+    const item = answer("ask_l1r", "Keep it after Dispatch goes away.", 1);
+    const session = await runSession(binary(), [
+      { route: { kind: "list", items: [item] } },
+      { prompt: "First question." },
+      { prompt: "Second question." },
+      { restart: true, dispatch: false },
+      { prompt: "Third question." },
+      { prompt: "Fourth question." },
+    ]);
+
+    const [first, before, after, next, ...rest] = session.turns;
+    if (first === undefined || before === undefined || after === undefined || next === undefined) {
+      throw new Error("want four turns");
+    }
+    expect(rest).toEqual([]);
+    const [placed] = listsOf(first);
+    if (placed === undefined) throw new Error("the first request carries no list");
+    expect(listsOf(before)).toEqual([placed]);
+    expect(textOf(messagesOf(after).at(-1))).toBe("Third question.");
+    expect({
+      relaunch: describeDifference(firstRequestDifference(before.body, after.body)),
+      next: describeDifference(firstRequestDifference(after.body, next.body)),
+    }).toEqual({ relaunch: undefined, next: undefined });
+    expect(listsOf(next)).toEqual([placed]);
+    expect(session.answers.filter((read) => read.index > before.index)).toEqual([]);
   }
 );
 

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `provider-errors` notice for a sixth turn that ended in HTTP 429 now ends `A compaction does not clear a rate limit. Do not compact this agent.`, after the words that say what the daemon does about that turn.
+time: 2026-12-01T12:45:12Z
+custom:
+  Issue: INFRA-6536

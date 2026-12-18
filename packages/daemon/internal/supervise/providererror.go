@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -187,7 +188,7 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 	class := classifyProviderError(t.status, t.code)
 	if !t.beforeCleanTurn {
 		m.claim.ProviderErrorRun++
-		m.tellOfProviderErrors(t.model, class.cause, t.next)
+		m.tellOfProviderErrors(t.model, class, t.next)
 	}
 	m.log.Warn(t.line, append(t.attrs, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
 	if t.before != nil {
@@ -221,13 +222,21 @@ func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
 }
 
 // providerErrorClass is one provider error as classifyProviderError decides it: cause, the words
-// that name what ended the turn, and fails, the word the claim fails under for an error that
-// cannot clear, so that the claim fails, the workflow decides how to handle that failure, and the
-// ladder sends nothing again, and "" for one that can.
+// that name what ended the turn; fails, the word the claim fails under for an error that cannot
+// clear, so that the claim fails, the workflow decides how to handle that failure, and the ladder
+// sends nothing again, and "" for one that can; and advice, the sentences the notice at
+// providerErrorRunTold adds for a run this error reached the count of (tellOfProviderErrors), and
+// "" for none.
 type providerErrorClass struct {
-	cause string
-	fails FailureCause
+	cause  string
+	fails  FailureCause
+	advice string
 }
+
+// Compaction sends another provider request and rewrites the cached prefix; it cannot clear
+// a request-rate limit. The controller needs that advice in the provider-errors notice, where
+// it decides how to respond, rather than in every prompt.
+const rateLimitAdvice = "A compaction does not clear a rate limit. Do not compact this agent."
 
 // classifyProviderError maps the turn policy's class to a claim failure and
 // keeps its cause text for the claim, prompt and notice. Every transient turn
@@ -241,6 +250,9 @@ type providerErrorClass struct {
 func classifyProviderError(status int, code string) providerErrorClass {
 	f := fault.ProviderTurn(status, code, nil)
 	class := providerErrorClass{cause: f.Err.Error()}
+	if status == http.StatusTooManyRequests && f.Code != fault.CyberPolicy {
+		class.advice = rateLimitAdvice
+	}
 	if f.Class == fault.Permanent {
 		class.fails = failureCause(runtime.OutcomeProviderError)
 	}
@@ -296,16 +308,17 @@ func providerErrorTask(cause string) string {
 // what puts it there). Who is told is that callback's to decide (internal/daemon's
 // providerErrorRunReached). It is a notice rather than a hold, and it ends no run: R2 forbids an
 // attempt limit. model is the model the failed request went to, and is empty when the error named
-// none. next is what the daemon does about the turn that reached the count, in the caller's words:
-// a prompt's task is kept and sent again, and a turn that ran no prompt of the daemon's has no task
-// to send (providerErrorTurnEnded).
+// none. class is the error of the turn that reached the count (classifyProviderError): the
+// reason names its cause and ends with its advice, where it has any. next is what the daemon does
+// about that turn, in the caller's words: a prompt's task is kept and sent again, and a turn that
+// ran no prompt of the daemon's has no task to send (providerErrorTurnEnded).
 //
 // The notice reports the decision's result, the run's count, so it waits for the claim write that
 // records that count (awaitRecord, afterRecord.told): it goes once that write lands or fails owed
 // (tellProviderErrorRun), and a write the store refuses drops it. The claim is then built again
 // over the row, whose run is one turn short of the count, so the next such turn reaches the count
 // again and tells the run once.
-func (m *Machine) tellOfProviderErrors(model, cause, next string) {
+func (m *Machine) tellOfProviderErrors(model string, class providerErrorClass, next string) {
 	if m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
 		return
 	}
@@ -313,7 +326,10 @@ func (m *Machine) tellOfProviderErrors(model, cause, next string) {
 	if model != "" {
 		on = " on " + model
 	}
-	reason := fmt.Sprintf("%d turns in a row%s ended in %s; %s", m.claim.ProviderErrorRun, on, cause, next)
+	reason := fmt.Sprintf("%d turns in a row%s ended in %s; %s", m.claim.ProviderErrorRun, on, class.cause, next)
+	if class.advice != "" {
+		reason += ". " + class.advice
+	}
 	m.awaitRecord(afterRecord{told: &providerErrorNotice{claim: m.current(), model: model, reason: reason}})
 }
 

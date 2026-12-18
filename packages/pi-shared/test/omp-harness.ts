@@ -8,7 +8,15 @@
 // format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
 // bump that changes one is fixed here once.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
@@ -128,6 +136,127 @@ export function serveStandin(
     await server.stop(true);
   });
   return { requests, base: server.url.origin };
+}
+
+/** The parts of a Messages request in the order the provider's prompt cache reads them. */
+const CACHE_ORDER = ["tools", "system", "messages"] as const;
+
+/** A part of a Messages request: its tools, its system blocks or its messages. */
+export type CachePart = (typeof CACHE_ORDER)[number];
+
+/** Where a Messages request first stops repeating the one before it (`firstRequestDifference`). */
+export interface RequestDifference {
+  /** The UTF-8 byte offset of the first differing byte in the cache-order serialization. */
+  readonly offset: number;
+  /** The part of the item that differs. */
+  readonly part: CachePart;
+  /** The index of that item, a tool, a system block or a message, within its part. */
+  readonly block: number;
+}
+
+/** One item of a Messages request, serialized for `firstRequestDifference`. */
+interface CacheItem {
+  readonly part: CachePart;
+  readonly block: number;
+  readonly text: string;
+}
+
+/** The items of a Messages request body in cache order, each serialized as sent without its
+ *  `cache_control` keys, and a message whose `content` is a string as the one text block it stands
+ *  for (`withContentBlocks`). A string `system` is one block; a part the body leaves out has none,
+ *  and a part of any other shape throws, naming it. */
+function cacheItems(body: Record<string, unknown>): CacheItem[] {
+  return CACHE_ORDER.flatMap((part) => {
+    const value = body[part];
+    const items = part === "system" && typeof value === "string" ? [value] : (value ?? []);
+    if (!Array.isArray(items)) {
+      throw new Error(`a Messages request's ${part} is of type ${typeof value}, not a list`);
+    }
+    return items.map(
+      (item: unknown, block): CacheItem => ({
+        part,
+        block,
+        // The replacer leaves out every `cache_control` key, at any depth.
+        text: JSON.stringify(
+          part === "messages" ? withContentBlocks(item) : item,
+          (key, kept: unknown) => (key === "cache_control" ? undefined : kept)
+        ),
+      })
+    );
+  });
+}
+
+/** `message` with a string `content` as the one text block the Messages API takes it for, and any
+ *  other item as it is. The pin's provider sends a message's text as a text block while the block
+ *  carries a cache breakpoint, and as a string once the breakpoint has moved on: the same prompt,
+ *  which the provider's cache reads again. */
+function withContentBlocks(message: unknown): unknown {
+  if (typeof message !== "object" || message === null || !("content" in message)) return message;
+  return typeof message.content === "string"
+    ? { ...message, content: [{ type: "text", text: message.content }] }
+    : message;
+}
+
+const utf8 = new TextEncoder();
+
+/** How many leading UTF-8 bytes `a` and `b` share. */
+function sharedBytes(a: string, b: string): number {
+  const left = utf8.encode(a);
+  const right = utf8.encode(b);
+  const end = Math.min(left.length, right.length);
+  let shared = 0;
+  while (shared < end && left[shared] === right[shared]) shared++;
+  return shared;
+}
+
+/**
+ * Where the Messages request `next` first stops repeating `previous`, or undefined when it repeats
+ * all of it. The provider's prompt cache is a prefix match over the request in this order: the
+ * tools, then the system blocks, then the messages; a request reads from the cache no further than
+ * the first byte at which it differs from what an earlier request wrote, and writes it again from
+ * there. So both bodies are written in that order, each tool, system block and message serialized
+ * as sent (`JSON.stringify` of the item) but without its `cache_control` keys, at any depth: a
+ * breakpoint that moved marks where the cache is written, not what the prompt holds. For the same
+ * reason a message whose `content` is a string is written as the one text block it stands for:
+ * the host sends a user message's text as a text block while that block carries a breakpoint, and
+ * as a string once the breakpoint has moved on (`withContentBlocks`). `next` repeats `previous`
+ * when its serialization begins with the whole of `previous`'s, up to the end of its last message:
+ * messages after that are new content. Every other change is a difference: a changed or dropped
+ * message, a changed system block, a tool added, changed or removed. The offset
+ * is that of the first byte the two items at the place of the difference do not share, counted
+ * from the start of the serialization. Where the other request has an item of another part at that
+ * place, such as a tool added before the system blocks, the item named is the one of the part that
+ * comes first in cache order: the tool or system block added or removed. The messages are compared
+ * as the host sent them, the date/cwd reminder included (`ownMessages` is the read that leaves it
+ * out). Neither the model nor any other field of the bodies is compared.
+ */
+export function firstRequestDifference(
+  previous: Record<string, unknown>,
+  next: Record<string, unknown>
+): RequestDifference | undefined {
+  const after = cacheItems(next);
+  let offset = 0;
+  for (const [index, was] of cacheItems(previous).entries()) {
+    const now = after[index];
+    // `next` ends here, so its first missing byte is the difference.
+    if (now === undefined) return { offset, part: was.part, block: was.block };
+    if (now.part !== was.part || now.text !== was.text) {
+      const named = CACHE_ORDER.indexOf(now.part) < CACHE_ORDER.indexOf(was.part) ? now : was;
+      return {
+        offset: offset + sharedBytes(was.text, now.text),
+        part: named.part,
+        block: named.block,
+      };
+    }
+    offset += Buffer.byteLength(was.text);
+  }
+  return undefined;
+}
+
+/** A `firstRequestDifference` as a row prints it when it fails, or undefined when there is none. */
+export function describeDifference(difference: RequestDifference | undefined): string | undefined {
+  if (difference === undefined) return undefined;
+  return `first difference at byte ${difference.offset} in ${difference.part} block ${difference.block}`;
 }
 
 /** The stream the stand-in listener's answers and relay frames name, one for every case here. */
@@ -530,6 +659,19 @@ export interface StandinProvider {
   /** The models also take images, which makes snapcompact a compaction method they can run; text
    * only by default. */
   readonly images?: boolean;
+  /**
+   * The models reason: each row sets `reasoning: true` and an explicit `thinking` block, Anthropic
+   * adaptive thinking at the efforts low, medium and high, which Oh My Pi keeps as written; no
+   * reasoning by default. The block carries no `prefixBinding`, because a models.yml row cannot set
+   * it at the pin: the file's `thinking` schema rebuilds the block from its own keys alone
+   * (`ModelThinkingSchema`, packages/coding-agent/src/config/models-config-schema-bundle.ts) and
+   * drops it. Oh My Pi binds thinking to the prompt prefix from its catalog rule for the model's id
+   * (`fillExplicitThinking`, packages/catalog/src/compat/resolve.ts), so a case that needs a
+   * prefix-bound model, as the deployment's Claude models are, gives its provider such an id,
+   * `claude-opus-5-5` say, with this set: a reasoning row of that id under a stand-in provider
+   * reads back with `prefixBinding` true, a row of `standin-model` without it.
+   */
+  readonly reasoning?: boolean;
   /** The API the provider speaks: Anthropic Messages under `${base}/anthropic` by default, or
    * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
    * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
@@ -567,7 +709,7 @@ export function standinModelsYml(
 ): string {
   return [
     "providers:",
-    ...providers.flatMap(({ provider, models, images, api }) => [
+    ...providers.flatMap(({ provider, models, images, reasoning, api }) => [
       `  ${provider}:`,
       `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
       "    auth: apiKey",
@@ -577,7 +719,12 @@ export function standinModelsYml(
       ...models.flatMap((id) => [
         `      - id: ${id}`,
         `        name: Stand-in ${id}`,
-        "        reasoning: false",
+        ...(reasoning === true
+          ? [
+              "        reasoning: true",
+              "        thinking: {mode: anthropic-adaptive, efforts: [low, medium, high]}",
+            ]
+          : ["        reasoning: false"]),
         `        input: ${images === true ? "[text, image]" : "[text]"}`,
         "        contextWindow: 200000",
         "        maxTokens: 8000",
@@ -654,17 +801,52 @@ export interface Rpc {
   readonly pid: number;
 }
 
+/** A skill of the profile's own, as `writeStandinSkills` writes it. */
+export interface StandinSkill {
+  /** The skill's name: its directory and its frontmatter `name`. */
+  readonly name: string;
+  /** Its frontmatter `description`, which Oh My Pi requires of a profile's skill. */
+  readonly description: string;
+  /** What follows the frontmatter; empty by default. */
+  readonly body?: string;
+}
+
+/**
+ * Makes `skills` the skills of the profile under `home`, and nothing else: each is
+ * `<name>/SKILL.md` under `.omp/agent/skills`, the user directory the pin's own skill provider
+ * scans (`loadSkills`, packages/coding-agent/src/discovery/builtin.ts), with the frontmatter
+ * `name` and `description` that scan reads, and which skips a skill without a description
+ * (`scanSkillsFromDir`, discovery/helpers.ts), then `body`. The directory is written afresh at each
+ * call, so a skill an earlier call wrote and `skills` leaves out is gone.
+ */
+function writeStandinSkills(home: string, skills: readonly StandinSkill[]): void {
+  const directory = path.join(home, ".omp", "agent", "skills");
+  rmSync(directory, { recursive: true, force: true });
+  for (const { name, description, body = "" } of skills) {
+    mkdirSync(path.join(directory, name), { recursive: true });
+    writeFileSync(
+      path.join(directory, name, "SKILL.md"),
+      [
+        "---",
+        `name: ${JSON.stringify(name)}`,
+        `description: ${JSON.stringify(description)}`,
+        "---",
+        body,
+        "",
+      ].join("\n")
+    );
+  }
+}
+
 /**
  * Starts `omp --mode rpc` in `workspace` with only `extensions` loaded — absolute paths, since this
  * module lives in another package than its callers (pass `path.join(import.meta.dir, …)`) — no
- * skills, rules, LSP or title call, its transcripts under `sessions`, `home` as HOME and `bin`, when
- * given, first on PATH. With `skills` omp discovers skills as a session does, from `home`,
- * `workspace` and the loaded extensions: `--no-skills` leaves the session no skill at all, so a
- * `skill://` URL names no file for any tool. `args` go on the command line after those flags,
- * which is where a second life of one pane names `--resume <session>`. `onFrame` gets each RPC
- * frame omp prints, in order.
- * Both of omp's streams are read to the end, so a full pipe never blocks it, and the child is
- * killed at cleanup.
+ * rules, LSP or title call, its transcripts under `sessions`, `home` as HOME and `bin`, when given,
+ * first on PATH. `skills: true` enables discovery from the home, workspace and extensions; a skill
+ * array also replaces the profile's own skills before launch (`writeStandinSkills`). Otherwise
+ * `--no-skills` prevents discovery. Description compression may send background requests
+ * (`isSkillHint`) when discovery is enabled. `args` follow the harness flags, allowing a later
+ * life to name `--resume <session>`. Both streams are drained so a full pipe never blocks omp.
  */
 export function spawnRpc(
   binary: string,
@@ -674,13 +856,16 @@ export function spawnRpc(
     readonly workspace: string;
     readonly sessions: string;
     readonly bin?: string;
-    readonly skills?: boolean;
+    readonly skills?: boolean | readonly StandinSkill[];
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
     readonly onFrame: (frame: object) => void;
   },
   cleanup: Cleanup
 ): Rpc {
+  if (options.skills !== undefined && typeof options.skills !== "boolean") {
+    writeStandinSkills(options.home, options.skills);
+  }
   const child = Bun.spawn(
     [binary, "--mode", "rpc", ...ompFlags(options), ...(options.args ?? [])],
     {
@@ -728,18 +913,17 @@ export function spawnRpc(
   };
 }
 
-/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded, and no
- *  skills unless `skills` is set. */
+/** The flags shared by RPC and interactive sessions, with skill discovery disabled by default. */
 function ompFlags(options: {
   readonly extensions: readonly string[];
   readonly workspace: string;
   readonly sessions: string;
-  readonly skills?: boolean;
+  readonly skills?: boolean | readonly StandinSkill[];
 }): string[] {
   return [
     "--no-extensions",
     ...options.extensions.flatMap((file) => ["-e", file]),
-    ...(options.skills === true ? [] : ["--no-skills"]),
+    ...(options.skills === undefined || options.skills === false ? ["--no-skills"] : []),
     "--no-rules",
     "--no-lsp",
     "--no-title",
@@ -883,9 +1067,32 @@ export function spawnInteractive(
 
 /**
  * The Anthropic Messages stream for one scripted reply. `inputTokens` is the input usage its
- * `message_start` reports, which a caller raises to push the session past a compaction threshold.
+ * `message_start` reports, 5 unless given, which a caller raises to push the session past a
+ * compaction threshold.
+ *
+ * `cache` is what the reply says it did with the prompt cache: `message_start`'s usage then carries
+ * `read` as `cache_read_input_tokens`, `write` as `cache_creation_input_tokens`, and `write` again as
+ * the five-minute part of the split `cache_creation`. The pin's Anthropic provider reads them there
+ * into the reply's `cacheRead` and `cacheWrite`, and the split, through `applyAnthropicUsageExtras`,
+ * into `usage.cttl` (packages/ai/src/providers/anthropic.ts); the `message_delta` carries none of
+ * them, so the provider keeps those. A reply without `cache` used no cache, and Oh My Pi infers a
+ * live prompt-cache entry only from a reply that read or wrote it (`scanBranchPromptCache`,
+ * packages/coding-agent/src/session/agent-session.ts), while its restore of a transcript's stored
+ * prompt needs a live entry (`transcriptPromptCacheLive`, which `#restoreStoredPrompt` in
+ * session/session-tools.ts asks). The split is the five-minute one because the stand-in is an
+ * API-key provider with a local `baseUrl`, for which `resolvePromptCacheTier`
+ * (session/cache-warmer.ts) gives `short`: it is no OAuth seat, and off Anthropic's own endpoint
+ * its models do not support long retention (`resolveAnthropicPolicy`,
+ * packages/catalog/src/compat/resolve.ts). A one-hour split would mark the entry `long`
+ * (`observedPromptCacheTier`), a retention change against the `short` the next request asks for,
+ * which makes the entry not live (`#inferredPromptCacheEntry`).
  */
-export function messageStream(blocks: readonly Block[], id: string, inputTokens = 5): string {
+export function messageStream(
+  blocks: readonly Block[],
+  id: string,
+  inputTokens = 5,
+  cache?: { readonly read: number; readonly write: number }
+): string {
   const events: [string, unknown][] = [
     [
       "message_start",
@@ -899,7 +1106,20 @@ export function messageStream(blocks: readonly Block[], id: string, inputTokens 
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: inputTokens, output_tokens: 1 },
+          usage: {
+            input_tokens: inputTokens,
+            output_tokens: 1,
+            ...(cache === undefined
+              ? {}
+              : {
+                  cache_read_input_tokens: cache.read,
+                  cache_creation_input_tokens: cache.write,
+                  cache_creation: {
+                    ephemeral_5m_input_tokens: cache.write,
+                    ephemeral_1h_input_tokens: 0,
+                  },
+                }),
+          },
         },
       },
     ],
@@ -1151,6 +1371,28 @@ export function isSummarization(request: Request): boolean {
   );
 }
 
+/** The text pieces of one message: its string content, or each of its text blocks. */
+export function textsOf(message: unknown): string[] {
+  if (typeof message !== "object" || message === null || !("content" in message)) return [];
+  const { content } = message;
+  if (typeof content === "string") return [content];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((block: unknown) =>
+    typeof block === "object" && block !== null && "text" in block && typeof block.text === "string"
+      ? [block.text]
+      : []
+  );
+}
+
+/** Whether a Messages request is Oh My Pi's ask for a skill's routing hint
+ *  (`prompts/skills/compress-description.md` at the pin), which it sends in the background for
+ *  each skill whose hint the profile does not hold yet: no turn of the session. */
+export function isSkillHint(request: Request): boolean {
+  return textsOf(ownMessages(request.body).at(-1)).some((text) =>
+    text.startsWith("Compress into one routing hint")
+  );
+}
+
 /** The text of a Messages request's system prompt: its string, or its text blocks joined. */
 export function systemText(request: Request): string {
   const { system } = request.body;
@@ -1336,6 +1578,10 @@ export interface LegionPaneOptions {
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
    *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
   readonly extensions?: readonly string[];
+  /** The Legion plugin every life of the pane loads, by its root as a pod passes it: this
+   *  checkout's package by default, or a packed copy whose text a case changes between lives, as
+   *  a relaunch onto another build of the plugin finds it. */
+  readonly legionPlugin?: string;
   /** Lines appended to the profile's config.yml (`writeStandinProfile`), which is where a case
    * puts the settings its pane runs under — a fallback chain, say. */
   readonly config?: readonly string[];
@@ -1380,7 +1626,7 @@ export interface LegionPaneOptions {
    * here: a case about what the role's own plugin gives its session needs the real discovery
    * (`pi-legion/extensions/legion-role-skills-omp.test.ts`).
    */
-  readonly skills?: boolean;
+  readonly skills?: boolean | readonly StandinSkill[];
   /** Gets each RPC frame omp prints, in order, in every life of the pane, for a case that waits on
    * a frame of its own (a model change, a run's end that the host marks as not terminal). */
   readonly onFrame?: (frame: object) => void;
@@ -1404,7 +1650,7 @@ export interface TranscriptRecord {
 
 /** The entries of `customType` among `entries` (each a transcript line parsed whole), in order:
  *  each an object, not null, whose `customType` is that one. */
-function customEntriesIn(
+export function customEntriesIn(
   entries: readonly unknown[],
   customType: string
 ): Readonly<Record<string, unknown>>[] {
@@ -1457,15 +1703,37 @@ export interface LegionPane {
    * Runs omp again over this pane's own transcript (`--resume <session>`), in the same scratch
    * root and against the same stand-in, and settles it as the first life settled: what the
    * daemon does when it relaunches a worker whose process is gone. `replies` are appended to the
-   * script the first life left, and `prompt` is the assignment — or assignments and steps — the
-   * second life is given.
+   * script the first life left, `prompt` is the assignment — or assignments and steps — the
+   * second life is given, and `life` is what that life starts with otherwise than the first.
    */
   readonly resume: (
     replies: readonly Reply[],
-    prompt: string | readonly (string | PaneStep)[]
+    prompt: string | readonly (string | PaneStep)[],
+    life?: PaneLife
   ) => Promise<void>;
   /** The pane's issue workspace. */
   readonly workspace: string;
+}
+
+/** What a life `LegionPane.resume` runs starts with otherwise than the pane's first life. */
+export interface PaneLife {
+  /** The flags omp starts with, in place of `LegionPaneOptions.args`: a model the relaunch
+   *  names, say. */
+  readonly args?: readonly string[];
+  /** The profile's skills, in place of `LegionPaneOptions.skills`: the list a relaunch finds. */
+  readonly skills?: boolean | readonly StandinSkill[];
+  /** Runs once every prompt's run of the life has settled, before the life ends, with its RPC, as
+   *  the first life's `LegionPaneOptions.whileUp` does; a life given none runs none. */
+  readonly whileUp?: (rpc: Rpc) => Promise<void>;
+}
+
+/** The claim token of a Legion test pane, which also names its Envoy role. */
+export function legionPaneClaimToken({
+  name,
+  issue,
+  role,
+}: Pick<LegionPaneOptions, "name" | "issue" | "role">): string {
+  return `legion-${name}-${issue.toLowerCase()}-${role}`;
 }
 
 /**
@@ -1486,7 +1754,7 @@ export async function runLegionPane(
   cleanup: Cleanup
 ): Promise<LegionPane> {
   const { name, role, tree, issue } = options;
-  const claimToken = `legion-${name}-${issue.toLowerCase()}-${role}`;
+  const claimToken = legionPaneClaimToken(options);
   // The pane's secrets: the boot token its registration spends, the secret the stand-in daemon
   // answers it with, and its Dispatch bearer.
   const bootToken = fixtureSecret("boot");
@@ -1612,23 +1880,26 @@ export async function runLegionPane(
   );
 
   /**
-   * One life of the pane: omp started with `args` on its command line, given each prompt of
-   * `prompts` once the run the one before it started has settled, and left once the last has
-   * settled. A `PaneStep` among them is awaited in place of a prompt, and the run it starts is
-   * settled as a prompt's is. A run has settled when the RPC stream reports its terminal
-   * agent_end: a continuation the host scheduled (the follow-up) starts its turn before that,
-   * under the same run. A steer the extension sends from `agent_end`, and a turn the pane's own
-   * timer or a background job's end starts, come after that frame instead, so a case whose run
-   * goes on past it names the fact its run ends on (`settledWhen`).
+   * One life of the pane: omp started with the life's flags (`life.args`, else the pane's), then
+   * `resumeArgs`, on its command line, and the life's skills (`life.skills`, else the pane's),
+   * given each prompt of `prompts` once the run the one before it started has settled, and left
+   * once the last has settled and `life.whileUp` has run. A `PaneStep` among them is awaited in
+   * place of a prompt, and the run it starts is settled as a prompt's is. A run has settled when
+   * the RPC stream reports its terminal agent_end: a continuation the host scheduled (the
+   * follow-up) starts its turn before that, under the same run. A steer the extension sends from
+   * `agent_end`, and a turn the pane's own timer or a background job's end starts, come after that
+   * frame instead, so a case whose run goes on past it names the fact its run ends on
+   * (`settledWhen`).
    */
   const live = async (
     prompts: readonly (string | PaneStep)[],
-    args: readonly string[],
-    whileUp?: (rpc: Rpc) => Promise<void>
+    resumeArgs: readonly string[],
+    life: PaneLife
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     /** How many turns the gateway had taken when the host last ended a run. */
     let endedAtTurns = -1;
+    const skills = life.skills ?? options.skills;
     const rpc = spawnRpc(
       binary,
       {
@@ -1640,14 +1911,14 @@ export async function runLegionPane(
           // extension and the root's agents/ for the task catalog, which the bare extension file
           // gives no session.
           path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          path.resolve(import.meta.dir, "../../pi-legion"),
+          options.legionPlugin ?? path.resolve(import.meta.dir, "../../pi-legion"),
         ],
         home,
         workspace,
         sessions,
         bin,
-        args,
-        ...(options.skills === undefined ? {} : { skills: options.skills }),
+        args: [...(life.args ?? []), ...resumeArgs],
+        ...(skills === undefined ? {} : { skills }),
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: options.nats,
@@ -1704,11 +1975,14 @@ export async function runLegionPane(
         );
       }
     }
-    if (whileUp !== undefined) await Promise.race([whileUp(rpc), rpc.closed]);
+    if (life.whileUp !== undefined) await Promise.race([life.whileUp(rpc), rpc.closed]);
     await rpc.end();
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, options.args ?? [], options.whileUp);
+  await live(prompts, [], {
+    ...(options.args === undefined ? {} : { args: options.args }),
+    ...(options.whileUp === undefined ? {} : { whileUp: options.whileUp }),
+  });
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather
@@ -1744,12 +2018,13 @@ export async function runLegionPane(
     transcriptEntries: async (customType) =>
       customEntriesIn(await transcript(), customType).map(({ data }) => data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
-    resume: async (more, prompt) => {
+    resume: async (more, prompt, life = {}) => {
       scripted.push(...more);
-      await live(typeof prompt === "string" ? [prompt] : prompt, [
-        "--resume",
-        await resumeId(sessions),
-      ]);
+      await live(
+        typeof prompt === "string" ? [prompt] : prompt,
+        ["--resume", await resumeId(sessions)],
+        life
+      );
     },
     workspace,
   };

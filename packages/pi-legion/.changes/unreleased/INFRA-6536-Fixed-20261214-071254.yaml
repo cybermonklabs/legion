@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A controller that resumes its session now carries the messages of its job and open records that
+  the session already sent, where they went, in each request it makes before the daemon answers its
+  registration (dispatch://INFRA-6536). Such a request is a side turn, such as a person's BTW from
+  Dispatch to a controller the daemon just relaunched. It left those messages out before, so it
+  differed from the last main request before the relaunch from the first such message on, and the
+  provider wrote everything after that message to its cache again. A request before the
+  registration still reads nothing from Dispatch and adds no such message of its own.
+time: 2026-12-14T07:12:54Z
+custom:
+  Issue: INFRA-6536

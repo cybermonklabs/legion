@@ -285,7 +285,11 @@ import {
   readLateCommandReceipt,
   recordLateCommandReceipt,
 } from "../src/dispatch-command-receipts";
-import { withDispatchFirst } from "../src/dispatch-first";
+import {
+  DISPATCH_FIRST_SENT_ENTRY,
+  dispatchFirstChange,
+  withDispatchFirst,
+} from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
@@ -315,7 +319,9 @@ import {
   carriedAnswers,
   isPrivateContextRequest,
   LEGACY_OMISSIONS,
+  type SessionAnswersRequest,
   withSessionAnswers,
+  withSessionAnswersSent,
 } from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
 import {
@@ -885,6 +891,9 @@ function envoySkillsDirectory(): string {
 
 // Read once at load, so a plugin packed without the skill fails to load naming the file. A throw
 // inside the `context` handler would not do that: Oh My Pi catches it and sends the request anyway.
+// A session that already sent another text, or recorded that it sent none, keeps sending what it
+// sent until its next compaction (`withDispatchFirst`), and gets this one once at its tail
+// (`dispatchFirstChange`).
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 // The `dispatch` command this plugin ships: `bin/` is one directory above this module in both
@@ -1055,11 +1064,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Legion finds, and this instance pushes no claim instance onto it (first wins).
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
   // Dispatch and Envoy as this session starts with them, each resolved on its own from the
-  // session's envoy.json (`CONFIG_FILE`) and the variables over it. The dispatch-first context is
-  // injected only where Dispatch is on at load. Dispatch's URL and token are re-read on every use
-  // (`dispatchConfigFor`), so a Dispatch that moved - a new dispatch.serverUrl in envoy.json -
-  // takes effect without /reload-plugins, and a file that has since broken fails with its own
-  // error instead of quietly using the stale endpoint.
+  // session's envoy.json (`CONFIG_FILE`) and the variables over it. The dispatch-first context
+  // this process loaded is injected only where Dispatch is on at load. Dispatch's URL and token
+  // are re-read on every use (`dispatchConfigFor`), so a Dispatch that moved - a new
+  // dispatch.serverUrl in envoy.json - takes effect without /reload-plugins, and a file that has
+  // since broken fails with its own error instead of quietly using the stale endpoint.
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
@@ -7192,7 +7201,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return resolveEnvoySession(context.sessionManager.getSessionFile());
   };
 
+  // A session whose branch shows it reading another dispatch-first text than this process loaded,
+  // which a process of another plugin build sent, or no text, because a process with Dispatch off
+  // made its requests, gets the loaded text once as a hidden message after its last message
+  // (`dispatchFirstChange`). Oh My Pi appends a `nextTurn` message with no `triggerTurn` to an idle
+  // session at once, to the agent's messages and to the session file
+  // (`AgentSession.sendCustomMessage` at the pin), so every later request carries it at that
+  // place, after every byte the requests before it sent. With Dispatch off at load the session
+  // gets no such message, and keeps what it sent until its next compaction.
+  const tellDispatchFirstChange = (context: SessionContext): void => {
+    if (!atStart.dispatch.enabled) return;
+    const message = dispatchFirstChange(
+      context.sessionManager.getBranch?.() ?? [],
+      DISPATCH_FIRST_CONTEXT
+    );
+    if (message !== undefined) {
+      void pi.sendMessage(message, { deliverAs: "nextTurn", triggerTurn: false });
+    }
+  };
+
   pi.on("session_start", async (_event, context) => {
+    // This runs before the handler's first await. A subagent's branch holds no text that another
+    // process sent, so a subagent gets no message.
+    tellDispatchFirstChange(context);
     if (await isSubagent(context)) return;
     // The host's exit stops this session as its `session_shutdown` does (`stopSession`): in RPC
     // mode a SIGTERM emits no `session_shutdown`. Once per instance, and never for a subagent's,
@@ -7276,6 +7307,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // which can publish the transcript and log a failed publish outside the tell gate, and again
     // after its wait.
     if (shuttingDown || (subagent ?? (await isSubagent(context))) || shuttingDown) return;
+    tellDispatchFirstChange(context);
     const host = context.sessionManager.getSessionId();
     noteMove(host, { kind: reason });
     lastHeard = host;
@@ -7629,138 +7661,160 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return NO_TAKES;
   };
 
-  if (atStart.dispatch.enabled || inbound) {
-    // Every card in a request says when this session got it, beside when it was sent
-    // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
-    // for the present time. Every session that reaches Dispatch, Legion panes and `task` subagents
-    // included, also carries the dispatch-first skill on every request at the head, where its
-    // bytes never change, and on every request of its main loop what people wrote to it: every
-    // answers message an earlier request sent, which the session records and each request
-    // rebuilds at its old place with its old bytes, and a new one after the last message when the
-    // read shows a change (`withSessionAnswers`). The host runs this handler on its side turns,
-    // its handoff prompt and a remote compaction's conversions too; `withSessionAnswers` leaves
-    // the answers off those and records nothing for them. Oh My Pi hands this handler no abort
-    // signal: it races the handler against the run's own and drops what an aborted handler
-    // returns, and the handler goes on to its read, which it shares and which goes on to fill the
-    // cache, and to its decision and its record, which come after those of every earlier request
-    // of the session, so the request after it rebuilds what it recorded (`withSessionAnswers`).
-    pi.on("context", async (event, context) => {
-      // The host's own live id, as `message_end` reads it: this one process serves one session at
-      // a time and moves between them, and a session that followed the same topic reads the same
-      // event when its own host writes it, not when the session before it did (`../src/card-age`).
-      // It is also the session the request is built from, as it began: the host can move to
-      // another session while the read waits, and an answers message this request sent, like the
-      // branch it reads again after the read, belongs to this one alone.
-      const id = context.sessionManager.getSessionId();
-      const mainContext = sessionID !== "" && id !== "" && !isPrivateContextRequest(event.messages);
-      let branch: readonly unknown[] | undefined;
-      const readBranch = () => (branch ??= context.sessionManager.getBranch?.() ?? []);
-      if (mainContext) recordStreamBranchEvents(id, context, readBranch);
-      const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
-      if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
-      const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
-      if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
-      const branchForAnswers = (session: string): (() => readonly unknown[]) | undefined => {
-        if (session === "" || session === id) return undefined;
-        const manager = liveAgentSession(session)?.sessionManager;
-        const initial = manager?.getBranch?.() ?? [];
-        return () =>
-          manager?.getSessionId() === session ? (manager.getBranch?.() ?? initial) : initial;
-      };
-      const knownAnswersSession =
-        sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
-      let answersBranch = branchForAnswers(knownAnswersSession);
-      // The session whose list the request reads, once its read resolved it: the one whose
-      // record of the people's messages it took decides which targeted messages the list holds.
-      let answersSession = knownAnswersSession;
-      const resolveAnswersSession = async (): Promise<string> => {
-        const session = await replyAddress(context, id);
-        answersSession = session;
-        if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
-        return session;
-      };
-      const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
-        // The session's branch, read before the read and again after it: undefined once the host
-        // is on another session than `id`, whose branch is not this request's, and the request
-        // then decides from the branch as it began, and `record` below writes nothing.
-        branch: () =>
-          context.sessionManager.getSessionId() === id
-            ? (context.sessionManager.getBranch?.() ?? [])
-            : undefined,
-        session: context.sessionManager,
-        id,
-        // Read off the live `AgentSession` (`liveSessionCompacting`). A session the registry does
-        // not list reads as not compacting. It is read after the read too, so it asks about `id`,
-        // the session the request was built from, and not the one the host may have moved to
-        // while the read waited.
-        compacting: () => liveSessionCompacting(id),
-        read: async () => sessionAnswersText(await resolveAnswersSession()),
-        withdrawals: () => answersBranch?.(),
-        takes: () => answersTakes(answersSession, context.sessionManager, id),
-        legacySnapshot: async (text, reason) => {
-          await resolveAnswersSession();
-          const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
-          if (url === undefined || answersSession === "") return undefined;
-          return recoverSessionAnswersSnapshot(text, {
-            session: answersSession,
-            url,
-            env: process.env,
-            reason,
-          });
-        },
-        legacyFallback: (source) =>
-          logger.warn(
-            source === "cache"
-              ? "envoy: rebuilding an older extension copy's answers list from its exact matching local cache"
-              : "envoy: no local cache matches the older extension copy's answers list; using the ordinary bounded ordered read",
-            { sessionID: id }
-          ),
-        legacyOmitted: (cause) =>
-          logger.warn(
-            `envoy: ${LEGACY_OMISSIONS[cause].log}. This request omits only that list and keeps the current list, the omission notice or the failure line.`,
-            { sessionID: id }
-          ),
-        // The answers message this request appends goes into the session file as it is sent, so
-        // every later request, and the first of a process that resumes the session, rebuilds it
-        // where it went. The write is guarded as `recordNotice` is: when the host moved to another
-        // session while the read waited, the entry would land in that session's file, so nothing
-        // is written and the log says so; the request still carries the message.
-        record: (entry) => {
-          if (context.sessionManager.getSessionId() !== id) {
-            logger.warn(
-              "envoy: the message of people's answers this request sent was not recorded: the host moved to another session while the request waited on the read"
-            );
-            return;
-          }
-          try {
-            pi.appendEntry(ANSWERS_SENT_ENTRY, entry);
-          } catch (error) {
-            logger.warn(
-              "envoy: the message of people's answers this request sent could not be recorded in the session file",
-              { error: messageFor(error) }
-            );
-            return;
-          }
-          if (mainContext) recordStreamBranchEvents(id, context);
-        },
-        // The first failed read of a failure episode, which runs until a read Dispatch answers,
-        // whether the request shows the model a message for it (the failure line, or the cached
-        // list when it shows something new, after the last message) or keeps the answers messages
-        // sent, which do not name this read's failure. Logged once per episode, so a lasting
-        // failure logs one line. The reason is this copy's read's own, as its failure line would
-        // carry it, or the sentence an older copy's read line names, as that copy's renderer wrote
-        // it, ending with a full stop, `?` or `!`.
-        readFailed: (reason, shown) =>
-          logger.warn(
-            shown
-              ? `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`
-              : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
-          ),
-      });
-      const result = messages ?? withSkill ?? aged;
-      return result === undefined ? undefined : { messages: result };
+  // Every card in a request says when this session got it, beside when it was sent
+  // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
+  // for the present time. Every session that reaches Dispatch, Legion panes and `task` subagents
+  // included, also carries the dispatch-first skill on every request at the head, where its
+  // bytes change only at a compaction (`withDispatchFirst`), and on every request of its main
+  // loop what people wrote to it: every answers message an earlier request sent, which the
+  // session records and each request rebuilds at its old place with its old bytes, and a new one
+  // after the last message when the read shows a change (`withSessionAnswers`). The host runs
+  // this handler on its side turns, its handoff prompt and a remote compaction's conversions too;
+  // `withSessionAnswers` reads nothing for those, carries the answers messages sent where they
+  // went, and records nothing for them. A process that started with Dispatch off reads nothing:
+  // it carries the skill text and the answers messages an earlier process sent, where they went
+  // (`withSessionAnswersSent`), and, with Envoy's inbound off too, gives a card only the time the
+  // session records for it. Oh My Pi hands this handler no abort signal: it races the handler
+  // against the run's own and drops what an aborted handler returns, and the handler goes on to
+  // its read, which it shares and which goes on to fill the cache, and to its decision and its
+  // record, which come after those of every earlier request of the session, so the request after
+  // it rebuilds what it recorded (`withSessionAnswers`).
+  pi.on("context", async (event, context) => {
+    // The host's own live id, as `message_end` reads it: this one process serves one session at
+    // a time and moves between them, and a session that followed the same topic reads the same
+    // event when its own host writes it, not when the session before it did (`../src/card-age`).
+    // It is also the session the request is built from, as it began: the host can move to
+    // another session while the read waits, and an answers message this request sent, like the
+    // branch it reads again after the read, belongs to this one alone.
+    const id = context.sessionManager.getSessionId();
+    const mainContext = sessionID !== "" && id !== "" && !isPrivateContextRequest(event.messages);
+    let branch: readonly unknown[] | undefined;
+    const readBranch = () => (branch ??= context.sessionManager.getBranch?.() ?? []);
+    if (mainContext) recordStreamBranchEvents(id, context, readBranch);
+    const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current(), {
+      newCards: atStart.dispatch.enabled || inbound,
     });
-  }
+    // No await separates this branch read from the record, so both belong to the same session.
+    const withSkill = withDispatchFirst(aged ?? event.messages, {
+      entries: context.sessionManager.getBranch?.() ?? [],
+      loaded: atStart.dispatch.enabled ? DISPATCH_FIRST_CONTEXT : undefined,
+      record: (sent) => {
+        try {
+          pi.appendEntry(DISPATCH_FIRST_SENT_ENTRY, sent);
+        } catch (error) {
+          logger.warn(
+            "envoy: which dispatch-first message this request sent, if any, could not be recorded in the session file",
+            { error: messageFor(error) }
+          );
+        }
+      },
+    });
+    if (mainContext && atStart.dispatch.enabled && withSkill !== undefined) {
+      recordStreamDispatchFirst(id, context);
+    }
+    const branchForAnswers = (session: string): (() => readonly unknown[]) | undefined => {
+      if (session === "" || session === id) return undefined;
+      const manager = liveAgentSession(session)?.sessionManager;
+      const initial = manager?.getBranch?.() ?? [];
+      return () =>
+        manager?.getSessionId() === session ? (manager.getBranch?.() ?? initial) : initial;
+    };
+    const knownAnswersSession =
+      sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
+    let answersBranch = branchForAnswers(knownAnswersSession);
+    // The session whose list the request reads, once its read resolved it: the one whose
+    // record of the people's messages it took decides which targeted messages the list holds.
+    let answersSession = knownAnswersSession;
+    const resolveAnswersSession = async (): Promise<string> => {
+      const session = await replyAddress(context, id);
+      answersSession = session;
+      if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
+      return session;
+    };
+    const answers: SessionAnswersRequest = {
+      // The session's branch, read before the read and again after it: undefined once the host
+      // is on another session than `id`, whose branch is not this request's, and the request
+      // then decides from the branch as it began, and `record` below writes nothing.
+      branch: () =>
+        context.sessionManager.getSessionId() === id
+          ? (context.sessionManager.getBranch?.() ?? [])
+          : undefined,
+      session: context.sessionManager,
+      id,
+      // Read off the live `AgentSession` (`liveSessionCompacting`). A session the registry does
+      // not list reads as not compacting. It is read after the read too, so it asks about `id`,
+      // the session the request was built from, and not the one the host may have moved to
+      // while the read waited.
+      compacting: () => liveSessionCompacting(id),
+      read: async () => sessionAnswersText(await resolveAnswersSession()),
+      withdrawals: () => answersBranch?.(),
+      takes: () => answersTakes(answersSession, context.sessionManager, id),
+      legacySnapshot: async (text, reason) => {
+        await resolveAnswersSession();
+        const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
+        if (url === undefined || answersSession === "") return undefined;
+        return recoverSessionAnswersSnapshot(text, {
+          session: answersSession,
+          url,
+          env: process.env,
+          reason,
+        });
+      },
+      legacyFallback: (source) =>
+        logger.warn(
+          source === "cache"
+            ? "envoy: rebuilding an older extension copy's answers list from its exact matching local cache"
+            : "envoy: no local cache matches the older extension copy's answers list; using the ordinary bounded ordered read",
+          { sessionID: id }
+        ),
+      legacyOmitted: (cause) =>
+        logger.warn(
+          `envoy: ${LEGACY_OMISSIONS[cause].log}. This request omits only that list and keeps the current list, the omission notice or the failure line.`,
+          { sessionID: id }
+        ),
+      // The answers message this request appends goes into the session file as it is sent, so
+      // every later request, and the first of a process that resumes the session, rebuilds it
+      // where it went. The write is guarded as `recordNotice` is: when the host moved to another
+      // session while the read waited, the entry would land in that session's file, so nothing
+      // is written and the log says so; the request still carries the message.
+      record: (entry) => {
+        if (context.sessionManager.getSessionId() !== id) {
+          logger.warn(
+            "envoy: the message of people's answers this request sent was not recorded: the host moved to another session while the request waited on the read"
+          );
+          return;
+        }
+        try {
+          pi.appendEntry(ANSWERS_SENT_ENTRY, entry);
+        } catch (error) {
+          logger.warn(
+            "envoy: the message of people's answers this request sent could not be recorded in the session file",
+            { error: messageFor(error) }
+          );
+          return;
+        }
+        if (mainContext) recordStreamBranchEvents(id, context);
+      },
+      // The first failed read of a failure episode, which runs until a read Dispatch answers,
+      // whether the request shows the model a message for it (the failure line, or the cached
+      // list when it shows something new, after the last message) or keeps the answers messages
+      // sent, which do not name this read's failure. Logged once per episode, so a lasting
+      // failure logs one line. The reason is this copy's read's own, as its failure line would
+      // carry it, or the sentence an older copy's read line names, as that copy's renderer wrote
+      // it, ending with a full stop, `?` or `!`.
+      readFailed: (reason, shown) =>
+        logger.warn(
+          shown
+            ? `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`
+            : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
+        ),
+    };
+    const messages = atStart.dispatch.enabled
+      ? await withSessionAnswers(withSkill ?? aged ?? event.messages, answers)
+      : withSessionAnswersSent(withSkill ?? aged ?? event.messages, answers);
+    const result = messages ?? withSkill ?? aged;
+    return result === undefined ? undefined : { messages: result };
+  });
 
   // A typed user turn begins one nudge period. The shared arming path also handles a
   // person-authored Dispatch card before its agent-initiated run starts. The host runs

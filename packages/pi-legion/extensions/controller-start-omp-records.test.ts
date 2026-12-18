@@ -7,9 +7,17 @@ import {
   useDispatchCliDirectories,
 } from "@legion/envoy-client/test/dispatch-cli-live";
 import { type DispatchStack, dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
-import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
+import { HANDOFF_PROMPT } from "@legion/pi-shared/context-request";
+import {
+  describeDifference,
+  firstRequestDifference,
+  ompNatsGuard,
+  ownMessages,
+  textsOf,
+} from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
+import { REREAD_MARKER } from "../src/controller-open-records";
 import {
   type ClosedRequest,
   closeRequest,
@@ -386,6 +394,48 @@ test.skipIf(skip || !dispatchStackEnabled)(
       const read = await live.asPerson<unknown>("GET", `/api/v1/comments/${comment.id}`);
       return JSON.stringify(read).includes(commentReply) || undefined;
     });
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// The handoff converts the conversation the main loop's requests sent and adds its own prompt
+// after it, so the provider reads the cache those requests wrote only as far as the handoff's
+// request repeats them byte for byte. The controller's start request ends with the re-read
+// message, here the one a read with no Dispatch to reach gives, so the handoff repeats that
+// request only where it carries that message at the place the start request carried it, and adds
+// no re-read of its own. Under `keepRecentTokens: 1` the handoff has the start turn to summarize:
+// it refuses a conversation it would keep whole.
+test.skipIf(skip)(
+  "L11: the handoff's request repeats the controller's main request before it through the re-read message that request carried",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const ready = newHold();
+    const session = await startDaemonController({
+      ready,
+      config: ["compaction:", "  keepRecentTokens: 1"],
+    });
+    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+    ready.release();
+    await session.state();
+    session.deliver(START_MESSAGE);
+    const start = await session.nextTurn("the start turn's model request");
+    const sent = rereadIn(start.request).rereads;
+    expect(sent).toHaveLength(1);
+    expect(textsOf(ownMessages(start.request.body).at(-1))[0]).toStartWith(REREAD_MARKER);
+    start.reply("Start procedure done.");
+    await session.until("the start turn to settle", async () =>
+      (await session.state()).isSettled ? true : undefined
+    );
+
+    const handingOff = session.handoff();
+    const handoff = await session.nextTurn("the handoff's model request");
+    handoff.reply("Handoff document: the controller has started and holds no open record.");
+    await handingOff;
+    expect(textsOf(ownMessages(handoff.request.body).at(-1))[0]).toStartWith(HANDOFF_PROMPT);
+    expect(
+      describeDifference(firstRequestDifference(start.request.body, handoff.request.body))
+    ).toBeUndefined();
+    expect(rereadIn(handoff.request).rereads).toEqual(sent);
   },
   COLD_PANE_GUARD_MS
 );

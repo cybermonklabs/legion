@@ -916,7 +916,8 @@ child's own architect's claim to the architect above that child and the controll
 and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
-a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
+a turn says that the daemon sends no task again for it. A notice whose sixth turn ended in HTTP 429
+ends `A compaction does not clear a rate limit. Do not compact this agent.` The run goes back to zero three ways: at a
 turn of that claim that ends with no provider error (for a Claude Code claim, the bridge numbers
 each turn's report by when the provider answered its last own step: such a turn's clean report
 ends the run only if no report of a later turn reached the daemon before it, and a prompt's clean

@@ -5,7 +5,12 @@ import * as path from "node:path";
 import { legionControllerNoticeSubject, slackMentionTopic } from "@legion/contracts";
 import { useDispatchCliDirectories } from "@legion/envoy-client/test/dispatch-cli-live";
 import { dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
-import { newestMessage, ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
+import {
+  describeDifference,
+  firstRequestDifference,
+  newestMessage,
+  ompNatsGuard,
+} from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
 import { REQUEST_LABEL, SUMMARY_LIMIT } from "../src/controller-open-records";
@@ -49,6 +54,7 @@ afterEach(async () => {
 const handoverDirectories = useDispatchCliDirectories();
 const outageDirectories = useDispatchCliDirectories();
 const refusedReadDirectories = useDispatchCliDirectories();
+const lateRegistrationDirectories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
 
 // A person writes to the controller just before its process dies, and the daemon starts a new
@@ -276,6 +282,80 @@ test.skipIf(skip || !dispatchStackEnabled)(
     await session.until("the prompt's turn to settle", async () =>
       (await session.state()).isSettled ? true : undefined
     );
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// The daemon relaunches its controller in the same session, and the new process registers again
+// before it claims its role and reports ready. No main-loop request goes out until the daemon
+// answers that registration, but a person's BTW from Dispatch is not held for the start turn
+// (`checkControllerRequest` in packages/pi-envoy/extensions/envoy.ts) and runs a side turn on the
+// relay pi-envoy opened at its own `session_start`. That side request converts the conversation
+// the last process's main requests sent, so it repeats the last of them byte for byte only where it
+// carries the re-read message that request carried, at the same place. The registration waits here
+// until the side turn has answered; then the daemon's start prompt goes, and the first main
+// request after the resume continues the last one before the relaunch too.
+test.skipIf(skip || !dispatchStackEnabled)(
+  "K1 M3: a controller resumed with a recorded re-read keeps its request prefix while its claim registers late",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const registered: unknown = JSON.parse(
+      await readFile(
+        path.resolve(
+          import.meta.dir,
+          "../../contracts/fixtures/daemon-api/register-controller.json"
+        ),
+        "utf8"
+      )
+    );
+    const late = newHold();
+    let registrations = 0;
+    const { session, live, controller, taken } = await startRecordsController(
+      lateRegistrationDirectories,
+      {
+        register: async () => {
+          registrations += 1;
+          if (registrations > 1) await late.wait();
+          return Response.json(registered);
+        },
+      }
+    );
+    const start = session.turns[taken - 1];
+    if (start === undefined) throw new Error("the controller made no start request");
+    const sent = rereadIn(start.request).rereads;
+    expect(sent).toHaveLength(1);
+
+    // The process dies, and the daemon resumes the session.
+    await session.restart(["--resume", controller]);
+    await session.until("the resumed process's registration at the daemon", () =>
+      late.reached() ? true : undefined
+    );
+    const words = `REQUEST-BTW-${randomUUID().slice(0, 8)}: is the board clear?`;
+    const reply = `ACK-${randomUUID().slice(0, 8)}`;
+    const btw = await live.asPerson<{ readonly id: string }>(
+      "POST",
+      `/api/v1/agents/${controller}/messages`,
+      { body: words, delivery: "btw" }
+    );
+    const side = await session.nextTurn("the person's side turn");
+    expect(conversation(side.request)).toContain(words);
+    expect(
+      describeDifference(firstRequestDifference(start.request.body, side.request.body))
+    ).toBeUndefined();
+    expect(rereadIn(side.request).rereads).toEqual(sent);
+    side.reply(reply);
+    await session.until("the side turn's reply to reach Dispatch", async () => {
+      const read = await live.asPerson<unknown>("GET", `/api/v1/messages/${btw.id}`);
+      return JSON.stringify(read).includes(reply) || undefined;
+    });
+
+    late.release();
+    await session.state();
+    session.deliver(START_MESSAGE);
+    const resumed = await session.nextTurn("the first main request after the resume");
+    expect(
+      describeDifference(firstRequestDifference(start.request.body, resumed.request.body))
+    ).toBeUndefined();
   },
   COLD_PANE_GUARD_MS
 );

@@ -709,7 +709,7 @@ describe("a card's delivery the session records", () => {
     ]);
   });
 
-  test("fixed with no clock difference is recorded again, with the same time, when one is first measured, and a later process reads the same text", () => {
+  test("shown with no clock difference keeps none when one is measured later, is not recorded again, and a later process reads the same text", () => {
     const files = sessionFiles();
     const file = files.entries(SESSION);
     let clock = SENT;
@@ -747,16 +747,14 @@ describe("a card's delivery the session records", () => {
     );
 
     expect(unmeasured).toContain('waited: "4 h 45 min between at and delivered; ');
-    expect(measured).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
-    expect(measured).not.toContain("waited:");
-    expect(again).toBe(measured);
+    expect(measured).toBe(unmeasured);
+    expect(again).toBe(unmeasured);
     expect(files.recorded(SESSION)).toEqual([
       { event_id: "evt-measured-later", at: SENT + 1_000 + AHEAD },
-      { event_id: "evt-measured-later", at: SENT + 1_000 + AHEAD, clock_offset: AHEAD },
     ]);
   });
 
-  test("read with no clock difference takes the first one measured, and records it with the same time", () => {
+  test("read with no clock difference keeps none when one is measured, and is not recorded again", () => {
     const files = sessionFiles();
     const file = files.entries(SESSION);
     const prompt = card("evt-measured-later", SENT, SENT);
@@ -778,11 +776,8 @@ describe("a card's delivery the session records", () => {
     );
 
     expect(text).toContain('\n  delivered: "2026-10-31T11:12:18Z"\n');
-    expect(text).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
-    expect(files.recorded(SESSION)).toEqual([
-      { event_id: "evt-measured-later", at },
-      { event_id: "evt-measured-later", at, clock_offset: AHEAD },
-    ]);
+    expect(text).not.toContain("clocks:");
+    expect(files.recorded(SESSION)).toEqual([{ event_id: "evt-measured-later", at }]);
   });
 
   // One process serves one session at a time and moves between them, and each session's file
@@ -865,10 +860,10 @@ describe("the card age on the request's model", () => {
     expect(textOf(first.request(responses, message), "evt-live")).toBe(before);
     expect(session.files.recorded(SESSION)).toEqual([{ event_id: "evt-live", at: LATE }]);
 
-    // Opus can correct the wait, without changing the prefix when Responses is used again.
-    expect(textOf(first.request(opus, message), "evt-live")).toContain("clocks:");
+    expect(textOf(first.request(opus, message), "evt-live")).toBe(before);
     expect(textOf(first.request(responses, message), "evt-live")).toBe(before);
     expect(textOf(session.resume().request(responses, message), "evt-live")).toBe(before);
+    expect(session.files.recorded(SESSION)).toEqual([{ event_id: "evt-live", at: LATE }]);
   });
 
   test("keeps a recorded card with no offset on append-only Responses after a resume", () => {
@@ -904,7 +899,7 @@ describe("the card age on the request's model", () => {
     expect(session.files.recorded(SESSION)).toEqual(recorded);
   });
 
-  test("on claude-opus-5-5, applies the first listener offset and changes the card once", () => {
+  test("on claude-opus-5-5, keeps the shown card and its record when the first listener offset arrives", () => {
     const session = setup();
     const later = session.process();
     const message = card("evt-opus", SENT, LATE);
@@ -915,17 +910,12 @@ describe("the card age on the request's model", () => {
     expect(before).toContain('waited: "4 h 45 min between at and delivered;');
     later.listenerReply();
     const after = textOf(later.request(opus, message), "evt-opus");
-    expect(after).not.toContain("waited:");
-    expect(after).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
-    expect(textOf(session.resume().request(opus, message), "evt-opus")).toBe(after);
-    expect(session.files.recorded(SESSION)).toEqual([
-      { event_id: "evt-opus", at: LATE },
-      { event_id: "evt-opus", at: LATE, clock_offset: AHEAD },
-    ]);
+    expect(after).toBe(before);
+    expect(textOf(session.resume().request(opus, message), "evt-opus")).toBe(before);
+    expect(session.files.recorded(SESSION)).toEqual([{ event_id: "evt-opus", at: LATE }]);
   });
 
-  // Each model keeps three of the four conditions of the host's `isAppendOnlyModel` and drops one,
-  // so it is not append-only: its card takes the first listener offset, as on claude-opus-5-5.
+  // Each model lacks one append-only condition. None may revise an already shown card either.
   const oneConditionDropped: readonly (readonly [string, HostModel])[] = [
     ["an API other than openai-responses", { ...responses, api: "openai-codex-responses" }],
     ["no prefix binding", { ...responses, thinking: { prefixBinding: false } }],
@@ -933,21 +923,25 @@ describe("the card age on the request's model", () => {
     ["no developer role", { ...responses, compat: { supportsDeveloperRole: false } }],
   ];
 
-  test.each(oneConditionDropped)("with %s, applies the first listener offset", (_, model) => {
-    const session = setup();
-    const later = session.process();
-    const message = card("evt-not-append-only", SENT, LATE);
-    session.branch().push(cardEntry(message, LATE));
-    later.ages.written(message, SESSION, session.branch);
+  test.each(oneConditionDropped)(
+    "with %s, keeps a shown card after the first listener offset",
+    (_, model) => {
+      const session = setup();
+      const later = session.process();
+      const message = card("evt-not-append-only", SENT, LATE);
+      session.branch().push(cardEntry(message, LATE));
+      later.ages.written(message, SESSION, session.branch);
 
-    expect(textOf(later.request(model, message), "evt-not-append-only")).toContain(
-      'waited: "4 h 45 min between at and delivered;'
-    );
-    later.listenerReply();
-    const after = textOf(later.request(model, message), "evt-not-append-only");
-    expect(after).not.toContain("waited:");
-    expect(after).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
-  });
+      const before = textOf(later.request(model, message), "evt-not-append-only");
+      expect(before).toContain('waited: "4 h 45 min between at and delivered;');
+      later.listenerReply();
+      const after = textOf(later.request(model, message), "evt-not-append-only");
+      expect(after).toBe(before);
+      expect(session.files.recorded(SESSION)).toEqual([
+        { event_id: "evt-not-append-only", at: LATE },
+      ]);
+    }
+  );
 
   test("a card with no recorded age takes its ledger or branch time at the first resume and keeps it at the next", () => {
     const session = setup();
@@ -1084,7 +1078,7 @@ describe("a card whose two clocks disagree", () => {
     expect(text).not.toContain("clocks:");
   });
 
-  test("keeps the difference its time was fixed with, and takes the first one measured when there was none", () => {
+  test("keeps the difference its time was fixed with, and shown with none keeps none when one is measured later", () => {
     let clock = SENT;
     let offset: number | undefined;
     const ages = new CardAges({ now: () => clock, clockOffset: () => offset });
@@ -1108,9 +1102,8 @@ describe("a card whose two clocks disagree", () => {
     );
 
     expect(unmeasured).toContain('waited: "4 h 45 min between at and delivered; ');
-    expect(measured).not.toContain("waited:");
-    expect(measured).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
-    expect(again).toBe(measured);
+    expect(measured).toBe(unmeasured);
+    expect(again).toBe(unmeasured);
   });
 });
 
