@@ -106,14 +106,29 @@ type CIRecords = delivery.CIRecords
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
+// PeopleLocks takes email's people row `for share` inside tx and answers the membership it
+// records, with no row the zero membership (store.PgPeopleStore.LockForShare). Another Google
+// account's sign-in takes the row `for update` before it asks whether the address still has
+// access that outlives the browser, so a mint that reads the hold under this lock falls wholly
+// before that question or after the sign-in's write.
+type PeopleLocks interface {
+	LockForShare(ctx context.Context, tx pgx.Tx, email string) (auth.PersonMembership, error)
+}
+
 // Deps are the API's application dependencies.
 type Deps struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
 	// Standing answers whether a credential's person is held (identity.StandingReader); nil
-	// answers every person not held (server.standing).
+	// answers every person not held (server.standing). A credential's check that reads its
+	// person's people row in a statement of its own decides from that row where it can, under the
+	// reader's sign-in rule (holdsPeople): a reader with a Holds method, as identity.Membership
+	// has, says by it whether that rule holds anyone, and one with none holds people.
 	Standing identity.StandingReader
+	// People takes a person's people row `for share` in a mint's or a scope change's own
+	// transaction and reads the hold it records (heldAtMint); nil takes no lock and holds no mint.
+	People PeopleLocks
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -444,6 +459,8 @@ type DepsInput struct {
 	AgentTokens *auth.SharedAgentTokens
 	// Standing answers whether a credential's person is held; see Deps.Standing.
 	Standing identity.StandingReader
+	// People locks a person's people row for a mint or a scope change; see Deps.People.
+	People PeopleLocks
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -676,6 +693,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
 		Standing:                 input.Standing,
+		People:                   input.People,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,

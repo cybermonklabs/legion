@@ -8,7 +8,8 @@ package api
 // A DPoP proof is single use by its 'jti' and 'htu' (store.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
 // times its handler resolves the caller, and callerStillResolves asks a connection's broker only
-// whether the token is still live, never checking the proof the upgrade already spent.
+// whether the token is still live and its person not held, never checking the proof the upgrade
+// already spent.
 
 import (
 	"context"
@@ -62,17 +63,45 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 // proof that opened the connection, and that proof is spent: checking it again would be the
 // replay it looks like and would close a sound socket on its first heartbeat. It authenticated
 // the upgrade, so what is left to ask is whether the broker still holds the token live, which is
-// ciphertoken.Verifier.Live. Nothing is admitted through this, only kept.
+// ciphertoken.Verifier.Live, and whether its person is held (brokerTokenHold). Nothing is
+// admitted through this, only kept.
 func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		if s.deps.BrokerTokens == nil {
 			return errNoBrokerConfigured()
 		}
-		_, err := s.deps.BrokerTokens.Live(r.Context(), r)
-		return err
+		caller, err := s.deps.BrokerTokens.Live(r.Context(), r)
+		if err != nil {
+			return err
+		}
+		return s.brokerTokenHold(r.Context(), caller)
 	}
 	_, _, err := s.optionalActor(r)
 	return err
+}
+
+// brokerTokenHold refuses a broker-issued token whose person Dispatch holds, once the verifier
+// has admitted it: the hold the person's people row records, read under a sign-in rule that holds
+// people alone (recordedHold), and then the broker introspection's held (ciphertoken.Caller.Held),
+// the answer the broker had of Dispatch's person route, which carries the holds the row does not
+// record, by the 24-hour rule and the unopenable rule. A held answer names no rule, so its words are
+// the Envoy listener's (cmd/listener, refuseHeldBrokerToken), true under every one. A token that
+// names no person is held by neither.
+func (s *server) brokerTokenHold(ctx context.Context, caller ciphertoken.Caller) error {
+	if caller.Person == "" {
+		return nil
+	}
+	person := model.CanonicalLogin(caller.Person)
+	recorded, err := s.recordedHold(ctx, person)
+	switch {
+	case err != nil:
+		return err
+	case recorded.Held:
+		return heldRefusal(person, recorded)
+	case caller.Held:
+		return errorf(apicode.MembershipHeld, "Dispatch holds %s's credentials; they work again once Dispatch confirms them", caller.Person)
+	}
+	return nil
 }
 
 // errNoBrokerConfigured is what a DPoP presentation is to a Dispatch with no broker: there is no
@@ -209,43 +238,20 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
 //     when it cannot read the key set of Dispatch's own account token's issuer. Without a
 //     broker-provided wait, no Retry-After is supplied.
+//
+// A token the verifier admits that names a person Dispatch holds is refused after these
+// (brokerTokenHold): 401 MEMBERSHIP_HELD, or 503 IDENTITY_UNAVAILABLE while the hold its person's
+// people row records cannot be read.
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
 	}
 	caller, err := s.deps.BrokerTokens.Verify(r.Context(), r)
-	switch {
-	case err == nil:
-	case errors.Is(err, ciphertoken.ErrNotActive):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenNotActive,
-			"the secrets broker does not hold this access token as live")
-	case errors.Is(err, ciphertoken.ErrKeyMismatch):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenKeyMismatch,
-			"the DPoP proof's key is not the key this access token is bound to")
-	case errors.Is(err, ciphertoken.ErrProofInvalid), errors.Is(err, ciphertoken.ErrNotPresented):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenProofInvalid,
-			"the DPoP proof did not verify")
-	case errors.Is(err, ciphertoken.ErrNotASession):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
-			"this access token is not a session's credential: the secrets broker names no session for it")
-	case errors.Is(err, ciphertoken.ErrRateLimited):
-		wait := s.deps.BrokerTokens.RetryAfter()
-		refusal := errorf(apicode.BrokerTokenRateLimited,
-			"too many access tokens checked from this address; try again in %s", wait)
-		// The one rounding every bucket of internal/ratelimit's refusals carries, the broker's
-		// own 429s included, so a caller reads one wait the same way whichever refused it.
-		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
-		return model.Actor{}, false, refusal
-	default:
-		// The class only, as serviceTokenActor logs one: this runs before any authorization, so
-		// anything the caller chose would be theirs to write into the operator's log.
-		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
-		refusal := errorf(apicode.BrokerUnavailable,
-			"the secrets broker cannot be reached; try again in a minute")
-		if wait, named := ciphertoken.RetryAfter(err); named {
-			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
-		}
-		return model.Actor{}, false, refusal
+	if err != nil {
+		return model.Actor{}, false, s.brokerTokenRefusal(err)
+	}
+	if err := s.brokerTokenHold(r.Context(), caller); err != nil {
+		return model.Actor{}, false, err
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.
@@ -403,6 +409,43 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
 	return actor, false, nil
+}
+
+// brokerTokenRefusal is the refusal a broker-issued token gets for the verifier's error err
+// (ciphertoken.Verifier.Verify, and Live where a decision reads the token again), as
+// brokerTokenActor lists them.
+func (s *server) brokerTokenRefusal(err error) *apiError {
+	switch {
+	case errors.Is(err, ciphertoken.ErrNotActive):
+		return errorf(apicode.BrokerTokenNotActive,
+			"the secrets broker does not hold this access token as live")
+	case errors.Is(err, ciphertoken.ErrKeyMismatch):
+		return errorf(apicode.BrokerTokenKeyMismatch,
+			"the DPoP proof's key is not the key this access token is bound to")
+	case errors.Is(err, ciphertoken.ErrProofInvalid), errors.Is(err, ciphertoken.ErrNotPresented):
+		return errorf(apicode.BrokerTokenProofInvalid,
+			"the DPoP proof did not verify")
+	case errors.Is(err, ciphertoken.ErrNotASession):
+		return errorf(apicode.BrokerTokenNotASession,
+			"this access token is not a session's credential: the secrets broker names no session for it")
+	case errors.Is(err, ciphertoken.ErrRateLimited):
+		wait := s.deps.BrokerTokens.RetryAfter()
+		refusal := errorf(apicode.BrokerTokenRateLimited,
+			"too many access tokens checked from this address; try again in %s", wait)
+		// The one rounding every bucket of internal/ratelimit's refusals carries, the broker's
+		// own 429s included, so a caller reads one wait the same way whichever refused it.
+		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		return refusal
+	}
+	// The class only, as serviceTokenActor logs one: this runs before any authorization, so
+	// anything the caller chose would be theirs to write into the operator's log.
+	slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
+	refusal := errorf(apicode.BrokerUnavailable,
+		"the secrets broker cannot be reached; try again in a minute")
+	if wait, named := ciphertoken.RetryAfter(err); named {
+		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+	}
+	return refusal
 }
 
 // brokerResultsWriterPrefix starts a results token's session, the writer its access-log line names

@@ -491,7 +491,9 @@ func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 // relayed, and where the code read the login already denied, the broker's 409 RECORD_TERMINAL,
 // which it answers only a caller it admitted, is that same no-op, answered with the login as the
 // code read it. A decision that names no code reads no record: the broker refuses it, and its
-// refusal is answered as every refusal of brokerDecisionCall is (relayBrokerRefusalV2).
+// refusal is answered as every refusal of brokerDecisionCall is (relayBrokerRefusalV2). An approve
+// or a deny by a caller whose person is held once the body has arrived is refused before any of it
+// (refuseHeldDecider), as /api/v1's are.
 func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -504,6 +506,11 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	}
 	if _, dismissal := v2BodyArm(r).(credentialRequestDismissV2Input); dismissal {
 		dismissCredentialRequestV2(w, r, client, model.CanonicalLogin(actor.ID))
+		return
+	}
+	// The body has arrived, so the caller's hold is read again before anything is relayed: the
+	// code's lookup as well as the decision, so a held person reads no record either.
+	if s.refuseHeldDecider(w, r, actor) {
 		return
 	}
 	input, id, login := v2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)

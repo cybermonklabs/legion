@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -160,7 +161,8 @@ type credentialDecisionInput struct {
 // caller's canonical login, and the fields read from the browser's body are a machine login's
 // typed code and, on an approval alone (approve), the Dispatch scopes the person approves for a
 // Dispatch sign-in. Any other field the browser sends, an approver among them, and the scopes of a
-// denial, are ignored, never forwarded. An empty body is a decision with no code.
+// denial, are ignored, never forwarded. An empty body is a decision with no code. Once the body has
+// arrived, a caller whose person is held now decides nothing (refuseHeldDecider).
 func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor, approve bool) (cipher.Decision, bool) {
 	body, ok := s.readRelayBody(w, r)
 	if !ok {
@@ -173,11 +175,70 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 			return cipher.Decision{}, false
 		}
 	}
+	if s.refuseHeldDecider(w, r, actor) {
+		return cipher.Decision{}, false
+	}
 	decision := cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}
 	if approve {
 		decision.Scopes = input.Scopes
 	}
 	return decision, true
+}
+
+// refuseHeldDecider refuses the machine-login decision r carries, whose body has arrived, when
+// actor's person is held now, and answers whether it did: the caller was resolved before the body
+// came, which a slow body can stretch past a hold, so the hold is read again right before the
+// decision is relayed, as each credential's own check reads it. A personal token reads its
+// person's people row, and Standing for a confirmation older than an hour (personHold); a
+// broker-issued token the broker's answer again (Live) and the recorded hold (brokerTokenHold); a
+// browser its session, which every hold but one ends, and the recorded hold, which is that one:
+// another Google account's sign-in to the address, which leaves that account its session.
+func (s *server) refuseHeldDecider(w http.ResponseWriter, r *http.Request, actor model.Actor) bool {
+	if err := s.deciderHold(r, model.CanonicalLogin(actor.ID)); err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return true
+	}
+	return false
+}
+
+// deciderHold is refuseHeldDecider's read of person's hold, by the credential r presents: an error
+// is the refusal the decision gets.
+func (s *server) deciderHold(r *http.Request, person string) error {
+	ctx := r.Context()
+	var standing identity.Standing
+	var err error
+	switch presented, _ := s.credentialOf(r); presented {
+	case credentialBrokerToken:
+		if s.deps.BrokerTokens == nil {
+			return errNoBrokerConfigured()
+		}
+		caller, err := s.deps.BrokerTokens.Live(ctx, r)
+		if err != nil {
+			return s.brokerTokenRefusal(err)
+		}
+		return s.brokerTokenHold(ctx, caller)
+	case credentialPersonalToken:
+		if !s.holdsPeople() {
+			return nil
+		}
+		var facts identity.RowFacts
+		if facts, err = s.personRowFacts(ctx, person); err != nil {
+			return identityUnavailable(err)
+		}
+		standing, err = s.personHold(ctx, person, facts)
+	case credentialSignIn:
+		if _, err := s.deps.Identity.Login(r); err != nil {
+			return err
+		}
+		standing, err = s.recordedHold(ctx, person)
+	}
+	if err != nil {
+		return err
+	}
+	if standing.Held {
+		return heldRefusal(person, standing)
+	}
+	return nil
 }
 
 // --- GET /api/v1/credential-requests ---

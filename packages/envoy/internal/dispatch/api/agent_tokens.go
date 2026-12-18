@@ -15,8 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 const agentTokenPrefixLength = 8
@@ -163,6 +165,10 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := s.heldAtMint(r.Context(), tx, actor.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	token, err := scanAgentToken(tx.QueryRow(r.Context(), insert, actor.ID, input.Name, hash[:], prefix, scopes))
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
@@ -173,6 +179,27 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	WriteJSON(w, http.StatusCreated, createAgentTokenResponse{AgentToken: token, Token: plaintext})
+}
+
+// heldAtMint refuses a mint or a scope change by person while another Google account's sign-in
+// holds the address, a hold that leaves the signing account its browser session. It takes the
+// people row `for share` in tx before it reads the hold (Deps.People): that sign-in takes the row
+// `for update` before it asks whether the address still has access that outlives the browser, so
+// it either counts the token this write makes or has recorded its hold before this read. Every
+// other hold ends the browser's session and refuses a held person's tokens, so no write reaches
+// here under one. It does nothing where the server holds nobody or locks no rows.
+func (s *server) heldAtMint(ctx context.Context, tx pgx.Tx, person string) error {
+	if s.deps.People == nil || !s.holdsPeople() {
+		return nil
+	}
+	membership, err := s.deps.People.LockForShare(ctx, tx, person)
+	if err != nil {
+		return fmt.Errorf("lock the people row of a token's owner: %w", err)
+	}
+	if membership.Held && membership.HeldEarlierSub != "" {
+		return heldRefusal(person, identity.Standing{Held: true, Rule: identity.RuleEarlierAccount})
+	}
+	return nil
 }
 
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
@@ -233,6 +260,10 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := s.heldAtMint(r.Context(), tx, actor.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
 		update agent_tokens
 		set scopes = $3
@@ -414,21 +445,34 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // and never read, which marks the credential and is no scope a route can require. A token's use is
 // written to its own row at most once a minute, so a busy agent costs its row one write a minute
 // rather than one a request.
+//
+// The same query reads the people row of the token's owner, matched as Dispatch spells a login
+// (fold.LoginSQL), since an owner can be stored in another spelling. After the revocation check, a
+// token whose person is held is refused 401 MEMBERSHIP_HELD (personHold): from that row where it
+// can say, so a token whose owner was confirmed within the hour costs no read beyond this one, and
+// through Standing, which refreshes with Google, for an older confirmation.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
-	var id, name, owner string
+	var id, name, owner, person string
 	var scopes []string
 	var revokedAt *time.Time
 	var readOnly bool
+	var facts identity.RowFacts
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select id::text, name, owner, scopes, revoked_at, false
-		from agent_tokens
-		where token_hash = $1
-		union all
-		select id::text, name, owner, scopes, revoked_at, true
-		from agent_read_tokens
-		where token_hash = $1
-	`, hash[:]).Scan(&id, &name, &owner, &scopes, &revokedAt, &readOnly)
+		select token.id::text, token.name, token.owner, token.scopes, token.revoked_at, token.read_only,
+		       coalesce(people.email, ''), `+personRowColumns+`
+		from (
+			select id, name, owner, scopes, revoked_at, false as read_only
+			from agent_tokens
+			where token_hash = $1
+			union all
+			select id, name, owner, scopes, revoked_at, true
+			from agent_read_tokens
+			where token_hash = $1
+		) as token
+		left join people on people.email = `+fold.LoginSQL("token.owner"), hash[:]).
+		Scan(&id, &name, &owner, &scopes, &revokedAt, &readOnly,
+			&person, &facts.Held, &facts.EarlierAccount, &facts.TokenStored, &facts.ConfirmedAge, &facts.ReadAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Actor{}, nil
 	}
@@ -437,6 +481,13 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	}
 	if revokedAt != nil {
 		return model.Actor{}, errorf(apicode.TokenRevoked, "agent token has been revoked")
+	}
+	standing, err := s.personHold(ctx, person, facts)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if standing.Held {
+		return model.Actor{}, heldRefusal(person, standing)
 	}
 	// Each statement names its table in its own text (agentTokenUse).
 	recordUse := `update agent_tokens ` + agentTokenUse
