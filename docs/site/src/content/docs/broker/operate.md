@@ -3052,12 +3052,15 @@ An `invalid_grant` refusal of the token route (`POST /v1/oauth/token`) has three
 only where the broker knows it. `invalid_grant` is the code of every refusal of a sound token that
 the broker's own state refuses, so the code alone does not say which state:
 
-- `reason`: the broker's words for the cause, as the answer's `error_description` gives them after
-  the code's own description, at most their first 256 bytes: for example a session name another
-  identity holds, a machine login or sign-in that ended or was revoked, or a pod registration
-  its registrar released.
+- `reason`: the cause, in fixed words of the broker's that name no value of the request, such as
+  `the session name belongs to another identity`, `the machine login ended`, `the sign-in of the
+  machine was revoked` or `the registration of the pod for the session was released`, and `the
+  OAuth library refused the grant` for an `invalid_grant` the broker's OAuth library made itself.
+  The answer's `error_description` names the session or the person; this field does not, so a
+  reader can hand it to an agent.
 - `session`: the session name the trade was decided under; before a decision, the session of the
-  broker's own token the trade presented, or else the one the trade's form names.
+  broker's own token the trade presented, or else the one the trade's form names. It can hold a
+  name the caller chose.
 - `subject`: who the trade was decided for: an exchange's principal, or the subject of a refresh
   or device grant.
 

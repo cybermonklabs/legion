@@ -554,11 +554,11 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 			WriteRefusal(w, refused)
 			return
 		}
-		refusal := oauth2.ErrServerError
 		if errors.Is(err, ErrLoginEnded) {
-			refusal = oauth2.ErrInvalidGrant.WithHint("The machine login has ended.")
+			p.writeError(ctx, w, request, refusedGrant(causeMachineLoginEnded, oauth2.ErrInvalidGrant.WithHint("The machine login has ended.").WithWrap(err).WithDebugError(err)))
+			return
 		}
-		p.writeError(ctx, w, request, refusal.WithWrap(err).WithDebugError(err))
+		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
 	if held != nil {
@@ -713,7 +713,7 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 		}
 	}
 	if refusal.ErrorField == oauth2.ErrInvalidGrant.ErrorField {
-		noteGrantRefusal(ctx, request, refusal)
+		noteGrantRefusal(ctx, request, err)
 	}
 	p.oauth.WriteAccessError(ctx, w, request, err)
 }
@@ -726,20 +726,20 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 // operator reading the line cannot tell those apart, nor find the client, without the cause and
 // the session it asked for.
 //
-// The reason is the cause the answer's error_description gives after the library's description
-// of the code: the hint alone, the broker's own words, where the description is the library's,
-// and the description and the hint where the broker wrote a description of its own, such as the
-// pod's SessionNameNotThisRegistrars, which a client reads as final. Never the debug text, which
-// carries the store's error and no answer carries. The session is the name the exchange's session
-// holds (ClaimSession): the one the exchange decided on, or, before a decision on the trade of one
-// of the broker's own access tokens, that token's, which the library read into the session from
-// its row; else the one the trade's form names. The subject is the session's subject: the
-// principal the exchange decided on, or the refresh or device grant's own. Each is "" where the
-// request names none.
-func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, refusal *oauth2.RFC6749Error) {
-	note := answer.RefusalNote{Reason: refusal.HintField}
-	if refusal.DescriptionField != oauth2.ErrInvalidGrant.DescriptionField {
-		note.Reason = strings.TrimSpace(refusal.DescriptionField + " " + refusal.HintField)
+// The reason is the fixed cause the refusing site gave (refusedGrant), and libraryGrantRefusal
+// for an invalid_grant the OAuth library made itself. It is never the answer's hint or
+// description: those name the session, the person or another value the request carried, and an
+// agent reads the line, so a value a caller chose would reach it as text to follow. The session
+// is the name the exchange's session holds (ClaimSession): the one the exchange decided on, or,
+// before a decision on the trade of one of the broker's own access tokens, that token's, which the
+// library read into the session from its row; else the one the trade's form names. The subject is
+// the session's subject: the principal the exchange decided on, or the refresh or device grant's
+// own. Each is "" where the request names none.
+func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, err error) {
+	note := answer.RefusalNote{Reason: libraryGrantRefusal}
+	var refused *grantRefusal
+	if errors.As(err, &refused) {
+		note.Reason = refused.cause
 	}
 	if request != nil {
 		if session := request.GetSession(); session != nil {
@@ -754,6 +754,49 @@ func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, refus
 	}
 	answer.FromContext(ctx).NoteRefusal(note)
 }
+
+// libraryGrantRefusal is the reason an invalid_grant the OAuth library made itself gives on its
+// refusal line (noteGrantRefusal): the library's hint can repeat what the request sent.
+const libraryGrantRefusal = "the OAuth library refused the grant"
+
+// grantRefusal is an invalid_grant that the broker's own state refused, with cause, the fixed
+// words its refusal line names as reason (noteGrantRefusal). The answer is refusal's, its hint
+// naming whatever the client needs to act on; cause names no value of the request, since an agent
+// reads the line. It unwraps to refusal, so the library writes it as it writes refusal.
+type grantRefusal struct {
+	cause   string
+	refusal *oauth2.RFC6749Error
+}
+
+func (g *grantRefusal) Error() string { return g.refusal.Error() }
+func (g *grantRefusal) Unwrap() error { return g.refusal }
+
+// refusedGrant is refusal, an invalid_grant of the broker's own, with cause, one of the grant
+// causes below, as its refusal line's reason.
+func refusedGrant(cause string, refusal *oauth2.RFC6749Error) error {
+	return &grantRefusal{cause: cause, refusal: refusal}
+}
+
+// The causes an invalid_grant of the broker's own names on its refusal line (refusedGrant): fixed
+// words, one for each state that refuses a sound token, none naming a value of the request.
+const (
+	causeSessionHeld          = "the session name belongs to another identity"
+	causeMachineLoginEnded    = "the machine login ended"
+	causeMachineKeyTaken      = "another live machine login holds the key of the proof"
+	causeKeyBindsReadToken    = "a live read token is bound to the key of the proof"
+	causeApproveNeedsSignIn   = "a sign-in made without approve cannot ask for approve"
+	causeSignInReplaced       = "another Google account now holds the address of the sign-in"
+	causeSignInRevoked        = "the sign-in of the machine was revoked"
+	causeSignInMachineChanged = "the sign-in was made on another machine"
+	causeSignInSubjectChanged = "the sign-in was made by another Google account"
+	causeNoCredentialHeld     = "the sign-in holds no launcher credential"
+	causeCredentialLapsed     = "the launcher credential of the sign-in lapsed"
+	causePodReleased          = "the registration of the pod for the session was released"
+	causeSessionNoDaemon      = "the session name is bound to no daemon"
+	causeSessionOtherDaemon   = "the session name belongs to another daemon"
+	causePodKeyBound          = "the registration of the pod for the session is bound to another key"
+	causePodNotRegistered     = "no registration lets the pod write under the session name"
+)
 
 // noteClient names, as the caller of the answer's record, the OAuth client the library
 // authenticated for request, when it authenticated one (answer.Recorder.NoteCaller). It is one of

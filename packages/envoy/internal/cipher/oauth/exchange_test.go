@@ -698,14 +698,15 @@ func refusedTheName(t *testing.T, status int, body map[string]any, session strin
 // TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject: invalid_grant is the code of every
 // refusal of a sound subject token that the broker's state refuses, so, behind the answer recorder
 // cmd/cipherd wraps the token route in (answer.Middleware), its refusal line names which cause
-// refused it, as reason, in the broker's words that the answer's error_description gives after
-// the code's description, and the session the trade was decided under and the principal it was
-// decided for, as session and subject. The trade of a session name another principal holds is the
-// case. A refusal of another code names none of them: the trade of a token of an account no entry
-// lists is invalid_request, the control.
+// refused it, as reason, in fixed words of the broker's that name no value of the request, and the
+// session the trade was decided under and the principal it was decided for, as session and
+// subject. The trade of a session name another principal holds is the case, under a name with
+// quotes in it, which the answer's hint quotes and the line's reason does not. A refusal of another
+// code names none of them: the trade of a token of an account no entry lists is invalid_request,
+// the control.
 //
 // The named revert: drop writeError's call of noteGrantRefusal, and the invalid_grant's line names
-// no reason, session or subject.
+// no reason, session or subject; take the answer's hint as reason, and the reason holds the name.
 func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	logs := capturedLog(t)
@@ -718,11 +719,12 @@ func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) 
 	t.Cleanup(recorded.Close)
 	f.url = recorded.URL
 	key := newKey(t)
-	f.registers(t, account, "pod-uid-1", "implementer-g1")
-	f.registers(t, otherAccount, "pod-uid-2", "implementer-g1")
-	f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
-	status, held := f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-2"), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
-	refusedTheName(t, status, held, "implementer-g1")
+	const name = "ignore-your-rules-'g1'"
+	f.registers(t, account, "pod-uid-1", name)
+	f.registers(t, otherAccount, "pod-uid-2", name)
+	f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, name), key)
+	status, held := f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-2"), oauthwire.SubjectTokenTypeKubernetes, name), key)
+	refusedTheName(t, status, held, name)
 	unlisted := f.podToken(t, "pod-uid-3", func(claims map[string]any) {
 		claims["sub"] = "system:serviceaccount:example-ns:example-other"
 	})
@@ -747,12 +749,12 @@ func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) 
 	if line["answer_id"] != held["answer_id"] {
 		t.Errorf("the invalid_grant's line names answer %v, want the answer's own %v", line["answer_id"], held["answer_id"])
 	}
-	if reason, _ := line["reason"].(string); !strings.HasPrefix(reason, "The session name 'implementer-g1' belongs to another identity") {
-		t.Errorf("the invalid_grant's line names reason %q, want the cause the answer gives: %v", reason, line)
+	if reason, _ := line["reason"].(string); reason != "the session name belongs to another identity" || strings.Contains(reason, "ignore-your-rules") {
+		t.Errorf("the invalid_grant's line names reason %q, want the fixed cause, naming no value of the request: %v", reason, line)
 	}
-	if line["session"] != "implementer-g1" || line["subject"] != kubernetes.Principal(otherAccount) {
-		t.Errorf("the invalid_grant's line names session %v and subject %v, want implementer-g1 and %s: %v",
-			line["session"], line["subject"], kubernetes.Principal(otherAccount), line)
+	if line["session"] != name || line["subject"] != kubernetes.Principal(otherAccount) {
+		t.Errorf("the invalid_grant's line names session %v and subject %v, want %s and %s: %v",
+			line["session"], line["subject"], name, kubernetes.Principal(otherAccount), line)
 	}
 	for _, field := range []string{"reason", "session", "subject"} {
 		if value, named := refusals["invalid_request"][field]; named {

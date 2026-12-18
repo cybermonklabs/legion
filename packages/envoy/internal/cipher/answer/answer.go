@@ -31,9 +31,9 @@
 // recorder, writes a line of its own for every request the edge answers.
 //
 // The line never holds a secret's value. It names the code, and the code is read from the answer
-// (refusalCode), not the words around it. It holds the refusal's words only where the handler
-// notes the broker's own words for it (NoteRefusal), which the token route does for an
-// invalid_grant, whose code alone does not say which of its causes refused the trade.
+// (refusalCode), not the words around it, and it holds no refusal's message. The token route
+// notes a fixed cause for an invalid_grant (NoteRefusal), whose code alone does not say which of
+// its causes refused the trade; that cause names no value of the request.
 //
 // What a handler knows and the answer does not, it notes on the request's Recorder, which
 // FromContext and FromWriter reach: the caller it authenticated (NoteCaller), the secrets the
@@ -359,9 +359,9 @@ func (rec *Recorder) NoteQuiet() {
 // RefusalNote is what a handler knows of a refusal beyond its code, which the refusal's line
 // names (NoteRefusal), each field "" where the handler knows none.
 type RefusalNote struct {
-	// Reason is the broker's own words for why it refused, as the answer's body gives them. The
-	// line writes it as reason, among the fields before correlation_id, where the airlock's proxy
-	// port writes its own reason.
+	// Reason is fixed words of the broker's for why it refused, naming no value the request
+	// carried, since an agent reads the line. The line writes it as reason, among the fields
+	// before correlation_id, where the airlock's proxy port writes its own reason.
 	Reason string
 	// Session is the session name the refused request named or was decided under, and Subject
 	// who it named as its subject. The line writes them as session and subject, after
@@ -371,10 +371,10 @@ type RefusalNote struct {
 
 // NoteRefusal names, for this answer's refusal line, why the handler refused and whom: the token
 // route notes it for an invalid_grant (oauth's writeError). The last note wins. An answer that is
-// no refusal, or that writes no line, writes none of it. Each field may hold the caller's text,
-// a session name it chose among them, so the line cuts each to FieldBytes, as it cuts every text
-// field (ClipFields), and the broker's placeholder mask writes a placeholder in any of them as
-// its mark.
+// no refusal, or that writes no line, writes none of it. Session may hold a name the caller chose,
+// so the line cuts each field to FieldBytes, as it cuts every text field (ClipFields), and the
+// broker's placeholder mask writes a placeholder in any of them as its mark; a reader that hands
+// the line to an agent leaves out a session that is not a plain name.
 func (rec *Recorder) NoteRefusal(note RefusalNote) {
 	if rec == nil {
 		return

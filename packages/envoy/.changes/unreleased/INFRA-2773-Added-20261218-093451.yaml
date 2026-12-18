@@ -11,10 +11,9 @@ body: |-
   command reads is unchanged.
 
   A `broker: answer refused` line of the token route's `invalid_grant` now names `reason`, the cause
-  the answer's `error_description` gives after the code's own description (such as a session name
-  another identity holds), `session`, the session name the trade was decided under or named, and
-  `subject`, who it was decided for, each where the broker knows it. No other refusal of the API
-  port names them.
+  in fixed words that name no value of the request (such as `the session name belongs to another
+  identity`), `session`, the session name the trade was decided under or named, and `subject`, who
+  it was decided for, each where the broker knows it. No other refusal of the API port names them.
 time: 2026-12-18T09:34:51Z
 custom:
     Issue: INFRA-2773
