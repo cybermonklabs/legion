@@ -219,7 +219,14 @@ type signalProcess struct {
 func startSignalChild(t *testing.T, test, mode string) *signalProcess {
 	t.Helper()
 	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^"+test+"$", "-test.count=1")
-	child.Env = append(os.Environ(), signalChild+"="+mode)
+	// Under Bazel, rules_go's test main catches SIGTERM itself (RegisterTimeoutHandler) when
+	// TEST_TIMEOUT is set, and the child would never see the signal its SignalContext is tested with.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "TEST_TIMEOUT=") {
+			child.Env = append(child.Env, kv)
+		}
+	}
+	child.Env = append(child.Env, signalChild+"="+mode)
 	pipe, err := child.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

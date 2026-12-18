@@ -274,9 +274,9 @@ var laterStateFields = []struct {
 		},
 	},
 	{
-		// The verify hold, newer than every deployed release: State's comment says a listener of
-		// an earlier release ignores the three fields and drops them at its next write, and Hash
-		// takes none of them.
+		// The verify hold, newer than legion-envoy-v38.2.0 (v40.7.0 and v40.10.2 declare it):
+		// State's comment says a listener of an earlier release ignores the three fields and drops
+		// them at its next write, and Hash takes none of them.
 		paths:    []string{"VerifyHeldRev", "VerifyHeldStream", "VerifyHeldAt"},
 		releases: []string{"legion-envoy-v36.7.0", "legion-envoy-v36.9.0", "legion-envoy-v36.13.0", "legion-envoy-v37.0.0", "legion-envoy-v38.2.0"},
 		decision: "State.VerifyHeldRev's comment: a listener of an earlier release ignores them and drops them at its next write",

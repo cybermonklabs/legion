@@ -2507,10 +2507,10 @@ The fixtures hold these releases:
 
 | Family | Tags | Why |
 | --- | --- | --- |
-| `legion-envoy` | `v36.7.0`, `v36.9.0`, `v36.13.0`, `v37.0.0`, `v38.2.0` | The production pins named them on 2026-12-14. They are kept, so the head stays readable by each of them. |
-| `legion-envoy` | `v40.7.0`, `v40.10.2` | The production pins name them on 2026-12-18: `v40.10.2` in Dispatch's stacks (`envoyImage`, `listenerImage`), `v40.7.0` in the envoy-cluster and Cipher stacks. |
-| `envoy-infra` | `v11.14.0`, `v11.16.0` | Captured earlier, when no deployment program pinned an `envoy-infra` release that carries `packages/envoy/topology`. |
-| `envoy-infra` | `v15.2.0` | On 2026-12-18 Dispatch's program pins `envoy-infra` 15.2.0, which carries `packages/envoy/topology`. The envoy-cluster program pins 10.181.0 and the envoy program 10.19.0, and neither carries it, so the newest-tag rule does not apply. |
+| `legion-envoy` | `v40.10.2`, `v40.7.0` | The releases the production pins name: `v40.10.2` in Dispatch's stacks (`envoyImage`, `listenerImage`), `v40.7.0` in the envoy-cluster and Cipher stacks. |
+| `legion-envoy` | `v36.7.0`, `v36.9.0`, `v36.13.0`, `v37.0.0`, `v38.2.0` | Earlier production releases, kept so the head stays readable by each. |
+| `envoy-infra` | `v15.2.0` | The release Dispatch's deployment program pins, the one pinned release that carries `packages/envoy/topology` (the envoy-cluster program's 10.181.0 and the envoy program's 10.19.0 do not), so the newest-tag rule does not apply. |
+| `envoy-infra` | `v11.14.0`, `v11.16.0` | Earlier topology releases, kept. They were captured before any pinned release carried `packages/envoy/topology`, when the newest-tag rule named `v13.4.0`, which was not captured. |
 
 When a head test says its head bytes changed, run it with `-update`, then this script for each tag in a builds Job, since it builds each release:
 
