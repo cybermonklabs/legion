@@ -4,13 +4,13 @@
 import { afterAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts/dispatch-api-constants";
 import {
-  IDEMPOTENCY_KEY_IN_FLIGHT,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";

@@ -12,7 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
-import type { SessionAnswer } from "@legion/contracts";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api";
 import {
   renderSessionAnswers,
   SESSION_ANSWERS_MARKER,

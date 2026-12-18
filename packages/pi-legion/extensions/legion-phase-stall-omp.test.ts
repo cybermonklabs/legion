@@ -3,13 +3,13 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { roleTopic } from "@legion/contracts";
 import {
   LEGION_PHASES,
   LegionActivityRequest,
   type LegionOwed,
   type LegionPhase,
 } from "@legion/contracts/legion-api";
+import { roleTopic } from "@legion/contracts/legion-roles";
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder";
 import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
 import {

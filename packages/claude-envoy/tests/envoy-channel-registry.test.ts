@@ -1,10 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
-import {
-  BUS_UNANSWERED_PREFIX,
-  canonicalTopic,
-  legacyDispatchIssueSubject,
-  uncapturedTopicWarning,
-} from "@legion/contracts"
+import { BUS_UNANSWERED_PREFIX } from "@legion/contracts/envoy-session"
+import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts/subject"
+import { canonicalTopic } from "@legion/contracts/subject-project"
 import { EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
 import {
   type ChannelSession,

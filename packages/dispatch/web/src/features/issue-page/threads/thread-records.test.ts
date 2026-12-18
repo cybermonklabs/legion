@@ -6,7 +6,7 @@ import type {
   CommentThreadRow,
   MessageThreadPage,
   MessageThreadRow,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 
 import type { AskRead, CommentRead } from "../../../api/types";
 import askBody from "./fixtures/ask.json";

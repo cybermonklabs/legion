@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts";
+import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";

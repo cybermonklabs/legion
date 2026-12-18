@@ -17,7 +17,7 @@ import { spawn } from "node:child_process";
 import { request } from "node:http";
 import { fileURLToPath } from "node:url";
 
-import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
+import { DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { EditorView } from "@legion/proof-editor/testing";
 

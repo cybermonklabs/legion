@@ -6,7 +6,7 @@ import type {
   CommentThreadRow,
   MessageThreadPage,
   MessageThreadRow,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";

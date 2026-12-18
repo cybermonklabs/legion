@@ -1,4 +1,3 @@
-import { type LegionStepRole, zodSchemaApi } from "@legion/contracts";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
@@ -11,6 +10,8 @@ import {
   legionPlanRatingScale,
   legionPlanReasonRules,
 } from "@legion/contracts/legion-api";
+import type { LegionStepRole } from "@legion/contracts/legion-roles";
+import { zodSchemaApi } from "@legion/contracts/tool-schema";
 import { z } from "zod";
 import {
   type DaemonRestartRetry,

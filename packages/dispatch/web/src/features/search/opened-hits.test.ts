@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, jest, type Mock, test } from "bun:test";
-import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
+import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts/dispatch-api";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { answerRoute } from "../../__tests__/send-answers";

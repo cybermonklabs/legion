@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts/subject";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { Subprocess } from "bun";
 

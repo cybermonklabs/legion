@@ -1,7 +1,7 @@
 /** @stack real two live documents, each with its own room; the margin sits on the live document;
  *  the reading pane draws the anchored comment thread inside its document's live room, which the
  *  stub layer does not serve */
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import { openAgents } from "./agents";
 import { listMyReplies } from "./api";
 import { drawer } from "./inbox-drawer";

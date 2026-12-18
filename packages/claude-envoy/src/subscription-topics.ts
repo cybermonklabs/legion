@@ -1,4 +1,4 @@
-import { legacyAgentSubject } from "@legion/contracts"
+import { legacyAgentSubject } from "@legion/contracts/subject"
 import { expandSubscriptionTopics } from "@legion/envoy-client/transport"
 
 export type SubscriptionTopicsOptions = {

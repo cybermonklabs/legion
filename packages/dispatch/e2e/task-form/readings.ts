@@ -1,5 +1,5 @@
 /** Fixture oracles and independent tree assertions for the task-form rows. */
-import type { BlockSchema } from "@legion/contracts";
+import type { BlockSchema } from "@legion/contracts/block-schema.generated";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import {
   type PmdocFixture,

@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { AgentConversationRead } from "@legion/contracts";
+import type { AgentConversationRead } from "@legion/contracts/dispatch-api";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,

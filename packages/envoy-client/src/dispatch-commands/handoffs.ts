@@ -1,4 +1,4 @@
-import type { Handoff, HandoffSummary } from "@legion/contracts";
+import type { Handoff, HandoffSummary } from "@legion/contracts/dispatch-api";
 import { actorText } from "../actor-text";
 import { type CommandContext, type DispatchToolResult, optionalNumber, stringArg } from "./context";
 import { refusalWithCode } from "./failures";

@@ -15,8 +15,8 @@ import {
   AGENT_STREAM_REPLAY_TIMEOUT_MS,
   type AgentStreamFrame,
   agentStreamFramesSubject,
-  legacyAgentSubject,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
+import { legacyAgentSubject } from "@legion/contracts/subject"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"

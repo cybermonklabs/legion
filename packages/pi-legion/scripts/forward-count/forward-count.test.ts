@@ -6,7 +6,7 @@
 import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { StepRecord } from "@legion/contracts";
+import type { StepRecord } from "@legion/contracts/dispatch-api";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { processRunning } from "@legion/test-fixtures/process-end";

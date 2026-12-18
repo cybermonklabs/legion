@@ -120,6 +120,16 @@
       },
       "nursery": {
         "noFloatingPromises": "error"
+      },
+      "style": {
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "@legion/contracts": "Import the module's own subpath, @legion/contracts/<module>: the package has no index, so an importer loads only the module it names, and an edit to another module reruns none of the importer's tests."
+            }
+          }
+        }
       }
     }
   },
@@ -146,16 +156,7 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@legion/contracts": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
-                  },
+                  "@legion/contracts": "Import the module's own subpath, @legion/contracts/<module>: the package has no index, so an importer loads only the module it names, and an edit to another module reruns none of the importer's tests.",
                   "@legion/contracts/actor-label": {
                     "importNames": [
                       "actorAttribution",
@@ -164,7 +165,7 @@
                       "sessionLabel",
                       "shortSessionId"
                     ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
                   },
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
@@ -219,16 +220,7 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@legion/contracts": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
-                  },
+                  "@legion/contracts": "Import the module's own subpath, @legion/contracts/<module>: the package has no index, so an importer loads only the module it names, and an edit to another module reruns none of the importer's tests.",
                   "@legion/contracts/actor-label": {
                     "importNames": [
                       "actorAttribution",
@@ -237,7 +229,7 @@
                       "sessionLabel",
                       "shortSessionId"
                     ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
                   },
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
@@ -314,16 +306,7 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@legion/contracts": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
-                  },
+                  "@legion/contracts": "Import the module's own subpath, @legion/contracts/<module>: the package has no index, so an importer loads only the module it names, and an edit to another module reruns none of the importer's tests.",
                   "@legion/contracts/actor-label": {
                     "importNames": [
                       "actorAttribution",
@@ -332,7 +315,7 @@
                       "sessionLabel",
                       "shortSessionId"
                     ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
                   },
                   "@tanstack/react-query": "A ui module (features/*/ui/) holds no data: it takes values and callbacks as props, or reads a context the app provides.",
                   "@testing-library/dom": {
@@ -415,6 +398,7 @@
               "level": "error",
               "options": {
                 "paths": {
+                  "@legion/contracts": "Import the module's own subpath, @legion/contracts/<module>: the package has no index, so an importer loads only the module it names, and an edit to another module reruns none of the importer's tests.",
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
                     "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
@@ -458,16 +442,7 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@legion/contracts": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
-                  },
+                  "@legion/contracts": "Import the module's own subpath, @legion/contracts/<module>: the package has no index, so an importer loads only the module it names, and an edit to another module reruns none of the importer's tests.",
                   "@legion/contracts/actor-label": {
                     "importNames": [
                       "actorAttribution",
@@ -476,7 +451,7 @@
                       "sessionLabel",
                       "shortSessionId"
                     ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
                   },
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],

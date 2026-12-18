@@ -6,7 +6,7 @@
     "moduleResolution": "Bundler",
     "baseUrl": ".",
     "paths": {
-      "@legion/contracts": ["../contracts/src/index.ts"],
+      "@legion/contracts/*": ["../contracts/src/*.ts"],
       "@legion/envoy-client/actor-text": ["../envoy-client/src/actor-text.ts"],
       "@legion/envoy-client/envoy-settings": ["../envoy-client/src/envoy-settings.ts"],
       "@legion/envoy-client/dispatch-config": ["../envoy-client/src/dispatch-config.ts"],

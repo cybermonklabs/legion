@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, jest } from "bun:test";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { LEGION_ROLES } from "@legion/contracts";
+import { LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { memoryRoot } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";

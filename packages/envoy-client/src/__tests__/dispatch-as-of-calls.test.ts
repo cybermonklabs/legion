@@ -1,13 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import type { Agent, ArtifactBlock, PostHistoryRead } from "@legion/contracts/dispatch-api";
 import {
-  type Agent,
-  type ArtifactBlock,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_INVALID_AS_OF,
-  type PostHistoryRead,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";

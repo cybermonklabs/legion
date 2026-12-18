@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { askOpenerAttributes } from "@legion/contracts";
+import { askOpenerAttributes } from "@legion/contracts/dispatch-block-ref";
 import {
   askBlockEditingPlugin,
   editingAskBlockPos,

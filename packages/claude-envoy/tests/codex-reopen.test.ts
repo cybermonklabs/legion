@@ -8,7 +8,8 @@
 import { expect, test } from "bun:test"
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
-import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
+import { agentStreamControlSubject } from "@legion/contracts/agent-stream"
+import { legacyAgentSubject } from "@legion/contracts/subject"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { waitFor } from "./channel-session-harness"
 import {

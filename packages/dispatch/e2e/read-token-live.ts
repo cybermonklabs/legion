@@ -63,7 +63,7 @@ import {
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_READ_ONLY_TOKEN,
   IDEMPOTENCY_KEY_HEADER,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
 import { credentialDeadline } from "@legion/envoy-client/bearer";
 import { brokerCredential } from "@legion/envoy-client/broker-credential";
 import { baseUrl, createIssue, createProject, listComments } from "./api";

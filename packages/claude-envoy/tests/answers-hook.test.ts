@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import type { SessionAnswer } from "@legion/contracts"
+import type { SessionAnswer } from "@legion/contracts/dispatch-api"
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
 import {
   renderSessionAnswers,

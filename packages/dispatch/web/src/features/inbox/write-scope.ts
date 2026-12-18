@@ -19,8 +19,8 @@
  * (`canListThreadRows`), which the page reads before the thread read has answered.
  */
 
-import type { InboxThreadKind } from "@legion/contracts";
 import { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
+import type { InboxThreadKind } from "@legion/contracts/dispatch-api-inbox";
 
 import type {
   InboxReadRequest,

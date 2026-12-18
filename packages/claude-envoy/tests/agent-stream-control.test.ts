@@ -13,7 +13,7 @@ import {
   compareAgentStreamHistoryPosition,
   isAgentStreamTurnFrame,
   parseAgentStreamInterruptAnswer,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"

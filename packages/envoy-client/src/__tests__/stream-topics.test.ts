@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import {
-  controllerToken,
-  legionControllerNoticeSubject,
-  uncapturedTopicWarning,
-} from "@legion/contracts";
+import { controllerToken } from "@legion/contracts/legion-roles";
+import { legionControllerNoticeSubject, uncapturedTopicWarning } from "@legion/contracts/subject";
 import {
   controllerNoticeRole,
   reachesPrivateStreamSubject,

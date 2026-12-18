@@ -18,7 +18,7 @@ import {
   type AgentStreamToolResult,
   agentStreamFramesSubject,
   capAgentStreamText,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {

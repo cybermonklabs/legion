@@ -1,4 +1,4 @@
-import type { DispatchWriting, DispatchWritingBox } from "@legion/contracts";
+import type { DispatchWriting, DispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";

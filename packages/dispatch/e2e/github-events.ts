@@ -15,7 +15,7 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { githubSubject } from "@legion/contracts";
+import { githubSubject } from "@legion/contracts/subject";
 import { type ConsumerInfo, connect, type NatsConnection, headers as natsHeaders } from "nats";
 
 import { webhookSecretVariable } from "./harness-github-events";

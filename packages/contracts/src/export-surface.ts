@@ -9,26 +9,35 @@
  * reading of the working tree against it, because the names this package exports are what a
  * branch's callers compile against: a name that was the tolerant reading of a bus frame and
  * becomes the exact one still compiles at every call site and then refuses frames it used to
- * accept. This module is test support; `index.ts` does not re-export it.
+ * accept. This module is test support; package.json exports no subpath of it.
  *
  * Regenerate the snapshot with:
  *
  *     cd packages/contracts && bun run src/export-surface.ts
  */
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
 
 export type ExportKind = "schema:strict" | "schema:tolerant" | "function" | "constant" | "type";
 
-/** One entry's names, and the entries of the package: `index.ts` is everything
- *  `@legion/contracts` re-exports, and `legion-api.ts` is the one subpath it does not. */
+/** One entry's names, and the entries of the package: the source, under src, of each subpath its
+ *  package.json exports. */
 export type EntrySurface = Readonly<Record<string, ExportKind>>;
 
 export type ExportSurface = Readonly<Record<string, EntrySurface>>;
 
-export const SURFACE_ENTRIES = ["index.ts", "legion-api.ts"] as const;
+/** The entries of the package whose sources are in `srcDir`: the source file of each subpath the
+ *  package.json beside it exports, by its name under src. */
+function surfaceEntries(srcDir: string): string[] {
+  const manifest = JSON.parse(readFileSync(path.join(srcDir, "..", "package.json"), "utf8")) as {
+    readonly exports: Readonly<Record<string, { readonly bun: string }>>;
+  };
+  return [
+    ...new Set(Object.values(manifest.exports).map((entry) => path.relative("src", entry.bun))),
+  ].sort();
+}
 
 /** The key handed to every schema: a name no contract declares, so an answer that names it as
  *  unrecognized is a schema that refuses what it does not know. */
@@ -208,7 +217,7 @@ async function readEntry(entry: string): Promise<EntrySurface> {
 
 export async function readExportSurface(srcDir: string): Promise<ExportSurface> {
   const surface: Record<string, EntrySurface> = {};
-  for (const entry of SURFACE_ENTRIES) {
+  for (const entry of surfaceEntries(srcDir)) {
     surface[entry] = await readEntry(path.join(srcDir, entry));
   }
   return surface;
@@ -247,6 +256,23 @@ async function surfaceAt(revision: string, repoRoot: string): Promise<ExportSurf
     );
     writeFileSync(path.join(srcDir, path.basename(file)), shown);
   }
+  // The revision's own manifest, whose exports name its entries.
+  writeFileSync(
+    path.join(copy, "package.json"),
+    run(
+      [
+        "jj",
+        "--repository",
+        repoRoot,
+        "file",
+        "show",
+        "-r",
+        revision,
+        "packages/contracts/package.json",
+      ],
+      repoRoot
+    )
+  );
   return await readExportSurface(srcDir);
 }
 

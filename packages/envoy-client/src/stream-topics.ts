@@ -1,10 +1,10 @@
 import {
   AGENT_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
-  legacyTwin,
   ROLE_TOPIC_PREFIX,
   uncapturedTopicWarning,
-} from "@legion/contracts";
+} from "@legion/contracts/subject";
+import { legacyTwin } from "@legion/contracts/subject-project";
 import type { Interest } from "./transport";
 
 /** The topic a failed delivery's report goes to is this prefix followed by the original topic. */

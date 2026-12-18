@@ -1,8 +1,12 @@
 import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
-import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
+import {
+  DISPATCH_KEY_PATTERN,
+  type LegionRole,
+  type LegionStepRole,
+} from "@legion/contracts/legion-roles";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {

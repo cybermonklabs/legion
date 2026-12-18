@@ -1,4 +1,4 @@
-import type { SessionAnswer } from "@legion/contracts";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api";
 import {
   decodeSessionAnswerWord,
   hasFinalCommandOutcome,

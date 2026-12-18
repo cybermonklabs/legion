@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { DISPATCH_DASHBOARD_PAGES, DISPATCH_HREF_REFERENCES } from "@legion/contracts";
+import {
+  DISPATCH_DASHBOARD_PAGES,
+  DISPATCH_HREF_REFERENCES,
+} from "@legion/contracts/dispatch-href";
 
 import { dispatchRefFromUrl } from "../dispatch-execute";
 import { parseDispatchRef } from "../dispatch-owner";

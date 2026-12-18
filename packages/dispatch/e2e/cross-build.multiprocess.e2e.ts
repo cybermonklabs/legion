@@ -7,10 +7,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  LIVE_SOCKET_WEB_BUILD_PARAM,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";

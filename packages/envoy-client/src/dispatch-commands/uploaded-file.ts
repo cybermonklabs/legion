@@ -1,4 +1,4 @@
-import type { Artifact } from "@legion/contracts";
+import type { Artifact } from "@legion/contracts/dispatch-api";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import { shownPictureLine } from "../dispatch-picture-tools";
 import {

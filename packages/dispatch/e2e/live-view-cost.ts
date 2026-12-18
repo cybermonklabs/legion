@@ -7,7 +7,7 @@
 // a sleeping view at the stream's worst case comes back inside 1.2 seconds - is a row of
 // `agent-workspace-timing.e2e.ts`, in `chromium-alone` (D14), and both halves seed from here so
 // the figures each reads are of the same rig.
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { type FakeSession, setLiveSessions } from "./agents";

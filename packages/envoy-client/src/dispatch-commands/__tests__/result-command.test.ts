@@ -2,7 +2,7 @@
 // the id of a recorded result, so the printed text names that id beside the check, the commit and
 // the role, in the form `dispatch results` prints each result in: "Result <id>".
 import { expect, test } from "bun:test";
-import type { Actor } from "@legion/contracts";
+import type { Actor } from "@legion/contracts/dispatch-api";
 import { keyedLayer } from "../../../test/keyed-layer";
 import { routeAnswer } from "../../../test/route-answers";
 import { bearerCredential } from "../../bearer";

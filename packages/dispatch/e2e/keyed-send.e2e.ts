@@ -1,5 +1,6 @@
 /** @stack real idempotency keys and one delivery proved against the server */
-import { IDEMPOTENCY_KEY_IN_FLIGHT, IDEMPOTENCY_RUN_LIMIT_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_RUN_LIMIT_MS } from "@legion/contracts/dispatch-api-limits";
 
 import {
   agentRow,

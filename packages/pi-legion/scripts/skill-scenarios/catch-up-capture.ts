@@ -10,8 +10,8 @@
  * reason (`CatchUpRefusal`).
  */
 import { isDeepStrictEqual } from "node:util";
-import { issueProject } from "@legion/contracts";
 import { LEGION_PHASES, type LegionClaimState } from "@legion/contracts/legion-api";
+import { issueProject } from "@legion/contracts/subject-project";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type * as TypeScript from "typescript";
 import { z } from "zod";

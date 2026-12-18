@@ -1,14 +1,16 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type {
+  Agent,
+  SearchResult,
+  SessionAnswer,
+  WhoamiAgent,
+} from "@legion/contracts/dispatch-api";
+import { DISPATCH_AS_OF_TOKEN_NOT_SERVED } from "@legion/contracts/dispatch-api-constants";
 import {
-  type Agent,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
-  DISPATCH_AS_OF_TOKEN_NOT_SERVED,
-  type SearchResult,
-  type SessionAnswer,
-  type WhoamiAgent,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";

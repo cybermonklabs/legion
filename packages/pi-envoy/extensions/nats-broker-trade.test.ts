@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
 import { TRADE_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";

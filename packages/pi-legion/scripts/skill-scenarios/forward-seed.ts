@@ -17,7 +17,7 @@
 //     forward-captured.json in <run dir> (ForwardCaptured).
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
+import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts/legion-roles";
 import {
   createComment,
   createHandoff,

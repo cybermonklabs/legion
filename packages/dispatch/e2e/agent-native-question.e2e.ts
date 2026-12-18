@@ -3,7 +3,11 @@
  * the real Dispatch stream. Dispatch stores the chat reply and delivers it to the same
  * session through the listener fixture.
  */
-import { AGENT_STREAM_LIMITS, type AgentStreamFrame, capAgentStreamText } from "@legion/contracts";
+import {
+  AGENT_STREAM_LIMITS,
+  type AgentStreamFrame,
+  capAgentStreamText,
+} from "@legion/contracts/agent-stream";
 
 import { getSentMessages, listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";

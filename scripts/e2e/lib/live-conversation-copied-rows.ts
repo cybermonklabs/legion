@@ -1,7 +1,7 @@
 import { type FileHandle, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import type { Subprocess } from "bun";
 import type { ConversationPage } from "./live-conversation-browser";
 import {

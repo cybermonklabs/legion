@@ -2,9 +2,9 @@ import { createRequire } from "node:module";
 import {
   AGENT_STREAM_HISTORY_PROBE,
   type AgentStreamTurnFrame,
-  DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
+import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { BrowserType, Page, Request, Route } from "@playwright/test";
 import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {

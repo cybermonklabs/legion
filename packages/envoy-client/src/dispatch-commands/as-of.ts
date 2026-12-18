@@ -1,4 +1,4 @@
-import type { WhoamiResponse } from "@legion/contracts";
+import type { WhoamiResponse } from "@legion/contracts/dispatch-api-user";
 import type { AsOfRead } from "../dispatch-http";
 import { ToolInputError } from "../tool-input-errors";
 import { type DispatchToolResult, optionalString, type SessionContext } from "./context";

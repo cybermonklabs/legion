@@ -1,4 +1,5 @@
-import type { Actor, ArtifactUploadResponse, CreateArtifactInput } from "@legion/contracts";
+import type { Actor, ArtifactUploadResponse } from "@legion/contracts/dispatch-api";
+import type { CreateArtifactInput } from "@legion/contracts/dispatch-api-requests";
 import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd";
 import { DispatchWriteLandedError } from "../dispatch-http";
 import { shownPictures, textWithPictures } from "../dispatch-picture-tools";

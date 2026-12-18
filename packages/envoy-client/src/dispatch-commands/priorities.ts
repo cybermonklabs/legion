@@ -1,5 +1,6 @@
-import type { Priorities, PriorityIssue, PriorityWork } from "@legion/contracts";
-import { actorLabel, ISSUE_STATUSES } from "@legion/contracts";
+import { actorLabel } from "@legion/contracts/actor-label";
+import type { Priorities, PriorityIssue, PriorityWork } from "@legion/contracts/dispatch-api";
+import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import { type CommandContext, type DispatchToolResult, optionalStringArray } from "./context";
 import { advanceText, claimText, holdsSession, type LiveAgents, liveAgents } from "./render-issue";
 

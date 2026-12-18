@@ -1,5 +1,5 @@
 /** @stack real reads seeded attribution events through the API, Activity and the stored Pinned margin */
-import type { IssuePullRequestAttributionEventPayload } from "@legion/contracts";
+import type { IssuePullRequestAttributionEventPayload } from "@legion/contracts/dispatch-api-issues";
 import { createIssue, createProject, getIssueEvents } from "./api";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";

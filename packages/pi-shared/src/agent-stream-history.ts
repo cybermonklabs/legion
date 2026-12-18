@@ -8,7 +8,7 @@ import {
   type AgentStreamHistoryPage,
   type AgentStreamPart,
   compareAgentStreamHistoryPosition,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 
 type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
 

@@ -1,9 +1,6 @@
-import {
-  DispatchEventSchema,
-  legacyTwin,
-  SubscriptionRemovedEventPayloadSchema,
-  topicForms,
-} from "@legion/contracts";
+import { DispatchEventSchema } from "@legion/contracts/dispatch-api-events";
+import { SubscriptionRemovedEventPayloadSchema } from "@legion/contracts/dispatch-api-sessions";
+import { legacyTwin, topicForms } from "@legion/contracts/subject-project";
 import { commandLine } from "./dispatch-command";
 import { documentTopicOf, issueTopic, type OwnerTopic } from "./dispatch-owner";
 import { parseFrameJSON } from "./frame-json";

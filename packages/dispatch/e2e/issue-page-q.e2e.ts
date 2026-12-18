@@ -1,5 +1,5 @@
 /** @stack real the server's decisions read sorts the view; a sent Change is re-read */
-import { isIdPrefix } from "@legion/contracts";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type { Browser, Page } from "@playwright/test";
 
 import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";

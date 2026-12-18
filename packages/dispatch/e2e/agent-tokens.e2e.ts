@@ -1,7 +1,7 @@
 /** @stack real token mint, attribution, privacy between two contexts, revoke */
 import { mkdirSync } from "node:fs";
 
-import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
+import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts/dispatch-api-constants";
 import type { AgentToken } from "../web/src/api/types";
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue } from "./api";

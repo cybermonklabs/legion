@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import type { AgentStreamFrame } from "@legion/contracts"
+import type { AgentStreamFrame } from "@legion/contracts/agent-stream"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {
   temporaryDirectories,

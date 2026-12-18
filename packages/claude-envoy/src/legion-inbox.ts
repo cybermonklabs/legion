@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
-import type { DeliveryCapability } from "@legion/contracts"
+import type { DeliveryCapability } from "@legion/contracts/dispatch-api-limits"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import type {
   ChannelNotification,

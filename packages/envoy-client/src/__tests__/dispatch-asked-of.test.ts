@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { AskEventPayloadSchema } from "@legion/contracts/dispatch-api-asks";
 import {
   ASK_IS_FOR_A_PERSON,
   ASK_WAITS_ON_THE_ASSIGNEE,
-  AskEventPayloadSchema,
   dispatchToolSpecs,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-tools";
 import { commandFlags } from "../dispatch-command";
 import { useIssueUpdateCli } from "./issue-update-cli";
 

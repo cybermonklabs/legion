@@ -37,8 +37,9 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { AskTurn, CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts/dispatch-api";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import type { AskTurn } from "@legion/contracts/dispatch-api-limits";
 
 import { routeUrl } from "../web/src/api/paths";
 import type { Actor, HandoffSummary } from "../web/src/api/types";

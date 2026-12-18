@@ -35,7 +35,7 @@
 // the real clock) or a `wait` or `waitOn` of those rows, each of which ends at the row's deadline;
 // every other wait on the test's clock ends by its own count of turns (`onPassClock`).
 import { describe, expect, test } from "bun:test";
-import { legacyDispatchIssueSubject } from "@legion/contracts";
+import { legacyDispatchIssueSubject } from "@legion/contracts/subject";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";

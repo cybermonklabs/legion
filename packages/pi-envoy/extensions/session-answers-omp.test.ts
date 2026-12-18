@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { appendFile, link, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import type { SessionAnswer } from "@legion/contracts";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import {
   ANSWERS_WAIT_RECORD_FILE,

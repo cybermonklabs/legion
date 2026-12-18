@@ -1,4 +1,4 @@
-import type { CreateMessageInput } from "@legion/contracts";
+import type { CreateMessageInput } from "@legion/contracts/dispatch-api";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";

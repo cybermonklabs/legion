@@ -6,7 +6,7 @@ import {
   type AgentStreamHistoryPage,
   type AgentStreamReplay,
   type AgentStreamReplayNeededFrame,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

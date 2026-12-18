@@ -1,5 +1,6 @@
 import { afterEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import type { GitHubSnippetAnswer, GitHubSnippetRead } from "@legion/contracts";
+import type { GitHubSnippetAnswer } from "@legion/contracts/dispatch-api";
+import type { GitHubSnippetRead } from "@legion/contracts/dispatch-api-refs";
 import { settled } from "@legion/test-fixtures/wait";
 
 import { api } from "../../api/client";

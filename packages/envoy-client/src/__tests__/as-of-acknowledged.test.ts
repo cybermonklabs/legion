@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { DISPATCH_AS_OF_HEADER } from "@legion/contracts";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { READ_COMMANDS, startAsOfStandIn } from "./as-of-stand-in";
 
 // A Dispatch older than `as_of` ignores the parameter and answers the present, with no

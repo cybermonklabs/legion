@@ -1,4 +1,5 @@
-import { awaitsDecision, type DismissResponse } from "@legion/contracts";
+import type { DismissResponse } from "@legion/contracts/dispatch-api";
+import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type {
   ApproverGrantResp,
   ApproverGrantsResponse,

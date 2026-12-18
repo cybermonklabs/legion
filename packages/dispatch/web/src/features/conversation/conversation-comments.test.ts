@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts/dispatch-api";
 import { QueryClient, useInfiniteQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

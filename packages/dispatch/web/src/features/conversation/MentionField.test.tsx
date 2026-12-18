@@ -1,5 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
+import {
+  type DispatchWritingBoxRow,
+  dispatchWritingBox,
+} from "@legion/contracts/dispatch-writing-boxes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

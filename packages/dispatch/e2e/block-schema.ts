@@ -23,7 +23,7 @@
  */
 import { readFileSync } from "node:fs";
 
-import type { BlockSchema } from "@legion/contracts";
+import type { BlockSchema } from "@legion/contracts/block-schema.generated";
 
 import { baseUrl } from "./api";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";

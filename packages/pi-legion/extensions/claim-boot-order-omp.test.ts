@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
-import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts/subject";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
   type Block,

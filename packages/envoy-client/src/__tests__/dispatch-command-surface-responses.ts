@@ -3,7 +3,7 @@
  * against: the ids, times and digests the record holds, and the body of each route's answer.
  */
 
-import type { ArchitectureSource } from "@legion/contracts";
+import type { ArchitectureSource } from "@legion/contracts/dispatch-api";
 
 export const SESSION = "session-1";
 export const ISSUE = "DSP-1";

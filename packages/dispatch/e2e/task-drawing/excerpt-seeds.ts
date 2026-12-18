@@ -23,7 +23,7 @@
  *  Beside them, the excerpt-kept rows seed an answered ask, the start of whose answer an ask hit
  *  draws in the search palette (`AskHitStatus`). */
 
-import { MAX_BLOCK_ID_BYTES } from "@legion/contracts";
+import { MAX_BLOCK_ID_BYTES } from "@legion/contracts/dispatch-block-ref";
 import {
   answerAsk,
   baseUrl,

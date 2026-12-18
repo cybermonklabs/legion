@@ -1,9 +1,9 @@
 import { beforeAll, expect, test } from "bun:test";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import {
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
-  DELETED_POST_DELIVERY_ERROR,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-issues";
 import { issue } from "../../__tests__/issue-picks";
 import type { DispatchEvent } from "../../api/types";
 import { activityDescription } from "../activity/activity-model";

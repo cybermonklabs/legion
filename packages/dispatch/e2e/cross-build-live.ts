@@ -1,4 +1,4 @@
-import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts";
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 
 import type { LiveServerFrame } from "../web/src/api/types";
 import { baseUrl } from "./api";

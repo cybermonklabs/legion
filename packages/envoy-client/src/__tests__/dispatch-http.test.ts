@@ -1,13 +1,11 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
+import type { ArchitectureSource, IssueSummary, ItemBlocks } from "@legion/contracts/dispatch-api";
 import {
-  type ArchitectureSource,
   CHECK_STATES_UNSETTLED,
-  DISPATCH_ASKS_HEADER,
-  type IssueSummary,
-  type ItemBlocks,
   type Sleep,
   sleep,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };

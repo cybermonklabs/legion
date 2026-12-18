@@ -24,24 +24,30 @@ import {
   type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  MOVED_ACCEPTED_SEND_REPLY,
+  parseAgentStreamHistoryRequest,
+  parseAgentStreamInterrupt,
+  shellCommandFrom,
+} from "@legion/contracts/agent-stream";
+import type { OpenAsk, OpenAsksResponse } from "@legion/contracts/dispatch-api";
+import {
   DELIVERY_CAPABILITIES,
-  type DeliveryCapability,
-  GITHUB_TOPIC_PREFIX,
+  SHELL_INPUT_CAPABILITY,
+} from "@legion/contracts/dispatch-api-constants";
+import type { DeliveryCapability } from "@legion/contracts/dispatch-api-limits";
+import {
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
-  legacyAgentSubject,
-  type OpenAsk,
-  type OpenAsksResponse,
-  parseAgentStreamHistoryRequest,
-  parseAgentStreamInterrupt,
-  ROLE_TOPIC_PREFIX,
-  SHELL_INPUT_CAPABILITY,
-  slackTopicChannel,
-  zodSchemaApi,
-} from "@legion/contracts";
-import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
+} from "@legion/contracts/envoy-session";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { slackTopicChannel } from "@legion/contracts/slack";
+import {
+  GITHUB_TOPIC_PREFIX,
+  legacyAgentSubject,
+  ROLE_TOPIC_PREFIX,
+} from "@legion/contracts/subject";
+import { zodSchemaApi } from "@legion/contracts/tool-schema";
 import {
   type BrokerSessionName,
   forgetBrokerSession,

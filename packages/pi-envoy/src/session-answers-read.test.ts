@@ -3,11 +3,11 @@
 // its own and on a clock of its own (`now`), handed on by `carriedAnswers`, the mapping the
 // extension's `sessionAnswersText` calls.
 import { expect, test } from "bun:test";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api";
 import {
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
-  type SessionAnswer,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import {
   readSessionAnswers,

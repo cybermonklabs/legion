@@ -8,7 +8,6 @@ import type {
   NodeLenses,
   NodeStateInput,
   NodeStateWritten,
-  NodeVisibility,
   PointerInput,
   PointerWritten,
   PremortemConvertInput,
@@ -17,7 +16,8 @@ import type {
   ProposedNode,
   ReasoningAuthor,
   RiskWritten,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { NodeVisibility } from "@legion/contracts/dispatch-tools";
 import {
   type CommandContext,
   type DispatchToolResult,

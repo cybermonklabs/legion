@@ -8,7 +8,7 @@
  * (dispatch-blocks.ts, pmdoc.BlockPointers); a text the parser refuses is read as no text, as
  * CheckBlockPointers reads a tree outside the schema. It refuses nothing and changes no answer.
  */
-import type { DispatchBlockReference } from "@legion/contracts";
+import type { DispatchBlockReference } from "@legion/contracts/dispatch-block-ref";
 import type { CaseBlockSchema, PointerAttribute } from "./block-schema";
 import type { ParsedText } from "./dispatch-blocks";
 

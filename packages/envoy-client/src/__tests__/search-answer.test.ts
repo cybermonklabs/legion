@@ -1,12 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import type { SearchAsk, SearchResponse, SearchResult } from "@legion/contracts/dispatch-api";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
-  type SearchAsk,
-  type SearchResponse,
-  type SearchResult,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
 import { type SearchAnswerRead, searchAnswer } from "../search-answer";
 import { fakeSearchResponse } from "./fake-search-response";
 

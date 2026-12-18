@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
+import { EnvelopeSchema } from "@legion/contracts/envelope";
+import { legacyAgentSubject } from "@legion/contracts/subject";
 import { connect, StringCodec } from "nats";
 import {
   type EnvoyStack,

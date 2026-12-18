@@ -31,7 +31,7 @@
  */
 import { appendFileSync } from "node:fs";
 
-import type { InboxThreadType } from "@legion/contracts";
+import type { InboxThreadType } from "@legion/contracts/dispatch-api-inbox";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getInbox, requestApproval } from "./api";
 import { decisionBlock } from "./inbox-reading-pane";

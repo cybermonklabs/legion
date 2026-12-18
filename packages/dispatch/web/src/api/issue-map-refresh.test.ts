@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { IssueMapResponse } from "@legion/contracts";
+import type { IssueMapResponse } from "@legion/contracts/dispatch-api";
 import { QueryClient } from "@tanstack/react-query";
 
 import { eventRefreshTargets } from "./event-refresh";

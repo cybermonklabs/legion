@@ -1,9 +1,8 @@
+import type { SearchResponse, SearchResult } from "@legion/contracts/dispatch-api";
 import type {
-  SearchResponse,
-  SearchResult,
   SearchResultsPage,
   SearchResultsPageAbsentAs,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-search";
 
 /** `fakeSearchResponse`'s paging override: all four of `SearchResultsPage`'s fields together, or
  * none of them (the same all-or-nothing shape `SearchResponse` itself enforces), never a subset —

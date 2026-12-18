@@ -19,7 +19,7 @@
  * `draft-matrix.threads.coverage.ts` ties the census to these cells and its numbered reasons.
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts/dispatch-api";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 

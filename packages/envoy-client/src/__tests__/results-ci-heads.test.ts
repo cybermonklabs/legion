@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { CheckBasis, CheckBlock, CheckCI, CheckResult } from "@legion/contracts";
+import type { CheckBasis, CheckBlock, CheckCI, CheckResult } from "@legion/contracts/dispatch-api";
 import { formatCheckResults } from "../dispatch-commands/check-results";
 
 // A check CI proves, read at two open pull request heads of one issue. Dispatch's `ci` member is

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
+import type { MessageThreadPage } from "@legion/contracts/dispatch-api";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";

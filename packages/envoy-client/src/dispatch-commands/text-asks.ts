@@ -1,5 +1,6 @@
-import type { TextAsk } from "@legion/contracts";
-import { askOpenerAttributes, askOpenerLines, hasControlCharacter } from "@legion/contracts";
+import type { TextAsk } from "@legion/contracts/dispatch-api";
+import { askOpenerAttributes, askOpenerLines } from "@legion/contracts/dispatch-block-ref";
+import { hasControlCharacter } from "@legion/contracts/dispatch-href";
 import { oneLineJson } from "./one-line-json";
 
 /**

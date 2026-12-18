@@ -35,7 +35,9 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 ## Import rules
 
-- Import `@legion/contracts/legion-api`, never the barrel, so a bundle that does not speak to the daemon does not carry it.
+- Import the subpath of the module that declares a name, `@legion/contracts/<module>`: the package has no index, so a bundle or a test loads only the modules it names, and an edit to another module reruns none of its tests.
+  `biome.json` refuses `@legion/contracts` itself, and each module a caller imports has an `exports` entry and a place in `build`'s list.
+  A test that only needs a module's types imports them with `import type`, which every transpiler erases.
 
 - A Dispatch shape goes in its area's `src/dispatch-api-*.ts`, which `src/dispatch-api.ts` re-exports.
   A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`), since a bundler keeps a module's schemas with any value it uses.

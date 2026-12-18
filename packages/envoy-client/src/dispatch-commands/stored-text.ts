@@ -10,9 +10,9 @@ import { resolve as resolvePath } from "node:path";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MARKDOWN_DOCUMENT_TOO_LARGE,
-  uploadExtensionOf,
-  utf8Bytes,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
+import { uploadExtensionOf } from "@legion/contracts/dispatch-tools-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import type { BunFile } from "bun";
 import { fileTextBytes, unstorableBytes } from "../dispatch-file-text";

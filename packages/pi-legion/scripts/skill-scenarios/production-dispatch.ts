@@ -14,12 +14,12 @@ import path from "node:path";
 import type {
   Artifact,
   ArtifactText,
-  Ask,
   Comment,
   IssueDetails,
   IssueSummary,
   MessageRead,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { Ask } from "@legion/contracts/dispatch-api-asks";
 import { outage } from "@legion/contracts/http-status";
 import { credentialDeadline, type RequestCredential } from "@legion/envoy-client/bearer";
 import { type DispatchEnvironment, dispatchSettings } from "@legion/envoy-client/dispatch-config";

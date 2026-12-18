@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import {
-  DISPATCH_EVENT_BODY_MAX,
-  dispatchToolSchema,
-  dispatchToolSpecs,
-  ISSUE_TITLE_MAX,
-  zodSchemaApi,
-} from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts/dispatch-tools";
+import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { zodSchemaApi } from "@legion/contracts/tool-schema";
 import { z } from "zod";
 import { commandFlags, commandLine } from "../dispatch-command";
 import { formatZodIssues, ToolInputError } from "../tool-input-errors";

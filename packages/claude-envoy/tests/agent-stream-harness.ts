@@ -5,7 +5,7 @@ import {
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
 import {
   type AgentStreamOptions,

@@ -5,7 +5,7 @@
 // serial. The rig is check_states_test.go's.
 package api
 
-//ci:reads packages/contracts/src/** TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason and TestTheSetFormNamesAHeadsChecks run `bun -e` in packages/contracts, importing ./src/index.ts to parse the check.state_changed payloads a settle stored with CheckStateChangedEventPayloadSchema
+//ci:reads packages/contracts/src/** TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason and TestTheSetFormNamesAHeadsChecks run `bun -e` in packages/contracts, importing ./src/dispatch-api-issues.ts to parse the check.state_changed payloads a settle stored with CheckStateChangedEventPayloadSchema
 //ci:reads packages/contracts/package.json TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason runs bun in packages/contracts, which reads the package's manifest
 //ci:reads packages/contracts/tsconfig.json TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason runs bun in packages/contracts, which reads its tsconfig
 
@@ -231,7 +231,7 @@ func parseWithContractsSchema(t *testing.T, payloads ...model.CheckStateChangedE
 	// packages/contracts in this package's tree (testcheckout): under Bazel the declared files the
 	// target copies into a tree of real files, with the install bun_checkout publishes there.
 	contracts := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "contracts"))
-	cmd := exec.CommandContext(t.Context(), bun, "-e", `import { CheckStateChangedEventPayloadSchema } from "./src/index.ts";
+	cmd := exec.CommandContext(t.Context(), bun, "-e", `import { CheckStateChangedEventPayloadSchema } from "./src/dispatch-api-issues.ts";
 const payloads = JSON.parse(await Bun.file(process.env.CHECK_STATE_PAYLOADS).text());
 for (const payload of payloads) CheckStateChangedEventPayloadSchema.parse(payload);
 console.log("parsed " + payloads.length);`)

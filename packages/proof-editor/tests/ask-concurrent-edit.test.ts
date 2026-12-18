@@ -7,7 +7,7 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { pendingPictureAddress } from "@legion/contracts";
+import { pendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";

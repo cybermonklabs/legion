@@ -1,4 +1,5 @@
-import { PATH_KEEPS_BYTES, pathKeepsBytesOf, runOf } from "@legion/contracts";
+import { runOf } from "@legion/contracts/dispatch-block-reader";
+import { PATH_KEEPS_BYTES, pathKeepsBytesOf } from "@legion/contracts/dispatch-tools-constants";
 import {
   type DirectiveAttribute,
   type TypedOpener,

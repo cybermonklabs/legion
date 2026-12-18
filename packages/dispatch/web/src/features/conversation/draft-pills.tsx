@@ -1,4 +1,4 @@
-import type { ReferenceReading } from "@legion/contracts";
+import type { ReferenceReading } from "@legion/contracts/dispatch-mentions";
 import {
   type ReactNode,
   type RefObject,

@@ -18,7 +18,7 @@
  * the environment this process started with, and once with `env: process.env`, the live
  * environment Oh My Pi's shell is built from. Their reports are part of its own.
  */
-import { roleTopic } from "@legion/contracts";
+import { roleTopic } from "@legion/contracts/legion-roles";
 import { exitProcess } from "@legion/envoy-client/process-exit";
 import type { PiApi } from "@legion/pi-shared/pi-types";
 import { logger } from "@oh-my-pi/pi-utils";

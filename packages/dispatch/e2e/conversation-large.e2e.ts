@@ -1,7 +1,7 @@
 /** @stack real the tab walks every page of the server's paged comments route and reads the issue's
  *  asks, messages and handoffs over 3,500 comments the server holds, and the rows bound the wall
  *  clock from the press, which neither a recording nor a builder can stand in for */
-import type { CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts/dispatch-api";
 
 import { getMyState, putIssueState } from "./api";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
+import type { OpenAsk, OpenAsksResponse } from "@legion/contracts/dispatch-api";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   DEFAULT_STALE_ASK_SECONDS,

@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
+import type { MessageThreadPage } from "@legion/contracts/dispatch-api";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";

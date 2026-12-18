@@ -58,7 +58,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import type { EditArtifactResponse, EditOp } from "@legion/contracts";
+import type { EditArtifactResponse, EditOp } from "@legion/contracts/dispatch-api";
 import {
   createHandoff,
   createIssue,

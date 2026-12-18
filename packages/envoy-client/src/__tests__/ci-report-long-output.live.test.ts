@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { SPEC_CHECK_OBSERVED_CUT_NOTE } from "@legion/contracts";
+import { SPEC_CHECK_OBSERVED_CUT_NOTE } from "@legion/contracts/dispatch-api-limits";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { commitSpec, DISPATCH_CLI, outcomes, runStep } from "../../test/ci-report-step";
 import {

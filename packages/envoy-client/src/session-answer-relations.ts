@@ -1,4 +1,4 @@
-import type { SessionAnswerRelation } from "@legion/contracts";
+import type { SessionAnswerRelation } from "@legion/contracts/dispatch-api-limits";
 
 /**
  * What an item of Dispatch's answers read (`GET /api/v1/agents/{session_id}/answers`) is to the

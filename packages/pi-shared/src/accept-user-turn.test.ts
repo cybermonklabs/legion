@@ -4,7 +4,10 @@
  * leaves as the card it was.
  */
 import { expect, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_ANSWER_NOT_KEPT, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
+import {
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+} from "@legion/contracts/dispatch-api-constants";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
 import { acceptUserTurn, type UserTurnRefusal } from "./accept-user-turn";

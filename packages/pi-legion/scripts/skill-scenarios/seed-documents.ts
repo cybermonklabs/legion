@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
+import type { BlockSchema } from "@legion/contracts/block-schema.generated";
 import {
-  type BlockSchema,
   blockPointerValueProblem,
   parseBlockPointerValue,
   parseCanonicalBlockReference,
   typedBlockOpeners,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-block-ref";
 import type { z } from "zod";
 import type { CaseDispatch } from "./forward-world";
 

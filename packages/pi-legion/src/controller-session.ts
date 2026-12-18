@@ -1,12 +1,9 @@
-import {
-  controllerToken,
-  legionControllerNoticeSubject,
-  legionProjectToken,
-  slackMentionTopic,
-} from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionControllerRegistration, LegionGrant } from "@legion/contracts/legion-api";
+import { controllerToken, legionProjectToken } from "@legion/contracts/legion-roles";
+import { slackMentionTopic } from "@legion/contracts/slack";
+import { legionControllerNoticeSubject } from "@legion/contracts/subject";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   LegionDaemonApiError,

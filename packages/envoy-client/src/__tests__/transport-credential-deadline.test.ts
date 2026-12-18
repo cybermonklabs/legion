@@ -8,7 +8,7 @@
 // keeps its calls (`transport.ts`, `attemptOnce`).
 
 import { afterEach, expect, mock, setSystemTime, test } from "bun:test";
-import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts";
+import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts/envoy-session";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { settled, until } from "@legion/test-fixtures/wait";

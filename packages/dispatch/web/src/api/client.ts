@@ -1,15 +1,10 @@
-import {
-  type AgentInterruptNoAnswerCause,
-  AgentInterruptNoAnswerResponseSchema,
-  type AskThreadPage,
-  type AskThreadRow,
-  type CommentThreadPage,
-  type GitHubSnippetRead,
-  type IdempotencyLandedCode,
-  type InboxThreadKind,
-  type MessageThreadPage,
-} from "@legion/contracts";
 import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+import type {
+  AskThreadPage,
+  AskThreadRow,
+  CommentThreadPage,
+  MessageThreadPage,
+} from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
@@ -28,6 +23,8 @@ import {
   type Sleep,
   sleep,
 } from "@legion/contracts/dispatch-api-constants";
+import type { InboxThreadKind } from "@legion/contracts/dispatch-api-inbox";
+import type { IdempotencyLandedCode } from "@legion/contracts/dispatch-api-limits";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_ASKS_HEADER,
@@ -40,6 +37,11 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
   readGitHubSnippetMetadata,
 } from "@legion/contracts/dispatch-api-limits";
+import type { GitHubSnippetRead } from "@legion/contracts/dispatch-api-refs";
+import {
+  type AgentInterruptNoAnswerCause,
+  AgentInterruptNoAnswerResponseSchema,
+} from "@legion/contracts/dispatch-api-sessions";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {

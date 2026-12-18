@@ -4,7 +4,7 @@
 // or a write's answer without the field says the server predates it, and the call refuses rather
 // than pass a write the server did not make as a success.
 
-import type { IssueDetails } from "@legion/contracts";
+import type { IssueDetails } from "@legion/contracts/dispatch-api";
 import type { IssueNeedsMember } from "../dispatch-http";
 import type { IssueNeedsAnswer } from "../dispatch-write-rows";
 

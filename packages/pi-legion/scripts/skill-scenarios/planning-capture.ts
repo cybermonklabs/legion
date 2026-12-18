@@ -7,9 +7,10 @@
  * given it at the case's time (`plansAtTheCut`). Dispatch's answer that is no read at the case's
  * time refuses the case (`DispatchRefusal`).
  */
-import { issueProject } from "@legion/contracts";
+
 import { DEFAULT_ISSUE_READ_EVENTS } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_PLANS_DEFAULT_COUNT } from "@legion/contracts/dispatch-tools";
+import { issueProject } from "@legion/contracts/subject-project";
 import { bodyWasCut, carriedItem } from "@legion/envoy-client/delivery";
 import { z } from "zod";
 import { DOCUMENT_READ } from "./bet-992";

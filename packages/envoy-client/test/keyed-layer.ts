@@ -5,7 +5,10 @@
 // names the key back itself, and a row whose answer names no key or another request's key on
 // purpose is about such an answer. The other packages' tests take it as
 // `@legion/envoy-client/test/keyed-layer`.
-import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts";
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+} from "@legion/contracts/dispatch-api-constants";
 
 /** How a stand-in's answers pass Dispatch's keyed layer (`keyedLayer`). */
 export interface KeyedLayerOptions {

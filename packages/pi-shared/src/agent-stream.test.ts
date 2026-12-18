@@ -9,8 +9,8 @@ import {
   type AgentStreamMessage,
   type AgentStreamReplayNeededFrame,
   agentStreamFramesSubject,
-  PICTURE_PLACEHOLDER,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
+import { PICTURE_PLACEHOLDER } from "@legion/contracts/dispatch-text-rules";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 

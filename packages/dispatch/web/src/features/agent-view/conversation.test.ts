@@ -5,7 +5,7 @@ import type {
   AgentStreamSettings,
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,

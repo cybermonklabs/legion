@@ -5,7 +5,8 @@
 // parses it and runs the local checks of its text, as for every command, and then hands it here
 // (`isJobResult`, `jobResultCommand`).
 
-import { SPEC_CHECK_RESULT_BOUND_MS, sleep } from "@legion/contracts";
+import { sleep } from "@legion/contracts/dispatch-api-constants";
+import { SPEC_CHECK_RESULT_BOUND_MS } from "@legion/contracts/dispatch-api-limits";
 import type { ParsedCommand } from "../dispatch-command";
 import { ownIdentityDispatch } from "../dispatch-config";
 import { checkDispatchCall, dispatchServerUrls } from "../dispatch-execute";

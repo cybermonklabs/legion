@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dispatchToolSpecs } from "@legion/contracts";
+import { dispatchToolSpecs } from "@legion/contracts/dispatch-tools";
 import {
   type DispatchCommand,
   type DispatchToolName,

@@ -18,7 +18,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { askOpenerBlockId, typedBlockOpeners } from "@legion/contracts";
+import { askOpenerBlockId, typedBlockOpeners } from "@legion/contracts/dispatch-block-ref";
 import { z } from "zod";
 import { commitId, forwardIssueKey, issueKey, nonEmpty } from "./record-values";
 import { FORWARD_SCENARIOS, RigDaemonRequest, repository } from "./scored-runs-contracts";

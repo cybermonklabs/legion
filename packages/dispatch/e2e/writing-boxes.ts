@@ -4,7 +4,7 @@ import {
   type DispatchWritingBox,
   type DispatchWritingBoxRow,
   dispatchWritingBox,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-writing-boxes";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { MessageDeliveryMode } from "../web/src/api/types";

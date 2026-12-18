@@ -1,6 +1,11 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { FinishedIssue, PlanRecord, ProjectPlans, SetModelSteps } from "@legion/contracts";
+import type {
+  FinishedIssue,
+  PlanRecord,
+  ProjectPlans,
+  SetModelSteps,
+} from "@legion/contracts/dispatch-api";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { bearerCredential } from "../../../packages/envoy-client/src/bearer";
 import { executeDispatchTool } from "../../../packages/envoy-client/src/dispatch-execute";

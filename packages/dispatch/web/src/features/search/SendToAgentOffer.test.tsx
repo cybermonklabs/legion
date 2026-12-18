@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { IssueClaimHolderState } from "@legion/contracts";
+import type { IssueClaimHolderState } from "@legion/contracts/dispatch-api-issues";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";

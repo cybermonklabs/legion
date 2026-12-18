@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { SearchResult } from "@legion/contracts";
+import type { SearchResult } from "@legion/contracts/dispatch-api";
 import { fakeSearchResponse } from "./fake-search-response";
 
 function hit(id: string): SearchResult {

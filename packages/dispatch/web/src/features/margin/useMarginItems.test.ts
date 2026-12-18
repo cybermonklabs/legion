@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AcceptSuggestionResponse } from "@legion/contracts";
+import type { AcceptSuggestionResponse } from "@legion/contracts/dispatch-api";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

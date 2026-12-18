@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
+import {
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  type Sleep,
+  sleep,
+} from "@legion/contracts/dispatch-api-constants";
 
 import { runningPage } from "../__tests__/running-page";
 import {

@@ -1,4 +1,4 @@
-import { retriesUnderKey } from "@legion/contracts";
+import { retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
 import type { Locator, Page, Request } from "@playwright/test";
 
 import { ONE_PIXEL_PNG } from "./one-pixel-png";

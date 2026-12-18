@@ -9,11 +9,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api";
 import {
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
-  type SessionAnswer,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";

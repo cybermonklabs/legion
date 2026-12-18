@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { CommentThreadFollower, Subscriber } from "@legion/contracts";
+import type { CommentThreadFollower, Subscriber } from "@legion/contracts/dispatch-api";
 import { type FakeDispatchFetch, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";

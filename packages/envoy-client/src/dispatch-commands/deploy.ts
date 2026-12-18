@@ -1,4 +1,4 @@
-import type { Deploy } from "@legion/contracts";
+import type { Deploy } from "@legion/contracts/dispatch-api";
 import { actorText } from "../actor-text";
 import { printsJson } from "./as-of";
 import type { CommandContext, DispatchToolResult } from "./context";

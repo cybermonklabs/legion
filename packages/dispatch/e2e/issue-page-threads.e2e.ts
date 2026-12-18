@@ -7,7 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 
-import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
+import { DISPATCH_WRITING_BOXES } from "@legion/contracts/dispatch-writing-boxes";
 import type { Locator, Page, Response } from "@playwright/test";
 
 import { plainDelivery } from "../web/src/features/conversation/delivery";

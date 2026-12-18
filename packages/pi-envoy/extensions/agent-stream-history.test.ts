@@ -6,7 +6,7 @@ import {
   type AgentStreamHistoryPage,
   agentStreamControlSubject,
   agentStreamFramesSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { AGENT_STREAM_BRANCH_ENTRY } from "../src/transcript-messages";

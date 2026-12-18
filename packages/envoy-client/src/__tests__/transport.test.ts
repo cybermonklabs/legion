@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import {
-  BUS_UNANSWERED_PREFIX,
   type Envelope,
   EnvelopeSchema,
-  ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
-  LISTENER_CALL_RETRY_DELAY_MS,
-  MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
-} from "@legion/contracts";
+} from "@legion/contracts/envelope";
+import {
+  BUS_UNANSWERED_PREFIX,
+  LISTENER_CALL_RETRY_DELAY_MS,
+} from "@legion/contracts/envoy-session";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
+import { MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts/subject";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";

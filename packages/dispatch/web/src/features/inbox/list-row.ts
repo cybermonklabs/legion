@@ -10,8 +10,8 @@
  * selection and the row itself all ask the same questions of whichever row they hold.
  */
 
-import type { InboxThreadKind } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import type { InboxThreadKind } from "@legion/contracts/dispatch-api-inbox";
 
 import type {
   ApprovalGateLine,

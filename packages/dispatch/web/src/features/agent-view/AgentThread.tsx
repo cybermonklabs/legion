@@ -16,7 +16,8 @@ import {
   useAuiEvent,
   useAuiState,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import type { AgentStreamCommand } from "@legion/contracts/agent-stream";
+import type { MessageDeliveryMode } from "@legion/contracts/dispatch-api-limits";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {

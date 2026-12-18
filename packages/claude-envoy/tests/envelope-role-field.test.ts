@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { Envelope } from "@legion/contracts"
+import type { Envelope } from "@legion/contracts/envelope"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.json"

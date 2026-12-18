@@ -1,15 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  type FinishedIssue,
-  LEGION_PLAN_RATING_LEAST,
-  LEGION_PLAN_RATING_MOST,
-  type PlanRating,
-  type PlanRecord,
-  PROJECT_KEY_RULE,
-  type ProjectPlans,
-} from "@legion/contracts";
+import type {
+  FinishedIssue,
+  PlanRating,
+  PlanRecord,
+  ProjectPlans,
+} from "@legion/contracts/dispatch-api";
+import { PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
+import { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {

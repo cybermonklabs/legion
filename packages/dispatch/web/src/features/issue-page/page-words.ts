@@ -67,8 +67,10 @@
  * A test, a browser spec and a component therefore all read the same list.
  */
 
-import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { ResultCommitStands } from "@legion/contracts/dispatch-api";
+import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
+import type { CheckWhen } from "@legion/contracts/dispatch-api-issues";
 
 import type { Actor } from "../../api/types";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";

@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { ReplyBlock } from "@legion/contracts";
+import type { ReplyBlock } from "@legion/contracts/dispatch-api-refs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";

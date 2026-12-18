@@ -10,10 +10,10 @@ import type {
   Artifact,
   ArtifactUploadResponse,
   AskRead,
-  CreateArtifactInput,
-  DispatchEvent,
-} from "@legion/contracts";
-import { SESSION_ID_PATTERN } from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { DispatchEvent } from "@legion/contracts/dispatch-api-events";
+import type { CreateArtifactInput } from "@legion/contracts/dispatch-api-requests";
+import { SESSION_ID_PATTERN } from "@legion/contracts/dispatch-text-rules";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";

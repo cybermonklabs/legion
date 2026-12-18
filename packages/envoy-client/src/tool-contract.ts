@@ -1,14 +1,16 @@
+import { DELIVERY_DUPLICATE_WINDOW_HOURS } from "@legion/contracts/dispatch-api-constants";
 import {
-  DELIVERY_DUPLICATE_WINDOW_HOURS,
   EnvelopeSchema,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
+} from "@legion/contracts/envelope";
+import { SLACK_POST_TEXT_MAX } from "@legion/contracts/slack";
+import {
   type SchemaApi,
   type SchemaNode,
-  SLACK_POST_TEXT_MAX,
   type ToolArgumentsShape,
   zodSchemaApi,
-} from "@legion/contracts";
+} from "@legion/contracts/tool-schema";
 import { z } from "zod";
 import { STORED_TOPIC_KINDS } from "./stream-topics";
 import { formatZodIssues, ToolInputError } from "./tool-input-errors";
@@ -115,7 +117,7 @@ const TOPIC_GUIDE =
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
   "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
 
-export type { SchemaApi, ToolArgumentsShape } from "@legion/contracts";
+export type { SchemaApi, ToolArgumentsShape } from "@legion/contracts/tool-schema";
 
 const URGENCY_VALUES = EnvelopeSchema.shape.urgency.unwrap().options as unknown as readonly [
   "low",

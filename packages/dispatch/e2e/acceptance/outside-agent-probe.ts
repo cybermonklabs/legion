@@ -75,7 +75,7 @@
  *                            the time it read it in Unix ms, or {read: null} (row C5).
  */
 import { randomUUID } from "node:crypto";
-import { type Envelope, EnvelopeSchema } from "@legion/contracts";
+import { type Envelope, EnvelopeSchema } from "@legion/contracts/envelope";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
 
 // Bun's WebSocket client accepts request headers and a subprotocol; the repository's DOM

@@ -2,7 +2,7 @@
  * The frame guard as a leaf with no UI import, so the e2e driver
  * (`scripts/e2e/lib/live-conversation-check.ts`) can check frames without compiling the dashboard.
  */
-import type { AgentStreamCommand, AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamCommand, AgentStreamFrame } from "@legion/contracts/agent-stream";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,

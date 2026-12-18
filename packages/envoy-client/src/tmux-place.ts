@@ -2,7 +2,8 @@
 // registration, so Dispatch can draw a machine's tmux layout and say which pane runs which
 // session. One bounded call per reading: a busy shared tmux server must not hold up a heartbeat.
 
-import { TMUX_LAYOUT_MAX, type TmuxPlace } from "@legion/contracts";
+import type { TmuxPlace } from "@legion/contracts/dispatch-api";
+import { TMUX_LAYOUT_MAX } from "@legion/contracts/dispatch-api-constants";
 
 import { type ExecFn, TMUX_PANE_LOOKUP_MS, tryExec } from "./dispatch-cwd";
 import { isAncestor } from "./process-ancestry";
@@ -16,7 +17,7 @@ import { tmuxServer } from "./tmux-server";
  *  (`transport.ts`'s `SubscribeInput.place`), and nothing here parses one back, so there is no
  *  wire schema for it — the contract's type is what holds both ends together.
  *  `@legion/contracts`' `Agent.tmux_place` is the same place as Dispatch answers it. */
-export type { TmuxPlace } from "@legion/contracts";
+export type { TmuxPlace } from "@legion/contracts/dispatch-api";
 
 /**
  * What one reading came to. The two ways of having no place are kept apart because they mean

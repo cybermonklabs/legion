@@ -5,7 +5,7 @@ import type {
   CheckPassStands,
   CheckResult,
   IssueCheckResults,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 import { formatCheckResults } from "../dispatch-commands/check-results";
 
 const repo = "acme/widgets";

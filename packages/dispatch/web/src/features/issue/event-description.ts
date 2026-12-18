@@ -1,12 +1,12 @@
+import type { CommentDeliveryEventPayload } from "@legion/contracts/dispatch-api-comments";
+import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
+import type { BlockInvalidEventPayload } from "@legion/contracts/dispatch-api-documents";
 import type {
-  BlockInvalidEventPayload,
   CheckStateChangedEventPayload,
-  CommentDeliveryEventPayload,
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
-  MessageDeliveryEventPayload,
-} from "@legion/contracts";
-import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
+} from "@legion/contracts/dispatch-api-issues";
+import type { MessageDeliveryEventPayload } from "@legion/contracts/dispatch-api-messages";
 import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,

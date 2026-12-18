@@ -1,5 +1,5 @@
-import { isStepRole, type LegionStepRole } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
+import { isStepRole, type LegionStepRole } from "@legion/contracts/legion-roles";
 import { readSecretFile } from "@legion/envoy-client/secret-file";
 
 export type LegionSessionKind =

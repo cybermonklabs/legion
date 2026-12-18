@@ -1,4 +1,5 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS, dedupeKeyNamesItsEvent } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import { dedupeKeyNamesItsEvent } from "@legion/contracts/envelope";
 import { encode } from "@toon-format/toon";
 import { z } from "zod";
 import {

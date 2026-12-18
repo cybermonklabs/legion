@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { BUS_UNANSWERED_PREFIX, ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { BUS_UNANSWERED_PREFIX } from "@legion/contracts/envoy-session";
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts/subject";
 import { messageFor } from "@legion/envoy-client/errors";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import {

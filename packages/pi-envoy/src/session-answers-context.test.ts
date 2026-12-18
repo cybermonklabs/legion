@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionAnswer } from "@legion/contracts";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import {

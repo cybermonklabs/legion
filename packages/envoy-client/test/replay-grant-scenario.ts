@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { agentStreamControlSubject } from "@legion/contracts";
+import { agentStreamControlSubject } from "@legion/contracts/agent-stream";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { createInbox, type NatsConnection } from "nats";
 import { type NatsServer, sessionReplySubject } from "./nats-server";

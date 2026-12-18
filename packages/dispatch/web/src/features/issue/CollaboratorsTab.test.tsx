@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { LegionRole, LegionStepRole } from "@legion/contracts";
+import type { LegionRole, LegionStepRole } from "@legion/contracts/legion-roles";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";

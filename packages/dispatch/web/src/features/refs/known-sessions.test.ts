@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MAX_REFERENCE_TARGET_BYTES } from "@legion/contracts";
+import { MAX_REFERENCE_TARGET_BYTES } from "@legion/contracts/dispatch-text-rules";
 import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 

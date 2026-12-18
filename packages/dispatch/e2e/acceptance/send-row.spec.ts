@@ -6,7 +6,8 @@
 // From packages/dispatch, install Chromium if needed: bunx playwright install --only-shell chromium
 // Run this case alone: bunx playwright test e2e/acceptance/send-row.spec.ts --workers=1
 
-import type { AgentConversationRead, AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
+import type { AgentConversationRead } from "@legion/contracts/dispatch-api";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { expect, type Page, type Response, test } from "@playwright/test";
 

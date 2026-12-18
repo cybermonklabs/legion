@@ -3,7 +3,8 @@
 //   bunx playwright test e2e/acceptance/command-report-once.spec.ts --workers=1
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
-import type { AgentConversationRead, AgentStreamFrame, AgentStreamReplay } from "@legion/contracts";
+import type { AgentStreamFrame, AgentStreamReplay } from "@legion/contracts/agent-stream";
+import type { AgentConversationRead } from "@legion/contracts/dispatch-api";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
 import type { LiveServerFrame } from "../../web/src/api/types";

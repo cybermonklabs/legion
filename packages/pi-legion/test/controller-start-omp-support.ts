@@ -1,13 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import {
-  controllerToken,
-  legionControllerNoticeSubject,
-  ROLE_TOPIC_PREFIX,
-} from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { LegionHealthResponse } from "@legion/contracts/legion-api";
+import { controllerToken } from "@legion/contracts/legion-roles";
+import { legionControllerNoticeSubject, ROLE_TOPIC_PREFIX } from "@legion/contracts/subject";
 import {
   type Block,
   type Cleanup,

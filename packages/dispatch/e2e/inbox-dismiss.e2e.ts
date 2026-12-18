@@ -1,5 +1,6 @@
 /** @stack real dismiss and restore writes, bulk requests, refusals and reloads */
-import { INBOX_DISMISSED_PAGE, type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
+import { INBOX_DISMISSED_PAGE, inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import type { InboxDismissSeen } from "@legion/contracts/dispatch-api-inbox";
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 

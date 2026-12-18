@@ -1,4 +1,4 @@
-import type { DispatchWritingBoxRow } from "@legion/contracts";
+import type { DispatchWritingBoxRow } from "@legion/contracts/dispatch-writing-boxes";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,

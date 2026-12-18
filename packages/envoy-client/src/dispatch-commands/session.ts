@@ -1,10 +1,11 @@
-import type { InboxRow, MyReplyRow, WhoamiResponse } from "@legion/contracts";
+import type { InboxRow, MyReplyRow } from "@legion/contracts/dispatch-api";
 import {
   awaitsDecision,
   inboxThreadRow,
   serviceSubjectLabel,
   signInScopes,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import type { WhoamiResponse } from "@legion/contracts/dispatch-api-user";
 import { actorText, deletedMark, editedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import { type CredentialPendingRow, DispatchServiceError } from "../dispatch-http";

@@ -28,7 +28,12 @@ import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 // Erased before the driver runs: the root package does not depend on @legion/contracts, so bun
 // would resolve no value from it here.
-import type { ArtifactText, ArtifactUploadResponse, ErrorBody, Issue } from "@legion/contracts";
+import type {
+  ArtifactText,
+  ArtifactUploadResponse,
+  ErrorBody,
+  Issue,
+} from "@legion/contracts/dispatch-api";
 import { maxDirectiveNesting } from "../../packages/proof-editor/src/directive-container.ts";
 import { createHeadlessProof } from "../../packages/proof-editor/src/lib-headless.ts";
 import {

@@ -8,7 +8,7 @@
  */
 import { expect, spyOn, test } from "bun:test"
 import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
-import { legacyAgentSubject } from "@legion/contracts"
+import { legacyAgentSubject } from "@legion/contracts/subject"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
 import {
   type ChannelNotification,

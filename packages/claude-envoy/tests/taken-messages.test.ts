@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import type { SessionAnswer } from "@legion/contracts"
+import type { SessionAnswer } from "@legion/contracts/dispatch-api"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import {
   renderSessionAnswers,

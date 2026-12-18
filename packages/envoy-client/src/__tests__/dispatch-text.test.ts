@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import {
-  dispatchToolSchema,
-  dispatchToolSpecs,
-  type Envelope,
-  zodSchemaApi,
-} from "@legion/contracts";
+import { dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts/dispatch-tools";
+import type { Envelope } from "@legion/contracts/envelope";
+import { zodSchemaApi } from "@legion/contracts/tool-schema";
 import { z } from "zod";
 import { bearerCredential } from "../bearer";
 import { renderInbound } from "../delivery";

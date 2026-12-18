@@ -1,19 +1,23 @@
 import {
-  BUS_UNANSWERED_PREFIX,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
+} from "@legion/contracts/dispatch-api-constants";
+import {
   type Envelope,
   EnvelopeSchema,
   type ExpectsReply,
-  ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
+  MINTED_DEDUPE_KEY_PATTERN,
+} from "@legion/contracts/envelope";
+import {
+  BUS_UNANSWERED_PREFIX,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
-  MESSAGE_NOT_SENT_PREFIX,
-  MINTED_DEDUPE_KEY_PATTERN,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-session";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { errorClass, requestForText } from "@legion/contracts/log-text";
+import { MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts/subject";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";

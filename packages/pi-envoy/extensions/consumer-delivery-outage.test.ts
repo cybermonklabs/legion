@@ -5,7 +5,7 @@
 // `describe` "consumer delivery", and they boot one session (`../test/consumer-delivery-session`)
 // on one harness (`../test/extension-harness`).
 import { describe, expect, setSystemTime, test } from "bun:test";
-import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
+import { BUS_UNANSWERED_PREFIX } from "@legion/contracts/envoy-session";
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";

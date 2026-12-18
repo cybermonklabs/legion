@@ -1,7 +1,12 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { isLegionProjectToken, type LegionStepRole, roleToken, roleTopic } from "@legion/contracts";
 import type { LegionOwed, LegionStallStoppedRequest } from "@legion/contracts/legion-api";
+import {
+  isLegionProjectToken,
+  type LegionStepRole,
+  roleToken,
+  roleTopic,
+} from "@legion/contracts/legion-roles";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   EnvoyApiError,

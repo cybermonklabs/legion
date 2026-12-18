@@ -7,7 +7,11 @@
  * names to the model as image blocks within the limits below.
  */
 
-import { type PictureType, pictureCaption, pictureSyntax } from "@legion/contracts";
+import {
+  type PictureType,
+  pictureCaption,
+  pictureSyntax,
+} from "@legion/contracts/dispatch-text-rules";
 
 /** The most bytes one upload carries: Dispatch refuses a larger file. */
 export const PICTURE_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
@@ -32,7 +36,7 @@ export const PICTURES_SHOWN_MAX = 8;
 /** How many bytes of pictures one read or one delivery shows at most. */
 export const PICTURES_SHOWN_MAX_BYTES = 10 * 1024 * 1024;
 
-export { isPictureType, type PictureType } from "@legion/contracts";
+export { isPictureType, type PictureType } from "@legion/contracts/dispatch-text-rules";
 
 /** A picture as the hosts hand it to a model: base64 bytes and their type. */
 export interface ToolImage {

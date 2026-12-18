@@ -15,7 +15,7 @@ import type {
   CommentThreadRow,
   MessageRead,
   MessageThreadRow,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 
 import type {
   Actor,

@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The package has no index: `@legion/contracts` itself is no export, and each caller imports the
+  subpath of the module that declares a name (`@legion/contracts/dispatch-tools`,
+  `@legion/contracts/envelope`, ...). Twenty-nine modules the index re-exported have an `exports`
+  entry of their own, built by `bun run build`, so every name the index exported is still
+  exported. `biome.json` refuses an import of `@legion/contracts`.
+time: 2026-12-18T16:28:21Z
+custom:
+    Issue: INFRA-6469

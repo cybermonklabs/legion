@@ -38,7 +38,7 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { RoomCounters } from "@legion/contracts";
+import type { RoomCounters } from "@legion/contracts/dispatch-api";
 
 import { baseUrl, createIssue, createIssueArtifact, createProject, userHeaders } from "./api";
 import {

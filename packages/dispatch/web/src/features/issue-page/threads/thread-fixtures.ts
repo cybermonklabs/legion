@@ -3,7 +3,11 @@
  * `thread-marks.test.ts`, `thread-row.test.ts`), read from the server's answers captured at the
  * stack base (`fixtures/README.md`). Holds no DOM or test-runner imports.
  */
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  AskThreadPage,
+  CommentThreadPage,
+  MessageThreadPage,
+} from "@legion/contracts/dispatch-api";
 
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";

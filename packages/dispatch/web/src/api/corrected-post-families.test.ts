@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import { ID_AMBIGUOUS } from "@legion/contracts/dispatch-api-constants";
 import {
   type FetchStatus,
   QueryClient,

@@ -139,18 +139,24 @@ test(
   rowLimit("short")
 );
 
+// The package index's specifier, written through a constant so that a scan of the dashboard's
+// imports (contracts-build-entries.test.ts) does not read this planted import as one.
+const CONTRACTS_INDEX = "@legion/contracts";
+
 test(
-  "the widget module imports the editor stack while every other restriction still holds there, and the agent-name modules keep their exemptions",
+  "the widget module imports the editor stack while every other restriction still holds there, the agent-name modules keep their exemptions, and the contracts index is refused everywhere",
   async () => {
     const otherRestrictions = [
       'import { fireEvent } from "@testing-library/react";',
-      'import { actorLabel } from "@legion/contracts";',
+      'import { actorLabel } from "@legion/contracts/actor-label";',
       'import { AGENT_LIVE_PATH } from "../../app-route-paths";',
     ];
     const agentImports = [
       'import { fireEvent } from "@testing-library/react";',
-      'import { actorLabel } from "@legion/contracts";',
+      'import { actorLabel } from "@legion/contracts/actor-label";',
       'import { AGENT_LIVE_PATH } from "../../app-route-paths";',
+      // The package has no index: a module the agent-name exemption covers is refused it too.
+      `import { actorLabel as fromIndex } from "${CONTRACTS_INDEX}";`,
     ];
     const widget = [...EDITOR_IMPORTS, ...otherRestrictions];
     const exempt = ["features/refs/AgentName.tsx", "features/refs/SessionName.tsx"];
@@ -165,9 +171,9 @@ test(
     const first = EDITOR_IMPORTS.length + 1;
     expect(found.get("features/doc/editor.ts")).toEqual([first, first + 1, first + 2]);
     for (const path of [...exempt, "features/refs/routes.ts"]) {
-      expect({ path, lines: found.get(path) }).toEqual({ path, lines: [1] });
+      expect({ path, lines: found.get(path) }).toEqual({ path, lines: [1, 4] });
     }
-    expect(found.get("features/refs/y.ts")).toEqual([1, 2, 3]);
+    expect(found.get("features/refs/y.ts")).toEqual([1, 2, 3, 4]);
   },
   rowLimit("short")
 );

@@ -8,7 +8,11 @@
  * It makes no request and holds no state: the view hands in the pages its reads hold and how
  * many rows the reader has shown, and draws what it answers.
  */
-import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
+import type {
+  AskThreadRow,
+  CommentThreadRow,
+  MessageThreadRow,
+} from "@legion/contracts/dispatch-api";
 
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isViewer } from "../../refs/actor";

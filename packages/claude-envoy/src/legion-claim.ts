@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
-import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts/envoy-session"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"

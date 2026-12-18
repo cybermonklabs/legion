@@ -3,14 +3,11 @@ import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
-import {
-  DELIVERY_CAPABILITIES,
-  type DeliveryCapability,
-  legacyAgentSubject,
-  MOVED_ACCEPTED_SEND_REPLY,
-  ROLE_TOPIC_PREFIX,
-  zodSchemaApi,
-} from "@legion/contracts"
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream"
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants"
+import type { DeliveryCapability } from "@legion/contracts/dispatch-api-limits"
+import { legacyAgentSubject, ROLE_TOPIC_PREFIX } from "@legion/contracts/subject"
+import { zodSchemaApi } from "@legion/contracts/tool-schema"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
 import {
   type CloseRefusal,

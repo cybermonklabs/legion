@@ -1,14 +1,4 @@
 import {
-  DESIGN_GATE_STEPS,
-  isLegionRole,
-  isStepRole,
-  LEGION_ROLES,
-  type LegionStepRole,
-  STEP_ROLE_PATTERN,
-  tokenAgent,
-  zodSchemaApi,
-} from "@legion/contracts";
-import {
   LEGION_PHASES,
   LegionGateRegisterRequest,
   type LegionGrant,
@@ -17,6 +7,16 @@ import {
   LegionPlanRegisterRequest,
   type LegionState,
 } from "@legion/contracts/legion-api";
+import {
+  DESIGN_GATE_STEPS,
+  isLegionRole,
+  isStepRole,
+  LEGION_ROLES,
+  type LegionStepRole,
+  STEP_ROLE_PATTERN,
+  tokenAgent,
+} from "@legion/contracts/legion-roles";
+import { zodSchemaApi } from "@legion/contracts/tool-schema";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
   OPEN_BLOCK_SETTLES,

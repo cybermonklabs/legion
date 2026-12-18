@@ -78,7 +78,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isStepRole } from "@legion/contracts";
+import { isStepRole } from "@legion/contracts/legion-roles";
 import { SESSION_ID_PATH_SEGMENT } from "@legion/envoy-client/dispatch-session-directory";
 import { killGroup } from "@legion/envoy-client/process-group";
 

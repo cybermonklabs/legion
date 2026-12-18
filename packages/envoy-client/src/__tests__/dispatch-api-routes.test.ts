@@ -8,7 +8,7 @@
 // `dispatch` command calls, below, with its reason.
 
 import { expect, test } from "bun:test";
-import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { bearerCredential } from "../bearer";
 import { WRITE_ROUTES, writeRoute } from "../dispatch-commands/api";

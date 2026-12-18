@@ -18,10 +18,10 @@ import { randomUUID } from "node:crypto";
 import type {
   AskThreadPage,
   CommentThreadPage,
-  DispatchEvent,
   IssueCollaborators,
   MessageThreadPage,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { DispatchEvent } from "@legion/contracts/dispatch-api-events";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";

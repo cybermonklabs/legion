@@ -1,8 +1,8 @@
-import { roleToken } from "@legion/contracts";
 import type {
   LegionActivityRequestBody,
   LegionSessionActivityBody,
 } from "@legion/contracts/legion-api";
+import { roleToken } from "@legion/contracts/legion-roles";
 import { withBound } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 

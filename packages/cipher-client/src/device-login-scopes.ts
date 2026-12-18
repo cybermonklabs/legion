@@ -6,7 +6,10 @@
 // asked for. `startDeviceLogin` reads the first, and `finishDeviceLogin` and `refreshDeviceLogin`
 // the second. Nothing here sends a request: each takes what it checks from its caller.
 
-import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contracts";
+import {
+  DISPATCH_SIGN_IN_SCOPES,
+  type DispatchSignInScope,
+} from "@legion/contracts/dispatch-api-constants";
 import type { TokenEndpointResponse } from "openid-client";
 import { DISPATCH_LOGIN_SCOPE } from "./wire";
 

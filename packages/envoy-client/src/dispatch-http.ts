@@ -4,7 +4,6 @@ import type {
   AcceptSuggestionResponse,
   Actor,
   ActorInput,
-  Advised,
   Agent,
   AnswerAskInput,
   ApprovalRequestResponse,
@@ -30,7 +29,6 @@ import type {
   ConstraintInput,
   ConstraintRead,
   CreateAgentMessageInput,
-  CreateArtifactInput,
   CreateAskInput,
   CreateCommentInput,
   CreatedProject,
@@ -45,16 +43,11 @@ import type {
   DeployInput,
   DeployResponse,
   DeploysResponse,
-  DispatchApiMethod,
-  DispatchEvent,
   DispatchLimits,
-  DispatchServiceErrorShape,
-  DocumentAdvised,
   EditArtifactInput,
   EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
-  GraphEdgeKind,
   GraphReferences,
   Handoff,
   HandoffSummary,
@@ -64,11 +57,7 @@ import type {
   IssueConstraints,
   IssueCoverage,
   IssueDetails,
-  IssuePriority,
   IssueProposed,
-  IssueRead,
-  IssueReferencesAnswer,
-  IssueRouteStatus,
   IssueSteps,
   IssueSummary,
   IssueSummaryPage,
@@ -102,7 +91,6 @@ import type {
   RiskInput,
   RiskWritten,
   SearchResponse,
-  SearchResultKind,
   SessionAnswersResponse,
   SpecCheckResult,
   SpecCheckResultInput,
@@ -115,46 +103,59 @@ import type {
   Suggestions,
   UpdateIssueInput,
   Version,
-  WhoamiResponse,
-  WithWriteRecipients,
-  WriteValue,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 import {
   answerNotKept,
   CHECK_STATES_UNSETTLED,
   DEFAULT_ISSUE_READ_EVENTS,
-  DISPATCH_AS_OF_ABSENT_HEADER,
-  DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
-  DISPATCH_AS_OF_HEADER,
-  DISPATCH_AS_OF_NOT_SERVED,
-  DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
-  DISPATCH_ASKS_HEADER,
-  DISPATCH_DOCUMENT_RETIRED_HEADER,
-  DISPATCH_DOCUMENT_RETIRED_VALUE,
-  DISPATCH_INVALID_AS_OF,
   everyBuildReadsSearch,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
-  IDEMPOTENCY_KEY_REUSED,
-  IDEMPOTENCY_LEASE_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
-  IDEMPOTENCY_RUN_LIMIT_MS,
-  type IdempotencyLandedCode,
   jitteredDelay,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
-  parseAsOfAbsent,
   retriesUnderKey,
   retryNoRoute,
   type Sleep,
   sleep,
   TEXT_REFUSAL_HEADER,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import type { WithWriteRecipients, WriteValue } from "@legion/contracts/dispatch-api-core";
+import type { DispatchEvent } from "@legion/contracts/dispatch-api-events";
+import type { GraphEdgeKind, IssueReferencesAnswer } from "@legion/contracts/dispatch-api-graph";
+import type { IssuePriority, IssueRouteStatus } from "@legion/contracts/dispatch-api-issues";
+import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
+  DISPATCH_AS_OF_HEADER,
+  DISPATCH_AS_OF_NOT_SERVED,
+  DISPATCH_AS_OF_SEARCH_NOT_FILLED,
+  DISPATCH_ASKS_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
+  DISPATCH_INVALID_AS_OF,
+  IDEMPOTENCY_KEY_REUSED,
+  IDEMPOTENCY_LEASE_MS,
+  IDEMPOTENCY_RUN_LIMIT_MS,
+  type IdempotencyLandedCode,
+  parseAsOfAbsent,
+} from "@legion/contracts/dispatch-api-limits";
+import type {
+  Advised,
+  CreateArtifactInput,
+  DispatchServiceErrorShape,
+  DocumentAdvised,
+  IssueRead,
+} from "@legion/contracts/dispatch-api-requests";
+import type { SearchResultKind } from "@legion/contracts/dispatch-api-search";
+import type { WhoamiResponse } from "@legion/contracts/dispatch-api-user";
 import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
+import type { DispatchApiMethod } from "@legion/contracts/dispatch-tools";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -182,8 +183,8 @@ export type {
   CredentialPendingResponse,
   CredentialPendingRow,
   CredentialSession,
-  DispatchServiceErrorShape,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+export type { DispatchServiceErrorShape } from "@legion/contracts/dispatch-api-requests";
 
 /** The owner and the name of a repository written `owner/name`, refused in any other form. */
 function ownerAndName(repo: string): [string, string] {

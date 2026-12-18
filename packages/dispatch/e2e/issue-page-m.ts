@@ -3,7 +3,7 @@ import type {
   PlanRecordInput,
   PlanTaskInput,
   StepExperimentInput,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";

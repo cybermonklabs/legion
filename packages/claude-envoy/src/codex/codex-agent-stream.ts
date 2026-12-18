@@ -1,4 +1,7 @@
-import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
+import {
+  type AgentStreamControlMessage,
+  agentStreamFramesSubject,
+} from "@legion/contracts/agent-stream"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"

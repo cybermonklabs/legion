@@ -7,7 +7,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
+import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-limits";
+import type { LegionRole } from "@legion/contracts/legion-roles";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";

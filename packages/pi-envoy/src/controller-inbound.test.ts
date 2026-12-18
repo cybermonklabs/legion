@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { Envelope } from "@legion/contracts";
+import type { Envelope } from "@legion/contracts/envelope";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { controllerInbound } from "./controller-inbound";
 

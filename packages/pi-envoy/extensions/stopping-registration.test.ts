@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { LISTENER_CALL_RETRY_DELAY_MS } from "@legion/contracts";
+import { LISTENER_CALL_RETRY_DELAY_MS } from "@legion/contracts/envoy-session";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
 import { settled, until } from "@legion/test-fixtures/wait";

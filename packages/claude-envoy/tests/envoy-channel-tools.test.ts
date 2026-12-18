@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
-import { EnvelopeSchema } from "@legion/contracts"
+import { EnvelopeSchema } from "@legion/contracts/envelope"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,

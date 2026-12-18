@@ -12,21 +12,23 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ArtifactBlock, DispatchToolSpec } from "@legion/contracts";
+import type { ArtifactBlock } from "@legion/contracts/dispatch-api";
 import {
   CHECK_STATES_UNSETTLED,
-  DISPATCH_AS_OF_ABSENT_HEADER,
-  DISPATCH_AS_OF_HEADER,
-  DISPATCH_BLOCK_UNITS,
   DISPATCH_READ_ONLY_TOKEN,
-  dispatchToolSpecs,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
   MARKDOWN_DOCUMENT_MAX_BYTES,
-  PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
+import type { DispatchToolSpec } from "@legion/contracts/dispatch-tools";
+import { dispatchToolSpecs, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
+import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";

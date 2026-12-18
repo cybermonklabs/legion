@@ -5,8 +5,8 @@ import { join } from "node:path"
 import {
   type AgentStreamDeliveredMessage,
   agentStreamCardOrigin,
-  PICTURE_PLACEHOLDER,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
+import { PICTURE_PLACEHOLDER } from "@legion/contracts/dispatch-text-rules"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"

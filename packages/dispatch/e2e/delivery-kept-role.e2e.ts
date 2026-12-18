@@ -2,7 +2,7 @@
  *  on the topic of a role whose role read says its project answers, read back on a message and a
  *  mention; the role read that decides it and the no-holder failure of a role whose project does
  *  not answer are the server's */
-import { roleToken } from "@legion/contracts";
+import { roleToken } from "@legion/contracts/legion-roles";
 
 import {
   getPublishedMessages,

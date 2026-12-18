@@ -1,4 +1,4 @@
-import type { AgentConversationRead } from "@legion/contracts";
+import type { AgentConversationRead } from "@legion/contracts/dispatch-api";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 

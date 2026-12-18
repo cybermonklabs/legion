@@ -3,11 +3,8 @@ import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
-import {
-  AGENT_STREAM_PROTOCOL,
-  agentStreamControlSubject,
-  IDEMPOTENCY_KEY_COMMITTED,
-} from "@legion/contracts"
+import { AGENT_STREAM_PROTOCOL, agentStreamControlSubject } from "@legion/contracts/agent-stream"
+import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,

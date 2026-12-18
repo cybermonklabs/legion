@@ -1,3 +1,10 @@
+import {
+  derivedResult,
+  mergedPullRequestsWords,
+  passFromWords,
+  subjectPlace,
+  subjectStateWords,
+} from "@legion/contracts/check-results-words";
 import type {
   BasisLearnedAt,
   CheckBasis,
@@ -7,14 +14,7 @@ import type {
   CheckResult,
   IssueCheckResults,
   PassStandsSubject,
-} from "@legion/contracts";
-import {
-  derivedResult,
-  mergedPullRequestsWords,
-  passFromWords,
-  subjectPlace,
-  subjectStateWords,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 import { actorText } from "../actor-text";
 import { ESCAPED, hex } from "../runner-log";
 import { leftOutAt, orLeftOut } from "./as-of";

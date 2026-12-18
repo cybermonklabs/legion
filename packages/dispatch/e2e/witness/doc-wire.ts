@@ -28,7 +28,7 @@ import {
   DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_SCHEMA_CLOSE_CODE,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
 import { MessageType, readField, Y } from "@legion/proof-editor/sync-wire";
 import type { Page } from "@playwright/test";
 import { createDecoder, type Decoder, readVarInt, readVarUint } from "lib0/decoding";

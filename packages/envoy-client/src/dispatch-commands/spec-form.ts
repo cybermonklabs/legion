@@ -1,4 +1,8 @@
-import type { ApprovalRequestResponse, Artifact, SpecFormRead } from "@legion/contracts";
+import type {
+  ApprovalRequestResponse,
+  Artifact,
+  SpecFormRead,
+} from "@legion/contracts/dispatch-api";
 import type { DispatchClient } from "../dispatch-http";
 import {
   type CommandContext,

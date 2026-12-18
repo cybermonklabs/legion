@@ -10,17 +10,16 @@ import {
   test,
 } from "bun:test";
 import type {
-  AgentConversationRead,
-  AgentInterruptResponse,
   AgentStreamCommand,
   AgentStreamFrame,
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 import {
   formatAgentStreamDeliveredMessage,
   MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts/agent-stream";
+import type { AgentConversationRead, AgentInterruptResponse } from "@legion/contracts/dispatch-api";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,

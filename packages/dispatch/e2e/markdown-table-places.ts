@@ -8,7 +8,10 @@
  *  `READING_MOUNTS` holds every mount of each rendered reading surface in `web/src`, one entry per
  *  mount: a block body names the places whose routes reach it, and every other mount says why it
  *  paints no block body. */
-import { DISPATCH_READING_SURFACES, type DispatchReadingSurface } from "@legion/contracts";
+import {
+  DISPATCH_READING_SURFACES,
+  type DispatchReadingSurface,
+} from "@legion/contracts/dispatch-reading-surfaces";
 
 import { agentRow, setLiveSessions } from "./agents";
 import {

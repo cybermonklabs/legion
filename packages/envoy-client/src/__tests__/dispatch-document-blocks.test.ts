@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ArtifactBlock } from "@legion/contracts";
+import type { ArtifactBlock } from "@legion/contracts/dispatch-api";
 
 import { bearerCredential } from "../bearer";
 import { readDocumentBlocks } from "../dispatch-execute";

@@ -1,4 +1,5 @@
-import { type ExpectsReply, ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import type { ExpectsReply } from "@legion/contracts/envelope";
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts/subject";
 
 // The answers of the fake Envoy listener's publish route (`POST /v1/messages/publish` in
 // e2e/fake-envoy.ts) to a role publish, and the no-holder refusal that route shares with the role

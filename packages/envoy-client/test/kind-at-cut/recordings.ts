@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
-import { DISPATCH_AS_OF_ABSENT_HEADER, parseAsOfAbsent } from "@legion/contracts";
+import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  parseAsOfAbsent,
+} from "@legion/contracts/dispatch-api-limits";
 
 const PRODUCER_COMMIT = "0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3";
 export const BASE_COMMIT = "ad514705991b18e8d0997ff5c80fca92e62a7c39";

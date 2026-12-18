@@ -1,16 +1,17 @@
 import type {
-  Advised,
   ClaimedIssue,
   DuplicateCandidate,
   Issue,
   IssueComponents,
   IssueComponentsInput,
   IssueDetails,
-  IssueRouteStatus,
   IssueSummary,
-  SearchResultKind,
-} from "@legion/contracts";
-import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import { DEFAULT_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import type { IssueRouteStatus } from "@legion/contracts/dispatch-api-issues";
+import type { Advised } from "@legion/contracts/dispatch-api-requests";
+import type { SearchResultKind } from "@legion/contracts/dispatch-api-search";
+import { issueStatusOptionsOf } from "@legion/contracts/dispatch-tools";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,

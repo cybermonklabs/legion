@@ -21,7 +21,7 @@ import type {
   IssueAskRow,
   MessageRead,
   MessageWithTrees,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 import { issueProject } from "../../../packages/contracts/src/subject-project";
 
 const USAGE =

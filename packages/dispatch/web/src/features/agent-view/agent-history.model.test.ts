@@ -4,7 +4,7 @@ import {
   type AgentStreamFrame,
   type AgentStreamReplay,
   type AgentStreamReplayNeededFrame,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 
 import * as reducer from "./agent-history";
 import { applyFrame, EMPTY_CONVERSATION } from "./conversation";

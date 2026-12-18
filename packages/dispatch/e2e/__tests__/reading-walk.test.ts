@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { DISPATCH_READING_SURFACES, type DispatchReadingProof } from "@legion/contracts";
+import {
+  DISPATCH_READING_SURFACES,
+  type DispatchReadingProof,
+} from "@legion/contracts/dispatch-reading-surfaces";
 import * as ts from "typescript";
 
 import { type ListedRow, rowsOfListing } from "../configurations";

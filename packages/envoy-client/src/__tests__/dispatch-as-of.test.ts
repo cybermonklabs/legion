@@ -1,12 +1,9 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  type Artifact,
-  dispatchToolSchema,
-  dispatchToolSpecs,
-  zodSchemaApi,
-} from "@legion/contracts";
+import type { Artifact } from "@legion/contracts/dispatch-api";
+import { dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts/dispatch-tools";
+import { zodSchemaApi } from "@legion/contracts/tool-schema";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
