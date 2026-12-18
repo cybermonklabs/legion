@@ -339,13 +339,19 @@ func wgAskState(t *testing.T, builds *twoBuilds, target wgTarget) string {
 
 func wgUserState(t *testing.T, builds *twoBuilds, target wgTarget) string {
 	t.Helper()
-	var state struct {
-		Pinned      bool  `json:"pinned"`
-		LastReadSeq int   `json:"last_read_seq"`
-		Seq         int64 `json:"seq"`
+	var pinned bool
+	var lastReadSeq int
+	var seq int64
+	err := builds.database.Pool.QueryRow(context.Background(), `
+		select pinned, last_read_seq, seq from user_issue_state where login = $1 and issue_key = $2`,
+		dispatchTestLogin, target.issue).Scan(&pinned, &lastReadSeq, &seq)
+	if err == pgx.ErrNoRows {
+		return "user state: no row"
 	}
-	getJSON(t, builds.current(), "/api/v1/me/issues/"+target.issue+"/state", &state)
-	return fmt.Sprintf("user state pinned %t, last_read_seq %d, seq %d", state.Pinned, state.LastReadSeq, state.Seq)
+	if err != nil {
+		t.Fatalf("read the user state of %s: %v", target.issue, err)
+	}
+	return fmt.Sprintf("user state pinned %t, last_read_seq %d, seq %d", pinned, lastReadSeq, seq)
 }
 
 var wgPairs = []wgPair{
@@ -639,14 +645,14 @@ func (b *twoBuilds) wgStartCurrent(t *testing.T, binary twoBuildExecutable) *dis
 
 // wgLoop is what a writer loop sent and what went wrong.
 type wgLoop struct {
-	labels   []string
-	sent     int
-	failures []string
+	labels, comments []string
+	sent             int
+	failures         []string
 }
 
-// wgWriteLoop sends from p, until stop closes or 60 rounds, a labels_add of a label of its own and
-// a comment on issue, one after another, and delivers what it sent and each answer other than 200
-// and 201.
+// wgWriteLoop sends from p, until stop closes or 60 rounds, a labels_add of one of five labels of
+// its own (an issue holds at most 20) and a comment on issue, one after another, and delivers what
+// it sent and each answer other than 200 and 201.
 func wgWriteLoop(p *dispatchProcess, issue, tag string, stop <-chan struct{}) <-chan wgLoop {
 	done := make(chan wgLoop, 1)
 	go func() {
@@ -658,13 +664,14 @@ func wgWriteLoop(p *dispatchProcess, issue, tag string, stop <-chan struct{}) <-
 				return
 			default:
 			}
-			label := fmt.Sprintf("%s-%d", tag, round)
+			label := fmt.Sprintf("%s-%d", tag, round%5)
+			comment := fmt.Sprintf("%s comment %d", tag, round)
 			for _, write := range []struct {
 				method, path, body string
 				status             int
 			}{
 				{http.MethodPatch, "/api/v1/issues/" + issue, `{"labels_add":["` + label + `"]}`, http.StatusOK},
-				{http.MethodPost, "/api/v1/issues/" + issue + "/comments", `{"body":"` + label + `"}`, http.StatusCreated},
+				{http.MethodPost, "/api/v1/issues/" + issue + "/comments", `{"body":"` + comment + `"}`, http.StatusCreated},
 			} {
 				loop.sent++
 				answer, err := p.trySend(write.method, write.path, write.body, asUser(dispatchTestLogin))
@@ -675,6 +682,8 @@ func wgWriteLoop(p *dispatchProcess, issue, tag string, stop <-chan struct{}) <-
 					loop.failures = append(loop.failures, fmt.Sprintf("%s %s %s: %s", tag, write.method, write.path, answer))
 				case write.method == http.MethodPatch:
 					loop.labels = append(loop.labels, label)
+				default:
+					loop.comments = append(loop.comments, comment)
 				}
 			}
 		}
@@ -683,8 +692,37 @@ func wgWriteLoop(p *dispatchProcess, issue, tag string, stop <-chan struct{}) <-
 	return done
 }
 
+// wgLost answers each label and comment loop's writes answered 200 or 201 for that issue no
+// longer holds.
+func wgLost(t *testing.T, builds *twoBuilds, issue string, loops ...wgLoop) []string {
+	t.Helper()
+	held := wgLabels(t, builds.database, issue)
+	rows, err := builds.database.Pool.Query(context.Background(), `select body from comments where issue_key = $1`, issue)
+	if err != nil {
+		t.Fatalf("read the comments of %s: %v", issue, err)
+	}
+	bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the comments of %s: %v", issue, err)
+	}
+	var problems []string
+	for _, loop := range loops {
+		for _, label := range loop.labels {
+			if !slices.Contains(held, label) {
+				problems = append(problems, "the issue lost the label "+label+", which a labels_add answered 200 for")
+			}
+		}
+		for _, comment := range loop.comments {
+			if !slices.Contains(bodies, comment) {
+				problems = append(problems, "the issue lost the comment "+comment+", which answered 201")
+			}
+		}
+	}
+	return problems
+}
+
 // wgBothWrite has previous and current write issue at once for d (wgWriteLoop each), and answers
-// each failed write and each label a 200 added that the issue no longer holds.
+// each failed write and each label or comment a 2xx wrote that the issue no longer holds.
 func wgBothWrite(t *testing.T, builds *twoBuilds, previous, current *dispatchProcess, issue string, d time.Duration) []string {
 	t.Helper()
 	stop := make(chan struct{})
@@ -692,22 +730,18 @@ func wgBothWrite(t *testing.T, builds *twoBuilds, previous, current *dispatchPro
 	fromCurrent := wgWriteLoop(current, issue, "current", stop)
 	time.Sleep(d)
 	close(stop)
+	loops := []wgLoop{<-fromPrevious, <-fromCurrent}
 	var problems []string
-	held := wgLabels(t, builds.database, issue)
 	sent := 0
-	for _, loop := range []wgLoop{<-fromPrevious, <-fromCurrent} {
+	for _, loop := range loops {
 		sent += loop.sent
 		problems = append(problems, loop.failures...)
-		for _, label := range loop.labels {
-			if !slices.Contains(held, label) {
-				problems = append(problems, "the issue lost the label "+label+", which a labels_add answered 200 for")
-			}
-		}
 	}
+	problems = append(problems, wgLost(t, builds, issue, loops...)...)
 	if sent == 0 {
 		problems = append(problems, "neither build sent a write while both served: the instrument saw nothing")
 	}
-	t.Logf("both builds wrote %s at once: %d writes, %d problems", issue, sent, len(problems))
+	t.Logf("both builds wrote %s at once: %d writes (previous %d, current %d), %d problems", issue, sent, loops[0].sent, loops[1].sent, len(problems))
 	return problems
 }
 
@@ -757,7 +791,7 @@ func wgRollNatural(t *testing.T) []string {
 	time.Sleep(time.Second)
 	close(stop)
 	during := <-loop
-	problems = append(problems, during.failures...)
+	problems = append(append(problems, during.failures...), wgLost(t, builds, issue, during)...)
 	burst := <-bursts
 	t.Logf("while this build migrated: the previous build sent %d writes and %d live sockets (%d answered 5xx)", during.sent, burst.sent, burst.serverErrors)
 	if burst.serverErrors > 0 {
@@ -876,7 +910,8 @@ func wgRollPausedMidBody(t *testing.T, binary twoBuildExecutable) []string {
 	current := builds.wgStartCurrent(t, binary)
 	builds.b = current
 	if err := current.healthy(t); err != nil {
-		return append(problems, "this build did not boot while the previous build's call stood paused mid-body: "+err.Error())
+		return append(append(problems, "this build did not boot while the previous build's call stood paused mid-body: "+err.Error()),
+			wgQuiet(t, builds, before, map[string]*dispatchProcess{"the previous build": previous, "this build": current})...)
 	}
 	if !wgMigrated(t, builds.database) {
 		problems = append(problems, "this build serves without the gate retirement applied")
@@ -950,7 +985,8 @@ func wgRollBehindTheDrop(t *testing.T, binary twoBuildExecutable) []string {
 		problems = append(problems, "the previous build's write, sent while the migration ran, answered "+answer.String())
 	}
 	if err := current.healthy(t); err != nil {
-		return append(problems, "this build did not boot: "+err.Error())
+		return append(append(problems, "this build did not boot: "+err.Error()),
+			wgQuiet(t, builds, before, map[string]*dispatchProcess{"the previous build": previous, "this build": current})...)
 	}
 	problems = append(problems, wgBothWrite(t, builds, previous, current, issue, 5*time.Second)...)
 	return append(problems, wgQuiet(t, builds, before, map[string]*dispatchProcess{"the previous build": previous, "this build": current})...)
@@ -992,7 +1028,8 @@ func wgRollRetiredBuildReads(t *testing.T, binary twoBuildExecutable) []string {
 		problems = append(problems, "the previous build logged: "+strings.TrimSpace(line))
 	}
 	if booted != nil {
-		return append(problems, "this build did not boot: "+booted.Error())
+		return append(append(problems, "this build did not boot: "+booted.Error()),
+			wgQuiet(t, builds, before, map[string]*dispatchProcess{"the previous build": previous, "this build": current})...)
 	}
 	problems = append(problems, wgBothWrite(t, builds, previous, current, issue, 5*time.Second)...)
 	return append(problems, wgQuiet(t, builds, before, map[string]*dispatchProcess{"the previous build": previous, "this build": current})...)
@@ -1044,14 +1081,15 @@ func wgRollHeartbeat(t *testing.T, binary twoBuildExecutable) []string {
 	}
 	close(stop)
 	during := <-loop
-	problems = append(problems, during.failures...)
+	problems = append(append(problems, during.failures...), wgLost(t, builds, issue, during)...)
 	for _, line := range strings.Split(previous.Output.String()[offset:], "\n") {
 		if strings.Contains(line, "dispatch: server process heartbeat") {
 			problems = append(problems, "the previous build logged a failed heartbeat: "+strings.TrimSpace(line))
 		}
 	}
 	if booted != nil {
-		return append(problems, "this build did not boot: "+booted.Error())
+		return append(append(problems, "this build did not boot: "+booted.Error()),
+			wgQuiet(t, builds, before, map[string]*dispatchProcess{"the previous build": previous, "this build": current})...)
 	}
 	problems = append(problems, wgBothWrite(t, builds, previous, current, issue, 5*time.Second)...)
 	return append(problems, wgQuiet(t, builds, before, map[string]*dispatchProcess{"the previous build": previous, "this build": current})...)
@@ -1129,9 +1167,10 @@ func wgRollDeregistration(t *testing.T, binary twoBuildExecutable) []string {
 	}
 	close(stop)
 	during := <-loop
-	problems = append(problems, during.failures...)
+	problems = append(append(problems, during.failures...), wgLost(t, builds, issue, during)...)
 	if booted != nil {
-		return append(problems, "this build did not boot: "+booted.Error())
+		return append(append(problems, "this build did not boot: "+booted.Error()),
+			wgQuiet(t, builds, before, map[string]*dispatchProcess{"the previous build": previous, "this build": current, "the leaving previous-build process": leaving})...)
 	}
 	problems = append(problems, wgBothWrite(t, builds, previous, current, issue, 5*time.Second)...)
 	return append(problems, wgQuiet(t, builds, before, map[string]*dispatchProcess{"the previous build": previous, "this build": current, "the leaving previous-build process": leaving})...)
