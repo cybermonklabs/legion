@@ -15,12 +15,17 @@ go_library(
 
 go_test(
     name = "hnswfreeze_test",
-    srcs = ["freeze_test.go"],
+    srcs = [
+        "freeze_log_test.go",
+        "freeze_test.go",
+    ],
     embed = [":hnswfreeze"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/longtx",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
