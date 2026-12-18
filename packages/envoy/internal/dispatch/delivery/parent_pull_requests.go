@@ -350,7 +350,7 @@ func (r *Reconcile) refuseParentRow(row parentRowCandidate, rowKey, headRepo str
 func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
+		return false, fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	failed := func(err error) error {
@@ -358,7 +358,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	}
 	for _, key := range []string{row.repo, row.urlRepo} {
 		if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, key, row.number); err != nil {
-			return failed(err)
+			return false, failed(err)
 		}
 	}
 	// The row the guard read passed may have been replaced since, by a write of the fork's own pull
