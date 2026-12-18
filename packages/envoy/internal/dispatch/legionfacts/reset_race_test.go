@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// resetStatements are the statements of e2e/seed.ts's reset that matter to the facts consumer: it
+// resetStatements are the statements of e2e/reset.ts's reset that matter to the facts consumer: it
 // deletes the rows of the event log, the tables triggers on events keep (session_titles and
 // issue_sessions, the (issue, session) pairs a pass reads the sessions of an issue from), the
 // Legion observations and every table of the facts, the cursors among them, and starts the ids of
@@ -109,9 +109,9 @@ func (c *consumer) requireTheNewLogsPairs(t *testing.T, old []sessionPair) {
 	}
 }
 
-// read is the first half of the pass's one page (readPage), over the horizon the pass reads, as
-// the pass reads it: what a page that has read the feeds and computed its rows holds before its
-// write begins. The test puts a reset between the two halves.
+// read is the first half of the pass's one page (passPage's read of the cursors and readPage),
+// over the horizon the pass reads, as the pass reads it: what a page that has read the feeds and
+// computed its rows holds before its write begins. The test puts a reset between the two halves.
 func (c *consumer) read(t *testing.T) pageRead {
 	t.Helper()
 	if _, err := c.deps.Horizon.Await(t.Context()); err != nil {
@@ -121,7 +121,11 @@ func (c *consumer) read(t *testing.T) pageRead {
 	if err != nil {
 		t.Fatalf("read the event log's safe horizon: %v", err)
 	}
-	page, err := readPage(t.Context(), c.deps, c.sched, safe, c.sched.now(), true)
+	cursors, committed, err := readCursors(t.Context(), c.deps.Pool)
+	if err != nil {
+		t.Fatalf("read the Legion facts' cursors: %v", err)
+	}
+	page, err := readPage(t.Context(), c.deps, c.sched, cursors, committed, safe, c.sched.now(), true)
 	if err != nil {
 		t.Fatalf("read a page of the feeds: %v", err)
 	}
@@ -167,7 +171,7 @@ func (c *consumer) requireTheResetLogsAreRead(t *testing.T) {
 
 // TestAPassThatStraddlesAResetWritesNothingAndTheNextPassReadsTheNewLogs: a pass reads its
 // cursors and its feeds and computes its rows before its write's transaction opens, and
-// e2e/seed.ts's reset can commit between the two. The pass's write would then put the old logs'
+// e2e/reset.ts's reset can commit between the two. The pass's write would then put the old logs'
 // positions into issue_facts_cursor, above every id the reset logs hand out, and the rows the new
 // logs write below them would never be read, nor would the rows it computed from the old logs be
 // true. So the write finds the reset, rolls back, and says it held an input back, which the loop
@@ -199,7 +203,7 @@ func TestAPassThatStraddlesAResetWritesNothingAndTheNextPassReadsTheNewLogs(t *t
 			}
 			old := run.pairsBeforeTheReset(t)
 			for _, statement := range resetStatements {
-				run.exec(t, "reset the logs as e2e/seed.ts does: "+statement, statement)
+				run.exec(t, "reset the logs as e2e/reset.ts does: "+statement, statement)
 			}
 			run.requirePairsOfTheLog(t, "after the reset,", old)
 
@@ -260,7 +264,7 @@ func TestAWriteWaitsOutAResetThatHasDeletedTheCursorsAndWritesNothingAfterIt(t *
 	}
 	for _, statement := range resetStatements {
 		if _, err := reset.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("reset the logs as e2e/seed.ts does: %s: %v", statement, err)
+			t.Fatalf("reset the logs as e2e/reset.ts does: %s: %v", statement, err)
 		}
 	}
 

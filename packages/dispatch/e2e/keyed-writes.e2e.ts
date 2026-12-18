@@ -1,8 +1,10 @@
 /** @stack real idempotency keys, 409 KEY_IN_FLIGHT, reload resumption, sign-out races */
+import { rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { expiredRetryNote, SEND_KIND_WORDS } from "../web/src/features/writes/write-words";
 import {
@@ -16,10 +18,12 @@ import {
   getIssue,
   getIssueEvents,
   getMyState,
+  patchIssue,
   slowWrites,
   userHeaders,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   cutFirstAnswerBody,
   dropFirstAnswer,
@@ -33,8 +37,10 @@ import {
   watchAnswers,
   watchWrites,
 } from "./keyed-writes";
+import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, type Locator, type Page, test } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
 
@@ -327,6 +333,58 @@ test("a status change whose answer is lost survives a reload, lands once, and th
   }
 });
 
+// A late write that lands by itself is no press of the reader's: with nothing armed, the going of
+// its Stop trying while that control holds the keyboard focus is answered as the page answered it
+// before it had any hand-off (`components/focus-place.ts`), so the focus stays on the page's body
+// and nothing scrolls. Dispatch answers the status change `503` until the row admits it, so it
+// goes late and the shell offers Stop trying, which the reader reaches as a keyboard reader does,
+// from a control of the page and with no pointer press: the indicator notes that focus, and where
+// it came from. An indicator that handed the focus on as Stop trying went would move it, as the
+// write landed, to the control it had come from, the header's Status (`headerStatus`). The body is
+// read again two frames later, so a late move fails the row too.
+// SLOW(>=2s): the store waits a second between attempts (`Retry-After: 1`) on the page's clock,
+// which runs at the wall clock's pace around the jump past the deadline, so the first attempt
+// after `admit` reaches Dispatch about a second later.
+test("a late write that lands by itself while its Stop trying holds the focus leaves the focus on the body and scrolls nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "KW", name: "Keyed writes" });
+  const issue = await createIssue({ project: "KW", title: "A late status that lands by itself" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const busy = await refuseIssuePatches(page, issue.key);
+    const stop = stopTrying(page, `${issue.key} set to Todo`);
+    await page.clock.install();
+    await page.goto(`/issues/${issue.key}`);
+    const status = headerStatus(page);
+    await pickFromList(status, "Todo");
+    // The store has tried the status change, so its deadline runs: the page's clock jumps past it.
+    await expect
+      .poll(() => busy.refused.length, "the store tried the status change")
+      .toBeGreaterThan(0);
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+    await expect(
+      stop,
+      "the shell offers Stop trying once the write is past its deadline"
+    ).toBeVisible();
+    // A keyboard reader's way in, with no pointer press: the indicator forgets a focus a pointer
+    // press puts in it, and notes one that comes by keyboard or by script, with where it came from.
+    await status.focus();
+    await stop.focus();
+    await expect(stop).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    busy.admit();
+    await expect(pendingWrites(page)).toHaveCount(0);
+    expect(await getIssue(issue.key)).toMatchObject({ status: "todo" });
+    await expectStillOnBody(page, offsets, before, "the write landed");
+  } finally {
+    await alice.close();
+  }
+});
+
 // @webkit under the second of the two reasons for an engine tag (e2e/README.md, "The Playwright
 // configuration", the paragraph of `phoneTagged`): not a WebKit behaviour of its own - the keyed
 // write path's request failure is the one the tagged rows above exercise in every engine - but the
@@ -582,9 +640,9 @@ test("a comment Dispatch takes 20 s to make lands once from the page, every repe
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A slow comment" });
   const path = `/api/v1/issues/${issue.key}/comments`;
-  await slowWrites("POST", path, 4_000);
   const alice = await asUser(browser, "alice");
   try {
+    await slowWrites("POST", path, 4_000);
     const page = await alice.newPage();
     const posts = watchWrites(page, "POST", path);
     const answers = watchAnswers(page, "POST", path);
@@ -744,19 +802,24 @@ test("a 20 MB upload repeated while its first request runs is answered 409 KEY_I
   const issue = await createIssue({ project: "KW", title: "A repeated upload" });
   const path = `/api/v1/issues/${issue.key}/artifacts`;
   const bytes = 20 * 1024 * 1024;
-  await slowWrites("POST", path, 5_000);
+  // The body's file. Its name is the one the test id and the SQL below read, and its type is
+  // whatever the browser takes `.bin` for, which is no `text/markdown`, so the page uploads it as
+  // the file it was before. It is 20 MB in the row's output directory, which the shard jobs
+  // upload whole, so the row removes it once its context is closed.
+  const upload = test.info().outputPath("in-flight.bin");
   const alice = await asUser(browser, "alice");
   try {
+    await slowWrites("POST", path, 5_000);
     const page = await alice.newPage();
     const attempts = await recordUploadAttempts(page, path);
     await page.clock.install();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Artifacts" }).click();
-    await page.getByLabel("Upload artifact").setInputFiles({
-      buffer: Buffer.alloc(bytes, 7),
-      mimeType: "application/octet-stream",
-      name: "in-flight.bin",
-    });
+    // The body goes in as a file on disk, not as a buffer: a buffer is base64-encoded into the
+    // protocol message and decoded again in the browser, which cost seconds of both processes'
+    // time for 20 MB, where a path hands the browser the file itself.
+    await writeFile(upload, Buffer.alloc(bytes, 7));
+    await page.getByLabel("Upload artifact").setInputFiles(upload);
     if (browserName === "chromium") {
       const throttle = await alice.newCDPSession(page);
       await throttle.send("Network.emulateNetworkConditions", {
@@ -814,6 +877,7 @@ test("a 20 MB upload repeated while its first request runs is answered 409 KEY_I
   } finally {
     await slowWrites("POST", path, 0);
     await alice.close();
+    await rm(upload, { force: true });
   }
 });
 
@@ -851,7 +915,7 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
     // both windows the product closes are held open at once: the one at the press
     // (`Writes.run`) and the one at the Retry (`Writes.retry`). The delay is paid by each of
     // the three loads, and by the resumed read after the last of them, which the 10 s bound
-    // below absorbs; the row runs in about 19 s against Playwright's 30 s default.
+    // below absorbs; the row runs in 10 to 12 s against the suite's 60 s budget.
     //
     // What the hook needs to be true is not in this file: that `kept-files.ts` opens the
     // database by that name and sets its handler by assignment (`request.onsuccess = …`).
@@ -928,7 +992,10 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
     await page.getByRole("button", { exact: true, name: "Upload" }).click();
     const indicator = pendingWrites(page);
     await expect(indicator.getByRole("status")).toHaveText("Saving 1 change…");
-    await expect.poll(() => keys.length).toBe(1);
+    // `keys` is this process's own array, so reading it every 50 ms costs the page nothing: the
+    // attempt goes out a second in, once the kept-files database answers, and the default
+    // ladder would first see it at 1,850 ms.
+    await expect.poll(() => keys.length, { intervals: [50] }).toBe(1);
 
     // The held attempt leaves the write out and kept, so the reloaded page makes it again on its
     // own - and this time Dispatch's verdict refuses it, in the indicator, with Retry.
@@ -942,7 +1009,9 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
     // The Retry is the person's new write under a key of its own, and the kept file moves to it.
     answers = "hold";
     await indicator.getByRole("button", { exact: true, name: "Retry" }).click();
-    await expect.poll(() => keys.length).toBe(3);
+    // The same for the Retry's attempt, which goes out only once the kept file has moved to its
+    // new key.
+    await expect.poll(() => keys.length, { intervals: [50] }).toBe(3);
     expect(keys[2]).toEqual(expect.any(String));
     expect(keys[2]).not.toBe(refused);
 
@@ -1367,6 +1436,65 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
     }
     expect((await getIssue(issue.key)).status).toBe(before);
     expect(await statusEvents(issue.key, "todo")).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): refusing eight bulk writes so Pending changes overflows its list and walking every
+// Tab stop on the page.
+test("the pending changes list makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await createProject({ key: "KW", name: "Keyed writes" });
+  const epic = await createIssue({ project: "KW", title: "Pending list epic" });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const children = await Promise.all(
+    Array.from({ length: 8 }, (_unused, index) =>
+      createIssue({ parent: epic.key, project: "KW", title: `Refused write ${index + 1}` })
+    )
+  );
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  try {
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await page.route("**/api/v1/issues/KW-*", async (route) => {
+      if (route.request().method() === "PATCH") {
+        await route.fulfill({ json: { error: "Move refused" }, status: 403 });
+      } else {
+        await route.fallback();
+      }
+    });
+    await page.goto("/projects/KW/issues");
+    for (const child of children) {
+      await page.getByRole("checkbox", { exact: true, name: `Select ${child.key}` }).check();
+    }
+    await page
+      .getByRole("toolbar")
+      .getByRole("button", { name: "Take out of epic" })
+      .click({ timeout: 5_000 });
+    const indicator = pendingWrites(page);
+    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(
+      children.length
+    );
+
+    // Reload onto the empty Inbox so the walk starts at the top of the document and the pending
+    // changes list (persisted across loads) is the page's scrolling box.
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+    const listBox = indicator.locator(".overflow-y-auto");
+    await expect(listBox, "the pending changes list box is not drawn").toBeVisible();
+    await expect(
+      listBox.getByRole("button", { exact: true, name: "Retry" }).first(),
+      "the pending changes list holds no Retry control"
+    ).toBeVisible();
+    await expect(
+      listBox.getByRole("button", { exact: true, name: "Discard" }).first(),
+      "the pending changes list holds no Discard control"
+    ).toBeVisible();
+    await expectRunsPast(listBox, "the pending changes list", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "pending changes list at 1280": stops });
   } finally {
     await alice.close();
   }

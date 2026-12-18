@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -79,6 +80,12 @@ const (
 	// grants nothing: it decides no request, releases no secret value and writes no row, so a
 	// caller holding it alone can read the broker's history and change none of it.
 	readsGrantLog
+	// githubAppOperations is asking the broker to make a GitHub App operation (POST
+	// /v1/github/app-operations): one fixed request to GitHub's API as the App the caller's binding
+	// names, signed by the broker, whose answer is the caller's. Which operations a caller may name
+	// is its row of appOperations, beside this; no operation mints a token, changes the App or its
+	// webhook, or hands over the App's JSON Web Token.
+	githubAppOperations
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -93,6 +100,13 @@ type Account struct {
 	// is taken from, as its entry names them or, where it names none, the first issuer alone;
 	// none for a Google caller.
 	Issuers []string
+	// Repositories is the repositories this account's App operations may name, owner/name or
+	// owner/* patterns, as BROKER_GITHUB_APP_REPOSITORIES's entry for the account gives them: an
+	// operation naming a repository none of them matches is 403 APP_REPOSITORY_NOT_PERMITTED. None
+	// leaves the account's operations unscoped. It is the account's and not its caller name's,
+	// since one name, legion-daemond, is every project's daemon, and each may name only its own
+	// project's repositories.
+	Repositories []string
 }
 
 // may reports whether this caller holds p. noPower is held by nobody, so a route that declares
@@ -101,18 +115,39 @@ func (a Account) may(p power) bool { return p != noPower && a.powers&p == p }
 
 // accountPowers is the broker's whole table of caller names: every name BROKER_API_ACCOUNTS may
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
-// person's decisions and reads tokens back; listener is the Envoy listener, which reads a token
-// back and relays no decision; access-review is the identity a quarterly access review calls as,
-// which reads the grant log and nothing else. The review is a third name rather than another of
-// Dispatch's powers because Dispatch's server already holds approval authority over every
-// person's secrets: giving the whole audit trail to that same name would widen what one stolen
-// token reads, while the review identity decides nothing and so is safe to hand to whoever runs
-// the review. A new caller is a deliberate row here, since a name is an authority and not a
-// label: a name this table does not know refuses the broker's boot.
+// person's decisions, reads tokens back and makes the GitHub App operations it needs; listener is
+// the Envoy listener, which reads a token back and relays no decision; access-review is the
+// identity a quarterly access review calls as, which reads the grant log and nothing else;
+// legion-daemond is the Legion daemons' service, which makes the App operations that read the App
+// and its installations and nothing else. The review is a name of its own rather than another of
+// Dispatch's powers because Dispatch's server already holds approval authority over every person's
+// secrets: giving the whole audit trail to that same name would widen what one stolen token reads,
+// while the review identity decides nothing and so is safe to hand to whoever runs the review. A
+// new caller is a deliberate row here, since a name is an authority and not a label: a name this
+// table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
-	"access-review": readsGrantLog,
-	"dispatch":      readsTokensBack | relaysDecisions,
-	"listener":      readsTokensBack,
+	"access-review":  readsGrantLog,
+	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
+	"legion-daemond": githubAppOperations,
+	"listener":       readsTokensBack,
+}
+
+// appOperations is, for each caller name holding githubAppOperations, the App operations it may
+// name (wire.AppOperationRequest): Dispatch every one, the App webhook's delivery list, a delivery
+// and its redelivery among them, since it sweeps the webhook's failed deliveries; the daemons'
+// account, legion-daemond, the four reads of the App and its installations alone (appops.Reads),
+// which a daemon's boot check and rate reading need. No other name holds the power, and a name it
+// holds is a row here.
+var appOperations = map[string][]string{
+	"dispatch":       appops.All,
+	"legion-daemond": appops.Reads,
+}
+
+// AppOperationsOf is the App operations the caller name may name, none for a name that does not
+// hold githubAppOperations. config.Load holds each BROKER_GITHUB_APP_OPERATIONS entry to a name of
+// this table.
+func AppOperationsOf(name string) []string {
+	return slices.Clone(appOperations[name])
 }
 
 // AccountFor answers the account a caller name carries, and whether the broker knows the name at
@@ -238,6 +273,15 @@ func renewAuth(h func(*server, http.ResponseWriter, *http.Request, string)) rout
 func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
 	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.account.Name)
+	}}
+}
+
+// accountScopedAuth is accountAuth for a handler that reads the caller's whole entry and not its
+// name alone: the App operations, which hold an account to the repositories its entry names
+// (Account.Repositories).
+func accountScopedAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, Account)) routeHandler {
+	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
+		h(s, w, r, who.account)
 	}}
 }
 
@@ -639,14 +683,30 @@ func routes() []apiRoute {
 		// period has committed before the review reads it. It is the one route readsGrantLog
 		// reaches: the review reads the broker's record and changes nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
+		// Make one GitHub App operation as the App BROKER_GITHUB_APP_OPERATIONS binds the caller
+		// to, and answer GitHub's answer as it came: its status, its body, and its Content-Type,
+		// Link, Retry-After, X-RateLimit-* and X-GitHub-Request-Id, marked Cipher-Upstream:
+		// github. The body is {"operation", …} and that operation's arguments alone: getApp (GET
+		// /app), listInstallations (GET /app/installations, page and per_page 1 to 100),
+		// getInstallation (installation_id), getRepositoryInstallation (owner, repo),
+		// listHookDeliveries (GET /app/hook/deliveries, per_page and an optional cursor),
+		// getHookDelivery and redeliverHookDelivery (delivery_id; the redelivery is POST
+		// /app/hook/deliveries/{id}/attempts, sent once). Dispatch may make every operation, the
+		// daemons (legion-daemond) the four reads alone, and an account
+		// BROKER_GITHUB_APP_REPOSITORIES scopes names only its repositories, else 403
+		// APP_REPOSITORY_NOT_PERMITTED. The broker signs the App's JSON Web Token itself, and no
+		// URL, App id, header, permission or payload to sign is taken from the body; a field it
+		// does not declare is 400 APP_OPERATION_INVALID, and every failure of the broker's own
+		// carries its code and no Cipher-Upstream.
+		{http.MethodPost, "/v1/github/app-operations", accountScopedAuth(githubAppOperations, (*server).appOperation)},
 		// Answer an edge listener the repositories the issues of one project resolve to,
-		// ?project=<KEY>, as Dispatch answers them (GET /api/v1/access/projects/{key}/repositories
-		// at BROKER_PROJECT_ACCESS_URL), read from Dispatch on every call and never kept:
+		// ?project=<KEY>, as Dispatch answers them (GET /api/v2/access/projects/{key}/repositories
+		// at BROKER_PROJECT_REPOSITORIES_URL), read from Dispatch on every call and never kept:
 		// {"project", "repositories": ["owner/name", …]}, [] when none. Only an edge listener
 		// whose BROKER_NATS_SERVICES entry lists the project is answered; a project the entry does
 		// not list is 403 PROJECT_NOT_LISTED and Dispatch is not asked. Whenever the broker cannot
 		// get Dispatch's whole answer within 2 seconds (Dispatch's 503 or any other refusal, a
-		// stall, a body it cannot read, or no BROKER_PROJECT_ACCESS_URL at all) it is 503
+		// stall, a body it cannot read, or no BROKER_PROJECT_REPOSITORIES_URL at all) it is 503
 		// REPOSITORIES_UNKNOWN, never a list; and past 16 calls of one edge listener waiting on
 		// Dispatch at once on one broker process, 503 REPOSITORIES_BUSY. That bound is each
 		// process's, so N replicas let one edge listener hold 16 × N calls on Dispatch: a guard on
@@ -682,6 +742,18 @@ func routes() []apiRoute {
 		// moved to another box each time the revoke read it, three times in a row, is 409
 		// GRANT_MOVING. Each of these revokes nothing.
 		{http.MethodPost, "/v1/operator/grants/{id}/revoke", launcherEndAuth((*server).revokeOperatorGrant)},
+		// Store one of the calling machine login's operator's own credentials in their container,
+		// <kind>.<the local part of their email>, of a kind BROKER_PERSON_CONTAINERS declares, for
+		// a person of BROKER_PERSON_DOMAIN: the broker writes it with its own store credential, the
+		// person as owner and the kind's tags, makes the container where there is none, rereads
+		// the name and answers whether it serves it. The body is {"value", "tier"}, tier one the
+		// kind offers or none for its first. A person's pod login is 403 PERSON_POD_LOGIN and a
+		// service's login 403 SERVICE_CREDENTIAL; a broker that declares no kind is 403
+		// PERSON_CONTAINERS_OFF; another person's container, a namespace the profiles file declares
+		// and a person of another domain are 403 NOT_YOUR_CONTAINER; and a secret of the name that
+		// is not the person's container of the kind's type is 409 CONTAINER_HELD, which writes
+		// nothing. No answer quotes the value.
+		{http.MethodPut, "/v1/operator/containers/{name}", launcherAuth((*server).writePersonContainer)},
 		// The store, the namespace prefix, the agent-secrets key and the account or project it is
 		// in, and the Google exchange audience: what the CLI needs so it and the broker never
 		// disagree about which secret a name means. It needs no credential, because a machine's

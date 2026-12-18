@@ -1,14 +1,17 @@
 /** @stack real
  * Dispatch stores the document blocks seeded from Markdown, saves and reloads priority and
  * issue-page edits, and serves the stored reference inserted by the document picker. */
+import { writeFile } from "node:fs/promises";
+
 import { createIssue, createPriority, createProject, getArtifact, getArtifactText } from "./api";
+import { hostedCard } from "./ask-blocks-rows";
 import { documentEditor, openSpec, placeCaret, placeCaretAtEnd, selectEditorQuote } from "./editor";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { refPicker } from "./ref-picker";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 
 const keys = ["Tab", "Shift+Tab"] as const;
 const bullets = "- First item\n- **Second item**\n- Third item\n- Fourth item\n";
@@ -559,22 +562,240 @@ test("Tab indents an eligible item in a text selection across lists", async ({ p
   await expect(editor).toBeFocused();
 });
 
+/** The issue's asks read, which gives each decision block the ask it hosts as its card. */
+const ASKS_READ = /\/api\/v1\/issues\/[^/]+\/asks(\?|$)/;
+
+/** How long a reading waits for any one of its reads. Each read is of an instant, so one still
+ *  running after this has stalled, and the reading records that and goes on. */
+const READ_MS = 2000;
+
+/** `read`'s own outcome, or a rejection once `READ_MS` has passed. */
+function within<T>(read: Promise<T>): Promise<T> {
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => late.reject(new Error(`still running after ${READ_MS} ms`)),
+    READ_MS
+  );
+  return Promise.race([read, late.promise]).finally(() => clearTimeout(timer));
+}
+
+/** One asks read as the page sent it and received its answer, or the read's failure. Times are
+ *  milliseconds from the row's start; Playwright gives -1 for a time it did not measure. */
+interface AsksRead {
+  url: string;
+  sentAt: number;
+  /** When the page reported the response or the failure. */
+  seenAt?: number;
+  status?: number;
+  bytes?: number;
+  requestStartedAt?: number;
+  responseEndedAt?: number;
+  failure?: string;
+  /** What the read still waited for when the row's observations were written. */
+  pending?: "response" | "body";
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Fills `read` in as `request` gets its response and body, or fails; a failure is recorded once,
+ *  whether it comes before the response or during the body. */
+async function followAsksRead(request: Request, read: AsksRead, since: number) {
+  try {
+    // `response()` answers null for a request that failed before any response came.
+    const response = await request.response();
+    read.seenAt = Date.now() - since;
+    if (response === null) {
+      read.failure = request.failure()?.errorText ?? "no response";
+      return;
+    }
+    read.status = response.status();
+    read.pending = "body";
+    read.bytes = (await response.body()).length;
+    // A request's `responseEnd` is measured only once its body has arrived.
+    const { responseEnd, startTime } = request.timing();
+    read.requestStartedAt = startTime < 0 ? -1 : startTime - since;
+    read.responseEndedAt = startTime < 0 || responseEnd < 0 ? -1 : startTime + responseEnd - since;
+  } catch (error) {
+    read.failure = errorText(error);
+  } finally {
+    read.pending = undefined;
+  }
+}
+
+/** Records every asks read `page` sends from now on: started before the page opens, it sees each
+ *  read the row causes. The answer is each read as it stands once all have finished or `READ_MS`
+ *  has passed, so a body that never ends cannot hold the row's last writes. */
+function watchAsksReads(page: Page, since: number): () => Promise<AsksRead[]> {
+  const reads: AsksRead[] = [];
+  const followed: Promise<void>[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" || !ASKS_READ.test(request.url())) return;
+    const read: AsksRead = { pending: "response", sentAt: Date.now() - since, url: request.url() };
+    reads.push(read);
+    followed.push(followAsksRead(request, read, since));
+  });
+  return async () => {
+    await within(Promise.all(followed)).catch(() => undefined);
+    return reads.map((read) => ({ ...read }));
+  };
+}
+
+/**
+ * One instant around a decision-option row's key: how many document editors the page holds and
+ * how many decisions they hold, whether each decision hosts its ask card or draws its own record
+ * of its options, their content slots' and footers' DOM, the browser selection and the focused
+ * element. The card is optional and the row presses its key whatever this finds, so each read is
+ * of the instant and none waits for an element. A page already closed is recorded as such. Each
+ * read settles on its own: one that fails or passes `READ_MS` is named under `unavailable` with
+ * its error, and the others keep their values, so an observation never fails the row or hides
+ * why it failed.
+ */
+async function decisionInstant(page: Page, since: number) {
+  const at = Date.now() - since;
+  if (page.isClosed()) return { at, pageClosed: true };
+  const editors = documentEditor(page);
+  const decision = editors.locator('[data-proof-block-type="ask"]');
+  const unavailable: Record<string, string> = {};
+  const settle = <T>(name: string, read: Promise<T>) =>
+    within(read).catch((error: unknown) => {
+      unavailable[name] = errorText(error);
+      return null;
+    });
+  const [editorCount, hostedCards, askRecords, frames, focus] = await Promise.all([
+    settle("editors", editors.count()),
+    settle("hostedCards", hostedCard(decision).count()),
+    settle("askRecords", decision.locator("[data-dispatch-ask-record]").count()),
+    settle(
+      "frames",
+      decision.evaluateAll((elements) =>
+        elements.map((frame) => ({
+          content: frame.querySelector(":scope > [data-proof-block-content]")?.outerHTML ?? null,
+          footer: frame.querySelector(":scope > [data-dispatch-ask-footer]")?.outerHTML ?? null,
+        }))
+      )
+    ),
+    settle(
+      "focus",
+      page.evaluate(() => {
+        const selection = window.getSelection();
+        const active = document.activeElement;
+        return {
+          focused: active && {
+            label: active.getAttribute("aria-label"),
+            role: active.getAttribute("role"),
+            tag: active.tagName,
+          },
+          selection: selection && {
+            anchor: {
+              node: selection.anchorNode?.nodeName ?? null,
+              offset: selection.anchorOffset,
+              text: selection.anchorNode?.textContent ?? null,
+            },
+            focus: {
+              node: selection.focusNode?.nodeName ?? null,
+              offset: selection.focusOffset,
+              text: selection.focusNode?.textContent ?? null,
+            },
+            text: selection.toString(),
+          },
+        };
+      })
+    ),
+  ]);
+  return {
+    askRecords,
+    at,
+    decisions: frames?.length ?? null,
+    editors: editorCount,
+    frames,
+    hostedCards,
+    focused: focus?.focused ?? null,
+    selection: focus?.selection ?? null,
+    ...(Object.keys(unavailable).length > 0 && { unavailable }),
+  };
+}
+
+/** What a decision-option row has observed so far, for the hook below that writes it. */
+interface DecisionRow {
+  page: Page;
+  since: number;
+  asksReads: () => Promise<AsksRead[]>;
+  /** `null` is a point the row did not reach, or, for `onFailure`, a row that did not fail. */
+  instants: Record<
+    "beforeKey" | "afterKey" | "onFailure",
+    Awaited<ReturnType<typeof decisionInstant>> | null
+  >;
+}
+
+/** The decision-option rows still running, by their test's id. */
+const decisionRows = new Map<string, DecisionRow>();
+
+// Writes a decision-option row's observations however it ended. When a row times out, Playwright
+// runs this hook, with a timeout of its own, while the page is still open and the row may still
+// wait on an action, so the row's own `finally` comes late or not at all; a reading taken here
+// sees the open page. The record is gone once this has written, so a late `finally` writes nothing.
+// biome-ignore lint/correctness/noEmptyPattern: the hook needs `testInfo` and no fixture.
+test.afterEach(async ({}, testInfo) => {
+  const row = decisionRows.get(testInfo.testId);
+  if (row === undefined) return;
+  try {
+    if (testInfo.status !== testInfo.expectedStatus && row.instants.onFailure === null) {
+      row.instants.onFailure = await decisionInstant(row.page, row.since);
+    }
+    const reads = await row.asksReads();
+    const observations = {
+      ...row.instants,
+      asksReads: reads,
+      noAsksResponse: reads.every((read) => read.status === undefined),
+    };
+    // Written to the row's output and attached by path, so a passing run keeps them too.
+    const path = testInfo.outputPath("decision-observations.json");
+    await writeFile(path, `${JSON.stringify(observations, null, 2)}\n`);
+    await testInfo.attach("decision-observations", { contentType: "application/json", path });
+  } finally {
+    decisionRows.delete(testInfo.testId);
+  }
+});
+
 for (const [key, option] of [
   ["Tab", "Second option"],
   ["Shift+Tab", "First option"],
 ] as const) {
-  test(`decision options stay options: ${key}`, async ({ page }) => {
-    const spec = ":::ask{#release}\nRelease path?\n\n- First option\n- Second option\n:::\n";
-    const editor = await openListSpec(page, spec, option);
-    const decision = editor.locator('[data-proof-block-type="ask"]');
-    await placeCaret(page, "after", option);
-    await page.keyboard.press(key);
-    expect.soft(await listItems(decision)).toEqual([
-      ["First option", null],
-      ["Second option", null],
-    ]);
-    await expect.soft(decision.locator("li li")).toHaveCount(0);
-    await expect(editor).not.toBeFocused();
+  // SLOW(>=2s): the row seeds a spec on the real stack and opens it, waiting for its editor to
+  // connect, before it presses the key.
+  test(`decision options stay options: ${key}`, async ({ page }, testInfo) => {
+    const since = Date.now();
+    const instants: DecisionRow["instants"] = { afterKey: null, beforeKey: null, onFailure: null };
+    decisionRows.set(testInfo.testId, {
+      asksReads: watchAsksReads(page, since),
+      instants,
+      page,
+      since,
+    });
+    let finished = false;
+    try {
+      const spec = ":::ask{#release}\nRelease path?\n\n- First option\n- Second option\n:::\n";
+      const editor = await openListSpec(page, spec, option);
+      const decision = editor.locator('[data-proof-block-type="ask"]');
+      await placeCaret(page, "after", option);
+      instants.beforeKey = await decisionInstant(page, since);
+      await page.keyboard.press(key);
+      instants.afterKey = await decisionInstant(page, since);
+      expect.soft(await listItems(decision)).toEqual([
+        ["First option", null],
+        ["Second option", null],
+      ]);
+      await expect.soft(decision.locator("li li")).toHaveCount(0);
+      await expect(editor).not.toBeFocused();
+      finished = true;
+    } finally {
+      // A failure that throws skips `finished`; a soft assertion's failure is in `testInfo.errors`.
+      if (!finished || testInfo.errors.length > 0) {
+        instants.onFailure = await decisionInstant(page, since);
+      }
+    }
   });
 }
 
