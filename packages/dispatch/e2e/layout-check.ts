@@ -412,6 +412,12 @@ export interface ReadingPlace {
   readonly width: number;
 }
 
+/** How a failure message names `place`: `<route> at <width>`, or `<route> in <state> at <width>`
+ *  for a state. */
+function placeText(place: ReadingPlace): string {
+  return `${place.route}${place.state === undefined ? "" : ` in ${place.state}`} at ${place.width}`;
+}
+
 /** One failure of a reading, with the fields that name it and the message a row prints. */
 export type LayoutFailure = { readonly message: string } & (
   | {
@@ -461,7 +467,7 @@ export function judgeReading(
   reading: LayoutReading,
   { groups = [], minElements = MIN_ELEMENTS }: ReadingNeeds = {}
 ): LayoutFailure[] {
-  const where = `${place.route}${place.state === undefined ? "" : ` in ${place.state}`} at ${place.width}`;
+  const where = placeText(place);
   const failures: LayoutFailure[] = [];
   if (reading.viewport !== place.width) {
     failures.push({
@@ -802,24 +808,21 @@ function expectedDocumentLoads(step: ReadingStep): {
   };
 }
 
-/** Judges the `seen` documents the page loaded before the reading of `place` at `step`: since the
- *  reading before, or, for the first reading - the plain one at the first width - since
- *  `checkLayout` began. No document where `expectedDocumentLoads` gives a fresh load, or any
- *  where it gives none, is one failure, which names the route, the state or the plain reading,
- *  the width, the count seen, and the rule. */
-function judgeDocumentLoads(place: ReadingPlace, step: ReadingStep, seen: number): LayoutFailure[] {
+/** Judges the `seen` documents the page loaded at `step` of `place` since the count before: before
+ *  its reading, or, with `moment`, before a state's act. No document where
+ *  `expectedDocumentLoads` gives a fresh load, or any where it gives none, is one failure, which
+ *  names the place, the count seen, and the rule. */
+function judgeDocumentLoads(
+  place: ReadingPlace,
+  step: ReadingStep,
+  seen: number,
+  moment = "before this reading"
+): LayoutFailure[] {
   const { fresh, rule } = expectedDocumentLoads(step);
   if (fresh ? seen > 0 : seen === 0) return [];
-  const reading = place.state === undefined ? "the plain reading" : `state ${place.state}`;
-  const since =
-    place.state === undefined && place.width === LAYOUT_WIDTHS[0]
-      ? "since the check began"
-      : "since the reading before";
   return [
     {
-      message:
-        `${place.route} at ${place.width} px, ${reading}: ${seen} document ` +
-        `load${seen === 1 ? "" : "s"} ${since}, where ${rule}`,
+      message: `${placeText(place)}: ${seen} document load${seen === 1 ? "" : "s"} ${moment}, where ${rule}`,
       place,
       type: "document-loads",
     },
@@ -829,18 +832,15 @@ function judgeDocumentLoads(place: ReadingPlace, step: ReadingStep, seen: number
 /** Starts counting the documents the page's main frame loads, and answers how many it loaded
  *  since the answer before, or since this call for the first answer; call it before the page's
  *  first load. A document counts as Chromium commits it in the main frame (`Page.frameNavigated`
- *  of a frame with no parent), whatever loaded it: a `page.goto`, or the page itself. A
- *  history-API navigation keeps its document, and Chromium reports it apart
- *  (`Page.navigatedWithinDocument`), so it is not counted. Nor is a load that failed: what it
- *  commits is Chromium's error page, which carries the address it could not load
- *  (`unreachableUrl`), so a load `loadRetryingNetworkChange` issues again after a network change
- *  counts once. Chromium only: it opens a CDP session on the page, as `trackDocumentRequests`
- *  does. */
+ *  of a frame with no parent), whatever loaded it: a `page.goto`, the page itself, or a load that
+ *  failed, whose commit is Chromium's error page. A history-API navigation keeps its document,
+ *  and Chromium reports it apart (`Page.navigatedWithinDocument`), so it is not counted.
+ *  Chromium only: it opens a CDP session on the page, as `trackDocumentRequests` does. */
 async function countDocumentLoads(page: Page): Promise<() => number> {
   const cdp = await page.context().newCDPSession(page);
   let loads = 0;
   cdp.on("Page.frameNavigated", (event) => {
-    if (event.frame.parentId === undefined && event.frame.unreachableUrl === undefined) loads += 1;
+    if (event.frame.parentId === undefined) loads += 1;
   });
   await cdp.send("Page.enable");
   return () => {
@@ -861,8 +861,11 @@ async function countDocumentLoads(page: Page): Promise<() => number> {
  *
  *  Each reading is also held to the documents the page loaded before it
  *  (`expectedDocumentLoads`), so a branch below that loads where the reading's place makes no
- *  load, or skips a load its place makes, fails the row whatever the page then drew. Fails once,
- *  after every reading, with every failure `judgeDocumentLoads` and `judgeReading` found.
+ *  load, or skips a load its place makes, fails the row whatever the page then drew. A state that
+ *  loads none is also held to none before its act, and a load there ends the row at once: the act
+ *  would run on a page it was not written for and throw its own error, hiding the load. Fails
+ *  once, after every reading or at that load, with every failure `judgeDocumentLoads` and
+ *  `judgeReading` found.
  *
  *  A route marked `reuseWide` reads each width of `RESIZED_WIDTHS` on the page it read at the
  *  width before, resized and settled again, where that reading's viewport was its width: the
@@ -898,7 +901,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   // Whether the plain reading just taken read the width the viewport was set to, which a resize
   // to the next width needs.
   let readItsWidth = false;
-  for (const width of layoutWidthsOf(route)) {
+  widths: for (const width of layoutWidthsOf(route)) {
     const resized = route.reuseWide === true && RESIZED_WIDTHS.has(width) && readItsWidth;
     // This reading starts at a new width. Do not resize under the pointer left by the last click.
     await page.mouse.move(0, 0);
@@ -922,13 +925,22 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       })
     );
     for (const [index, state] of (route.states ?? []).entries()) {
-      if (index > 0 && state.after === undefined) await loadSettled(page, route, address, requests);
+      const acted = { route: route.name, state: state.name, width };
+      const step = { index, state };
+      if (index > 0 && state.after === undefined) {
+        await loadSettled(page, route, address, requests);
+      } else {
+        const beforeAct = judgeDocumentLoads(acted, step, documentLoads(), "before its act");
+        if (beforeAct.length > 0) {
+          failures.push(...beforeAct);
+          break widths;
+        }
+      }
       await state.act(page, seed);
       await waitForRouteSettled(page, route, requests);
-      const acted = { route: route.name, state: state.name, width };
       const actedReading = await measureSettledPage(page, column);
       failures.push(
-        ...judgeDocumentLoads(acted, { index, state }, documentLoads()),
+        ...judgeDocumentLoads(acted, step, documentLoads()),
         ...judgeReading(acted, actedReading, {
           groups: requiredGroupsOf(route, state),
           minElements,
