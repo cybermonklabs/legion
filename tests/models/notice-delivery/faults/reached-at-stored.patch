@@ -4,7 +4,7 @@
 # copies the frame to the kept lane; violates reachedMeansTaken.
 --- a/tests/models/notice-delivery/notice_delivery.qnt
 +++ b/tests/models/notice-delivery/notice_delivery.qnt
-@@ -220,5 +220,5 @@
+@@ -224,5 +224,5 @@
    def resulted(outcome: str): { notice: Notice, rows: Set[Row], watch: Watch } =
      if (outcome == OK_STORED)
 -      { notice: { ...notice, held: true, outstanding: false }, rows: rows, watch: watch }

@@ -4,7 +4,7 @@
 # notice to the controller while a role session can still take the copy; violates exactlyOnePair.
 --- a/tests/models/notice-delivery/notice_delivery.qnt
 +++ b/tests/models/notice-delivery/notice_delivery.qnt
-@@ -184,9 +184,5 @@
+@@ -187,9 +187,5 @@
    def mustMove: bool = and {
      notice.phase == WAITING,
 -    not(notice.outstanding),

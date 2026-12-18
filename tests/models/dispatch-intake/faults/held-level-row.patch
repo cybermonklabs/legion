@@ -1,7 +1,7 @@
 # held-level-row: admission holds a level row for the Dispatch consumer as it holds a row that
 # moves the copy (admit's applySummary with hold set, before summaryLevel), so the copy keeps its
 # old sequence while an older event of the issue arrives and moves it back; violates appliedOnce.
-# This is the window DeepAudit10366's probe 1 found at cybermonklabs/legion#10366's first head.
+# This is the window at cybermonklabs/legion#10366's first head.
 --- a/tests/models/dispatch-intake/dispatch_intake.qnt
 +++ b/tests/models/dispatch-intake/dispatch_intake.qnt
 @@ -153,5 +153,5 @@

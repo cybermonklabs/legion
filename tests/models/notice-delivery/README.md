@@ -26,11 +26,13 @@ project's pause changes, and how many answers, forwards and dead letters are los
 
 | Depth | Bounds | What it takes |
 | --- | --- | --- |
-| `ci` | 2 changes of the role's holder, none of the controller's, 2 losses | 250 s wall (TLC over 4,889,554 states) |
-| `deep` | 3 changes of the role's holder, 2 of the controller's, 2 losses; simulation only, no exhaustive check | 200,000 samples of 80 steps |
+| `ci` | 2 changes of the role's holder, none of the controller's, 1 loss; the stream clock one unit ahead | 168 s wall on 4 CPUs (TLC over 1,313,986 states) |
+| `deep` | 3 changes of the role's holder, 2 of the controller's, 2 losses; the stream clock ahead by 0 or 1 unit; simulation only, no exhaustive check | 200,000 samples of 80 steps |
 
-The `ci` bounds hold each planted fault's counterexample. A controller that comes and goes, and a
-project pause, make the state space too large for the five-minute `ci` limit, so `deep` checks them.
+The `ci` bounds hold each planted fault's counterexample. A controller that comes and goes, a
+project pause, a second loss and a stream clock level with the listener's make the state space too
+large for the five-minute `ci` limit on CI's 4-CPU runner, so `deep` checks them. Every time is counted from the
+raise, which comes at time 0.
 
 ## What the model states
 
@@ -57,16 +59,16 @@ The core has one bound per notice at each target: its first publish there plus t
 - **The core** asks Envoy for the full keep at every publish, and after a failed answer publishes again until the bound (`onResult .failed`, `Step.lean:123`).
 - **The model** asks Envoy to keep each publish only for the time left to the first publish's keep end (keep = first publish + keep − now), and publishes nothing once no time is left. Every copy then ends by the first publish plus the keep (on the stream's clock), and the core's bound, the keep plus the lag, comes after Envoy dropped it.
 
-Under the core's rule, a publish stored or kept late in its span outlives the bound. The core then sends the notice to the controller while a session of the role can still take the copy, with no at-once move. Here is the counterexample Review10368 found with TLC at skew 0:
+Under the core's rule, a publish stored or kept late in its span outlives the bound. The core then sends the notice to the controller while a session of the role can still take the copy, with no at-once move. Here is a counterexample TLC finds at skew 0:
 
 1. A live holder's forward fails on attempts 1 and 2.
 2. The session ends, and attempt 3 is kept at t=2.
 3. The next session takes the copy at t=3, with its receipt due at t=4.
 4. The bound passes at t=4, and the controller takes the notice.
 
-That is the planted fault `core-bound-from-sent`. The notice-core lane was told on 2026-12-18, with this rule.
+That is the planted fault `core-bound-from-sent`.
 
-In every other rule the model is the core: a notice whose current publish has no answer stays put (`awaiting`); `stored` and `held` keep it with its receipt owed, and only a receipt ends it; a lost answer is `held`; a dead letter or a receipt matches the notice and the target, not the attempt; and every attempt goes under the row's key.
+In every other rule the model is the core: a notice whose current publish has no answer stays put (`awaiting`); `stored` and `held` keep it with its receipt owed, and only a receipt ends it; a lost answer is `held` (which NT-14 rests on, below); a dead letter or a receipt matches the notice and the target, not the attempt; and every attempt goes under the row's key.
 
 R14's at-once move stays as the spec states it: a notice whose holder no longer takes it goes to the controller at once, held copy or not.
 So Envoy's copy of it can outlive the move, and the role's next holder inside that copy's window can take it after the controller did.
@@ -80,6 +82,7 @@ Envoy's listener has no route by which a sender withdraws a kept copy, so no rul
 | `reachesSomeone` | hold | G6: each notice reaches a session of its recipient, or the controller, or the outage item, within the bound: no notice waits at its recipient longer than `BOUND` after its raise, or at the controller longer than `BOUND` after it went there, with no session there having taken it. |
 | `exactlyOnePair` | hold | No role session takes a copy of the notice after a controller session took one, and no controller session takes one after a role session took one, except after R14's at-once move from the role. |
 | `reachedMeansTaken` | hold | NT-12: the core ends no notice as reached that no session took: a take receipt means delivered. |
+| `exactlyOnePairByTlc` | hold (`ci` alone) | `exactlyOnePair` under another name, checked at `ci` alone: its fault, `lost-answer-as-failed`, is one simulation misses, so it needs the exhaustive search that only `ci` runs. |
 | `keptCopyTaken` | witness (`ci` alone) | A session took a copy Envoy kept for it: the keep path is reachable. Its fault, `keep-false-publish`, is the one check that needs an exhaustive search to pass (no trace reaches it), so both run at `ci`, whose bounds TLC decides. |
 | `receiptEndedIt` | witness | A receipt ended the notice, and the controller got no copy. |
 | `storedFrameTakenOver` | witness | The holder lost the role before its session read the stored frame, and the next holder took the takeover's copy (#10420's path). |
@@ -99,24 +102,33 @@ Envoy's listener has no route by which a sender withdraws a kept copy, so no rul
 | `keeps-on-two-clocks` | NT-16 | The core keeps the notice to its own first publish plus the keep on runner time, with no wait for its current answer or for Envoy's lag, while Envoy keeps its copy to its own window on the stream's clock. | `exactlyOnePair` |
 | `no-receipt` | — | Envoy sends no receipt when a session takes a frame or a kept copy, as today's listener sends none (`role_keep.go:1631`). The core waits out its point on a notice already taken and sends the controller a second copy. | `exactlyOnePair` |
 | `reached-at-stored` | NT-12 | The core ends the notice at Envoy's 200, as the daemon at `53fce86d` read it (`noticeOutcome`), before the holder's session acknowledged the frame. | `reachedMeansTaken` |
+| `lost-answer-as-failed` | NT-14 | A lost answer given to the core as failed rather than held. A dead letter of an earlier attempt's copy then moves the notice on after a session took a later attempt's frame. | `exactlyOnePairByTlc` |
 
 Each `exactlyOnePair` counterexample is a move the core makes on a timer or a result of its own while Envoy's copy stands, never R14's at-once move: the named exception does not hide one.
 
-NT-14 (dedupe by row, not by attempt) has no planted fault, because the model finds no defect there. The core publishes every attempt under the row's key, and results name their attempt, so an answer of one attempt never answers another. Under the single bound, even a lost answer given to the core as failed rather than held passes. That was checked by simulation of 100,000 samples at each depth: every copy ends by the first publish plus the keep, so the core's bound comes after any copy a lost answer left.
+NT-14 (dedupe by row, not by attempt) holds only because the executor reads a lost answer as `held`. The core publishes every attempt under the row's key, and a report matches the notice and the target, not the attempt. Read a lost answer as failed (`lost-answer-as-failed`), and TLC finds counterexamples like this one, found in 17 states with two lost answers (at `ci`, with one, it finds one of the same kind):
+
+1. Attempt 1 is kept, and its answer is lost and given as failed.
+2. The core publishes attempt 2 under the same key. The role is live now, and attempt 2 stores a frame; its answer is lost too and given as failed, so the notice waits for its bound.
+3. The session takes the frame, and its receipt is on its way.
+4. The walk drops attempt 1's kept copy. Its dead letter reaches the core first, names the notice and the role, and moves the notice to the controller. The receipt then arrives and is ignored.
+5. The controller takes the notice, with no at-once move.
+
+Simulation misses this trace at `ci` bounds, so TLC decides the fault.
 
 ## Assumptions
 
 ### Clock
 
-- Every time of the protocol is a parameter, not a constant of the code. The deployed keep is one hour (`Limits.default`'s keep, `roleKeepWindow`), and so is Envoy's lag, which LEGION chose (`Limits.default`'s lag, `State.lean:240`).
+- Every time of the protocol is a parameter, not a constant of the code. The deployed keep is one hour (`Limits.default`'s keep, `roleKeepWindow`), and so is Envoy's deployed lag (`Limits.default`'s lag, `State.lean:240`).
 - One time unit stands for the longest of Envoy's sweep interval, a report's delivery and the stream clock's lead, and the keep is two units, so a publish again after a failure, paced to the next unit, still has time left to ask for: the model checks the order of events around the keep's end, not its length. Its bound is `KEEP + MAX_SKEW + SWEEP + LETTER` units after the first publish at the target: the deployed hour plus the deployed lag.
-- The daemon's runner clock and the listener's clock are one clock in the model: a duration the core counts from an instant on its own clock, and Envoy's window counted from the stream's store time, differ by the stream clock's lead (`skew`, 0 or 1 unit, chosen per behaviour) and by when the store happened, and both are stated.
+- The daemon's runner clock and the listener's clock are one clock in the model: a duration the core counts from an instant on its own clock, and Envoy's window counted from the stream's store time, differ by the stream clock's lead (`skew`, one of the instance's `SKEWS`: 1 unit at `ci`, 0 or 1 at `deep`) and by when the store happened, and both are stated.
 - The executor carries a publish within one unit of its ready time, and Envoy's answers take no time. A publish again after a failed one waits for the next unit (the executor paces it, NT-15).
 - A receipt or a dead letter can come late by any time, and a dead letter can be lost.
 
 ### Delivery
 
-- A 504 stores no frame: a publish that stored its frame never answers 504. That is #10420's to guarantee (Main's decision, 2026-12-18), and the model assumes it.
+- A 504 stores no frame: a publish that stored its frame never answers 504. Envoy's take receipt (#10420) must guarantee it, and the model assumes it.
 - A live session takes a frame stored on its agent subject inside the frame's window, or loses the role and the takeover copies it. A session that holds the role and reads a frame after its window is not checked.
 - A takeover's copy keeps the frame's own window, the keep its publish asked for, from the frame's store time.
 - A session that registers takes every kept copy inside its window that Envoy hands it; a handover may also never come.
@@ -143,15 +155,17 @@ With `MODELS_JAVA=1`, the run checks each property and fault in TLC as well.
 
 ## Results
 
-`models run notice-delivery --depth ci --enforce-limit` with `MODELS_JAVA=1`, at the bounds above:
-249.5 s of wall time against the five-minute limit, all 21 checks passing.
-TLC decides the three holds over 4,889,554 states in 229.8 s, simulation reaches each of the nine
-witnesses, TLC finds no trace reaching `keptCopyTaken` under `keep-false-publish`, and simulation
-catches each of the other four faults within 136 samples (`core-bound-from-sent`'s count).
+`models run notice-delivery --depth ci --enforce-limit --jobs 4` with `MODELS_JAVA=1`, pinned to 4
+CPUs (`taskset -c 0-3`, as CI's 4-vCPU runner has): 168.1 s of wall time against the five-minute
+limit, all 24 checks passing. TLC decides the four holds over 1,313,986 states in 106.8 s;
+simulation reaches each of the nine witnesses; TLC finds no trace reaching `keptCopyTaken` under
+`keep-false-publish` (1,106,610 states) and catches `lost-answer-as-failed` (545,365 states,
+23.5 s), which simulation misses; and simulation catches each of the other four faults within 1,293
+samples.
 
-`models run notice-delivery --depth deep` with `MODELS_JAVA=1`: all 15 checks pass in 304.1 s.
+`models run notice-delivery --depth deep` with `MODELS_JAVA=1`: all 16 checks pass in 413.4 s.
 Simulation of 200,000 samples finds no violation of the three holds, reaches each of its eight
-witnesses, and catches each of its four faults within 881 samples. The `deep` depth runs no
-exhaustive check: TLC over its bounds does not decide within a 30-minute bound, and a check that
-does not finish proves nothing. The holds, the keep-path witness and `keep-false-publish`, which an
-exhaustive search alone can pass, are decided at `ci`, the CI target.
+witnesses, and catches each of the four faults it checks. The `deep` depth runs no exhaustive
+check: TLC over its bounds does not decide within a 30-minute bound, and a check that does not
+finish proves nothing. The holds, `exactlyOnePairByTlc` and the two faults only an exhaustive
+search decides (`keep-false-publish`, `lost-answer-as-failed`) are decided at `ci`, the CI target.

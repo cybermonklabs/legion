@@ -6,14 +6,14 @@
 # with no at-once move; violates exactlyOnePair.
 --- a/tests/models/notice-delivery/notice_delivery.qnt
 +++ b/tests/models/notice-delivery/notice_delivery.qnt
-@@ -226,5 +226,5 @@
+@@ -229,5 +229,5 @@
      else if (not(takes(viewOf(notice.target))))
        movedOn
 -    else if (now + 1 >= notice.sent + KEEP)
 +    else if (now >= notice.sent + FALLBACK)
        { notice: { ...notice, outstanding: false }, rows: rows, watch: watch }
      else
-@@ -376,5 +376,5 @@
+@@ -381,5 +381,5 @@
      val delivered = copies.exists(c => c.lane == r.target and c.key == key and (c.state == STORED or c.state == TAKEN))
      val standing = copies.exists(c => c.lane == r.target and c.key == key and c.state == KEPT and not(expired(c)))
 -    val window = keepLeft(r)

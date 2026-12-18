@@ -333,6 +333,7 @@
         { "name": "reachesSomeone", "kind": "hold" },
         { "name": "exactlyOnePair", "kind": "hold" },
         { "name": "reachedMeansTaken", "kind": "hold" },
+        { "name": "exactlyOnePairByTlc", "kind": "hold", "depths": ["ci"] },
         { "name": "keptCopyTaken", "kind": "witness", "depths": ["ci"] },
         { "name": "receiptEndedIt", "kind": "witness" },
         { "name": "storedFrameTakenOver", "kind": "witness" },
@@ -368,6 +369,11 @@
           "name": "reached-at-stored",
           "patch": "tests/models/notice-delivery/faults/reached-at-stored.patch",
           "violates": "reachedMeansTaken"
+        },
+        {
+          "name": "lost-answer-as-failed",
+          "patch": "tests/models/notice-delivery/faults/lost-answer-as-failed.patch",
+          "violates": "exactlyOnePairByTlc"
         }
       ],
       "depths": {

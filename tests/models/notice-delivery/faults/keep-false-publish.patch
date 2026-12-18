@@ -3,7 +3,7 @@
 # publish; keptCopyTaken becomes unreachable.
 --- a/tests/models/notice-delivery/notice_delivery.qnt
 +++ b/tests/models/notice-delivery/notice_delivery.qnt
-@@ -371,5 +371,5 @@
+@@ -376,5 +376,5 @@
      now >= r.ready,
      (forwardFails or lose) implies spent.losses < BUDGET.losses,
 -    val keep = keepFor

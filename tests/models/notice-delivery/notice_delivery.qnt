@@ -16,7 +16,7 @@ module notice_delivery {
   // ---------------------------------------------------------------------------------------------
   // Bounds. The protocol's times are parameters, not constants of the code: the deployed keep is
   // one hour (Limits.default's keep, Notice/State.lean:240; roleKeepWindow), and so is Envoy's lag,
-  // which LEGION chose (Limits.default's lag). One time unit here stands for the longest of Envoy's
+  // deployed too (Limits.default's lag). One time unit here stands for the longest of Envoy's
   // sweep interval, a dead letter's or a receipt's delivery and the stream clock's lead, so the
   // model checks the order of the events around the keep's end, not its length.
   // ---------------------------------------------------------------------------------------------
@@ -40,7 +40,7 @@ module notice_delivery {
   /// The longest a notice waits at its recipient, and at the controller, before a session there
   /// takes it or it moves on (G6, notice_reaches_someone clauses 6 and 7, with the executor's
   /// carry and Envoy's lag added).
-  pure val BOUND = FALLBACK + 4
+  pure val BOUND = FALLBACK + 2
   /// The last time unit a behaviour reaches.
   pure val TMAX = 2 * BOUND
 
@@ -57,6 +57,9 @@ module notice_delivery {
     losses: int,   // lost answers, failed forwards and lost dead letters
   }
   const BUDGET: Budget
+  /// The stream clock's leads over the listener's clock a behaviour may choose from, each at most
+  /// MAX_SKEW.
+  const SKEWS: Set[int]
 
   pure val ROLE = "role"
   pure val CTRL = "controller"
@@ -255,7 +258,7 @@ module notice_delivery {
 
   action init = all {
     now' = 0,
-    nondet s = 0.to(MAX_SKEW).oneOf()
+    nondet s = SKEWS.oneOf()
     skew' = s,
     nondet k = Set(false, true).oneOf()
     keepFor' = k,
@@ -328,8 +331,10 @@ module notice_delivery {
 
   /// A producer raises the notice to the role (Rules.apply's raise and publish, Notice/Step.lean:94-96
   /// and :170-173): the core publishes it when the role takes it, and moves it on at once otherwise.
+  /// Every time is counted from the raise, so it comes at time 0, after the holders are told.
   action raise: bool = all {
     notice.phase == NONE,
+    now == 0,
     roleView.told,
     ctrlView.told,
     val first = { ...notice, phase: WAITING, target: ROLE, attempts: 1, sent: now, raised: now, outstanding: true }
