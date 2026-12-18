@@ -307,6 +307,10 @@ func TestUnderGenericPlansOnlyAWriteThatNamesNoPartitionLocksTheDefaultPartition
 		select c.project_key, 'issue', c.id, c.id, 'user', 'test', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::halfvec(1536)
 		  from (values ('LOCK1', 'LABL-1'), ('LABL', 'LABL-2'), ('LOCK1', 'LABL-2'), ('LABL', 'GONE-1')) c (project_key, id)`)
 	forceGenericPlans(t, db)
+	for _, function := range []string{"meaning_vectors_sync(text, text, text)", "meaning_vectors_embedding_delete_stmt()", "meaning_vectors_embedding_clear_stmt()",
+		"meaning_vectors_repair_owner_batch(text, text, text, text, integer)", "meaning_vectors_repair_owner(text, text)"} {
+		execFixture(t, ctx, db, "ctl-10: the generic form of "+function, `alter function `+function+` reset plan_cache_mode`)
+	}
 	generic := genericPlanStore(t, db)
 
 	ownerKey := func(owner string) string {
