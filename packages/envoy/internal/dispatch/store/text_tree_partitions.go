@@ -286,6 +286,49 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 	})
 }
 
+// reattachTextTreePartition attaches p again for its bound, a partition whose detach retention has
+// just finished with FINALIZE, in one transaction under the partition key and a lock_timeout of
+// textTreeEnsureLockTimeout. FINALIZE, like a finished DETACH ... CONCURRENTLY, leaves on the table
+// a CHECK constraint matching its bound (checked on PostgreSQL 18.6), so the ATTACH reads no row and
+// the version keeps its trees. Where a partition now covers any of p's range - a store at the
+// version found none, and its ensure dropped the table and made a new one - or the table is gone or
+// attached, it does nothing. A re-attach that fails ends the pass; the table stays standalone, and
+// the next ensure of its version drops it and makes the partition afresh.
+func reattachTextTreePartition(ctx context.Context, pool *Pool, p TextTreePartition) error {
+	table := pgx.Identifier{"public", p.Name}.Sanitize()
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeEnsureLockTimeout.Milliseconds())); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, textTreePartitionLockKey); err != nil {
+			return fmt.Errorf("take the partition key: %w", err)
+		}
+		partitions, err := TextTreePartitions(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, other := range partitions {
+			if other.From < p.To && p.From < other.To {
+				return nil
+			}
+		}
+		var standalone bool
+		if err := tx.QueryRow(ctx, `select exists(select from pg_class where oid = to_regclass($1) and relkind = 'r')
+			and not exists(select from pg_inherits where inhrelid = to_regclass($1))`, table).Scan(&standalone); err != nil {
+			return fmt.Errorf("read whether %s is standalone: %w", p.Name, err)
+		}
+		if !standalone {
+			return nil
+		}
+		from := "minvalue"
+		if p.From != math.MinInt {
+			from = strconv.Itoa(p.From)
+		}
+		_, err = tx.Exec(ctx, fmt.Sprintf(`alter table public.text_trees attach partition %s for values from (%s) to (%d)`, table, from, p.To))
+		return err
+	})
+}
+
 // errTextTreeAttached rolls a guarded drop back when the table it would drop is a partition.
 var errTextTreeAttached = errors.New("the table is attached to text_trees")
 
@@ -433,8 +476,11 @@ func standaloneTextTreeTables(ctx context.Context, pool *Pool, bound int) ([]str
 //   - First the standalone tables a pass that ended between a detach and its DROP left behind
 //     (standaloneTextTreeTables): a committed detach takes a table out of pg_inherits at once, so
 //     nothing else would ever drop it.
-//   - Then a partition whose detach is pending, finished with FINALIZE and dropped: only one
-//     partition can be pending at a time, so it goes before any other is detached.
+//   - Then a partition whose detach is pending, finished with FINALIZE: only one partition can be
+//     pending at a time, so it goes before any other is detached. One whose upper bound is at or
+//     below bound is dropped; one the bound keeps - its detach was interrupted, and a rollback
+//     brought back a build that reads its version - is attached again with its rows
+//     (reattachTextTreePartition).
 //   - Then each attached partition whose upper bound is at or below bound, detached concurrently
 //     and dropped.
 //
@@ -474,6 +520,12 @@ func DropTextTreePartitionsBelow(ctx context.Context, pool *Pool, bound int) (dr
 		}
 		if err := detachTextTreePartition(ctx, pool, p.Name, detachFinalize); err != nil {
 			return dropped, skipped, err
+		}
+		if p.To > bound {
+			if err := reattachTextTreePartition(ctx, pool, p); err != nil {
+				return dropped, skipped, fmt.Errorf("attach %s again: %w", p.Name, err)
+			}
+			continue
 		}
 		if err := drop(p.Name); err != nil {
 			return dropped, skipped, err

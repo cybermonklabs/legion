@@ -398,19 +398,58 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 		t.Errorf("text_trees_v14 is %+v, want it attached", p)
 	}
 
-	// With the old snapshot gone, the next pass finishes the pending detach and drops the table.
+	// With the old snapshot gone, the next pass, whose bound is above version 12, finishes the
+	// pending detach and drops the table, and the empty legacy partition after it.
 	if err := snapshot.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	dropped, skipped, err := DropTextTreePartitionsBelow(ctx, retention, 0)
+	dropped, skipped, err := DropTextTreePartitionsBelow(ctx, retention, 13)
 	if err != nil {
 		t.Fatalf("the pass after the old snapshot ended: %v", err)
 	}
-	if names := dropped; !slices.Equal(names, []string{"text_trees_v12"}) || len(skipped) > 0 {
-		t.Errorf("the pass after the old snapshot ended dropped %v, want text_trees_v12", names)
+	if names := dropped; !slices.Equal(names, []string{"text_trees_v12", "text_trees_legacy"}) || len(skipped) > 0 {
+		t.Errorf("the pass after the old snapshot ended dropped %v, want text_trees_v12 and text_trees_legacy", names)
 	}
 	if tableExists(t, store, "text_trees_v12") {
 		t.Errorf("text_trees_v12 exists after its detach was finished and dropped")
+	}
+}
+
+// A partition left pending whose versions the bound keeps - its detach was interrupted, and then a
+// rollback brought back a build that reads that version - is finished with FINALIZE and attached
+// again, not dropped: FINALIZE leaves a CHECK constraint matching the partition's bound, so the
+// ATTACH reads no row, and the version keeps its trees.
+func TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	insertTextTrees(t, store, 12, 5, "seed")
+	leaveDetachPending(t, store, "text_trees_v12")
+	var v12 uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees_v12'::regclass::oid`).Scan(&v12); err != nil {
+		t.Fatal(err)
+	}
+	retention := otherProcessPool(t, store, 1)
+	before := readTableReads(t, store.Pool, v12)
+
+	dropped, skipped, err := DropTextTreePartitionsBelow(ctx, retention, 12)
+	if err != nil {
+		t.Fatalf("the pass below 12: %v", err)
+	}
+	flushTableStats(t, retention)
+	// The counters first: the read of the rows below moves them.
+	if after := readTableReads(t, store.Pool, v12); after.SeqScans != before.SeqScans || after.HeapBlocks != before.HeapBlocks {
+		t.Errorf("text_trees_v12's counters moved across the pass, from %+v to %+v: its attach read its rows", before, after)
+	}
+	if slices.Contains(dropped, "text_trees_v12") || len(skipped) > 0 {
+		t.Errorf("the pass below 12 dropped %v and skipped %v, want text_trees_v12 in neither", dropped, skipped)
+	}
+	if p := partitionNamed(t, store, "text_trees_v12"); p.DetachPending || p.From != 12 || p.To != 13 {
+		t.Errorf("text_trees_v12 is %+v after the pass, want it attached from 12 to 13", p)
+	}
+	if got := countAtVersion(t, store, 12); got != 5 {
+		t.Errorf("a read at version 12 answers %d rows after the pass, want the 5 it held", got)
 	}
 }
 
