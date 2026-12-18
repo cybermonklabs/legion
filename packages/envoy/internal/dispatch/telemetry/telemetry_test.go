@@ -296,7 +296,7 @@ func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 		if reads.Add(1) == 1 {
 			return nil, errors.New("the test's first read fails")
 		}
-		return []Visibility{{Project: "PB", Visibility: "public", EventID: 7}, {Project: "PV", Visibility: "private", EventID: 0}}, nil
+		return []Visibility{{Project: "PB", Visibility: "public", EventID: 7, Repositories: []string{"acme/pub", "acme/pub-old"}}, {Project: "PV", Visibility: "private", EventID: 0}}, nil
 	}
 	done := make(chan struct{})
 	go func() {
@@ -310,9 +310,9 @@ func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 	fake.mu.Lock()
 	statements := slices.Clone(fake.statements)
 	fake.mu.Unlock()
-	want := "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot) FORMAT JSONEachRow\n" +
-		`{"project_key":"PB","visibility":"public","event_id":7,"is_snapshot":1}` + "\n" +
-		`{"project_key":"PV","visibility":"private","event_id":0,"is_snapshot":1}` + "\n"
+	want := "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories) FORMAT JSONEachRow\n" +
+		`{"project_key":"PB","visibility":"public","event_id":7,"is_snapshot":1,"repositories":["acme/pub","acme/pub-old"]}` + "\n" +
+		`{"project_key":"PV","visibility":"private","event_id":0,"is_snapshot":1,"repositories":[]}` + "\n"
 	if last := statements[len(statements)-1]; last != want {
 		t.Errorf("Run's last statement is %q, want the snapshot's insert %q", last, want)
 	}

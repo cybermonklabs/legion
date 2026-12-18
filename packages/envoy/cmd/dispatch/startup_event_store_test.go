@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -95,6 +96,47 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 		t.Errorf("control: P's row stamped with the log's newest id %d passes the check, so the check cannot tell it from P's own id", newest)
 	}
 	t.Logf("P's in-flight change took %d, Q's %d; the snapshot read P public at %d and Q private at %d; the log's newest visible id was %d", x.ID, y.ID, read["PP"].EventID, read["QQ"].EventID, newest)
+}
+
+// The boot snapshot carries each project's GitHub repositories as repo_projects maps them, in
+// lower case, as the store's GitHub and CI tables hold them: a renamed repository under its old
+// name and the name GitHub sends today (renamed_to), and a project that maps none with none. The
+// store keeps a private project's GitHub and CI rows from legion_reader by these names.
+func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into people (email, member_kind) values ('olga@example.com', 'full');
+		insert into projects (key, name, default_assignee, owner) values
+			('PP', 'P', 'olga@example.com', 'olga@example.com'),
+			('QQ', 'Q', 'olga@example.com', 'olga@example.com'),
+			('RR', 'R', 'olga@example.com', 'olga@example.com');
+		insert into repo_projects (repo, project, created_by, renamed_to) values
+			('Acme/PP-Repo', 'PP', '{"kind":"user","id":"olga@example.com"}', 'Acme/PP-New'),
+			('acme/pp-tools', 'PP', '{"kind":"user","id":"olga@example.com"}', null),
+			('acme/rr', 'RR', '{"kind":"user","id":"olga@example.com"}', null);
+	`); err != nil {
+		t.Fatalf("seed three projects and their repositories: %v", err)
+	}
+	snapshot, err := projectVisibilities(database.Pool)(ctx)
+	if err != nil {
+		t.Fatalf("read the boot snapshot: %v", err)
+	}
+	read := map[string][]string{}
+	for _, project := range snapshot {
+		read[project.Project] = project.Repositories
+	}
+	for project, want := range map[string][]string{
+		"PP": {"acme/pp-new", "acme/pp-repo", "acme/pp-tools"},
+		"QQ": {},
+		"RR": {"acme/rr"},
+	} {
+		if got, ok := read[project]; !ok || !slices.Equal(got, want) {
+			t.Errorf("the snapshot reads %s's repositories %q (read: %t), want %q", project, got, ok, want)
+		}
+	}
+	t.Logf("the snapshot's repositories: %v", read)
 }
 
 // newestEventID is the newest event id a REPEATABLE READ transaction begun now sees.
