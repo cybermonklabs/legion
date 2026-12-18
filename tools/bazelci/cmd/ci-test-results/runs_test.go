@@ -131,6 +131,14 @@ func TestSelectionProblemsRefuseEveryOtherDispatch(t *testing.T) {
 		{"a dispatch whose selection is not the named route", func(t *testing.T, r *runRecord) {
 			r.Applied.Route = "pull_request"
 		}, []string{"route pull_request, not named"}},
+		{"a dispatch whose event fields record a pull request", func(t *testing.T, r *runRecord) {
+			fields, err := readEventFields(writeMember(t, []byte(`{"event_name": "workflow_dispatch", "ref": "refs/heads/scratch/proof", "sha": "`+namedCommit+
+				`", "pull_request": {"number": 10283}, "inputs": {"job": "test-arm64"}}`)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Selection = fields
+		}, []string{"a dispatch that records a pull request"}},
 		{"a dispatch naming another job", func(t *testing.T, r *runRecord) {
 			r.Selection.Inputs["job"] = json.RawMessage(`"test-x86_64"`)
 			r.Applied.Started = []string{"test-x86_64"}
