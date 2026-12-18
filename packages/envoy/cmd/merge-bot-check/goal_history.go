@@ -165,7 +165,7 @@ func (c goalCommit) merge() (*goalCommitPull, string) {
 		for i, p := range c.Pulls {
 			numbers[i] = p.Number
 		}
-		return nil, fmt.Sprintf("GitHub names merged pull requests %s for it, not one", goalNumbers(numbers))
+		return nil, fmt.Sprintf("GitHub names merged pull requests %s for it, not one", listed(numbers))
 	case c.Pulls[0].MergeCommitSHA == "":
 		return nil, fmt.Sprintf("GitHub names merged pull request #%d for it with no merge_commit_sha", c.Pulls[0].Number)
 	case c.Pulls[0].MergeCommitSHA != c.SHA:
