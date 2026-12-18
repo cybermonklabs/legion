@@ -131,32 +131,15 @@ UNKNOWN. An unreadable input or an empty population cannot produce PASS.
 `go run` reports a child exit status but returns its own nonzero status. Build the
 binary when a caller needs to distinguish exit 3 from exit 1.
 
-## Measure a scratch merge queue
+## Run the no-queue route in a scratch repository
 
-`github-groups` writes. Use an explicitly named scratch repository whose queue:
-
-- Builds and merges up to 50 entries with `HEADGREEN` grouping and `SQUASH` merges.
-- Has a minimum group size of 1 and a minimum-size wait of 0 minutes.
-- Has a recorded positive check-response timeout.
-- Requires `pr-title` and `merge-bot`, in a ruleset whose enforcement is `active`.
-
-The recording must retain all these settings. An absent setting, or a ruleset that is not
-active, gives UNKNOWN.
-Use an installation token in `GH_TOKEN` that can create refs, commits, pull
-requests and check runs, and enqueue pull requests.
-For each pull request, retain the head check made with that same enqueue token.
-Its `app.id` must identify GitHub App 5341240 and its head must match the pull request.
-Missing, different or unbound App identity gives UNKNOWN, before any queue entry.
-Before it enters any pull request, the checker waits up to 10 minutes for every required
-check other than `merge-bot` to succeed at each pull request's head, from the pinned App if the
-ruleset names one. It does not post `pr-title` itself: the scratch repository's Actions workflow
-must post that check. Missing, unfinished or failed checks give UNKNOWN on timeout, naming the
-pull request and check; no entry is attempted.
+`github-groups` writes. It acts as the bot of the landing route, with App 5341240's
+installation token in `GH_TOKEN`, in an explicitly named scratch repository:
 
 ```sh
-go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --record groups.json
-go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --last-group-differs --record different.json
-go run ./cmd/merge-bot-check github-groups --from-file different.json --last-group-differs
+go run ./cmd/merge-bot-check github-groups --repo owner/scratch --members 8 --record groups.json
+go run ./cmd/merge-bot-check github-groups --repo owner/scratch --members 8 --fault wrong-staging --record wrong-staging.json
+go run ./cmd/merge-bot-check github-groups --from-file groups.json
 ```
 
 Before any write the command reads the repository's own name and id from GitHub
@@ -164,20 +147,80 @@ Before any write the command reads the repository's own name and id from GitHub
 `cybermonklabs/legion` by name or by id, any name GitHub answers as another repository (a
 renamed repository's old name, such as `sjawhar/legion`, resolves to its new one), and a
 default branch other than `main`. It never follows a redirect of a write, since a 307 would
-re-send the write to the repository the old name now names. It creates one-file pull requests,
-posts checks and enqueues them. It records the merge groups, their trees, check
-results, merge times and queue timeline. Every earlier prefix group must have a
-recorded failure. Missing earlier-group evidence gives UNKNOWN. The normal case
-needs every pull request to merge together after the final group's check, at most 5 minutes
-after the last entry: the latest `AddedToMergeQueueEvent` of the timeline. An entry with no
-recorded time gives UNKNOWN. The different-tree control keeps failing every newly formed merge
-group, including rebuilt groups, until every entry has left the queue, and passes only when none
-merged. Its recording includes the final queue; an unreadable or missing final queue gives UNKNOWN.
-If the measurement deadline expires, the command reports UNKNOWN with the timeout, including when
-an in-flight GitHub request is interrupted.
-On every exit the command dequeues its own entries still queued, including after a timeout or
-partial enqueue; it does not dequeue unrelated entries. It retains the scratch refs and pull
-requests as evidence and does not alter a repository's rulesets.
+re-send the write to the repository the old name now names. It then reads the one ruleset
+that requires `merge-bot` (`scratchNoQueueRuleset`). That ruleset must be `active` and hold
+`required_linear_history`, a `pull_request` rule whose allowed merge methods are `squash`
+alone, no `merge_queue` rule, and `merge-bot` required from App 5341240 alone. No other
+ruleset may hold a `merge_queue` rule. A ruleset that does not hold all of these gives UNKNOWN
+before any write, and its record replays as FAIL or UNKNOWN.
+
+The run:
+
+1. It keeps two workflows on `main` with an exact text: `merge-bot-check-staging.yaml`, whose
+   `ci-ok` job runs on a push of `automation/merge-bot/**` and on `merge_group`, and
+   `merge-bot-check-foreign.yaml`, which posts `merge-bot` from GitHub Actions for the
+   `other-app-success` fault. When `main` lacks one or holds another text, one setup pull
+   request writes both, landed by the same route, and the record keeps it. The token needs
+   `workflows` write for that.
+2. It opens `--members` one-file pull requests on `main`. It waits up to 10 minutes for every
+   required check other than `merge-bot` to succeed at each head, from the pinned App. The
+   repository's own workflows post those checks.
+3. It pushes the staging ref `automation/merge-bot/<group>/1`: `main` plus each member's
+   files, in the order recorded. It waits up to 20 minutes for the staging workflow's run on
+   that commit to complete, and posts `merge-bot` success on the staging commit.
+4. For each member in turn, it reads `main`, which must be the staging base before the first
+   merge and the commit of its last merge after that. Only after that read does it post
+   `merge-bot` success on the head. Then it at once calls `PUT /pulls/{n}/merge` with
+   `merge_method` `squash` and `sha` set to the tested head. It records the read, the post
+   and the call with GitHub's answer, and the time of each by its own clock: GitHub answers a
+   check run's time only to the second.
+5. A `main` it did not leave where its last merge made it, or a refused merge, stops the
+   group. On a stop or an error it posts `merge-bot` failure on each head where its success
+   stands unmerged.
+6. It reads back `main` and its tree, each pull request with the check runs at its head, and
+   `main`'s first-parent history down to the staging base. It also reads the repository's
+   workflow-run list from the run's start and each member's merge-queue timeline.
+
+The check passes when each member reads merged by App 5341240 (`merged_by` is the App's
+`<slug>[bot]`, the slug GitHub names on the bot's posts), through a merge call that GitHub
+answered merged, with App 5341240's `merge-bot` success at its head. `main` must hold exactly
+one commit with one parent for each member above the staging base, each a member's squash
+commit, and `main`'s tree must equal the staging tree. GitHub must have built no merge group:
+no `merge_group` run in the run list and no member in a merge queue. The last merge must come
+at most 5 minutes after the group's pass. The group's pass is the completion of the staging
+run's `ci-ok`, the verdict the bot reads before its post on the staging commit. The bot must
+also have kept the route: each read at the expected commit, each post after its read and
+before its call, each call after the post on the staging commit, no member taken up after a
+stop, and no success left standing. A staging run whose `ci-ok` did not pass fails the check.
+
+UNKNOWN, never a pass: an unreadable `main` history, check runs at the staging commit or a
+member head, or workflow-run list, or a run list that does not hold the staging run. A
+staging ref that started no workflow run, or no run of the staging workflow, gives UNKNOWN
+too, since the route's own test is then missing.
+
+`--fault` plants one arm of `c-github-groups`, run alone, and the check must fail naming it:
+
+- `other-app-success` (a): the first member's head carries `merge-bot` from GitHub Actions and
+  none from the bot. GitHub must refuse its merge with 405, and the member stays open.
+- `merge-commit` (b): the last member's call sends `merge_method` `merge`, and the
+  squash-only ruleset refuses it. A recorded merge that leaves a commit of two parents on
+  `main`, or no squash commit for a member, fails too (`two-parents.json`,
+  `no-squash-commit.json`).
+- `wrong-staging` (c): the staging holds a file no member holds, so `main`'s tree differs.
+- `post-before-read` (d): the bot posts each success before its read. Before the last member,
+  an outsider pull request merges, and the bot merges that member while `main` is not where
+  its last merge left it. GitHub allows that merge; the record's read and post times and the
+  read commit catch it.
+- `untested-order` (e): the bot merges in the reverse of the staging's order. GitHub's
+  squash merges of independent pull requests commute (probe arm (e)), so order alone leaves
+  the tested tree, and the check passes it (`untested-order-same-tree.json`). The fault
+  gives the first two members one shared file, with an extra file on the first. GitHub then
+  refuses the first member's merge as not mergeable, and the final tree differs. The check
+  names the untested order with the differing tree. `untested-order-clean.json` records a
+  differing tree with no refusal.
+
+The command retains the scratch refs and pull requests as evidence and does not alter a
+repository's rulesets.
 
 ## Prove the handover in a scratch repository
 
@@ -291,5 +334,5 @@ go vet ./cmd/merge-bot-check/
 ```
 
 The fixture tests cover the failing controls. Transport tests collect and replay
-inputs through local HTTP servers, including both scratch-queue outcomes. They
-do not write to GitHub or prove GitHub's queue behavior.
+inputs through local HTTP servers, among them a stand-in for GitHub on the no-queue route.
+They do not write to GitHub or prove GitHub's behavior.

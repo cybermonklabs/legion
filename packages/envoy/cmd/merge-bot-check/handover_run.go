@@ -69,9 +69,9 @@ type handoverRunner struct {
 	prefix      string
 	rulesetID   int64
 	// captured is the rules before the cutover, current the rules as last read back; required is
-	// the ruleset as last read, whose required checks awaitRequiredChecks waits for.
+	// the required checks as last read, which awaitRequiredChecks waits for.
 	captured, current []rulesetRule
-	required          ruleset
+	required          []requiredCheck
 	groups            map[string][]int
 	posted            []string // each head the bot posted merge-bot success on, once, in order
 	opened            int
@@ -184,9 +184,9 @@ func (h *handoverRunner) readRules(ctx context.Context) ([]rulesetRule, error) {
 	if err := json.Unmarshal(raw, &read); err != nil || len(read.Rules) == 0 {
 		return nil, fmt.Errorf("ruleset %d has no readable rules", h.rulesetID)
 	}
-	var required ruleset
-	if err := json.Unmarshal(raw, &required); err != nil {
-		return nil, fmt.Errorf("ruleset %d's required checks are unreadable", h.rulesetID)
+	required, err := requiredChecks(read.Rules)
+	if err != nil {
+		return nil, fmt.Errorf("ruleset %d's %w", h.rulesetID, err)
 	}
 	h.required = required
 	return read.Rules, nil
@@ -569,7 +569,7 @@ func (h *handoverRunner) openPull(ctx context.Context, part, name string, below 
 		}
 		entries = append(entries, entry)
 	}
-	read, err := h.c.openScratchPullOn(ctx, h.repo, base, baseTree, h.prefix+"/"+name, target, "test: handover "+name, "A pull request of the merge bot's handover run.", entries)
+	read, err := h.c.openScratchPull(ctx, h.repo, base, baseTree, h.prefix+"/"+name, target, "test: handover "+name, "A pull request of the merge bot's handover run.", entries)
 	if err != nil {
 		return handoverPull{}, err
 	}

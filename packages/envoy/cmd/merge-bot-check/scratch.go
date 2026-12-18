@@ -8,19 +8,14 @@ import (
 	"strings"
 )
 
-// The scratch-repository operations github-groups and handover share beside the guard in
-// scratch_repository.go: the queue read, the queue settings and opening a pull request.
+// The scratch-repository operations handover uses beside the guard in scratch_repository.go: the
+// queue read and opening a pull request.
 
 // openScratchPull commits entries (git tree entries) on base and its tree baseTree, pushes the
-// commit to branch, and opens a pull request of it against main, answered as GitHub reads it. It
-// refuses a pull request whose head is not that commit, so a run measures only its own commits.
-func (c *apiClient) openScratchPull(ctx context.Context, repo, base, baseTree, branch, title, body string, entries []any) (pullRequest, error) {
-	return c.openScratchPullOn(ctx, repo, base, baseTree, branch, "main", title, body, entries)
-}
-
-// openScratchPullOn is openScratchPull against the branch target, as a stack's upper layer targets
-// the layer below it.
-func (c *apiClient) openScratchPullOn(ctx context.Context, repo, base, baseTree, branch, target, title, body string, entries []any) (pullRequest, error) {
+// commit to branch, and opens a pull request of it against the branch target (main, or the layer
+// below for a stack's upper layer), answered as GitHub reads it. It refuses a pull request whose
+// head is not that commit, so a run measures only its own commits.
+func (c *apiClient) openScratchPull(ctx context.Context, repo, base, baseTree, branch, target, title, body string, entries []any) (pullRequest, error) {
 	var tree, commit struct {
 		SHA string `json:"sha"`
 	}
@@ -105,55 +100,4 @@ func (c *apiClient) mergeQueueEntries(ctx context.Context, repo string) ([]queue
 		entries = append(entries, entry)
 	}
 	return entries, nil
-}
-
-// checkMergeQueueSettings checks the queue settings of ruleset 12331919 after the cutover: 50
-// entries to build and to merge, HEADGREEN, SQUASH, a minimum of 1 with no wait, and a positive
-// check-response timeout.
-func checkMergeQueueSettings(r ruleset) result {
-	var out result
-	count := 0
-	for _, rule := range r.Rules {
-		if rule.Type != "merge_queue" {
-			continue
-		}
-		count++
-		p := rule.Parameters
-		type intSetting struct {
-			name  string
-			value *int
-			want  int
-		}
-		ints := []intSetting{{"max_entries_to_build", p.MaxBuild, 50}, {"max_entries_to_merge", p.MaxMerge, 50}, {"min_entries_to_merge", p.MinMerge, 1}, {"min_entries_to_merge_wait_minutes", p.MinWaitMinutes, 0}}
-		for _, setting := range ints {
-			if setting.value == nil {
-				out.unread("merge queue %s is unreadable", setting.name)
-			} else if *setting.value != setting.want {
-				out.fail("merge queue %s is %d, want %d", setting.name, *setting.value, setting.want)
-			}
-		}
-		for _, setting := range []struct {
-			name  string
-			value *string
-			want  string
-		}{
-			{"grouping_strategy", p.GroupingStrategy, "HEADGREEN"},
-			{"merge_method", p.MergeMethod, "SQUASH"},
-		} {
-			if setting.value == nil {
-				out.unread("merge queue %s is unreadable", setting.name)
-			} else if *setting.value != setting.want {
-				out.fail("merge queue %s is %q, want %s", setting.name, *setting.value, setting.want)
-			}
-		}
-		if p.CheckTimeoutMinutes == nil {
-			out.unread("merge queue check_response_timeout_minutes is unreadable")
-		} else if *p.CheckTimeoutMinutes <= 0 {
-			out.fail("merge queue check_response_timeout_minutes must be positive")
-		}
-	}
-	if count != 1 {
-		out.unread("measurement records %d merge queue rules, want one", count)
-	}
-	return out
 }
