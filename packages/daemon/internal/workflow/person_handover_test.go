@@ -445,7 +445,15 @@ func preparedApprovalOf(t *testing.T, view *dispatch.Issue, log []json.RawMessag
 	t.Helper()
 	fact := approvalOf(askPerson, view)
 	if fact.NeedsEventLog() {
-		prepared, err := fact.WithStatusChange(log)
+		events := make([]dispatch.Event, len(log))
+		for i, raw := range log {
+			event, err := dispatch.DecodeEvent(raw)
+			if err != nil {
+				t.Fatalf("read event %d of LEGION-208's log: %v", i, err)
+			}
+			events[i] = event
+		}
+		prepared, err := fact.WithStatusChange(events)
 		if err != nil {
 			t.Fatalf("read the status changes of LEGION-208's log: %v", err)
 		}

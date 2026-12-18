@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -267,16 +266,13 @@ func decodeAnswer(answer []byte, into any) error {
 	return fmt.Errorf("a value of it does not decode into the %s this legion reads", what)
 }
 
-// claimTokenShape is a claim token's shape: claim.NewToken's `legion-<project>-<issue>-<role>` and
-// claim.ControllerToken's `legion-<project>-controller`, each segment lowercase letters and digits.
-var claimTokenShape = regexp.MustCompile(`^legion-[a-z0-9]+-(?:[a-z][a-z0-9]*-[0-9]+-)?[a-z]+$`)
-
 // claimShaped says whether token, a claim token of the daemon's answer, has a claim token's shape
-// and ends in a role (legionclaim.Token.Role): the shape the daemon makes every token in, which
-// holds no credential.
+// (legionclaim.Token.Slot): claim.AgentToken's `legion-<project>-<issue>-<agent>` or
+// claim.ControllerToken's `legion-<project>-controller`, the shapes the daemon makes every token
+// in, which hold no credential.
 func claimShaped(token legionclaim.Token) bool {
-	_, ok := token.Role()
-	return ok && claimTokenShape.MatchString(string(token))
+	_, ok := token.Slot()
+	return ok
 }
 
 // claimWord is a claim token of the daemon's answer as a line of the command names it: the token

@@ -60,7 +60,11 @@ func hashGateFact(t *testing.T, key, name string, seq int64, actor dispatch.Acto
 	if err != nil {
 		t.Fatalf("encode the event of %s: %v", name, err)
 	}
-	fact, unread, err := intake.DecodeDispatchEvent("LEGION", key, event)
+	read, err := dispatch.DecodeEvent(event)
+	if err != nil {
+		t.Fatalf("read the event of %s: %v", name, err)
+	}
+	fact, unread, err := intake.DecodeDispatchEvent("LEGION", key, read)
 	if err != nil || len(unread) != 0 {
 		t.Fatalf("decode %s = %v, unread %v; want it decoded whole", event, err, unread)
 	}

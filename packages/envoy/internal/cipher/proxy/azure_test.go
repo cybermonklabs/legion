@@ -352,8 +352,8 @@ func TestAnExchangeAnswersTheCommandEveryMemberTheEndpointWrote(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		t.Fatalf("the answer to the exchange is no JSON object: %q", body)
 	}
-	var placeholder string
-	if err := json.Unmarshal(got["access_token"], &placeholder); err != nil || !strings.HasPrefix(placeholder, requests.PlaceholderPrefix) {
+	var accessToken string
+	if err := json.Unmarshal(got["access_token"], &accessToken); err != nil || !strings.HasPrefix(accessToken, placeholder.Prefix) {
 		t.Fatalf("the answer's access_token = %s; want a placeholder", got["access_token"])
 	}
 	for name, want := range forwarded {
@@ -372,7 +372,7 @@ func TestAnExchangeAnswersTheCommandEveryMemberTheEndpointWrote(t *testing.T) {
 		t.Errorf("the answer = %q; want the endpoint's members with the placeholder for its access token and nothing else", body)
 	}
 
-	r.get(r.client(azureFederatedPlaceholder), "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+placeholder)
+	r.get(r.client(azureFederatedPlaceholder), "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+accessToken)
 	seen := r.requests()
 	if got, want := seen[len(seen)-1].Header.Get("Authorization"), "Bearer "+azureRealAccess; got != want {
 		t.Fatalf("the service saw Authorization %q; want %q, the access token the endpoint answered", got, want)

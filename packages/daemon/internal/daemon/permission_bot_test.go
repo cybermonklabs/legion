@@ -22,8 +22,8 @@ type echoedBotTokens struct {
 	bot string
 }
 
-func (t echoedBotTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := t.forgettingTokens.Token(ctx, role, owner)
+func (t echoedBotTokens) Token(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
+	lease, err := t.forgettingTokens.Token(ctx, role, owner, repositories)
 	lease.Identity.Name = t.bot
 	return lease, err
 }

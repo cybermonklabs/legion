@@ -145,8 +145,8 @@ type endingTokens struct {
 	hangUp context.CancelFunc
 }
 
-func (t endingTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := t.Manager.ReadToken(ctx, role, owner)
+func (t endingTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
+	lease, err := t.Manager.ReadToken(ctx, role, owner, repositories)
 	if err == nil {
 		return lease, nil
 	}

@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "projectrepos_test",
     srcs = [
+        "answer_words_test.go",
         "projectrepos_refusal_code_test.go",
         "projectrepos_test.go",
     ],
@@ -26,6 +27,8 @@ go_test(
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/redact/redacttest",
         "//packages/envoy/internal/testwait",
     ],
 )

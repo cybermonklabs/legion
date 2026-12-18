@@ -93,12 +93,12 @@ func TestATokensIdentityReadNamesTheViewerOnlyInItsShape(t *testing.T) {
 				Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }, Stderr: &bytes.Buffer{}})
 			defer tokens.Close()
 			if c.first {
-				if _, err := tokens.Token(context.Background(), Implement, "acme"); err != nil {
+				if _, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"}); err != nil {
 					t.Fatalf("acme's token, whose viewer is the App's own bot: %v", err)
 				}
 			}
 
-			_, err := tokens.Token(context.Background(), Implement, "beta")
+			_, err := tokens.Token(context.Background(), Implement, "beta", []string{"legion"})
 			if err == nil {
 				t.Fatal("beta's token, whose viewer echoes it, was taken; want it refused")
 			}

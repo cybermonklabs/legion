@@ -1122,7 +1122,7 @@ func (r *dispatchBrokerRig) daemonCall(name string, read bool, do func() error) 
 func refusal(err error) (int, string) {
 	var refused *dispatch.Error
 	if errors.As(err, &refused) {
-		return refused.Status, refused.Code
+		return refused.Status, refused.Code.String()
 	}
 	return 0, ""
 }

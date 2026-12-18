@@ -8,7 +8,9 @@ go_library(
     deps = [
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redirects",
         "//packages/envoy/awsbody",
+        "//packages/envoy/oauth2call",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider//:cognitoidentityprovider",
         "@com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider//types",

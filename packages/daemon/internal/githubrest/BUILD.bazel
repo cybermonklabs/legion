@@ -9,22 +9,34 @@ go_library(
         "githubrest.go",
         "graphql.go",
         "pullrequest.go",
+        "shown.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/githubrest",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/ghrepo"],
+    deps = [
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redirects",
+        "//packages/envoy/oauth2call",
+    ],
 )
 
 go_test(
     name = "githubrest_test",
     srcs = [
         "activity_test.go",
+        "answer_as_it_came_test.go",
+        "budget_words_test.go",
         "conditional_test.go",
         "githubrest_test.go",
+        "kept_print_test.go",
         "native_receipts_test.go",
+        "next_page_words_test.go",
         "page_test.go",
         "poststatus_test.go",
         "pullrequest_test.go",
+        "redirect_location_test.go",
+        "shown_test.go",
         "transport_test.go",
     ],
     deadline = 900,  # keep
@@ -33,7 +45,10 @@ go_test(
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/redirects/redirectstest",
         "//packages/daemon/internal/testlog",
         "//packages/envoy/githubrate",
+        "//packages/envoy/oauth2call",
+        "//packages/envoy/oauth2call/oauth2calltest",
     ],
 )

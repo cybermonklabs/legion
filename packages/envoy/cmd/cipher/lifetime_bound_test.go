@@ -45,8 +45,8 @@ func TestALifetimeRefusalNamesItsBoundAndReadsAsBefore(t *testing.T) {
 	}
 	for _, credential := range []bool{false, true} {
 		old, current := refusalOf(t, before, credential), refusalOf(t, named, credential)
-		if old.Error() != current.Error() || old.Code != current.Code || old.Status != current.Status {
-			t.Errorf("credential %v: the refusal naming its bound reads %q (%s %d), want %q (%s %d) as before", credential, current.Error(), current.Code, current.Status, old.Error(), old.Code, old.Status)
+		if old.Error() != current.Error() || old.code.String() != current.code.String() || old.Status != current.Status {
+			t.Errorf("credential %v: the refusal naming its bound reads %q (%s %d), want %q (%s %d) as before", credential, current.Error(), current.code, current.Status, old.Error(), old.code, old.Status)
 		}
 		if !credential && current.Error() != words+" (GRANT_REQUIRES_LIFETIME) (answer answer-1)" {
 			t.Errorf("the refusal reads %q, want the broker's words, code and answer id", current.Error())

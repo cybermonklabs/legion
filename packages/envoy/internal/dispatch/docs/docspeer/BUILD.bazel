@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs/docspeer",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/redact",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",

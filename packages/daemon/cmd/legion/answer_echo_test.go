@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // echoProbe is the credential these tests hand a request and have a stand-in echo back into its
@@ -422,7 +423,7 @@ func TestAForkReadAnswerPrintsNoTokenItEchoes(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "gh")
 	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
 		"acme": ghconfig.Render(echoProbe, "implement", time.Now().Add(time.Hour)),
-	}}); err != nil {
+	}}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	const slug = "outside-author/sample-project"

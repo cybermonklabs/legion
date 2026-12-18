@@ -48,8 +48,8 @@ func TestADispatchReadRedirectPrintsNoLocationOfIt(t *testing.T) {
 				w.WriteHeader(http.StatusFound)
 			}))
 			defer server.Close()
-			reader := dispatchread.New(server.URL, ciphertoken.NewAccountToken(file), nil, 10*time.Second, 1<<20)
-			_, err := reader.Get(t.Context(), "/api/v1/projects/PRIV/repositories", nil)
+			reader := dispatchread.New("envoy-broker-test", server.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", file), nil, 10*time.Second, 1<<20)
+			_, err := reader.Get(t.Context(), "", "/api/v1/projects/PRIV/repositories", nil)
 			if err == nil || !errors.Is(err, dispatchread.ErrNoAnswer) {
 				t.Fatalf("Get = %v, want ErrNoAnswer", err)
 			}

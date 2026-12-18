@@ -39,7 +39,7 @@ func TestAJudgeReadRedirectPrintsNoLocationOfIt(t *testing.T) {
 				w.WriteHeader(http.StatusFound)
 			}))
 			defer server.Close()
-			dispatch := Dispatch{BaseURL: server.URL, Account: ciphertoken.NewAccountToken(tokenFile(t, token)), HTTP: &http.Client{}}
+			dispatch := Dispatch{BaseURL: server.URL, Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", tokenFile(t, token)), HTTP: &http.Client{}}
 			_, err := dispatch.Issue(t.Context(), testIssue)
 			if err == nil {
 				t.Fatal("the issue read answered no error")

@@ -1050,14 +1050,14 @@ func TestTwoAccessesThisDoesNotKnowAreSaidOnce(t *testing.T) {
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
-	if _, err := tokens.Token(context.Background(), Implement, "acme"); err != nil {
+	if _, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"}); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
 	github.mu.Lock()
 	github.grants = map[string]string{"contents": "triage", "metadata": "read"}
 	github.mu.Unlock()
 	tokens.Forget(Implement, "acme")
-	if _, err := tokens.Token(context.Background(), Implement, "acme"); err != nil {
+	if _, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"}); err != nil {
 		t.Fatalf("Token after Forget: %v", err)
 	}
 

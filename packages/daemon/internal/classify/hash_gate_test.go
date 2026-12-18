@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -75,7 +76,11 @@ func hashGateFact(t *testing.T, name string, seq int64, change func(payload map[
 	if err != nil {
 		t.Fatalf("encode the event of %s: %v", name, err)
 	}
-	decoded, _, err := intake.DecodeDispatchEvent(hashGateProject, hashGateIssue, encoded)
+	event, err := dispatch.DecodeEvent(encoded)
+	if err != nil {
+		t.Fatalf("read the event of %s: %v", name, err)
+	}
+	decoded, _, err := intake.DecodeDispatchEvent(hashGateProject, hashGateIssue, event)
 	if err != nil {
 		t.Fatalf("decode the event of %s: %v", name, err)
 	}

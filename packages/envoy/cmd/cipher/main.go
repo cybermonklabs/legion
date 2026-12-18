@@ -1132,7 +1132,9 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	}
 	switch stateOf(result.State) {
 	case "pending":
-		keepPending(signer, result.RequestID, askedNote(sourceOf(c, signer), names, nil), stderr)
+		if id, sent := result.RequestID.SendBack(); sent {
+			keepPending(signer, id, askedNote(sourceOf(c, signer), names, nil), stderr)
+		}
 		return exitPending
 	case "denied":
 		projectHint(stderr, result.Detail)

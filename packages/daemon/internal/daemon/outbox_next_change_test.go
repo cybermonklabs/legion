@@ -552,7 +552,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			refused(http.StatusForbidden, "ACTOR_SESSION_MISMATCH"),
 			refused(http.StatusConflict, dispatch.ParentContended),
 		} {
-			t.Run(refusal.(*dispatch.Error).Code, func(t *testing.T) {
+			t.Run(refusal.(*dispatch.Error).Code.String(), func(t *testing.T) {
 				t.Parallel()
 				r := newNextChangeRig(t, markedAnswer{err: refusal}, markedAnswer{landed: true})
 				r.wantRetried(r.run())

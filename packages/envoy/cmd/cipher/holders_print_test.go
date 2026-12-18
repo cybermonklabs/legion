@@ -243,7 +243,16 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 			Same:     rereadTwin{Name: "HELD_KEY", Reason: probe, Type: probe, Told: true},
 			Exported: rereadTwin{Name: "HELD_KEY", Reason: probe, Type: probe, Told: true},
 		},
-		{Name: "agent-secrets.googleUserinfo", Kind: "fields", Boxed: googleUserinfo{Email: words}, Same: userinfoTwin{probe}, Exported: userinfoTwin{probe}},
+		{
+			// gcp.googleUserinfo's shape: the type moved to package gcp, unexported there.
+			Name: "agent-secrets.googleUserinfo",
+			Kind: "fields",
+			Boxed: struct {
+				Email redact.RemoteText `json:"email"`
+			}{words},
+			Same:     userinfoTwin{probe},
+			Exported: userinfoTwin{probe},
+		},
 		{
 			Name: "agent-secrets.enrollUnderCredential.answer",
 			Kind: "fields",

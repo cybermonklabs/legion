@@ -130,7 +130,7 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 			h, handlers, statuses := statusHarness(t)
 			statuses.err = answer
 			call := statusRouteNamed(t, route)(t, h, handlers, statuses)
-			return h, call.answer, call.line(answer.Code)
+			return h, call.answer, call.line(answer.Code.String())
 		}
 	}
 	for _, tc := range []struct {

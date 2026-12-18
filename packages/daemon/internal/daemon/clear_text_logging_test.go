@@ -42,11 +42,11 @@ const plantedToken = "not-a-secret-token"
 // a lease carries it.
 type sinkTokens struct{}
 
-func (sinkTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (sinkTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: plantedToken, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (sinkTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (sinkTokens) ReadToken(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: plantedToken, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
@@ -378,7 +378,7 @@ func TestTheClearTextLoggingSinksLogNoCredentialTheRequestCarried(t *testing.T) 
 				github := newSinkServer(t, map[string]sinkRoute{"/repos/acme/widgets/pulls/86/reviews": sinkLimit()})
 				w := &workflowRuntime{log: log.logger()}
 				ctx := context.Background()
-				if !w.readReviews(ctx, ctx, sinkClient(github), record.PullRequest{Repo: "acme/widgets", Number: 86, Issue: "CAPTURE-1"}) {
+				if _, _, stop := w.readReviews(ctx, ctx, sinkClient(github), record.PullRequest{Repo: "acme/widgets", Number: 86, Issue: "CAPTURE-1"}); !stop {
 					t.Fatal("the reviews read went on through GitHub's rate limit, want it stopped")
 				}
 				return plantedToken, github
@@ -393,7 +393,7 @@ func TestTheClearTextLoggingSinksLogNoCredentialTheRequestCarried(t *testing.T) 
 				github := newSinkServer(t, map[string]sinkRoute{"/repos/acme/widgets/pulls/86/reviews": sinkRefusal(http.StatusInternalServerError)})
 				w := &workflowRuntime{log: log.logger()}
 				ctx := context.Background()
-				if w.readReviews(ctx, ctx, sinkClient(github), record.PullRequest{Repo: "acme/widgets", Number: 86, Issue: "CAPTURE-1"}) {
+				if _, _, stop := w.readReviews(ctx, ctx, sinkClient(github), record.PullRequest{Repo: "acme/widgets", Number: 86, Issue: "CAPTURE-1"}); stop {
 					t.Fatal("the reviews read stopped on GitHub's 500, want it to go on")
 				}
 				return plantedToken, github
@@ -464,14 +464,14 @@ func TestTheClearTextLoggingSinksLogNoCredentialTheRequestCarried(t *testing.T) 
 			drive: func(t *testing.T, log *sinkLog) (string, *sinkServer) {
 				github := newSinkServer(t, map[string]sinkRoute{"/repos/acme/widgets/pulls/86": sinkRefusal(http.StatusInternalServerError)})
 				w := sinkReadRuntime(seededCapture(t), github, log.logger())
-				w.handedOff = newWakeSet[string]()
+				w.handedOff = newWakeSetBy(compareTaskReads)
 				ctx, cancel := context.WithCancel(context.Background())
 				stopped := make(chan struct{})
 				go func() {
 					w.readHandedOff(ctx)
 					close(stopped)
 				}()
-				w.handoffCompleted("CAPTURE-1")
+				w.handoffCompleted("CAPTURE-1", "")
 				testwait.Eventually(t, "the handoff's read to fail and say so", func() bool {
 					return log.holds("read the pull request of an issue whose agent handed off; the record stands as it was until the next read")
 				})
@@ -490,7 +490,7 @@ func TestTheClearTextLoggingSinksLogNoCredentialTheRequestCarried(t *testing.T) 
 				github := newSinkServer(t, map[string]sinkRoute{"/repos/acme/widgets/pulls/86": sinkRefusal(http.StatusInternalServerError)})
 				w := sinkReadRuntime(seededCapture(t), github, log.logger())
 				w.mergeStateRetry = 10 * time.Millisecond
-				sinkLadder(t, w, func() { w.queueMergeState("CAPTURE-1") }, func() bool {
+				sinkLadder(t, w, func() { w.queueMergeState(pullReadOf("acme/widgets", 86)) }, func() bool {
 					running, _ := ladders(w)
 					return running == 0 && log.holds("read GitHub's merge state for an issue whose read was asked for; the record stands as it was until the next read")
 				})
@@ -498,16 +498,23 @@ func TestTheClearTextLoggingSinksLogNoCredentialTheRequestCarried(t *testing.T) 
 			},
 		},
 		{
-			// readMergeState's error in a read after the ladder, a follow of head code: the pull
-			// request read GitHub answered 500.
-			name: "merge_state_reads.go:followMergeState github: a merge state read after the ladder", capture: "sink/daemon/merge_state_reads.go/followMergeState",
-			message: followRead, level: "WARN", keys: []string{"error"},
-			holds: []string{`"answered":"no answer"`, "GET /pulls/86 with 500", "[redacted]"},
+			// readMergeState's error following the head GitHub shows, in a climb the workflow asked
+			// for: the pull request read answers a head the record has not recorded, and the read of
+			// the branch's activity GitHub's rate limit refused, which ends the follow.
+			name: "merge_state_reads.go:readMergeState follow the head GitHub shows for a merge-state read", capture: "sink/daemon/merge_state_reads.go/readMergeState",
+			message: "follow the head GitHub shows for a merge-state read; this read judges it at the recorded head", level: "WARN", keys: []string{"error"},
+			holds: []string{"read the activity of legion/CAPTURE-1", "GET /activity with 403", "[redacted]"},
 			drive: func(t *testing.T, log *sinkLog) (string, *sinkServer) {
-				github := newSinkServer(t, map[string]sinkRoute{"/repos/acme/widgets/pulls/86": sinkRefusal(http.StatusInternalServerError)})
+				github := newSinkServer(t, map[string]sinkRoute{
+					"/repos/acme/widgets/pulls/86":         sinkAnswer(sinkPull),
+					"/repos/acme/widgets/activity":         sinkLimit(),
+					"/repos/acme/widgets/pulls/86/reviews": sinkAnswer(`[]`),
+				})
 				w := sinkReadRuntime(seededCapture(t), github, log.logger())
 				w.mergeStateRetry = 10 * time.Millisecond
-				sinkLadder(t, w, func() { w.queueMergeStateFollow("CAPTURE-1", "code") }, func() bool { return log.holds(followRead) })
+				sinkLadder(t, w, func() { w.queueMergeState(pullReadOf("acme/widgets", 86)) }, func() bool {
+					return log.holds("follow the head GitHub shows for a merge-state read; this read judges it at the recorded head")
+				})
 				return plantedToken, github
 			},
 		},
@@ -521,7 +528,7 @@ func TestTheClearTextLoggingSinksLogNoCredentialTheRequestCarried(t *testing.T) 
 				rig := newStepRecordRig(t, nil)
 				server := newSinkServer(t, map[string]sinkRoute{"/api/v1/issues/" + stepIssue + "/steps/" + stepRecordID: sinkDispatchRefusal()})
 				rig.runner.log = log.logger()
-				rig.runner.dispatch = dispatch.New(server.URL, plantedToken)
+				rig.runner.dispatch = dispatch.New(server.URL, dispatch.BearerTransport(plantedToken, nil))
 				rig.run()
 				if left := rig.left(); left != 0 {
 					t.Fatalf("rows left after Dispatch refused the record = %d, want none", left)
@@ -556,7 +563,7 @@ func TestTheClearTextLoggingSinksLogNoCredentialTheRequestCarried(t *testing.T) 
 				listing := newSinkServer(t, map[string]sinkRoute{"/api/v1/issues": sinkAnswer(`[{"key":"CAPTURE-2","title":"CAPTURE-2","status":"todo","labels":["legion"],"resolved_repo":"acme/widgets"}]`)})
 				repos := newRepositories("CAPTURE", ghrepo.Renames{})
 				w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "CAPTURE"}, dispatchProject: "CAPTURE",
-					dispatch: dispatch.New(listing.URL, plantedToken), installs: &installations{}, repositories: repos, log: log.logger(),
+					dispatch: dispatch.New(listing.URL, dispatch.BearerTransport(plantedToken, nil)), installs: &installations{}, repositories: repos, log: log.logger(),
 					defaultBranches: newDefaultBranches(sinkTokens{}, repos, github.URL, defaultBranchTTL, time.Now)}
 				w.leaveForRecovery(ghrepo.MustParse("acme/widgets"))
 				w.recoverRepositories(context.Background())

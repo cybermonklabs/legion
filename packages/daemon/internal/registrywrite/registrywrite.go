@@ -1,7 +1,7 @@
 // Package registrywrite is the daemon's writer to the Envoy listener's Legion agent registry: the
 // three PUTs the agent registry mirror makes (internal/agenthistory's Mirror), each with its
 // listenerwire body, and what each came to (Outcome). It imports the standard library,
-// listenerwire and redact alone, so the listener's client test
+// listenerwire, oauth2call and redact alone, so the listener's client test
 // (packages/envoy/listenerwire/clients_test.go) reads it, and nothing else of the daemon, when it
 // holds the writer to the listener's own types.
 // When a write is tried again, and how often, is the mirror's.
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/oauth2call"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -139,7 +140,7 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 		return Failed
 	}
 	defer response.Body.Close()
-	answer, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
+	answer, _ := oauth2call.ReadAnswer(response, refusalBodyLimit)
 	status := response.StatusCode
 	cause, malformed := malformedRecord(status, answer)
 	switch {
@@ -149,7 +150,7 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 		if !w.logged404[route] {
 			w.logged404[route] = true
 			w.log.Warn("the Envoy listener answers 404 on "+route+": it predates the Legion agent registry; the daemon tries again each minute",
-				"route", route, "answer", strings.TrimSpace(redact.Read(string(answer), cut)))
+				"route", route, "answer", strings.TrimSpace(answer.Words().String()))
 		}
 		return NotFound
 	case malformed && session != "":
@@ -157,30 +158,31 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 			w.loggedMalformed[session] = true
 			w.log.Error("the Envoy listener holds an agent registry entry it cannot decode; the daemon does not send its write again and goes on with the rest of the mirror",
 				"route", route, "path", path, "session", session, "key", "session."+session, "code", listenerwire.CodeMalformedRecord,
-				"count", len(w.loggedMalformed), "cause", redact.URLCredentials(cause))
+				"count", len(w.loggedMalformed), "cause", cause)
 		}
 		return Refused
 	case status == http.StatusBadRequest || status == http.StatusConflict || malformed:
 		w.log.Warn("the Envoy listener refused an agent registry write", "route", route, "path", path,
-			"status", status, "answer", strings.TrimSpace(redact.Read(string(answer), cut)))
+			"status", status, "answer", strings.TrimSpace(answer.Words().String()))
 		return Refused
 	default:
 		w.log.Warn("the Envoy listener failed an agent registry write; trying again", "route", route, "path", path,
-			"status", status, "answer", strings.TrimSpace(redact.Read(string(answer), cut)))
+			"status", status, "answer", strings.TrimSpace(answer.Words().String()))
 		return Failed
 	}
 }
 
-// malformedRecord is the cause answer names and true when it is the listener's 500 for a stored
-// entry it cannot decode, which carries the code listenerwire.CodeMalformedRecord; a 500 with no
-// code or another one, a body that does not decode, and every other status are false.
-func malformedRecord(status int, answer []byte) (string, bool) {
+// malformedRecord is the cause answer names, as the rule prints it, and true when it is the
+// listener's 500 for a stored entry it cannot decode, which carries the code
+// listenerwire.CodeMalformedRecord, decided on the code as it came; a 500 with no code or another
+// one, a body that does not decode, and every other status are false.
+func malformedRecord(status int, answer oauth2call.Answer) (oauth2call.RemoteText, bool) {
 	if status != listenerwire.FaultStatus {
-		return "", false
+		return oauth2call.RemoteText{}, false
 	}
-	var refusal listenerwire.APIError
-	if err := json.Unmarshal(answer, &refusal); err != nil || refusal.Code != listenerwire.CodeMalformedRecord {
-		return "", false
+	var refusal listenerwire.APIErrorAs[oauth2call.RemoteText]
+	if err := answer.Decode(&refusal); err != nil || !refusal.Code.Equal(listenerwire.CodeMalformedRecord) {
+		return oauth2call.RemoteText{}, false
 	}
 	return refusal.Error, true
 }

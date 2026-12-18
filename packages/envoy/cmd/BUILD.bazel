@@ -38,6 +38,7 @@ filegroup(
         "//packages/envoy/cmd/merge-window-replay:all_files",
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
+        "//packages/envoy/cmd/redact-gate:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
     ],
     visibility = ["//visibility:public"],

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/redirects"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // The placeholders the recording carries (testdata/gke-metadata.json): the pool of a project named

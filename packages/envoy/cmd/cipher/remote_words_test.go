@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redact/redacttest"
 )
@@ -137,9 +140,9 @@ func TestARenewRefusalPrintsTheBrokersWordsAsTheRuleReadsThem(t *testing.T) {
 				t.Fatal(err)
 			}
 			client, signer, enrollmentID, _ := renewalSession(t, srv.URL)
-			_, after := steppedWaits(1)
+			clk := noWaitClock{Fake: clocktest.New(renewStart), t: t, want: fmt.Sprintf("want it to exit %d at once on ENROLLMENT_NOT_LIVE", exitRenewRefused)}
 			var stderr bytes.Buffer
-			if code := renewLoop(context.Background(), client, signer, enrollmentID, tokenFile, &stderr, after); code != exitRenewRefused {
+			if code := renewLoop(context.Background(), client, signer, enrollmentID, tokenFile, leasetime.Production(), &stderr, clk); code != exitRenewRefused {
 				t.Fatalf("renew loop exit = %d, want %d\nstderr: %s", code, exitRenewRefused, stderr.String())
 			}
 			redacttest.RequireNone(t, "agent-secrets.renew-stderr", stderr.String())

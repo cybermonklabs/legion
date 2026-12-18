@@ -251,7 +251,7 @@ func newLinkDetails(t *testing.T) *linkDetails {
 			w.Header().Set("Content-Type", "application/json")
 			if answer.failure != nil {
 				w.WriteHeader(answer.failure.Status)
-				_ = json.NewEncoder(w).Encode(map[string]string{"code": answer.failure.Code, "error": answer.failure.Message})
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": answer.failure.Code.String(), "error": answer.failure.Message})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]bool{"installed": !answer.notInstalled})

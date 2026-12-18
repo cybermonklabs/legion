@@ -69,7 +69,11 @@ func resolvedEvent(t *testing.T, key, status, rank string, seq int64, resolved r
 		key, status, key, rank, resolvedPayload(resolved), dispatch.LegionLabel, names)
 	event := fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"actor":{"kind":"user","id":"human"},"notify":true,"type":"issue.updated","created_at":"2026-09-23T11:00:00Z","payload":%s}`,
 		seq, key, seq, payload)
-	fact, unread, err := intake.DecodeDispatchEvent(testProject, key, []byte(event))
+	read, err := dispatch.DecodeEvent([]byte(event))
+	if err != nil {
+		t.Fatalf("read the event of %s: %v", key, err)
+	}
+	fact, unread, err := intake.DecodeDispatchEvent(testProject, key, read)
 	if err != nil || len(unread) != 0 {
 		t.Fatalf("decode the event of %s: %v, unread %v", key, err, unread)
 	}

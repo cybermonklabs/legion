@@ -227,12 +227,12 @@ func TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testi
 		h.store.setHold(name, holder)
 	}
 	asked, named, state := 0, session, "live"
-	h.deps.RoleHolder = func(_ context.Context, role string) (string, string, error) {
+	h.deps.RoleHolder = func(_ context.Context, role string) (oauth2call.RemoteText, string, error) {
 		asked++
 		if role != string(h.token) {
 			t.Errorf("the forget looked up role %s, want the claim's own, %s", role, h.token)
 		}
-		return named, state, nil
+		return oauth2calltest.Said(named), state, nil
 	}
 	h.restart()
 

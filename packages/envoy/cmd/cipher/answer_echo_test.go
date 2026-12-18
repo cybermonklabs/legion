@@ -18,8 +18,28 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/redact/redacttest"
 )
+
+// cancelingClock is a clock renewLoop's first wait ends the loop on: Sleep, the one way renewLoop
+// waits, cancels the loop's context and answers its error, so a renewal the loop would retry is
+// sent once. Any other way to wait fails the test (noWaitClock).
+type cancelingClock struct {
+	noWaitClock
+	cancel context.CancelFunc
+}
+
+func (c cancelingClock) Sleep(ctx context.Context, _ time.Duration) error {
+	c.cancel()
+	return ctx.Err()
+}
+
+// cancelingClockFor is the cancelingClock of a test whose loop cancel ends.
+func cancelingClockFor(t *testing.T, cancel context.CancelFunc) cancelingClock {
+	return cancelingClock{noWaitClock: noWaitClock{Fake: clocktest.New(renewStart), t: t, want: "want it to wait by Sleep alone"}, cancel: cancel}
+}
 
 // TestARenewalRefusalPrintsNoCredentialItsAnswerEchoes: something in the broker's place answers a
 // pod's renewal and echoes the request it was sent: a 502 page that repeats its JSON body (the pod
@@ -75,10 +95,7 @@ func TestARenewalRefusalPrintsNoCredentialItsAnswerEchoes(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var stderr bytes.Buffer
-			renewLoop(ctx, newClient(base), signer, "enr-echo", file, &stderr, func(time.Duration) <-chan time.Time {
-				cancel()
-				return nil
-			})
+			renewLoop(ctx, newClient(base), signer, "enr-echo", file, leasetime.Production(), &stderr, cancelingClockFor(t, cancel))
 			mu.Lock()
 			sent := append([]string(nil), proofs...)
 			mu.Unlock()
@@ -136,10 +153,7 @@ func TestARenewalRefusalPrintsNoCredentialItsPagesReferencesHide(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var stderr bytes.Buffer
-			renewLoop(ctx, newClient(base), signer, "enr-page", "", &stderr, func(time.Duration) <-chan time.Time {
-				cancel()
-				return nil
-			})
+			renewLoop(ctx, newClient(base), signer, "enr-page", "", leasetime.Production(), &stderr, cancelingClockFor(t, cancel))
 			for what, text := range map[string]string{
 				"":              renewErr.Error(),
 				"/pod-refusal":  podRefusal("agent-secrets enroll", "renew", podIdentity{}, base, renewErr),
@@ -181,10 +195,7 @@ func TestARenewalAnswerThatDoesNotDecodePrintsNoPodTokenItEchoes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var stderr bytes.Buffer
-	renewLoop(ctx, newClient(base), signer, "enr-decode", file, &stderr, func(time.Duration) <-chan time.Time {
-		cancel()
-		return nil
-	})
+	renewLoop(ctx, newClient(base), signer, "enr-decode", file, leasetime.Production(), &stderr, cancelingClockFor(t, cancel))
 	redacttest.RequireNone(t, "agent-secrets.decode-echo", renewErr.Error())
 	redacttest.RequireNone(t, "agent-secrets.decode-echo/renew-stderr", stderr.String())
 	if !strings.Contains(renewErr.Error(), "lease_expires_at") {

@@ -42,7 +42,7 @@ func TestAGitHubCheckRunsRefusalReachesTheDetailAsTheRuleReadsIt(t *testing.T) {
 	if err != nil || client == nil {
 		t.Fatalf("githubapp.New = %v, %v", client, err)
 	}
-	_, err = client.CommitCheckRuns(context.Background(), "installation-token", "acme", "widgets", "abc123", 1, "")
+	_, err = client.CommitCheckRuns(context.Background(), "installation-token", "acme", "widgets", "abc123", 1, nil)
 	if err == nil {
 		t.Fatal("CommitCheckRuns read GitHub's refusal as a page of check runs")
 	}

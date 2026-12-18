@@ -50,7 +50,7 @@ func TestATokenExchangeAnswerEchoingTheAppJWTPrintsNoneOfIt(t *testing.T) {
 			}
 			tokens := keyModeManager(t, github, &now, &said)
 
-			lease, err := tokens.ReadToken(context.Background(), Review, "acme")
+			lease, err := tokens.ReadToken(context.Background(), Review, "acme", []string{"legion"})
 			if err == nil || lease.Token != "" {
 				t.Fatalf("a token whose answer echoes the App's JWT = %q, %v; want no lease and a refusal", lease.Token, err)
 			}
@@ -100,7 +100,7 @@ func TestAnInstallationReadEchoingTheAppJWTAsItsSuspensionPrintsNoneOfIt(t *test
 			}
 			tokens := keyModeManager(t, github, &now, &said)
 
-			lease, err := tokens.ReadToken(context.Background(), Review, "acme")
+			lease, err := tokens.ReadToken(context.Background(), Review, "acme", []string{"legion"})
 			if err == nil || lease.Token != "" {
 				t.Fatalf("a mint of a suspended installation = %q, %v; want no lease and a refusal", lease.Token, err)
 			}
@@ -169,7 +169,7 @@ func TestAnInstallationReadEchoingTheAppJWTAsAGrantPrintsNoneOfIt(t *testing.T) 
 			}
 			tokens := keyModeManager(t, github, &now, &said)
 
-			lease, err := tokens.Token(context.Background(), Review, "acme")
+			lease, err := tokens.Token(context.Background(), Review, "acme", []string{"legion"})
 			refusal := ""
 			if tc.refused {
 				if !errors.Is(err, errGrantedNone) || lease.Token != "" {

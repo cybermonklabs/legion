@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/redact/redacttest"
 )
 
@@ -24,7 +25,7 @@ func TestAGitHubRefusalPrintsNoTokenItsAnswerEchoes(t *testing.T) {
 		fmt.Fprintf(w, `{"message":"the credential %s cannot read this repository"}`, r.Header.Get("Authorization"))
 	}))
 	t.Cleanup(stand.Close)
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, stand.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)

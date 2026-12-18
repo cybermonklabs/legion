@@ -160,7 +160,7 @@ func TestAUseCommandOfASignInWaitsOnItsPendingRequestAndAsksNothing(t *testing.T
 			if row.decide == nil {
 				for range 2 {
 					code, stdout, stderr := rig.as("session-b", useB("0s")...)
-					if code != exitPending || !strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, joinedLine) ||
+					if code != exitPending || !strings.Contains(stderr, rig.first.RequestID.String()+" to ") || !strings.Contains(stderr, joinedLine) ||
 						!strings.Contains(stderr, "is still waiting for approval; nothing was run") || strings.Contains(stderr, "REQUEST_PENDING") {
 						t.Fatalf("session B's use command: exit %d, stdout %q, stderr %q; want %d, waiting on A's request %s", code, stdout, stderr, exitPending, rig.first.RequestID)
 					}
@@ -178,7 +178,7 @@ func TestAUseCommandOfASignInWaitsOnItsPendingRequestAndAsksNothing(t *testing.T
 			if asked := rig.asks.Load() - before; asked != 0 {
 				t.Errorf("session B's use commands asked the broker %d times; want none", asked)
 			}
-			if got := rig.requests(); len(got) != 1 || got[0].ID != rig.first.RequestID {
+			if got := rig.requests(); len(got) != 1 || !rig.first.RequestID.Equal(got[0].ID) {
 				t.Errorf("the sign-in's requests are %+v; want A's request %s alone", got, rig.first.RequestID)
 			}
 		})
@@ -210,7 +210,7 @@ func TestAUseCommandAsksOnceBesideARequestItHasNoNoteOf(t *testing.T) {
 			before := rig.asks.Load()
 			for run := 1; run <= 2; run++ {
 				code, stdout, stderr := rig.as("session-b", useB("0s")...)
-				if code != exitPending || !strings.Contains(stderr, rig.first.RequestID+" to ") ||
+				if code != exitPending || !strings.Contains(stderr, rig.first.RequestID.String()+" to ") ||
 					!strings.Contains(stderr, "which holds one or more of these secrets, is still waiting for approval; nothing was asked and nothing was run") {
 					t.Fatalf("session B's use command, run %d: exit %d, stdout %q, stderr %q; want %d, waiting on A's request %s", run, code, stdout, stderr, exitPending, rig.first.RequestID)
 				}
@@ -226,7 +226,7 @@ func TestAUseCommandAsksOnceBesideARequestItHasNoNoteOf(t *testing.T) {
 // request's id alone where edit answers nil.
 func (r *pendingRig) rewriteNote(edit func(pendingNote) *pendingNote) {
 	r.t.Helper()
-	path := filepath.Join(r.renewalDir(), renewalPendingDir, r.first.RequestID)
+	path := filepath.Join(r.renewalDir(), renewalPendingDir, r.first.RequestID.String())
 	note, ok := readPendingNote(path)
 	if !ok || !note.asked() {
 		r.t.Fatalf("the note of session A's request reads %+v (%t); want what A asked for", note, ok)
@@ -286,7 +286,7 @@ func TestAUseCommandAsksOnceWhenTheRequestItJoinedEndsUndecided(t *testing.T) {
 		end  func(t *testing.T, rig *pendingRig)
 	}{
 		{name: "expired by the sweep", end: func(t *testing.T, rig *pendingRig) {
-			if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `update requests set pending_expires_at = now() - interval '1 second' where id = $1`, rig.first.RequestID); err != nil {
+			if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `update requests set pending_expires_at = now() - interval '1 second' where id = $1`, rig.first.RequestID.String()); err != nil {
 				t.Fatal(err)
 			}
 			if expired, err := (&requests.Machine{Store: rig.broker.Store}).ExpirePending(rig.ctx, time.Now()); err != nil || expired != 1 {
@@ -294,7 +294,7 @@ func TestAUseCommandAsksOnceWhenTheRequestItJoinedEndsUndecided(t *testing.T) {
 			}
 		}},
 		{name: "cancelled by its session", end: func(t *testing.T, rig *pendingRig) {
-			if code, stdout, stderr := rig.as("session-a", "cancel", rig.first.RequestID); code != 0 {
+			if code, stdout, stderr := rig.as("session-a", "cancel", rig.first.RequestID.String()); code != 0 {
 				t.Fatalf("session A cancelling its request: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 			}
 		}},

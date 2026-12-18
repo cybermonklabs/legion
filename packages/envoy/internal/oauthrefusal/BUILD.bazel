@@ -10,6 +10,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/redact",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
@@ -22,6 +23,7 @@ go_test(
     ],
     deps = [
         ":oauthrefusal",
+        "//packages/envoy/internal/redact",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )

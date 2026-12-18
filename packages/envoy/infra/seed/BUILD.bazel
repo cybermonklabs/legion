@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/awsbody",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/redact",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/arn",
         "@com_github_aws_aws_sdk_go_v2_config//:config",

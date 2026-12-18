@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "redacttest",
+    srcs = [
+        "kept.go",
+        "printtable.go",
+        "printtest.go",
+        "redacttest.go",
+        "statusline.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/redact/redacttest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

@@ -7,6 +7,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
     ],
 )
@@ -19,11 +20,17 @@ go_binary(
 
 go_test(
     name = "cipher-devrelay_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "answer_echo_test.go",
+        "holders_print_test.go",
+        "main_test.go",
+        "remote_words_test.go",
+    ],
     embed = [":cipher-devrelay_lib"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/enroll",
@@ -40,5 +47,6 @@ go_test(
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/redacttest",
     ],
 )

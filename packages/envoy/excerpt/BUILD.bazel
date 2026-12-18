@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "excerpt",
+    srcs = ["excerpt.go"],
+    importpath = "github.com/sjawhar/envoy/excerpt",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/redact"],
+)
+
+go_test(
+    name = "excerpt_test",
+    srcs = [
+        "excerpt_rows_test.go",
+        "excerpt_test.go",
+    ],
+    deps = [
+        ":excerpt",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/redacttest",
+    ],
+)

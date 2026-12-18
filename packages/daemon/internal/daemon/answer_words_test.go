@@ -249,7 +249,7 @@ func TestAnOpenedReadLogsGitHubsShaOnlyInItsShape(t *testing.T) {
 			seedUnrecorded(t, pool, "handoff")
 			var logs bytes.Buffer
 			w := readRuntime(pool, pullRequestStandIn(t, c.head, opened, &atomic.Int32{}).URL, slog.New(slog.NewTextHandler(&logs, nil)))
-			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 				t.Fatalf("read the issue's pull request: %v", err)
 			}
 			oauth2calltest.RequireNoPiece(t, "daemon.answer-words/opened-read-"+c.name, logs.String(), echoedToken)

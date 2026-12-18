@@ -296,7 +296,7 @@ func TestAnEnrollmentIDTheBrokerEchoesIsNotKept(t *testing.T) {
 		t.Setenv(cipherclient.SessionVar, "")
 		forceMetadataMachine(t)
 		var stdout bytes.Buffer
-		err := login(context.Background(), &stdout, &approvingWriter{t: t, issuer: issuer})
+		err := login(context.Background(), &stdout, &approvingWriter{t: t, issuer: issuer}, false)
 		out := stdout.String()
 		if err != nil {
 			out += err.Error()

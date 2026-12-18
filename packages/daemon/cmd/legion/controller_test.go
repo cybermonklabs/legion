@@ -137,7 +137,7 @@ func (s *statusWrites) IssueRow(_ context.Context, key string) (dispatch.Issue, 
 	defer s.mu.Unlock()
 	at, ok := s.lastSeq[key]
 	if !ok {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"}
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said(dispatch.IssueNotFound), Message: "issue not found"}
 	}
 	return dispatch.Issue{Key: key, LastSeq: at}, nil
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact/redacttest"
 )
 
@@ -29,7 +29,7 @@ func TestTheEmbeddingGatesRecordNamesTheEmbedderAsTheRuleReadsIt(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	f, _ := fakeEmbedFinisher(time.Hour, dispatchCoverage{a: newAPI(srv.URL, memberBearer, 2)}, path, &logged)
 	if err := f.waitEmbedded(context.Background()); err != nil {
 		t.Fatal(err)

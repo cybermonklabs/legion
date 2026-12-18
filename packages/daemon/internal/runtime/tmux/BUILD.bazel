@@ -31,6 +31,7 @@ go_library(
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/ompdirs",

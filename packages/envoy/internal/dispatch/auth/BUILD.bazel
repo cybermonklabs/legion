@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/redact",
     ],
 )
 
@@ -26,7 +27,9 @@ go_test(
         "agent_token_test.go",
         "caller_log_test.go",
         "forwarded_address_context_test.go",
+        "holders_print_test.go",
         "principal_test.go",
+        "remote_words_test.go",
         "session_test.go",
         "trusted_proxy_test.go",
     ],
@@ -35,5 +38,7 @@ go_test(
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/redacttest",
     ],
 )

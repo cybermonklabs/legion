@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "cut.go",
         "redact.go",
+        "unanswered.go",
         "words.go",
         "writer.go",
     ],
@@ -18,6 +19,7 @@ go_test(
     srcs = [
         "cut_test.go",
         "redact_test.go",
+        "unanswered_test.go",
         "url_test.go",
         "words_test.go",
         "writer_test.go",
@@ -25,5 +27,9 @@ go_test(
     deadline = 900,  # keep
     embed = [":redact"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/testport"],
+    deps = [
+        "//packages/daemon/internal/redirects",
+        "//packages/daemon/internal/redirects/redirectstest",
+        "//packages/daemon/internal/testport",
+    ],
 )

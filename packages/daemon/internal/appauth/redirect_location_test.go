@@ -79,7 +79,7 @@ func TestATokenExchangeRedirectNamesNoRunOfTheAppsJWT(t *testing.T) {
 					_ = response.Body.Close()
 				}
 			} else {
-				_, err = tokens.Token(ctx, Implement, "acme")
+				_, err = tokens.Token(ctx, Implement, "acme", []string{"legion"})
 			}
 			if err == nil {
 				t.Fatal("the exchange answered no error")

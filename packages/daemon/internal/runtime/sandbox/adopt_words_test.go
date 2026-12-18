@@ -24,7 +24,7 @@ func TestAnAdoptionTheShimRefusesNamesTheAppsGitNameOnlyInItsShape(t *testing.T)
 	bot := githubtest.InstallationToken(t.Name()) + "-RDX-"
 	conn.FailAdoptWorkingCopy(errors.New("jj metaedit exited 1"))
 
-	err := g.r.AdoptWorkingCopy(g.ctx, loc, runtime.GitIdentity{Name: bot, Email: "7+" + bot + "@users.noreply.github.com"})
+	err := g.r.AdoptWorkingCopy(g.ctx, loc, runtime.GitIdentity{Name: bot, Email: "7+" + bot + "@users.noreply.github.com"}, "legion/INFRA-1.d")
 	if err == nil {
 		t.Fatal("the adoption answered no error, though the shim refused it")
 	}

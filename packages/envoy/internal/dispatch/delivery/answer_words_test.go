@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact/redacttest"
 )
 
@@ -27,7 +28,7 @@ func TestACommitWithNoDateNamesItsSHAOnlyWhenItIsOne(t *testing.T) {
 			fake.handle("GET /repos/acme/widgets/pulls/8/commits", func(w http.ResponseWriter, r *http.Request) {
 				mustEncode(t, w, []map[string]any{{"sha": c.sha, "commit": map[string]any{}}})
 			})
-			_, err := FetchPullRequest(t.Context(), fake.newTestClient(), "acme", "widgets", 8)
+			_, err := FetchPullRequest(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 8)
 			if err == nil {
 				t.Fatal("FetchPullRequest answered no error")
 			}

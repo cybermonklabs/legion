@@ -5,6 +5,7 @@ go_library(
     name = "dispatch",
     srcs = [
         "client.go",
+        "event.go",
         "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",
@@ -17,7 +18,9 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redirects",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/oauth2call",
         "//packages/envoy/tlsalert",
     ],
 )
@@ -30,6 +33,7 @@ APPROVAL_SCAN = ["TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory"]
 go_test(
     name = "dispatch_test",
     srcs = [
+        "approval_at_words_test.go",
         "approval_readers_test.go",
         "artifact_changes_test.go",
         "broker_test.go",
@@ -40,17 +44,24 @@ go_test(
         "client_test.go",
         "composed_previous_reader_test.go",
         "credential_tail_test.go",
+        "event_test.go",
         "forward_merges_test.go",
         "hash_gate_test.go",
+        "holders_print_test.go",
         "issue_event_test.go",
         "keyed_test.go",
         "links_test.go",
         "marked_status_write_test.go",
+        "own_words_refusal_test.go",
+        "plan_block_words_test.go",
         "priority_test.go",
         "project_event_test.go",
+        "redirect_location_test.go",
+        "refusal_as_it_came_test.go",
         "replies_test.go",
         "resolved_test.go",
         "review_kind_test.go",
+        "status_line_test.go",
         "unreachable_test.go",
     ],
     args = [
@@ -73,13 +84,18 @@ go_test(
         "x86_64",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/redirects/redirectstest",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testport",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/oauth2call",
+        "//packages/envoy/oauth2call/oauth2calltest",
+        "//packages/envoy/steprecord",
     ],
 )
 

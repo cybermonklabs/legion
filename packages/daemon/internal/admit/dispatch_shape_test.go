@@ -74,7 +74,11 @@ func shapeUpdate(t *testing.T, name string) []byte {
 // (intake.DecodeDispatchEvent), which must read it whole.
 func decodedShapeEvent(t *testing.T, key string, raw []byte) intake.DispatchIssue {
 	t.Helper()
-	fact, unread, err := intake.DecodeDispatchEvent(shapeProject, key, raw)
+	event, err := dispatch.DecodeEvent(raw)
+	if err != nil {
+		t.Fatalf("read the event of %s: %v", key, err)
+	}
+	fact, unread, err := intake.DecodeDispatchEvent(shapeProject, key, event)
 	if err != nil || len(unread) != 0 {
 		t.Fatalf("decode the event of %s: %v, unread %q", key, err, unread)
 	}

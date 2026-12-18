@@ -248,7 +248,7 @@ func (r *idleWakeRig) awaitControllerRoleFree() {
 	idleRigEventually(r.t, "the listener freeing the controller role's claim", func() bool {
 		holder, state, err := lookup.RoleHolder(context.Background(), r.controllerRole())
 		last = fmt.Sprintf("holder %q, state %q, error %v", holder, state, err)
-		return err == nil && holder == ""
+		return err == nil && holder.IsEmpty()
 	})
 	r.t.Logf("the controller role is free (%s)", last)
 }

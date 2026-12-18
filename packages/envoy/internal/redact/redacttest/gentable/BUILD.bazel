@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "gentable_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/redact/redacttest/gentable",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/redact/redacttest"],
+)
+
+go_binary(
+    name = "gentable",
+    embed = [":gentable_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

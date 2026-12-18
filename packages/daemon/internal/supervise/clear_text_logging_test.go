@@ -170,7 +170,7 @@ func refusedLaunch(t *testing.T, c supervise.Claim) error {
 // sandboxOptions are the Sandbox runtime's options as a deployment's are shaped, with tokens as its
 // provisioning token source. What the launch's path to the mint reads nothing of is the plainest
 // value configure takes: a store that answers nothing (absentStore), gh credentials that are never
-// asked for, and no repository cache yet.
+// asked for, made-up daemon API contracts, and no repository cache yet.
 func sandboxOptions(tokens sandbox.ProvisionTokens) sandbox.Options {
 	reservation := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
@@ -189,17 +189,18 @@ func sandboxOptions(tokens sandbox.ProvisionTokens) sandbox.Options {
 		Tools: sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion",
 			AgentSecrets: "/opt/legion/bin/agent-secrets"},
 		BootTimeout: 2 * time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second,
-		ProbeInterval: time.Hour, AdoptTimeout: time.Second,
+		ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
 		Tokens: tokens,
-		GitHubCredential: func(context.Context, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
+		GitHubBundles: appauth.BundlesOf(func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
 			return ghconfig.Bundle{}, unasked
-		},
+		}),
 		ControllerCredential: func(context.Context, string) (ghconfig.Bundle, error) { return ghconfig.Bundle{}, unasked },
 		GitHubDirs:           func(ghrepo.Repository, []appauth.AppRole) []string { return nil },
 		Conns:                fake.NewConns(),
 		RepositoryCache: sandbox.RepositoryCache{Volume: resource.MustParse("1Gi"), Refresh: 10 * time.Minute, Retain: time.Hour,
 			Resources: reservation},
 		CacheRepositories: func() []ghrepo.Repository { return nil },
+		Contracts:         sandbox.Contracts{Daemon: 1000, Floor: 1, FirstFloor: 1},
 		Log:               slog.New(slog.DiscardHandler),
 	}
 }
@@ -210,7 +211,7 @@ func sandboxOptions(tokens sandbox.ProvisionTokens) sandbox.Options {
 type implementTokens struct{ apps *appauth.Manager }
 
 func (s implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (string, error) {
-	lease, err := s.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
+	lease, err := s.apps.ReadToken(ctx, appauth.Implement, repo.Owner(), []string{"legion"})
 	if err != nil {
 		return "", err
 	}
@@ -230,7 +231,21 @@ func (absentStore) IssueSandboxHome(context.Context, string, string) (string, er
 
 func (absentStore) ClaimUnretired(context.Context, claim.Token) (bool, error) { return false, nil }
 
-func (absentStore) Claims(context.Context) ([]supervise.Claim, error) { return nil, nil }
+func (absentStore) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
+	return nil, nil
+}
+
+func (absentStore) IssuesClaims(context.Context, string, []string) ([]supervise.Claim, error) {
+	return nil, nil
+}
+
+func (absentStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
+func (absentStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
+	return nil, nil
+}
 
 // kubeNamespace is the namespace the Sandbox runtime works in.
 const kubeNamespace = "legion"

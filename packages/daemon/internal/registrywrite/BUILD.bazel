@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/redact",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/oauth2call",
     ],
 )
 

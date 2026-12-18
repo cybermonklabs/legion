@@ -273,7 +273,7 @@ func (m *mintedTokens) Token(ctx context.Context, repo ghrepo.Repository) (strin
 	if !m.minting.Load() {
 		return staticTokens{}.Token(ctx, repo)
 	}
-	lease, err := m.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
+	lease, err := m.apps.ReadToken(ctx, appauth.Implement, repo.Owner(), []string{"legion"})
 	if err != nil {
 		return "", err
 	}

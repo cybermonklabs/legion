@@ -24,9 +24,12 @@ go_library(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redirects",
         "//packages/daemon/internal/runtime",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/oauth2call",
     ],
 )
 
@@ -34,17 +37,21 @@ go_test(
     name = "appauth_test",
     srcs = [
         "appauth_test.go",
+        "broker_phrases_test.go",
         "bundle_directory_test.go",
         "bundle_reach_test.go",
         "bundle_stale_repository_test.go",
         "credential_test.go",
         "deployment_doc_test.go",
+        "exchange_words_test.go",
         "installation_test.go",
         "lease_settles_test.go",
         "list_installations_test.go",
         "plan_role_app_test.go",
+        "redirect_location_test.go",
         "tokencommand_role_test.go",
         "tokencommand_test.go",
+        "viewer_words_test.go",
     ],
     data = [
         "//:docs/deployment.md",  # keep
@@ -61,10 +68,12 @@ go_test(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/redirects/redirectstest",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/githubrate",
+        "//packages/envoy/oauth2call/oauth2calltest",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

@@ -320,7 +320,7 @@ func (c *HTTPClient) Chat(ctx context.Context, request ChatRequest, onText func(
 		return nil, err
 	}
 	if response.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, chatErrorBodyLimit))
+		_, _ = redact.ReadAnswer(response, chatErrorBodyLimit)
 		_ = response.Body.Close()
 		if response, err = c.send(ctx, body); err != nil {
 			return nil, err
