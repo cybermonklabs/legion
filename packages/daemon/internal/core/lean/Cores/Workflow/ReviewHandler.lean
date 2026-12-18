@@ -96,15 +96,31 @@ structure ReviewFact where
 def reviewByAnswer : String := "the reviewer's review"
 def reviewByOther : String := "a review that is not the reviewer's answer"
 
+/-- `record.PhaseAt` (`record/plan.go:759-781`): a task passed or done stands in done whatever its place (so does a task
+that left, a state the copy's lines do not hold); any other in the phase of the step at its place, and in admitted at
+no step. Unlike the core's `standing`, which gives a passed task its step's phase. -/
+def enginePhaseAt (t : Task) : Phase :=
+  if t.state == TaskPassed || t.state == TaskDone then Done
+  else
+    let (step, ok) := stepAt t t.«at»
+    if ok then step.phase else Admitted
+
+/-- `TaskScope.standing` (`workflow/scope.go:44-49`, `record.StandingOfTask` `record/record_holds.go:107-120`,
+`TaskStanding` over `PhaseAt`): a held task stands held (its hold from `enginePhaseAt`), a task waiting on its children
+awaiting them, a done task whose merge waits for its close verifying, any other at `enginePhaseAt`. -/
+def engineStanding (t : Task) : Phase :=
+  if t.state == TaskHeldForChildren || t.state == TaskHeld then Held
+  else if t.state == TaskAwaitingChildren then AwaitingChildren
+  else if t.state == TaskVerifying then Verifying
+  else enginePhaseAt t
+
 /-- `TaskScope.standsAt` (`workflow/scope.go:66-68`, `record.StandsAtOf` `record/project.go:241-246`): a parent held
-for its children stands at its retro, a held task at the phase of its place (the phase its hold is from, which a hold
-keeps), any other where it stands. -/
+for its children stands at its retro, a held task at the phase its hold is from (`enginePhaseAt` of its place), any
+other where it stands (`engineStanding`). -/
 def engineStandsAt (t : Task) : Phase :=
   if t.state == TaskHeldForChildren then Retro
-  else if t.state == TaskHeld then
-    let (step, ok) := stepAt t t.«at»
-    if ok then step.phase else Held
-  else standing t
+  else if t.state == TaskHeld then enginePhaseAt t
+  else engineStanding t
 
 /-- `TaskScope.reviewerRunsAt` outside a join (`scope.go:101-103`): the issue's running steps (`record.RunningOf`,
 `record/record_running.go:113-142`) hold the task's step at its place as the reviewer's at phase `p`; a step that waits
@@ -122,7 +138,7 @@ def reviewRoundStands (t : Task) : Bool :=
 /-- `TaskScope.reviewRoundOpen` (`scope.go:149-152`), no join: the round is judged at reviewing (`roundAt`,
 `scope.go:166-171`) only where this holds. -/
 def reviewRoundOpen (t : Task) : Bool :=
-  standing t == Reviewing || engineReviewerRunsAt t (standing t)
+  engineStanding t == Reviewing || engineReviewerRunsAt t (engineStanding t)
 
 /-- The engine's `reviewRound` (`review.go:1502-1530`) at `roundAt`: the task's own pull request, then each open linked
 one for the task that works the links (`roundPullsOn`, `:1634-1645`), on the copy's `pullRound` (`:1549-1609`). -/
@@ -255,7 +271,7 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
       if deferredFor row stuck then
         return st
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
-    if reviewedConflictingHead row stuck && owedMergeForward st.s stuck (standing t) then
+    if reviewedConflictingHead row stuck && owedMergeForward st.s stuck (engineStanding t) then
       return st
   if r.stuckAs before || st.s.lingers then
     return st
@@ -486,6 +502,16 @@ def deferredReviewing : State :=
 /-- `m`'s own pull request merged to main. -/
 def mergedReviewing : State := { reviewing with tasks := [inputA, { reviewer with pullState := PullRequestMerged }] }
 
+/-- `m` passed at its review step: it stands in done (`record.PhaseAt`, `record/plan.go:767-769`), so no round of it
+stands or is open. -/
+def passedReviewing : State := { reviewing with tasks := [inputA, { reviewer with state := TaskPassed }] }
+
+/-- `m`'s reviewer row holding only the lasting refusal. -/
+def refusedRow : Row :=
+  { (default : Row) with
+    task := "m", place := 1, role := Reviewer,
+    decision := { (default : ReviewDecision) with refused := "posted at another head" } }
+
 /-- The table:
 
 1. the guard reads holds: a review of `m` held at its review writes the decision, and the round, not open, moves
@@ -500,7 +526,11 @@ def mergedReviewing : State := { reviewing with tasks := [inputA, { reviewer wit
    attester whose own pull request merged to main too: the engine's `rejectedAttestation` reads no main
    (`attestation.go:420-466`), unlike the core's copy;
 6. a comment on a round stuck undecided clears the deferral of another head (`:1784-1793`), the round stuck as before
-   telling nothing (`:1800-1802`). -/
+   telling nothing (`:1800-1802`);
+7. on a passed task, which stands in done (`record/plan.go:767-769`), no round stands or is open: the reviewer's request
+   for changes is consumed (`seeReview`, the issue marked moved) and writes nothing else (`:1159`, `:1172-1174`); a
+   refusal that lasts is kept on the reviewer's row (`:1140-1146`) and the round, not open, moves nothing (`:1156`,
+   `:1739`). -/
 theorem handler_cases :
     (rowAt (reviewHandler heldReviewing 200 changesRequested).1.rows "m" 1 Reviewer).decision.state =
       DecisionChangesRequested ∧
@@ -519,7 +549,9 @@ theorem handler_cases :
     ((reviewHandler reviewing 200 refusedReview).1.tasks.getD 1 default) = reviewer ∧
     (reviewHandler { reviewing with attests := false } 200 changesRequested).1.evidence = [] ∧
     (evidenceOf (reviewHandler mergedReviewing 200 changesRequested).1.evidence "a" "m" 1).1.verdict = VerdictFail ∧
-    (rowAt (reviewHandler deferredReviewing 200 comment).1.rows "m" 1 Reviewer).decision = default := by
+    (rowAt (reviewHandler deferredReviewing 200 comment).1.rows "m" 1 Reviewer).decision = default ∧
+    reviewHandler passedReviewing 200 changesRequested = ({ passedReviewing with movedAt := 200 }, []) ∧
+    reviewHandler passedReviewing 200 refusedReview = ({ passedReviewing with rows := [refusedRow] }, []) := by
   decide +kernel
 
 /-- info: 'Workflow.ReviewHandler.handler_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
