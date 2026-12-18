@@ -18,8 +18,8 @@ import (
 // records only roots and orphans because this runs first in intake.ApplyFact.
 //
 // A todo records the child when a person, the daemon, the project controller or an architect of
-// the child's tree wrote it: those are the writers Dispatch takes a child's todo from where it
-// judges the write (R35, design row 14), and the daemon asks the same of a session itself, since
+// an issue above the child wrote it: those are the writers Dispatch takes a child's todo from where
+// it judges the write (R35, design row 14), and the daemon asks the same of a session itself, since
 // Dispatch judges only where the parent-status rule holds.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
 	if fact.Parent == "" {
@@ -98,9 +98,11 @@ func (e *Engine) tellChildWaitsForParent(ctx context.Context, tx pgx.Tx, child, 
 }
 
 // sessionWritesChildTodo says whether session is one Dispatch lets write a child's todo where it
-// judges the write: the project controller, or the architect of the child's parent or of its
-// tree's root. Dispatch judges only where the parent-status rule holds, so the daemon asks this
-// itself for a session's todo it hears, and records nothing for another session's.
+// judges the write: the project controller, or the architect of any issue above the child
+// (Dispatch's provenArchitectOver), which the daemon reads as the architect claim of each recorded
+// issue from the child's parent up to its tree's root. Dispatch judges only where the
+// parent-status rule holds, so the daemon asks this itself for a session's todo it hears, and
+// records nothing for another session's.
 func (e *Engine) sessionWritesChildTodo(ctx context.Context, tx pgx.Tx, root, parent, session string) (bool, error) {
 	controller, err := e.store.ControllerSession(ctx, tx, e.cfg.Project)
 	if err != nil || controller == session {
@@ -110,8 +112,9 @@ func (e *Engine) sessionWritesChildTodo(ctx context.Context, tx pgx.Tx, root, pa
 	if err != nil {
 		return false, err
 	}
-	for _, issue := range []string{parent, root} {
-		token, err := claim.NewToken(project, issue, claim.RoleArchitect)
+	key := parent
+	for range unrecordedAncestorBound {
+		token, err := claim.NewToken(project, key, claim.RoleArchitect)
 		if err != nil {
 			return false, err
 		}
@@ -119,6 +122,14 @@ func (e *Engine) sessionWritesChildTodo(ctx context.Context, tx pgx.Tx, root, pa
 		if err != nil || current == session {
 			return current == session, err
 		}
+		if key == root {
+			return false, nil
+		}
+		above, err := e.store.Issue(ctx, tx, key)
+		if err != nil || above == nil || above.Parent == nil {
+			return false, err
+		}
+		key = *above.Parent
 	}
 	return false, nil
 }
