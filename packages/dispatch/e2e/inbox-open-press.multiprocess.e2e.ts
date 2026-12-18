@@ -804,10 +804,15 @@ async function press(
   }
   if (where.kind === "issue-comment" && where.sequence === "first" && where.index === 2) {
     // Armed in the page, so the hide comes 30 ms after the press's input in the page's own time,
-    // not after Playwright's click returns.
+    // not after Playwright's click returns; the app reads `document.hidden`, as `setPageHidden`
+    // of the completion spec sets it.
     await page.evaluate(() => {
       const hide = () => {
-        Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => "hidden",
+        });
         document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
       };
       document.addEventListener("pointerdown", () => window.setTimeout(hide, 30), {
