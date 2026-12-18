@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
@@ -258,4 +259,27 @@ func TestAFileAnAgentsConversationOwnsHasNoFileText(t *testing.T) {
 	}
 	onIssue, number := uploadFileVersion(t, handler, issue, "note.txt", "text/plain", content)
 	requireFileTextState(t, database, "the issue's file", onIssue, number, "text", string(content))
+}
+
+// TestAFileThatBecomesADocumentHasNoFileText: an issue's verification.md that a release before
+// the document roles stored as a text file has file text; the upload that makes it the issue's
+// Verification document deletes that row in the same write, so search reads the document's
+// Markdown alone and never the old file's text beside it (file_text holds the files alone).
+func TestAFileThatBecomesADocumentHasNoFileText(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	issue := fileIssue(t, handler)
+	file := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue, "verification.md", "file", "text/plain", []byte("an old text file\n"))
+	if _, ok := readFileTextState(t, database, file); !ok {
+		t.Fatal("the seeded text file has no file_text row, so the test reads nothing")
+	}
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+		"name": "verification.md", "content": "# Verification\n\nThe document the file becomes.\n",
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("upload the Verification document onto the file: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if row, ok := readFileTextState(t, database, file); ok {
+		t.Fatalf("the file that became the Verification document keeps the file_text row %+v, want none", row)
+	}
 }

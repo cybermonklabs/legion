@@ -6,7 +6,7 @@
 -- artifact_versions_file_text runs after each insert into artifact_versions of a version with no
 -- markdown (a file's or an image's; its WHEN clause), and for an artifact of kind file that an
 -- issue or a project owns (session_id null, artifacts_one_owner of migration 0071) it upserts the
--- row (artifact_id, the version's number, 'pending', no text, no claim, owed now), but only where
+-- row (artifact_id, the version's number, 'pending', no text, no claim, no failed read, owed now), but only where
 -- the version is at least the one the row holds, so a version that comes late never takes a row
 -- back to an older one. A file an agent session owns gets no row: search reads the files of issues
 -- and projects alone (INFRA-9261's decision d-scope). It fires for an upload from either build of
@@ -44,10 +44,10 @@ set local lock_timeout = '500ms';
 create function artifact_versions_file_text() returns trigger language plpgsql as $$
 begin
   if exists (select from artifacts a where a.id = new.artifact_id and a.kind = 'file' and a.session_id is null) then
-    insert into file_text as f (artifact_id, number, state, text, owed_at, claimed_at)
-    values (new.artifact_id, new.number, 'pending', null, now(), null)
+    insert into file_text as f (artifact_id, number, state, text, owed_at, claimed_at, failures)
+    values (new.artifact_id, new.number, 'pending', null, now(), null, 0)
     on conflict (artifact_id) do update
-      set number = excluded.number, state = 'pending', text = null, owed_at = excluded.owed_at, claimed_at = null
+      set number = excluded.number, state = 'pending', text = null, owed_at = excluded.owed_at, claimed_at = null, failures = 0
       where f.number <= excluded.number;
   end if;
   return null;

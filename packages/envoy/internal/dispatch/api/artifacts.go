@@ -1014,6 +1014,12 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// A file that becomes a document has no file text: search reads its Markdown from here
+		// (file_text holds a row for each artifact of kind file alone).
+		if err := queueExec(ledger, `delete from file_text where artifact_id = $1`, artifact.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		artifact.Kind, artifact.Role = kind, *role
 		converted = true
 	} else if input.blank {

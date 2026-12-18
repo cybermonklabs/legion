@@ -1,7 +1,7 @@
 // Package filetext is the text test of an uploaded file: whether its bytes are a text file, and
 // the file text Dispatch search reads of it (INFRA-9261). It imports nothing beyond the standard
-// library, so the store, which the daemon and other modules build, can run it without linking the
-// S3 and Cloud Storage clients of the file store's package (files).
+// library, so the store, which packages/envoy/infra builds as a module of its own, can run it
+// without linking the S3 and Cloud Storage clients of the file store's package (files).
 package filetext
 
 import (

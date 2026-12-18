@@ -7,6 +7,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -327,11 +328,61 @@ func TestAClaimedFileTextIsTakenAgainOnlyAfterItsClaimLapses(t *testing.T) {
 	requireFileText(t, store, "the row taken again", file, 1, "text", string(body))
 }
 
+// TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime: each failed read of a row's bytes waits
+// twice as long as the one before, 1, 2, 4 minutes and so on up to a day, before any batch reads
+// it again (fileTextFailedQuery), so a file whose object is gone for good costs about a read a
+// day; and a new version of the file starts the count again, since its bytes are other bytes.
+func TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	objects := filestest.NewMemory()
+	seedFileTextIssue(t, store)
+	file := seedFileTextArtifact(t, store, "file", "gone.txt")
+	body := []byte("bytes the bucket lost\n")
+	insertFileVersion(t, store, objects, file, 1, body, false)
+	objects.Delete(files.SHA256(body))
+	// wait reads the row's failures and how long until a batch may claim it again: none where no
+	// claim holds it.
+	wait := func() (failures int, ahead time.Duration) {
+		t.Helper()
+		var seconds float64
+		if err := store.Pool.QueryRow(ctx, `select failures, coalesce(extract(epoch from claimed_at + interval '1 minute' - now()), 0)::float8 from file_text where artifact_id = $1`, file).Scan(&failures, &seconds); err != nil {
+			t.Fatal(err)
+		}
+		return failures, time.Duration(seconds * float64(time.Second))
+	}
+	for round, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
+		if round > 0 {
+			seedSearchItemsExec(t, store, "the backoff ended", `update file_text set claimed_at = now() - interval '61 seconds' where artifact_id = $1`, file)
+		}
+		if claimed := extractFileTexts(t, store, objects); claimed != 1 {
+			t.Fatalf("read %d: the batch claimed %d rows, want 1", round+1, claimed)
+		}
+		failures, ahead := wait()
+		if failures != round+1 || ahead < want-10*time.Second || ahead > want+10*time.Second {
+			t.Fatalf("after failed read %d: failures = %d and the next read in %v, want %d and %v", round+1, failures, ahead, round+1, want)
+		}
+		if claimed := extractFileTexts(t, store, objects); claimed != 0 {
+			t.Fatalf("after failed read %d: a batch at once claimed %d rows, want none", round+1, claimed)
+		}
+	}
+	insertFileVersion(t, store, objects, file, 2, []byte("a new version, in its row\n"), true)
+	if failures, _ := wait(); failures != 0 {
+		t.Fatalf("a new version left failures = %d, want 0", failures)
+	}
+	if claimed := extractFileTexts(t, store, objects); claimed != 1 {
+		t.Fatalf("the batch after a new version claimed %d rows, want 1", claimed)
+	}
+	requireFileText(t, store, "the new version", file, 2, "text", "a new version, in its row\n")
+}
+
 // TestAVersionOwedNowIsClaimedBeforeTheBackfill: while the rows the migration owes for files
-// stored before it are still pending, more of them than one batch claims, a version inserted now
-// by the release before this one is claimed by the extractor's next batch and gets its text,
-// though its file comes after every one of them in key order: an upload during the first deploy's
-// backfill waits for one batch, not for the whole backfill.
+// stored before it are still pending, more of them than one batch claims, two versions inserted
+// now by the release before this one are claimed by the extractor's next batch and get their
+// text, though one file comes before every backfilled file in key order and the other after: an
+// upload during the first deploy's backfill waits for one batch, not for the whole backfill. A
+// claim in key order, either way, leaves one of the two owed.
 func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -347,20 +398,23 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
 	}
-	const last = "ffffffff-ffff-4fff-bfff-ffffffffffff"
-	seedFileTextFileWithID(t, store, last, "new.txt")
-	insertFileVersion(t, store, objects, last, 1, []byte("a version the previous build stored during the backfill\n"), true)
+	const first, last = "00000000-0000-4000-8000-000000000000", "ffffffff-ffff-4fff-bfff-ffffffffffff"
+	for _, id := range []string{first, last} {
+		seedFileTextFileWithID(t, store, id, "new-"+id[:1]+".txt")
+		insertFileVersion(t, store, objects, id, 1, []byte("a version the previous build stored during the backfill\n"), true)
+	}
 
 	if claimed := extractFileTexts(t, store, objects); claimed != FileTextBatch {
-		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, FileTextBatch, backfill+1)
+		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, FileTextBatch, backfill+2)
 	}
-	requireFileText(t, store, "the version owed after the migration", last, 1, "text", "a version the previous build stored during the backfill\n")
+	requireFileText(t, store, "the version owed after the migration, first in key order", first, 1, "text", "a version the previous build stored during the backfill\n")
+	requireFileText(t, store, "the version owed after the migration, last in key order", last, 1, "text", "a version the previous build stored during the backfill\n")
 	var pending int
 	if err := store.Pool.QueryRow(ctx, `select count(*) from file_text where state = 'pending'`).Scan(&pending); err != nil {
 		t.Fatal(err)
 	}
-	if pending != backfill+1-FileTextBatch {
-		t.Fatalf("%d rows are still owed after the first batch, want %d", pending, backfill+1-FileTextBatch)
+	if pending != backfill+2-FileTextBatch {
+		t.Fatalf("%d rows are still owed after the first batch, want %d", pending, backfill+2-FileTextBatch)
 	}
 }
 

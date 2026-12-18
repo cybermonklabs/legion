@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
@@ -38,8 +41,8 @@ func FileTextColumns(content []byte) (state string, text *string) {
 // FileObjectOpener opens the object a file store holds under the hash sha: its body, which the
 // caller closes, and the length the store declares for it. api's RunFileTextExtractor makes one
 // of the deployment's files.Store, or passes nil where none is configured. It is a function here
-// rather than that store, so this package, which the daemon and other modules build, links none
-// of the S3 and Cloud Storage clients that the file store's package does.
+// rather than that store, so this package, which packages/envoy/infra builds as a module of its
+// own, links none of the S3 and Cloud Storage clients that the file store's package does.
 type FileObjectOpener func(ctx context.Context, sha string) (io.ReadCloser, int64, error)
 
 // FileTextBatch is how many owed rows one batch of the extractor claims. The worker runs a batch
@@ -71,6 +74,22 @@ const claimFileTextsQuery = `
 // the bytes the row holds, or the hash a file store holds them under and their size.
 const fileVersionBytesQuery = `select content, sha256, size from artifact_versions where artifact_id = $1 and number = $2`
 
+// fileTextFailedQuery records a failed read of version $2 of file $1, while the row still owes it:
+// one more failure, and a claim that keeps every batch from reading the row for 2^failures minutes
+// (the failures before this one), at most a day. claimFileTextsQuery takes a claim older than a
+// minute, so the claim is set that wait less a minute ahead. It answers the failures now counted.
+const fileTextFailedQuery = `
+	update file_text
+	   set failures = failures + 1,
+	       claimed_at = now() + least(interval '1 minute' * power(2, least(failures, 11)), interval '1 day') - interval '1 minute'
+	 where artifact_id = $1 and number = $2 and state = 'pending'
+	returning failures`
+
+// fileReadTimeout bounds one read of a version's bytes from the file store, its open and its body:
+// a little under the claim's minute (claimFileTextsQuery), so a stalled read gives the row up, and
+// the batch goes on, before another process may claim it.
+const fileReadTimeout = 50 * time.Second
+
 // fileTextClaim is one row a batch claimed: a file and the version it owes.
 type fileTextClaim struct {
 	artifactID string
@@ -87,11 +106,12 @@ type fileTextClaim struct {
 //
 // No transaction is open, and no connection held, while it reads a file: the claim is a statement
 // of its own, the read of the row's bytes another, and each write a third, and the read from the
-// file store, bounded by nothing but the store's own timeouts and ctx, holds none. A row whose
-// bytes it cannot read - no bytes in the row and no file store (objects nil) or no hash, an object
-// missing from the store or of the wrong size, a failed read - is logged and stays owed, and its
-// claim keeps every batch from reading it again for a minute. A failure of the claim or of a write
-// is the batch's, answered as its error.
+// file store, bounded by fileReadTimeout, holds none. A row whose bytes it cannot read - no bytes
+// in the row and no file store (objects nil) or no hash, an object missing from the store or of
+// the wrong size, a failed read - stays owed, and its claim keeps every batch from reading it
+// again for 2^failures minutes, at most a day (fileTextFailedQuery): its first failure is logged
+// as an error, and each later one as a warning. A failure of the claim or of a write is the
+// batch's, answered as its error.
 func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener) (int, error) {
 	claims, err := s.claimFileTexts(ctx)
 	if err != nil {
@@ -103,8 +123,20 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener) 
 			if ctx.Err() != nil {
 				return len(claims), ctx.Err()
 			}
-			slog.Error("dispatch: the file text extractor could not read a file version's bytes; it stays owed and is read again once its claim lapses",
-				"artifact", claim.artifactID, "version", claim.number, "error", err)
+			var failures int
+			switch err := s.Pool.QueryRow(ctx, fileTextFailedQuery, claim.artifactID, claim.number).Scan(&failures); {
+			case errors.Is(err, pgx.ErrNoRows):
+				// The row owes a newer version since the claim: this read's failure is moot.
+				continue
+			case err != nil:
+				return len(claims), fmt.Errorf("record the failed read of version %d of %s: %w", claim.number, claim.artifactID, err)
+			}
+			log := slog.Warn
+			if failures <= 1 {
+				log = slog.Error
+			}
+			log("dispatch: the file text extractor could not read a file version's bytes; it stays owed and is read again after its backoff",
+				"artifact", claim.artifactID, "version", claim.number, "failures", failures, "error", err)
 			continue
 		}
 		if _, err := s.Pool.Exec(ctx, WriteFileText, claim.artifactID, claim.number, state, text); err != nil {
@@ -154,7 +186,9 @@ func (s *Store) readFileText(ctx context.Context, objects FileObjectOpener, clai
 	if objects == nil || sha == nil {
 		return "", nil, errNoFileBytes
 	}
-	body, objectSize, err := objects(ctx, *sha)
+	readCtx, cancel := context.WithTimeout(ctx, fileReadTimeout)
+	defer cancel()
+	body, objectSize, err := objects(readCtx, *sha)
 	if err != nil {
 		return "", nil, fmt.Errorf("open the object %s: %w", *sha, err)
 	}

@@ -18,7 +18,13 @@
 --   owed_at      when the row last became owed: the transaction that inserted its version, or
 --                20261218080735's for the files stored before it (the column's default).
 --   claimed_at   when an extractor last claimed the row to read its version's bytes; null where
---                none has, or where a write since moved the row.
+--                none has, or where a write since moved the row. After a read that failed, a
+--                time ahead of now, so that no batch claims the row again before its backoff
+--                ends (store.ExtractFileTexts).
+--   failures     how many reads of the version's bytes have failed in a row since the row last
+--                became owed: the extractor waits 2^failures minutes, at most a day, before it
+--                reads it again, so a file whose bytes it can never read costs a read a day, not
+--                a read a minute.
 --
 -- Three writers keep it. 20261218080735's trigger owes the row each new version of the file that
 -- either build of a roll inserts, and owes the latest version of each file stored before it. An
@@ -49,6 +55,8 @@ create table file_text (
     text text,
     owed_at timestamptz not null default now(),
     claimed_at timestamptz,
+    -- squawk-ignore prefer-bigint-over-int
+    failures integer not null default 0, -- a count of reads, which never nears 2^31.
     constraint file_text_text_in_state_text check ((state = 'text') = (text is not null))
 );
 
