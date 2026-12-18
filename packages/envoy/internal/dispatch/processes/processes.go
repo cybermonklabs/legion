@@ -30,9 +30,12 @@
 // one (EarlierKeywordSpecVectors) or restores one whole (NarrowingKeywordVersions);
 // server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow); and server_process_fence_protocols
-// records whether it checks the Legion fence (FenceProtocol, migration 20261202165325), which a
-// raise of a fence reads first (EarlierFenceBuilds, legion.RaiseFence).
+// version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
+// records whether it takes the owner locks of an issue write before it tries the board rank keys
+// (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
+// before it takes any lock (EarlierRankLockOrder); and server_process_fence_protocols records
+// whether it checks the Legion fence (FenceProtocol, migration 20261202165325), which a raise of a
+// fence reads first (EarlierFenceBuilds, legion.RaiseFence).
 package processes
 
 import (
@@ -300,6 +303,34 @@ func EarlierFenceBuilds(ctx context.Context, db store.Queryer) ([]Process, error
 	earlier, err := queryProcesses(ctx, db, selectEarlierFenceBuilds, FenceProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("read the server processes of a build that does not check the Legion fence: %w", err)
+	}
+	return earlier, nil
+}
+
+// RankLockOrder is the rank lock order this build registers in server_process_rank_lock_order
+// (migration 20261217112819; admit): 1, a move between equal neighbours takes the owner locks
+// first and then only tries the board rank keys. A process with no registration row, or a row at
+// 0, is of an earlier build, which takes its project's rank lock before the owner locks.
+const RankLockOrder = 1
+
+// selectEarlierRankLockOrder finds a server_processes row whose heartbeat is within $1 seconds of
+// the database's now() and whose rank registration is missing or holds 0.
+const selectEarlierRankLockOrder = `
+	select exists (
+		select from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1)
+			and coalesce((select r.rank_lock_order from server_process_rank_lock_order r where r.instance = server_processes.instance), 0) = 0)`
+
+// EarlierRankLockOrder reports whether a live process of a build before RankLockOrder serves: a
+// server_processes row with no rank registration, or one at 0, whose heartbeat is within
+// LiveWindow of the database's now(), as Live counts a process. A row whose heartbeat has lapsed
+// does not count, so the refusal it drives (boardrank.ProbeOlderRelease) ends with the roll rather
+// than with the prune. It is a rollout refusal and no lock-safety rule: an earlier process can
+// register after the read, or serve on with a lapsed heartbeat.
+func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
+	var earlier bool
+	if err := db.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds()).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process records no rank lock order: %w", err)
 	}
 	return earlier, nil
 }
@@ -580,10 +611,11 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
-// feature rows in server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document
-// and, for a print-enabled Instance, server_process_mergeable_barriers. A process with no keyword
-// row reads as 0; one with no excerpt row reads refs alone; one with no barrier row requires no
-// mergeability cutoff.
+// feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
+// server_process_excerpts_owed_by_document and, for a print-enabled Instance,
+// server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
+// with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no barrier row
+// requires no mergeability cutoff.
 //
 // Before that statement, in one of its own, it writes id's row in server_process_fence_protocols
 // at this build's Legion fence protocol, FenceProtocol, where the row is not there already. The
@@ -646,6 +678,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
+		), ranks as (
+			insert into server_process_rank_lock_order (instance, rank_lock_order)
+			select instance, $13::integer from registered
+			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
@@ -660,7 +696,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -880,6 +916,8 @@ const deregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1
 		returning instance
+	), ranks as (
+		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), fences as (
@@ -914,6 +952,8 @@ const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
 		returning instance
+	), ranks as (
+		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), excerpts as (

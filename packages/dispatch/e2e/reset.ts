@@ -435,6 +435,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it checks the Legion fence (migration 20261202165325), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before the fence, and every raise of a fence would answer 503 FENCE_NOT_CHECKED (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
+  server_process_rank_lock_order:
+    "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_build_announcements:
