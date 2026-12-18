@@ -69,7 +69,7 @@ func checkStackRules(out *result, rules *[]branchRule) {
 		out.unread("the record holds no rules for main")
 		return
 	}
-	linear, squashOnly, mergeBot := false, false, false
+	linear, pullRule, mergeBot := false, false, false
 	for _, rule := range *rules {
 		switch rule.Type {
 		case "merge_queue":
@@ -77,10 +77,9 @@ func checkStackRules(out *result, rules *[]branchRule) {
 		case "required_linear_history":
 			linear = true
 		case "pull_request":
+			pullRule = true
 			if methods := rule.Parameters.AllowedMergeMethods; !slices.Equal(methods, []string{"squash"}) {
 				out.unread("main's rules do not allow squash as their one merge method: ruleset %d allows %v", rule.RulesetID, methods)
-			} else {
-				squashOnly = true
 			}
 			if n := rule.Parameters.RequiredApprovingReviewCount; n > 1 {
 				out.unread("main's rules require more approvals than the run gives (required_approving_review_count %d, ruleset %d): its one approver is App %d", n, rule.RulesetID, queueWriterAppID)
@@ -112,7 +111,7 @@ func checkStackRules(out *result, rules *[]branchRule) {
 	if !linear {
 		out.unread("main's rules do not require linear history")
 	}
-	if !squashOnly && !slices.ContainsFunc(*rules, func(rule branchRule) bool { return rule.Type == "pull_request" }) {
+	if !pullRule {
 		out.unread("main's rules hold no pull_request rule that allows squash as their one merge method")
 	}
 	if !mergeBot {
@@ -195,7 +194,7 @@ func checkPost(out *result, what string, posts []mergeBotPost, head string, befo
 			continue
 		}
 		seen = true
-		if post.Check.App.ID != queueWriterAppID || post.Check.Name != "merge-bot" || post.Check.Conclusion != "success" {
+		if !botSuccess(post.Check, head) {
 			out.fail("%s's merge-bot at %s is %s %s from App %d, not merge-bot success from App %d", what, head, post.Check.Name, post.Check.Conclusion, post.Check.App.ID, queueWriterAppID)
 			continue
 		}
@@ -528,7 +527,7 @@ func negativeSetup(n *negativeCase, bot string) string {
 	// get none, whenever it came.
 	posted := func(head string) bool {
 		return slices.ContainsFunc(n.Posts, func(post mergeBotPost) bool {
-			return post.Check.HeadSHA == head && post.Check.App.ID == queueWriterAppID && post.Check.Conclusion == "success"
+			return post.Check.HeadSHA == head && post.Check.App.ID == queueWriterAppID && runPassed(post.Check)
 		})
 	}
 	post := func(what, head string) string {
@@ -547,10 +546,6 @@ func negativeSetup(n *negativeCase, bot string) string {
 	lowerPost, topPost := "", post(fmt.Sprintf("the top layer #%d", top.Number), topHead)
 	if n.Name != caseLowerUnchecked {
 		lowerPost = post(fmt.Sprintf("the lower layer #%d", lower.Number), lower.Head)
-	}
-	method := "squash"
-	if n.Name == caseNoMergeMethod {
-		method = ""
 	}
 	switch {
 	case call.Number != top.Number || call.SHA != top.Head:
@@ -571,7 +566,7 @@ func negativeSetup(n *negativeCase, bot string) string {
 		return lowerPost
 	case topPost != "":
 		return topPost
-	case call.MergeMethod != method:
+	case call.MergeMethod != negativeMethod(n.Name):
 		return fmt.Sprintf("the call asked merge_method %q", call.MergeMethod)
 	}
 	return ""

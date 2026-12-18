@@ -52,9 +52,9 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		transport = http.DefaultTransport
 	}
 	c.http.Transport = &writeRecorder{base: transport, writes: &r.Writes}
-	// author shares the run's HTTP client, so the record holds its writes too.
-	author := *c
-	author.githubToken = authorToken
+	// author and reviewer share the run's HTTP client, so the record holds their writes too.
+	author, reviewer := *c, *c
+	author.githubToken, reviewer.githubToken = authorToken, reviewToken
 	rules, err := pageList[branchRule](ctx, c, "/repos/"+o.repo+"/rules/branches/main", "")
 	if err != nil {
 		return err
@@ -84,12 +84,12 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		}
 	}
 	r.Group = &stackGroup{}
-	if err := c.landGroup(ctx, &author, o, prefix+"/group", required, reviewToken, r); err != nil {
+	if err := c.landGroup(ctx, &author, &reviewer, o, prefix+"/group", required, r); err != nil {
 		return err
 	}
 	for _, name := range negativeCases {
 		r.Negatives = append(r.Negatives, negativeCase{Name: name})
-		if err := c.runNegative(ctx, &author, o.repo, prefix+"/"+name, required, reviewToken, &r.Negatives[len(r.Negatives)-1]); err != nil {
+		if err := c.runNegative(ctx, &author, &reviewer, o.repo, prefix+"/"+name, required, &r.Negatives[len(r.Negatives)-1]); err != nil {
 			return err
 		}
 	}
@@ -129,7 +129,7 @@ func requiredChecks(rules []branchRule) []requiredCheck {
 // landGroup opens the group with the author's client, stages it, then merges it as the route does:
 // the plain pull request with PUT .../merge, then the stack with one squash merge-async call on its
 // top layer.
-func (c *apiClient) landGroup(ctx context.Context, author *apiClient, o options, prefix string, required []requiredCheck, reviewToken string, r *githubStackRecord) error {
+func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, o options, prefix string, required []requiredCheck, r *githubStackRecord) error {
 	repo, g := o.repo, r.Group
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
@@ -151,12 +151,13 @@ func (c *apiClient) landGroup(ctx context.Context, author *apiClient, o options,
 	if g.Staging, err = c.stage(ctx, repo, prefix+"/staging", base, baseTree, append([]any{plainChange}, changes...)); err != nil {
 		return err
 	}
-	if err := c.awaitRequiredChecks(ctx, repo, required, append([]pullRequest{plain.pullRequest}, testedPulls(g.Stack)...)); err != nil {
+	pulls := append([]pullRequest{plain.pullRequest}, testedPulls(g.Stack)...)
+	if err := c.awaitRequiredChecks(ctx, repo, required, pulls); err != nil {
 		return err
 	}
 	g.Reviews = []stackReview{}
-	for _, pr := range append([]pullRequest{plain.pullRequest}, testedPulls(g.Stack)...) {
-		if err := c.approve(ctx, repo, reviewToken, pr.Number, pr.Head, &g.Reviews); err != nil {
+	for _, pr := range pulls {
+		if err := reviewer.approve(ctx, repo, pr.Number, pr.Head, &g.Reviews); err != nil {
 			return err
 		}
 	}
@@ -203,7 +204,7 @@ func (c *apiClient) landGroup(ctx context.Context, author *apiClient, o options,
 
 // runNegative runs one negative case on a fresh two-layer stack on main, opened with the author's
 // client: the route's approvals, posts and call with the one change the case names.
-func (c *apiClient) runNegative(ctx context.Context, author *apiClient, repo, prefix string, required []requiredCheck, reviewToken string, n *negativeCase) error {
+func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient, repo, prefix string, required []requiredCheck, n *negativeCase) error {
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
 		return err
@@ -220,7 +221,7 @@ func (c *apiClient) runNegative(ctx context.Context, author *apiClient, repo, pr
 	}
 	n.Reviews = []stackReview{}
 	for _, layer := range n.Stack {
-		if err := c.approve(ctx, repo, reviewToken, layer.Number, layer.Head, &n.Reviews); err != nil {
+		if err := reviewer.approve(ctx, repo, layer.Number, layer.Head, &n.Reviews); err != nil {
 			return err
 		}
 	}
@@ -236,7 +237,7 @@ func (c *apiClient) runNegative(ctx context.Context, author *apiClient, repo, pr
 		if n.MovedHeadRead, err = c.awaitPullHead(ctx, repo, top.Number, n.MovedHead); err != nil {
 			return err
 		}
-		if err := c.approve(ctx, repo, reviewToken, top.Number, n.MovedHead, &n.Reviews); err != nil {
+		if err := reviewer.approve(ctx, repo, top.Number, n.MovedHead, &n.Reviews); err != nil {
 			return err
 		}
 		moved := top.pullRequest
@@ -258,11 +259,7 @@ func (c *apiClient) runNegative(ctx context.Context, author *apiClient, repo, pr
 		}
 		n.Posts = append(n.Posts, post)
 	}
-	method := "squash"
-	if n.Name == caseNoMergeMethod {
-		method = ""
-	}
-	if n.MergeAsync, err = c.mergeAsync(ctx, repo, top.Number, top.Head, method); err != nil {
+	if n.MergeAsync, err = c.mergeAsync(ctx, repo, top.Number, top.Head, negativeMethod(n.Name)); err != nil {
 		return err
 	}
 	if err := c.awaitMergeAsync(ctx, repo, n.MergeAsync); err != nil {
@@ -487,10 +484,10 @@ func stackBlob(path, content string) map[string]any {
 	return map[string]any{"path": path, "mode": "100644", "type": "blob", "content": content}
 }
 
-// measuredWrite sends a write whose refusal is the outcome being measured, with token as its
+// measuredWrite sends a write whose refusal is the outcome being measured, with c's token as its
 // credential: it answers the status and body of any answer below 500, and an error only for no
 // answer or a server error.
-func (c *apiClient) measuredWrite(ctx context.Context, method, path, token string, body any) (int, []byte, error) {
+func (c *apiClient) measuredWrite(ctx context.Context, method, path string, body any) (int, []byte, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return 0, nil, err
@@ -499,7 +496,7 @@ func (c *apiClient) measuredWrite(ctx context.Context, method, path, token strin
 	if err != nil {
 		return 0, nil, fmt.Errorf("GitHub request URL is invalid")
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer "+c.githubToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("Content-Type", "application/json")
@@ -525,7 +522,7 @@ func (c *apiClient) measuredWrite(ctx context.Context, method, path, token strin
 // included.
 func (c *apiClient) mergePull(ctx context.Context, repo string, number int, sha string) (*pullMerge, error) {
 	m := &pullMerge{Number: number, SHA: sha, MergeMethod: "squash", CalledAt: time.Now().UTC()}
-	status, b, err := c.measuredWrite(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, number), c.githubToken, map[string]string{"merge_method": m.MergeMethod, "sha": sha})
+	status, b, err := c.measuredWrite(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, number), map[string]string{"merge_method": m.MergeMethod, "sha": sha})
 	m.AnsweredAt, m.HTTPStatus = time.Now().UTC(), status
 	if err != nil {
 		return m, err
@@ -541,11 +538,11 @@ func (c *apiClient) mergePull(ctx context.Context, repo string, number int, sha 
 	return m, nil
 }
 
-// approve approves pull request number at head with the approver's token, and records GitHub's
+// approve approves pull request number at head with c's token, the approver's, and records GitHub's
 // answer. GitHub's refusal of an approval stops the run: a merge without one says nothing about
 // the route.
-func (c *apiClient) approve(ctx context.Context, repo, token string, number int, head string, reviews *[]stackReview) error {
-	status, b, err := c.measuredWrite(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, number), token, map[string]string{"commit_id": head, "event": "APPROVE"})
+func (c *apiClient) approve(ctx context.Context, repo string, number int, head string, reviews *[]stackReview) error {
+	status, b, err := c.measuredWrite(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, number), map[string]string{"commit_id": head, "event": "APPROVE"})
 	if err != nil {
 		return err
 	}
@@ -601,7 +598,7 @@ func (c *apiClient) mergeAsync(ctx context.Context, repo string, number int, sha
 		body["merge_method"] = method
 	}
 	call.CalledAt = time.Now().UTC()
-	status, b, err := c.measuredWrite(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge-async", repo, number), c.githubToken, body)
+	status, b, err := c.measuredWrite(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge-async", repo, number), body)
 	call.AnsweredAt, call.HTTPStatus = time.Now().UTC(), status
 	if err != nil {
 		return call, err

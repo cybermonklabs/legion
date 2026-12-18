@@ -14,6 +14,13 @@ const (
 
 var negativeCases = []string{caseNoMergeMethod, caseLowerUnchecked, caseMovedHead}
 
+func negativeMethod(name string) string {
+	if name == caseNoMergeMethod {
+		return ""
+	}
+	return "squash"
+}
+
 // pullRequestStack is the stack object GitHub adds to a pull request in a stack. Position counts
 // from 1 at the layer based on the trunk.
 type pullRequestStack struct {

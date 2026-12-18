@@ -225,7 +225,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", dateFlag)
 			return 2
 		}
-		if (command.name == "github-groups" || command.name == "github-stack") && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {
+		if (command.name == "github-groups" || command.name == "github-stack") && (strings.EqualFold(o.repo, productionRepo) || !explicitFlag(args[1:], "repo")) {
 			_, _ = fmt.Fprintf(stderr, "%s requires --repo naming a scratch repository, not cybermonklabs/legion\n", command.name)
 			return 2
 		}
