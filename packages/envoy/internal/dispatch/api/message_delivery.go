@@ -300,6 +300,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MessageInput, "handoff must be required or absent")
 		return
 	}
+	late := false
 	switch handled := r.URL.Query().Get("handled"); {
 	case handled == "":
 	case acceptLateReason(handled):
@@ -307,6 +308,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, apicode.MessageInput, "handled="+handled+" needs write_receipt=required")
 			return
 		}
+		late = true
 	default:
 		writeError(w, r, apicode.MessageInput, "handled must be before_receipts, behind_bridge_hold or absent")
 		return
@@ -321,7 +323,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAt, elapsedMs := input.logTiming()
-	s.acceptDeliveryAs(w, r, actor, mode, storedAt, elapsedMs)
+	s.acceptDeliveryAs(w, r, actor, mode, late, storedAt, elapsedMs)
 }
 
 // recoverDelivery is POST /api/v2/messages/{id}/deliveries/{attempt}/recover: it reads only the
@@ -338,24 +340,23 @@ func (s *server) recoverDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.acceptDeliveryAs(w, r, actor, recoverAcceptedDelivery, time.Time{}, 0)
+	s.acceptDeliveryAs(w, r, actor, recoverAcceptedDelivery, false, time.Time{}, 0)
 }
 
 // acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
 // the message its {id} names, by the session actor, once the route has read its body and resolved
 // who acts and supplied a typed mode: the v1 accept, the v2 recovery, or v2's legacy accepted state.
+// late is the v1 accept's stated reason for a late first accept (handled=, acceptLateReason),
+// which acceptDelivery admits only beside write_receipt=required; recovery and v2 pass false.
 // storedAt and elapsedMs are the v1 accept's optional log timing (acceptDeliveryInput.logTiming),
 // which only a fresh acceptance records; recovery and v2 pass a zero storedAt, which logs none.
 // It answers the attempt with the stored body and settled flag, or the refusal naming the check.
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, mode deliveryAcceptMode, storedAt time.Time, elapsedMs float64) {
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, mode deliveryAcceptMode, late bool, storedAt time.Time, elapsedMs float64) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
 		return
 	}
-	// The v1 accept's stated reason for a late first accept, which acceptDelivery admits only
-	// beside write_receipt=required, and which no other route reads.
-	handled := (mode == acceptWithWriteReceipt || mode == acceptWithHandoff) && acceptLateReason(r.URL.Query().Get("handled"))
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
 	if err != nil {
@@ -475,7 +476,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.AcceptFailed,
 			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
 		return
-	case !fresh && !(handled && unanswered):
+	case !fresh && !(late && unanswered):
 		writeError(w, r, apicode.AcceptStale,
 			fmt.Sprintf("attempt %d was requested more than a minute ago", number))
 		return
