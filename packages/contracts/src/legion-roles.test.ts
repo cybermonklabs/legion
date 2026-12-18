@@ -9,6 +9,7 @@ import {
   roleToken,
   roleTopic,
   sanitizeToken,
+  tokenAgent,
 } from "./legion-roles";
 
 const ENVOY_ROLE_TOKEN = /^[a-z0-9][a-z0-9_-]*$/;
@@ -172,6 +173,30 @@ describe("sanitizeToken", () => {
 
       expect(sanitizeToken(randomTokenPart())).toMatch(ENVOY_ROLE_TOKEN);
       expect(token).toMatch(ENVOY_ROLE_TOKEN);
+    }
+  });
+});
+
+describe("tokenAgent", () => {
+  test("reads the agent of a claim token as the Go daemon's claim.Token.Cut does, needing no project", () => {
+    for (const [token, agent] of [
+      ["legion-omp-legion-42-implementer", "implementer"],
+      ["legion-omp-legion-801-implementer-2", "implementer-2"],
+      ["legion-acme-acme-1-code-checker", "code-checker"],
+      ["legion-other-legion-42-tester", "tester"],
+      ["legion-omp-legion-42-controller", undefined],
+      ["legion-omp-controller", undefined],
+      ["legion-omp-legion-42-sub-owner", undefined],
+      ["legion-omp-legion-42-launcher", undefined],
+      ["legion-omp-legion-42-", undefined],
+      ["legion-omp-legion-42", undefined],
+      ["legion-omp-42-implementer", undefined],
+      ["legion-omp-1legion-42-implementer", undefined],
+      [`legion-omp-legion-42-${"a".repeat(33)}`, undefined],
+      ["not-a-token", undefined],
+      ["", undefined],
+    ] as const) {
+      expect(tokenAgent(token)).toBe(agent);
     }
   });
 });

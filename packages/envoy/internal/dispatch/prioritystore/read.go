@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // tupleColumns is what every tuple read answers, in the order scanTuples takes them.
@@ -42,6 +46,30 @@ func AdvancesTupleRead(columns, narrow string) string {
 			and t.to_kind = '` + KindPriority + `'
 			` + narrow + `
 		order by t.from_id, t.to_id, t.seq desc`
+}
+
+// AdvancesMemberWalk is the one descent the `advances` membership is answered by: the recursive
+// term `members_spread` of a `with recursive`, which starts at each (key, priority) row of the
+// statement's term `members_seed`, the issues whose own newest tuple asserts the relation
+// (AdvancesTupleRead), and steps from an issue to each of its children through the statement's
+// term children, (parent_key, key) pairs of issues, at most depthCap links down. Each of its rows
+// is (key, priority, depth): depth 0 where the issue states the priority itself, and the links
+// from the stating issue otherwise. It is SQL text for the reason AdvancesTupleRead is: the
+// priorities read walks it on every request until the stored membership is filled
+// (api/priority_queries.go), and the census of the stored membership compares
+// `priority_members` with it (graphcensus.CensusPriorityMembers), so the two hold one rule.
+//
+// depthCap bounds the descent so that a raced reparent that committed a cycle still terminates;
+// every caller passes the server's one bound on issue walks (refs.IssueDepthCap). The caller
+// writes children from its own text and never from a value a request carried.
+func AdvancesMemberWalk(children string, depthCap int) string {
+	return `members_spread as (
+		select s.key, s.priority, 0 as depth from members_seed s
+		union all
+		select c.key, m.priority, m.depth + 1
+		from members_spread m join ` + children + ` c on c.parent_key = m.key
+		where m.depth < ` + strconv.Itoa(depthCap) + `
+	)`
 }
 
 // AdvancesLiveJoin joins the priority a relation names (cu.to_id) to the priority live now.
@@ -106,7 +134,7 @@ func AdvancesTermsJoining(chain, live string) string {
 // kind alone implies neither partial predicate, so the planner can take neither index and reads
 // the whole log. The column is `not null`, so the two legs are every row the one arm answered
 // and no row twice.
-func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
+func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select `+tupleColumns+`
@@ -128,7 +156,7 @@ func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]T
 // Read answers one priority's node row, the projection of its tuples, and whether the store holds
 // it. It answers a node whose state is StateGone too: a caller that serves the page of a priority
 // somebody deleted reads the row and says so.
-func Read(ctx context.Context, q Queryer, id string) (Node, bool, error) {
+func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {
 	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
 		from priority_nodes
@@ -171,7 +199,7 @@ func ReadForWrite(ctx context.Context, tx pgx.Tx, id string) (Node, error) {
 // binds, so it costs the priorities the store holds and nothing else. The id breaks a tie,
 // because nothing makes a rank unique. The order is the key's own byte order, which is what
 // rankKey (rank.go) names and why.
-func List(ctx context.Context, q Queryer) ([]Node, error) {
+func List(ctx context.Context, q store.Queryer) ([]Node, error) {
 	rows, err := q.Query(ctx, `
 		select `+nodeColumns+`
 		from priority_nodes
@@ -207,7 +235,7 @@ func List(ctx context.Context, q Queryer) ([]Node, error) {
 // the other excludes it and takes priority_tuples_current. The column is `not null`, so the two
 // are every row out of the node and no row twice. The third leg binds to_kind to KindPriority,
 // which implies the inbound index's own predicate.
-func Timeline(ctx context.Context, q Queryer, id string) ([]Tuple, error) {
+func Timeline(ctx context.Context, q store.Queryer, id string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select `+tupleColumns+`
@@ -238,7 +266,7 @@ func scanNode(row pgx.Row) (Node, error) {
 		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent); err != nil {
 		return Node{}, err
 	}
-	if err := json.Unmarshal(attributes, &node.Attributes); err != nil {
+	if err := graphstore.DecodeAttributes(attributes, &node.Attributes); err != nil {
 		return Node{}, fmt.Errorf("decode attributes of priority %s: %w", node.ID, err)
 	}
 	if err := json.Unmarshal(madeBy, &node.MadeBy); err != nil {

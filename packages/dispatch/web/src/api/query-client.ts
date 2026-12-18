@@ -21,7 +21,14 @@ import {
 } from "@tanstack/react-query";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { ApiError, isEventHeadUnavailable, isRetryableQueryError, isSearchTimeout } from "./client";
+import {
+  ApiError,
+  isEventHeadUnavailable,
+  isNotOfferedYet,
+  isRetryableQueryError,
+  isSearchTimeout,
+} from "./client";
+import { firstAttemptFunction } from "./first-attempt-function";
 import type { DispatchEvent } from "./types";
 
 /** The wait before a failed read's retry when the server asked for none. */
@@ -46,6 +53,16 @@ export const EVENT_HEAD_RETRY_CEILING_MS = 5_000;
  */
 export function queryRetry(failureCount: number, error: unknown): boolean {
   return isEventHeadUnavailable(error) || (failureCount < 2 && isRetryableQueryError(error));
+}
+
+/** A page read of an issue's thread lists is retried as every read is (`queryRetry`), but where
+ *  the build that answered serves no page (`isNotOfferedYet`): one from before the pages answers
+ *  the route's bare list while a release rolls out, which `queryRetry` would read twice more as a
+ *  `404`, and a read again would reach the same build as likely as not. Only the Threads view's
+ *  reads reject that list. The Conversation's read takes an older build's bare list as its one
+ *  page (`conversation/conversation-comments.ts`) rather than rejecting it. */
+export function pageRetry(failureCount: number, error: unknown): boolean {
+  return !isNotOfferedYet(error) && queryRetry(failureCount, error);
 }
 
 /**
@@ -199,11 +216,12 @@ export class DispatchQueryClient extends QueryClient {
   /** TanStack's defaults, with the query's function wrapped so that each call of it tells
    *  `onAttempt`'s listeners first, and then waits while a write holds the query's reads
    *  (`holdBackReads`); the wrapper hands the function its context and returns what the function
-   *  returns, and a listener that throws fails no read. `skipToken`, an absent function and a
-   *  wrapped one are left as they are. Each observer's render passes a function of its own, so a
-   *  wrapper is made for each call rather than kept. The query's `refetchOnWindowFocus`,
-   *  `refetchOnReconnect` and `refetchInterval` answer `false` for a search that ran past its
-   *  bound (`heldAfterSearchTimeout`). */
+   *  returns, and a listener that throws fails no read. Each attempt runs the function
+   *  `firstAttemptFunction` gives it. `skipToken`, an absent function and a wrapped one are left as
+   *  they are. Each observer's render passes a function of its own, so a wrapper is made for each
+   *  call rather than kept. The query's `refetchOnWindowFocus`, `refetchOnReconnect` and
+   *  `refetchInterval` answer `false` for a search that ran past its bound
+   *  (`heldAfterSearchTimeout`). */
   override defaultQueryOptions<
     TQueryFnData = unknown,
     TError = DefaultError,
@@ -240,9 +258,10 @@ export class DispatchQueryClient extends QueryClient {
           });
         }
       }
+      const run = firstAttemptFunction(this.getQueryCache().get(queryHash), queryFn);
       const holds = readHolds.get(this);
-      if (holds === undefined || !holdsRead(holds, context.queryKey)) return queryFn(context);
-      return holdEnded(holds, context).then(() => queryFn(context));
+      if (holds === undefined || !holdsRead(holds, context.queryKey)) return run(context);
+      return holdEnded(holds, context).then(() => run(context));
     };
     this.#told.add(telling);
     // A fresh object is the parent's own copy, which no caller holds yet.
@@ -418,7 +437,8 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
  * has paused and past one a bare cancel gave up (`waitingForPausedReads`), and answers once that
  * read has. It is for a write that holds its control through the read its landing starts, under
  * a bound of its own (`useReadBound`'s `holdThrough`): a retry's read of an agent's conversation,
- * and a table action's read of the issues.
+ * a Dismiss's read of the pending credentials, an Unfollow's or an Unsubscribe's read of an ask's
+ * recipients, and a table action's read of the issues.
  */
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {
   return waitingForPausedReads(client, () => client.invalidateQueries({ queryKey }));

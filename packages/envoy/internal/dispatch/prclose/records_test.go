@@ -23,6 +23,7 @@ func TestCloseAttemptAnswers(t *testing.T) {
 		locked     = "locked or archived"
 		noGrant    = "grant missing"
 		reopened   = "App close, then reopen"
+		commitsOff = "commits refused"
 	)
 	get, post, patch := http.MethodGet, http.MethodPost, http.MethodPatch
 	for _, tc := range []struct {
@@ -44,6 +45,7 @@ func TestCloseAttemptAnswers(t *testing.T) {
 		{commented, locked, []string{get}, "open", 1, 0, false, true, false},
 		{commented, noGrant, []string{get}, "open", 1, 0, false, false, false},
 		{commented, reopened, []string{get}, "open", 1, 1, false, false, true},
+		{commented, commitsOff, []string{get}, "open", 1, 0, false, true, false},
 		{refused, denied, []string{get, patch}, "open", 1, 0, false, true, false},
 		{refused, applied, []string{get, patch}, "closed", 1, 0, false, true, true},
 		{refused, notApplied, []string{get, patch}, "open", 1, 0, false, true, true},
@@ -72,6 +74,10 @@ func TestCloseAttemptAnswers(t *testing.T) {
 				r.github.amendPull(1, func(p *rulesPull) { p.state = "merged" })
 			case locked:
 				r.github.amendPull(1, func(p *rulesPull) { p.locked = true })
+			case commitsOff:
+				// The title alone credits the pull request to its issue, so the fresh read reads the
+				// commits, and a 404 there is GitHub's lasting answer.
+				r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusNotFound })
 			}
 			r.github.mu.Lock()
 			switch tc.answer {

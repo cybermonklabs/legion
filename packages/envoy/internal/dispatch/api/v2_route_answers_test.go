@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -221,7 +222,7 @@ func TestAV2PriorityListCarriesEachDescriptionsTree(t *testing.T) {
 
 	// The store starts with no priority (newTestHandlerWithStore), so the one created is item 0.
 	requireTextTree(t, "the /api/v2 listing",
-		model.DisplayTree(treeAt(t, handler, "/api/v2/priorities", "items.0.description_tree")), written)
+		displaymodel.DisplayTree(treeAt(t, handler, "/api/v2/priorities", "items.0.description_tree")), written)
 }
 
 // GET /api/v2/handoffs/{id}, and GET /api/v2/issues/{key}/handoffs read as the latest handoff of a

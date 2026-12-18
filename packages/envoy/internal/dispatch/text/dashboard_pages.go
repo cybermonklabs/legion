@@ -17,10 +17,6 @@ import (
 //go:embed dashboard-pages.json
 var dashboardPagesFile []byte
 
-// dashboardPagesShape is what the file holds: each tab of an issue whose page names the issue, by
-// the path segment that opens it and the segment of its dispatch:// reference; the path segments
-// under an issue that open a document by slug; and each page the dashboard draws each kind of
-// document on, with {key}, {project}, {session} and {slug} standing for its owner and its slug.
 type dashboardPagesShape struct {
 	Tabs []struct {
 		Page      string `json:"page"`
@@ -30,7 +26,6 @@ type dashboardPagesShape struct {
 	DocumentPages    map[string][]string `json:"document_pages"`
 }
 
-// dashboardPages is the file, decoded once.
 var dashboardPages = func() dashboardPagesShape {
 	var file dashboardPagesShape
 	if err := json.Unmarshal(dashboardPagesFile, &file); err != nil {
@@ -57,6 +52,19 @@ var issueTabPages, issueTabReferences, issueDocumentSegments = func() (map[strin
 	}
 	return pages, references, segments
 }()
+
+// IssueTab is the tab of an issue's page that segment names: by its page's segment
+// (/issues/<key>/<segment>), or, where reference is set, by that or by its reference's segment
+// (dispatch://<key>/<segment>; the conversation is also log), as parseDispatch and parseServer read
+// one. It answers the tab's page segment, and false for a segment that names no tab.
+func IssueTab(segment string, reference bool) (string, bool) {
+	for _, tab := range dashboardPages.Tabs {
+		if segment == tab.Page || reference && segment == tab.Reference {
+			return tab.Page, true
+		}
+	}
+	return "", false
+}
 
 // DocumentOwner is what names the pages a document is drawn on: its issue, its project or the
 // agent session that owns it, its slug, whether it is its issue's spec (Primary), and the part it

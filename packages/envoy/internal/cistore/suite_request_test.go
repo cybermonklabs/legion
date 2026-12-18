@@ -16,7 +16,8 @@ import (
 // A check_suite delivery whose action is requested or rerequested is GitHub asking the suite's App
 // to run its checks: through the listener's real webhook route it leaves the head's record as it
 // was, so the queued suite it carries never holds the head. A completed delivery of the same
-// suite is recorded.
+// suite is recorded. openListener opens the store on a fixture's connection, so the open creates
+// the CI bucket on the test's own server.
 func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -49,7 +50,7 @@ func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 		return fmt.Sprintf(`{
 			"action": %q,
 			"check_suite": {"id": 9200, "status": %q, "conclusion": %q, "updated_at": "2026-11-22T03:00:00Z",
-				"latest_check_runs_count": 0, "head_sha": %q, "app": {"id": 5789269}, "pull_requests": [{"number": 42}]},
+				"latest_check_runs_count": 0, "head_sha": %q, "app": {"id": 15368}, "pull_requests": [{"number": 42}]},
 			"repository": {"name": "example-repo", "owner": {"login": "example-org"}}
 		}`, action, status, conclusion, sha)
 	}
@@ -86,7 +87,7 @@ func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 		}
 	}
 	post("check_suite", "d-completed", suite("completed", "completed", "success"))
-	if revision, held := stored(); revision == before || held["status"] != "completed" || held["app_id"] != "5789269" {
+	if revision, held := stored(); revision == before || held["status"] != "completed" || held["app_id"] != "15368" {
 		t.Fatalf("after a completed delivery the record is at revision %d holding suite 9200 as %v, want a new revision holding it completed", revision, held)
 	}
 }

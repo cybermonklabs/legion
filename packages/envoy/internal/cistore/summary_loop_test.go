@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -28,13 +29,13 @@ type predicates struct{ due, claimFresh, heldBack, stuck bool }
 
 // heldBack reports whether st would be due but for legacyBacklog.
 func heldBack(st State, now int64, debounce time.Duration) bool {
-	return !st.SettledEmitted && settlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
+	return !st.SettledEmitted && SettlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
 }
 
 // stuck reports whether st is unsettled, not ready and has had no event for heldAfter by now: the
 // pass names what holds it.
 func stuck(st State, now int64) bool {
-	return !st.SettledEmitted && !settlementReady(st) && now-st.LastEventAt >= heldAfter.Milliseconds()
+	return !st.SettledEmitted && !SettlementReady(st) && now-st.LastEventAt >= heldAfter.Milliseconds()
 }
 
 func predicatesAt(st State, now int64, debounce time.Duration) predicates {
@@ -125,7 +126,9 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 	}{
 		{"settled", ready(func(st *State) { st.SettledEmitted = true; st.EmittedCount = 1 }), debounce, []verdict{verdictIdle}},
 		{"not ready", ready(func(st *State) { st.Checks["build"] = Check{Name: "build", CheckRunID: 700, Status: "in_progress"} }), debounce, []verdict{verdictWait, verdictStuck}},
-		{"not ready and unstamped", ready(unstamped, func(st *State) { st.Suites["9002"] = Suite{ID: "9002", AppID: githubActionsAppID, Status: "queued"} }), debounce, []verdict{verdictWait, verdictStuck}},
+		{"not ready and unstamped", ready(unstamped, func(st *State) {
+			st.Suites["9002"] = Suite{ID: "9002", AppID: contracts.GithubActionsAppID, Status: "queued"}
+		}), debounce, []verdict{verdictWait, verdictStuck}},
 		{"another App's empty suite beside the finished run", ready(func(st *State) {
 			st.Suites["9003"] = Suite{ID: "9003", AppID: "5789269", Status: "queued"}
 		}), debounce, []verdict{verdictWait, verdictAttempt}},
@@ -820,7 +823,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	queuedAt := now
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "72", "9e0e72000000000000000000000000000000beef"}, queuedAt, stamped)
 
-	held, next, queued := z.pass(pub, logger, now)
+	held, next, queued := z.pass(t.Context(), pub, logger, now)
 	if held != 2 {
 		t.Fatalf("the pass over the old bucket held back %d records, want 2", held)
 	}
@@ -853,7 +856,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 		t.Fatalf("the cache after the recreate holds %d records, want only the new bucket's %s", len(cached), fresh.key())
 	}
 
-	held, next, queued = z.pass(pub, logger, now)
+	held, next, queued = z.pass(t.Context(), pub, logger, now)
 	if held != 1 {
 		t.Fatalf("the pass over the recreated bucket held back %d records, want 1, the new bucket's", held)
 	}

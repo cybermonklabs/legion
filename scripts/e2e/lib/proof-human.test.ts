@@ -1,60 +1,26 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { describe, expect, test } from "bun:test";
+import { workflowHarness } from "./workflow-harness";
 
-// require_proof_human (lib/workflow.sh) against a fake gh first on PATH: it prints FAKE_GH_LOGIN
-// for the viewer query, writes FAKE_GH_STDERR to stderr, exits FAKE_GH_EXIT, and logs each call
-// with the GH_REPO it was given.
-const lib = join(import.meta.dir, "workflow.sh");
-const dir = temporaryDirectory("proof-human-test");
-beforeAll(() => {
-  writeFileSync(
-    join(dir, "gh"),
-    `#!/usr/bin/env bash
+// require_proof_human (lib/workflow.sh) under workflow-harness.ts, against a fake gh: it prints
+// FAKE_GH_LOGIN for the viewer query, writes FAKE_GH_STDERR to stderr, exits FAKE_GH_EXIT, and logs
+// each call with the GH_REPO it was given.
+const harness = workflowHarness(
+  "proof-human-test",
+  `#!/usr/bin/env bash
 printf 'GH_REPO=%s %s\\n' "\${GH_REPO:-}" "$*" >>"$FAKE_GH_LOG"
 [ -z "\${FAKE_GH_STDERR:-}" ] || printf '%s\\n' "$FAKE_GH_STDERR" >&2
 case "$*" in *viewer*) printf '%s\\n' "$FAKE_GH_LOGIN" ;; esac
 exit "\${FAKE_GH_EXIT:-0}"
-`,
-    { mode: 0o755 }
-  );
-});
+`
+);
 
-// The stage scripts' shell options, ERR trap, and check helpers, then the lib.
-const prelude = `set -Eeuo pipefail
-check=prerequisites
-note() { printf '   %s\\n' "$*"; }
-fail() { printf 'FAIL %s: %s\\n' "$check" "$*" >&2; exit 1; }
-trap 'printf "FAIL %s: line %s exited %s: %s\\n" "$check" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
-repo=sjawhar/legion-smoke project=S3TEST ptoken=s3test ok=
-. "$LIB"
-`;
-
-let runs = 0;
+// The driver runs require_proof_human in its prerequisites check, which its refusal names.
 function run(script: string, fake: { login?: string; stderr?: string; exit?: number } = {}) {
-  const work = join(dir, `run-${++runs}`);
-  const log = join(dir, `calls-${runs}`);
-  writeFileSync(log, "");
-  mkdirSync(work);
-  const result = Bun.spawnSync(["bash", "-c", prelude + script], {
-    env: {
-      PATH: `${dir}:/usr/bin:/bin`,
-      HOME: dir,
-      LIB: lib,
-      work,
-      FAKE_GH_LOG: log,
-      FAKE_GH_LOGIN: fake.login ?? "",
-      FAKE_GH_STDERR: fake.stderr ?? "",
-      FAKE_GH_EXIT: String(fake.exit ?? 0),
-    },
+  return harness(`check=prerequisites\n${script}`, {
+    FAKE_GH_LOGIN: fake.login ?? "",
+    FAKE_GH_STDERR: fake.stderr ?? "",
+    FAKE_GH_EXIT: String(fake.exit ?? 0),
   });
-  return {
-    status: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
-    calls: readFileSync(log, "utf8").split("\n").filter(Boolean),
-  };
 }
 
 // The refusal names the account it found right before the smoke repository; the proof human's own
@@ -118,7 +84,7 @@ describe("require_proof_human", () => {
   // Three ways reach a wrong account, and gh can fail outright: a plain shell (the user's login),
   // a Legion pane (its own App), an agent session with a personal GH_TOKEN (the token's owner). The
   // gh-failure reason is one no requirement word appears in, so the words below are the refusal's.
-  test("every refusal states the one requirement, whatever reached the wrong account", () => {
+  test("every refusal states the requirement for both routes, whatever reached the wrong account", () => {
     const causes = [
       { login: "sjawhar" },
       { login: "example-implement[bot]" },
@@ -130,34 +96,8 @@ describe("require_proof_human", () => {
       expect(r.status).toBe(1);
       expect(r.stderr).toMatch(/own Oh My Pi session/);
       expect(r.stderr).toMatch(/not a Legion pane/);
+      expect(r.stderr).toMatch(/Legion issue pod with LEGION_E2E_PROOF_HUMAN_SECRET/);
       expect(r.stderr).toMatch(/no personal GH_TOKEN/);
     }
-  });
-});
-
-describe("close_unpassed_run_pull_requests", () => {
-  test("makes no gh call in a run that never passed require_proof_human", () => {
-    const r = run("close_unpassed_run_pull_requests");
-    expect(r.status).toBe(0);
-    expect(r.calls).toEqual([]);
-  });
-
-  // A refused run's own sequence: the check fails, the run exits, and the EXIT trap runs the close.
-  // The probe must be the only gh call, since every other would act as the refused account.
-  test("a refused run's EXIT trap makes no gh call after the probe", () => {
-    const r = run("trap close_unpassed_run_pull_requests EXIT\nrequire_proof_human", {
-      login: "sjawhar",
-    });
-    expect(r.status).toBe(1);
-    expect(r.calls).toHaveLength(1);
-    expect(r.calls[0]).toContain(" api graphql ");
-  });
-
-  test("lists the run's pull requests once require_proof_human passed", () => {
-    const r = run("require_proof_human\nclose_unpassed_run_pull_requests", {
-      login: "sjawhar-agent[bot]",
-    });
-    expect(r.status).toBe(0);
-    expect(r.calls.some((c) => c.includes("-R sjawhar/legion-smoke pr list"))).toBe(true);
   });
 });

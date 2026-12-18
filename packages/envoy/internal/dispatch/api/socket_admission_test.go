@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -82,7 +83,7 @@ func (c *statementCounter) count(since int, text, first string) int {
 }
 
 // The statements a socket's admission sends for the document's issue (docs.Service.issueOpen) and,
-// with cookie identity, for the caller's session (store.PgSessionStore.CurrentSessionGeneration,
+// with cookie identity, for the caller's session (peoplestore.PgSessionStore.CurrentSessionGeneration,
 // which identity.CookieIdentity.Login reads once per resolution of the caller).
 const (
 	issueReadText = "coalesce(i.closed_at is null, true)"
@@ -118,14 +119,14 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	}
 
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	schemaVersion := strconv.Itoa(pmdoc.SchemaVersion())
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + room + "?schema_version=" + schemaVersion
 	header := http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}
 	for _, open := range []string{"a cold open", "a warm open"} {
 		since := counter.mark()
 		peer := docstest.Dial(t, url, header, room, crdt.New())
-		// docstest's Authenticate waits under a bound of its own, so it is handed one no run reaches,
+		// docspeer's Authenticate waits under a bound of its own, so it is handed one no run reaches,
 		// and the room's answer is waited for here instead, whose one bound is the test binary's
 		// deadline (testwait.Receive). The peer's close at the test's end ends a call still waiting.
 		type authenticated struct {

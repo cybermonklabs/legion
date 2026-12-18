@@ -1,3 +1,4 @@
+/** @stack real the reference and backlink index the server builds from the write */
 import { createAsk, createComment, createIssue, createProject, getAsk } from "./api";
 import { openIssueDetails } from "./issue-details";
 import { expectIssueReference } from "./reference-surfaces";

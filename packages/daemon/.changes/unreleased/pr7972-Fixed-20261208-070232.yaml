@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep production checking sessions reachable between looks and release their unused pods through the normal workspace-safe lifecycle. A rejected checker wake closes its claim's unfinished resume without recording a first turn, so it cannot leave a false stuck-resume warning or block a later wake.
+time: 2026-12-08T07:02:32.790021035Z
+custom:
+    Issue: pr7972

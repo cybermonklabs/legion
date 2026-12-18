@@ -10,8 +10,7 @@ body: |-
   line.
 
   The release adds the migration `20261125171320_launch_model_totals`. A rollback past this release
-  runs its way back first: `docs/kubernetes.md`, "Rolling back the release that counts each step's
-  models", gives it.
+  runs its way back, the last paragraph of its header.
 time: 2026-11-25T17:45:59Z
 custom:
     Issue: pr6006

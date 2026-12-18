@@ -24,6 +24,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/logmask"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -51,6 +54,7 @@ const (
 	siteBoundValues      = "bound.go serveBound: a grant the release checks refuse"
 	siteBoundDecision    = "bound.go serveBound: a request the decision refuses"
 	siteAWSSignature     = "bound.go serveBound: an AWS call the airlock will not sign"
+	siteAppToken         = "bound.go serveBound: the App's JSON Web Token outside GET and HEAD under /app"
 	siteBoundCut         = "bound.go serveBound: a call whose grant ended before its service answered"
 	siteFederatedSwap    = "bound.go serveBound: the federated token outside an exchange"
 	siteAzureAssertion   = "azure.go exchangeToken: a token request that is not this grant's"
@@ -61,7 +65,7 @@ const (
 var refusalSites = []string{
 	siteNotAProxyRequest, siteCredential, siteGrantRefused, siteHeldConnection, siteConnectTarget,
 	siteConnectAddress, sitePlainBound, sitePlainAddress, siteBoundConnection, siteHeldRequest,
-	siteProtocolSwitch, siteBoundValues, siteBoundDecision, siteAWSSignature, siteBoundCut,
+	siteProtocolSwitch, siteBoundValues, siteBoundDecision, siteAWSSignature, siteAppToken, siteBoundCut,
 	siteFederatedSwap, siteAzureAssertion, siteAzureBound,
 }
 
@@ -138,7 +142,8 @@ const boundCaller = testGrantID + "@" + testEnrollID
 // refuses a call, the 407 among them, and reads what each leaves: exactly one record under
 // answer.RefusalMessage at WARN, naming the code, the reason, the caller (class airlock, and the
 // grant once the proxy password proved one), the secret the call was handled for once one was
-// chosen and how many that is (secrets_count, and never secrets_omitted), the host, and the
+// chosen and how many that is (secrets_count, and never secrets_omitted), the host, the client's
+// address (client_address, the loopback address the rig's client connected from), and the
 // answer id, which the answer carries in its X-Broker-Answer-Id header and at the end of its text
 // body; no call line beside it; and the refusal counted. No record holds a value or a placeholder.
 // The hold's two rows need Postgres (storetest.Open), so they skip when BROKER_TEST_DATABASE_URL
@@ -345,6 +350,22 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 			caller: boundCaller, secrets: []string{awsName}, host: boundHost, path: "/v1/things",
 		},
 		{
+			site: siteAppToken, name: "a POST under /app carrying the App's JSON Web Token's placeholder",
+			rig: func(t *testing.T) *rig {
+				r := newRig(t, Options{Answers: answers, GitHubAPIHost: boundHost})
+				r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
+					workerName: {Slots: map[string]string{requests.SlotValue: workerValue}, Type: "github-app", GitHubValue: githubname.ValueApp},
+				})
+				return r
+			},
+			drive: func(t *testing.T, r *rig) proxyAnswer {
+				return answeredBy(r.do(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+"/app/installations/1/access_tokens", "", "Authorization", "Bearer "+workerPlaceholder))
+			},
+			status: http.StatusForbidden, code: codeAppTokenRefused,
+			reason: "the App's JSON Web Token goes into GET and HEAD under /app on " + boundHost + " alone",
+			caller: boundCaller, secrets: []string{workerName}, host: boundHost, path: "/app/installations/1/access_tokens",
+		},
+		{
 			site: siteBoundCut, name: "a long poll whose grant ended while its service had not answered",
 			rig: func(t *testing.T) *rig { return newRig(t, Options{Answers: answers, Clock: fakeClock()}) },
 			drive: func(t *testing.T, r *rig) proxyAnswer {
@@ -455,6 +476,9 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 			if omitted, carried := record.fields["secrets_omitted"]; carried {
 				t.Errorf("%s: the record carries secrets_omitted %v for a call that named one secret at most: %v", row.site, omitted, record.fields)
 			}
+			if address, port, err := net.SplitHostPort(fmt.Sprint(record.fields["client_address"])); err != nil || address != "127.0.0.1" || port == "" {
+				t.Errorf("%s: the record's client_address is %v, want the loopback address and port the rig's client connected from: %v", row.site, record.fields["client_address"], record.fields)
+			}
 			for _, never := range []string{workerValue, workerPlaceholder, azureRealFederated, azureFederatedPlaceholder, awsRealSecret, awsKeyPlaceholder} {
 				if strings.Contains(fmt.Sprint(record.fields), never) {
 					t.Errorf("%s: the record holds %q: %v", row.site, never, record.fields)
@@ -484,6 +508,161 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 	}
 	if len(drove)+len(leftOut) < len(refusalSites) || len(missing) != 0 {
 		t.Fatalf("the table drove %d of the proxy port's %d refusal sites; it never drove %v", len(drove), len(refusalSites), missing)
+	}
+}
+
+// TestAnAirlockRefusalNamesItsClient: a refusal of the proxy port names the client that sent it,
+// a refusal before the proxy password proved a grant among them, whose caller is empty: the 407
+// to a CONNECT that carries no credential (PROXY_CREDENTIAL_INVALID), the challenge git answers at
+// once, and the 407 to a password no live grant holds (GRANT_NOT_LIVE), which a command sends
+// again on each call until it asks for a new grant. Each line names client_address, the address
+// of the connection the CONNECT came on, as the rig's client dialled it. The refusal of a
+// placeholder no grant was read for names placeholder_sha256_prefix, the first 16 hexadecimal
+// characters of the placeholder's SHA-256, for a release's placeholder, a minted capability's
+// and one under a kind's own placeholder_prefix alike, and never the whole hash. Only a password
+// that is one whole placeholder is hashed: a password that is no placeholder is named by nothing,
+// not even by its hash, and neither is a near-miss - a placeholder one character short or one
+// long, a whole placeholder inside other text, one whose last character is outside the alphabet,
+// and a kind's placeholder with a letter before its prefix. A refusal once the password proved a
+// grant names the grant and its enrollment as its caller, and the session and the runtime that
+// enrollment names. No line, as the broker writes it, holds the password, and none holds a
+// placeholder the mask had to hide.
+//
+// The named revert: drop client_address from refusalFields' extras, and every row fails; drop the
+// placeholder check from presentedPlaceholder, and the row of a password that is no placeholder
+// and the near-miss rows fail; hash whatever placeholder the password holds rather than the
+// password alone, and the near-miss rows fail.
+func TestAnAirlockRefusalNamesItsClient(t *testing.T) {
+	// guessable is a password a person might type, whose hash a dictionary turns back into it.
+	const guessable = "hunter2"
+	// kindPrefix is a kind's own placeholder_prefix, which the rows that name it put on the first
+	// kind of the rig's rules, and kindPlaceholder a whole placeholder under it.
+	const (
+		kindPrefix      = "tml-"
+		kindPlaceholder = kindPrefix + "0123456789abcdef0123456789abcdef"
+	)
+	for _, row := range []struct {
+		name string
+		// password is the proxy password the CONNECT sends, "" for no Proxy-Authorization.
+		password string
+		// kindPrefix, where set, is the placeholder_prefix of the first kind of the rig's rules.
+		kindPrefix string
+		target     string
+		ended      bool
+		code       string
+		caller     string
+		// presented is the placeholder_sha256_prefix the line names, "" for none.
+		presented        string
+		session, runtime string
+	}{
+		{name: "a CONNECT that carries no credential", target: net.JoinHostPort(boundHost, "443"), code: codeProxyCredential},
+		{
+			name: "a CONNECT of a placeholder whose grant has ended", password: workerPlaceholder, ended: true,
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive, presented: placeholder.Hash(workerPlaceholder)[:16],
+		},
+		{
+			name: "a CONNECT of a minted capability's placeholder no grant holds", password: mintedPlaceholder,
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive, presented: placeholder.Hash(mintedPlaceholder)[:16],
+		},
+		{
+			name: "a CONNECT whose password is no placeholder", password: guessable,
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			name: "a CONNECT whose password is a placeholder one character short", password: workerPlaceholder[:len(workerPlaceholder)-1],
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			name: "a CONNECT whose password is a placeholder one character long", password: workerPlaceholder + "Q",
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			name: "a CONNECT whose password holds a whole placeholder inside other text", password: "x" + workerPlaceholder + "x",
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			name: "a CONNECT whose password is a placeholder ending in a character outside the alphabet", password: workerPlaceholder[:len(workerPlaceholder)-1] + "!",
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			name: "a CONNECT whose password is a kind's placeholder with a letter before its prefix", password: "h" + kindPlaceholder, kindPrefix: kindPrefix,
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
+		},
+		{
+			// The control of the row above: the same placeholder alone, under the same rules, is
+			// one whole placeholder, so the row above names nothing for the rule's sake and not
+			// because the kind's prefix went unread.
+			name: "a CONNECT whose password is a kind's whole placeholder", password: kindPlaceholder, kindPrefix: kindPrefix,
+			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive, presented: placeholder.Hash(kindPlaceholder)[:16],
+		},
+		{
+			name: "a CONNECT of a loopback address once the password proved a grant", password: workerPlaceholder,
+			target: "127.0.0.1:443", code: codeAddressRefused, caller: boundCaller, session: testSession, runtime: testRuntime,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rules := testRules()
+			if row.kindPrefix != "" {
+				rules.Kinds[0].PlaceholderPrefix = row.kindPrefix
+			}
+			r := newRuledRig(t, rules, Options{})
+			if row.ended {
+				r.grants.refuseConnection(row.password, requests.ErrGrantNotLive)
+			}
+			var headers []string
+			if row.password != "" {
+				headers = append(headers, basic(row.password))
+			}
+			response, conn, _ := r.connectRaw(row.target, headers...)
+			got := answeredBy(response, bodyOf(t, response))
+			id := got.id()
+			records := linesNaming(r.logs.refusals(), id)
+			if len(records) != 1 {
+				t.Fatalf("the refusal (%d %q) wrote %d records naming its answer id, want 1: %v", got.status, got.body, len(records), r.logs.refusals())
+			}
+			record := records[0]
+			for field, want := range map[string]string{
+				"code": row.code, "caller_class": answer.CallerAirlock, "caller": row.caller,
+				"client_address": conn.LocalAddr().String(),
+			} {
+				if fmt.Sprint(record.fields[field]) != want {
+					t.Errorf("the record's %s is %v, want %q: %v", field, record.fields[field], want, record.fields)
+				}
+			}
+			for field, want := range map[string]string{
+				"placeholder_sha256_prefix": row.presented, "session": row.session, "runtime": row.runtime,
+			} {
+				value, named := record.fields[field]
+				switch {
+				case want == "" && named:
+					t.Errorf("the record names %s %v, want none: %v", field, value, record.fields)
+				case want != "" && fmt.Sprint(value) != want:
+					t.Errorf("the record's %s is %v, want %q: %v", field, value, want, record.fields)
+				}
+			}
+
+			var written string
+			for line := range strings.Lines(r.logs.written.String()) {
+				if strings.Contains(line, answer.RefusalMessage) && strings.Contains(line, id) {
+					written = line
+				}
+			}
+			if written == "" {
+				t.Fatalf("the broker wrote no refusal line naming the answer id %s: %s", id, r.logs.written.String())
+			}
+			if strings.Contains(written, logmask.Mark) {
+				t.Errorf("the written line holds %q, so a field of it held a placeholder: %s", logmask.Mark, written)
+			}
+			if row.password != "" {
+				hash := placeholder.Hash(row.password)
+				if strings.Contains(written, row.password) || strings.Contains(written, hash) {
+					t.Errorf("the written line holds the password or its whole hash: %s", written)
+				}
+				if row.presented == "" && strings.Contains(written, hash[:16]) {
+					t.Errorf("the written line names a password that is no placeholder by its hash: %s", written)
+				}
+			}
+		})
 	}
 }
 

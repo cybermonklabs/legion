@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,15 +10,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // legionAgentEntry is the registry's entry for a phase worker of the Legion project infra.
 func legionAgentEntry(sessionID, issue, role string) legionagents.Entry {
 	return legionagents.Entry{
 		SessionID: sessionID, LegionProject: "infra", Issue: issue, Role: role,
-		RoleToken: legionagents.RoleToken("infra", issue, role), Title: "Legion " + role + " · " + issue,
+		RoleToken: legionclaim.RoleToken("infra", issue, role), Title: "Legion " + role + " · " + issue,
 		Harness: "omp", StartedAt: "2026-10-26T03:00:00Z",
 	}
 }
@@ -27,8 +28,7 @@ func legionAgentEntry(sessionID, issue, role string) legionagents.Entry {
 // putLegionAgent writes entry to the Legion agent registry, as the daemon writes it.
 func putLegionAgent(t *testing.T, agents *legionagents.Store, entry legionagents.Entry) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := agents.Put(ctx, entry); err != nil {
 		t.Fatalf("record %s: %v", entry.SessionID, err)
 	}
@@ -37,8 +37,7 @@ func putLegionAgent(t *testing.T, agents *legionagents.Store, entry legionagents
 // stateAnswering writes the project infra's answering record, as the daemon writes it.
 func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := agents.PutProject(ctx, "infra", legionagents.Project{
 		Answering: answering, UpdatedAt: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	}); err != nil {
@@ -47,11 +46,13 @@ func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 }
 
 // withLegionAgent puts a Legion agent registry on d holding entry, states that the project infra
-// answers, and puts the hand-off on d over the registry as main wires it. It answers the registry,
-// so a test can write the entry or the project's flag again.
-func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry) *legionagents.Store {
+// answers, and puts the hand-off on d over the registry as main wires it. The registry opens with
+// opts after WithReplicas(1) (handoffRegistryOptions for a row whose registry reads must not end on
+// the store's own bounds). It answers the registry, so a test can write the entry or the project's
+// flag again.
+func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry, opts ...legionagents.Option) *legionagents.Store {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), d.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), d.client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, opts...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

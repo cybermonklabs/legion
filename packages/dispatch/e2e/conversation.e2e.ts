@@ -1,3 +1,5 @@
+/** @stack real names resolve from the live registry; an edit after load arrives live; the prefilled
+ *  mention is sent and checked */
 import {
   type FakeSession,
   getSentMessages,
@@ -1143,22 +1145,24 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
         [start, end] as const
       );
 
-    /** Opens the editor on the comment once the blocks route has answered (the ids it carries),
-     *  makes `change`, checks the field holds `edited`, saves, and answers the `blocks` Save sent. */
+    /** Opens the editor on the comment once its body read has answered (the body, its block ids
+     *  and the ETag the save is held to), makes `change`, checks the field holds `edited`, saves,
+     *  and answers the `blocks` Save sent. A read the browser's cache answers is a `304`. */
     const saveEdit = async (change: () => Promise<void>, edited: string) => {
-      const blocksRead = page.waitForResponse(
+      const bodyRead = page.waitForResponse(
         (response) =>
           response.request().method() === "GET" &&
-          response.url().endsWith(`/api/v1/comments/${comment.id}/blocks`)
+          response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
       );
       await card.getByRole("button", { exact: true, name: "Edit" }).click();
-      expect((await blocksRead).ok()).toBe(true);
+      const read = await bodyRead;
+      expect(read.ok() || read.status() === 304).toBe(true);
       await change();
       await expect(field).toHaveValue(edited);
       const saved = page.waitForResponse(
         (response) =>
-          response.request().method() === "PATCH" &&
-          response.url().endsWith(`/api/v1/comments/${comment.id}`)
+          response.request().method() === "PUT" &&
+          response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
       );
       await card.getByRole("button", { name: "Save" }).click();
       const response = await saved;
@@ -1309,13 +1313,14 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = await expandedCommentCard(page, comment.id);
     const quote = threadReply(page, card, "Citing the second paragraph.");
-    const blocksRead = page.waitForResponse(
+    const bodyRead = page.waitForResponse(
       (response) =>
         response.request().method() === "GET" &&
-        response.url().endsWith(`/api/v1/comments/${comment.id}/blocks`)
+        response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
     );
     await card.getByRole("button", { exact: true, name: "Edit" }).click();
-    expect((await blocksRead).ok()).toBe(true);
+    const opened = await bodyRead;
+    expect(opened.ok() || opened.status() === 304).toBe(true);
     const field = card.getByLabel("Edit comment");
     const start = body.indexOf("Beta second.");
     await field.evaluate(
@@ -1330,8 +1335,8 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
     await expect(field).toHaveValue(retyped);
     const saved = page.waitForResponse(
       (response) =>
-        response.request().method() === "PATCH" &&
-        response.url().endsWith(`/api/v1/comments/${comment.id}`)
+        response.request().method() === "PUT" &&
+        response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
     );
     await card.getByRole("button", { name: "Save" }).click();
     expect((await saved).ok()).toBe(true);

@@ -18,9 +18,6 @@ import (
 	"time"
 )
 
-// event is one event of the log as the rules read it: the columns of its row they need, its
-// payload as the event wrote it, of an ask's event the ask's body, which the fill's read of the
-// log makes in SQL, and the bytes that read counted of it against the batch's bound.
 type event struct {
 	ID         int64
 	Type       string
@@ -41,8 +38,6 @@ type event struct {
 	PayloadBytes, RowBodyBytes int64
 }
 
-// version is one row of search_text_versions as the rules decide it, before the batch's insert
-// makes its vector (insertVersions).
 type version struct {
 	Kind       string  // kindIssue, kindComment, kindMessage or kindAsk
 	ID         string  // the issue's key, or the comment's, message's or ask's uuid
@@ -73,14 +68,8 @@ type version struct {
 	SpecVersion    *int32
 }
 
-// latestVersion answers an item's latest version, in the table or earlier in the batch, or nil
-// for an item that has none yet.
 type latestVersion func(kind, id string) *version
 
-// noLatest is the latestVersion of a batch that knows no version of any item: it answers nil.
 func noLatest(string, string) *version { return nil }
 
-// rule decides the version an event of its type starts, from its row, its payload and the item's
-// latest version. started is false for an event that changes none of the item's text, such as an
-// issue.updated that keeps the title.
 type rule func(e event, latest latestVersion) (v version, started bool, err error)

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Three of Dispatch's background reads now read their tables through an index, so their cost no
+  longer grows with the database, and each answers what it answered before. The Legion facts
+  consumer's read of the projects it computes probes `legion_settings`, `legion_observations` and
+  `issue_facts` once per project, where it read `legion_observations` whole for each project that
+  holds no observation. The keyword fill's reach check reads the events past its cursor through
+  the primary key under every plan, where its cached statement read `events_created_at` from its
+  start. The coverage loop's check for rows of another embedder identity reads two new partial
+  indexes of `embeddings`, `embeddings_vector_model` and `embeddings_dead_model`, where it read
+  every row of the covered kinds. Migrations `20261204071104_embeddings_vector_model` and
+  `20261204071105_embeddings_dead_model` build them concurrently at boot, outside a transaction.
+time: 2026-12-04T07:11:04Z
+custom:
+    Issue: INFRA-7788

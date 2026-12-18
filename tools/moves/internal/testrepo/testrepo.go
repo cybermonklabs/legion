@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 // Isolate sets, for the rest of the test, the environment every git and jj command runs with:
@@ -48,13 +49,42 @@ func Isolate(t testing.TB) {
 // half of the proof gone.
 func RequireJJ(t testing.TB) {
 	t.Helper()
-	if _, err := exec.LookPath("jj"); err == nil {
+	require(t, "jj", "jj is not on PATH, and on GitHub Actions the job installs it for this test", "jj is not on PATH: this test runs a jj checkout")
+}
+
+// RequireBun skips the test when bun is not on PATH, naming Bun, and fails it instead on GitHub
+// Actions, whose job installs Bun for these tests: a skip there would be a green job with
+// TypeScript's half of the proof gone.
+func RequireBun(t testing.TB) {
+	t.Helper()
+	require(t, "bun", "bun is not on PATH, and on GitHub Actions the job installs Bun for this test", "bun is not on PATH: this test runs TypeScript in Bun")
+}
+
+// require skips the test with the message skip when program is not on PATH, and fails it with
+// the message fail instead on GitHub Actions.
+func require(t testing.TB, program, fail, skip string) {
+	t.Helper()
+	if _, err := exec.LookPath(program); err == nil {
 		return
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("jj is not on PATH, and on GitHub Actions the job installs it for this test")
+		t.Fatal(fail)
 	}
-	t.Skip("jj is not on PATH: this test runs a jj checkout")
+	t.Skip(skip)
+}
+
+// Bridge requires Bun (RequireBun) and returns a context whose bridge every tsbridge.Acquire
+// under it shares, stopped when the test ends: one Bun process for the test and its subtests.
+func Bridge(t *testing.T) context.Context {
+	t.Helper()
+	RequireBun(t)
+	ctx, stop := tsbridge.With(context.Background())
+	t.Cleanup(func() {
+		if err := stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	return ctx
 }
 
 // Git runs git in dir and returns its standard output with the trailing newline removed. A
@@ -193,4 +223,31 @@ func MoveTree(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) stri
 		t.Fatal(err)
 	}
 	return out
+}
+
+// LegionCarryEnv names the legion-carry command Bazel built, by the runfiles path its target's env
+// gives it ($(rlocationpath //tools/moves/cmd/legion-carry)), so under Bazel a test runs that binary
+// from its runfiles and builds nothing with the host go.
+const LegionCarryEnv = "LEGION_CARRY_BINARY"
+
+// LegionCarry is the legion-carry command a test runs, in a directory that holds it alone, so a
+// test can put that directory first on PATH. Under Bazel (TEST_SRCDIR set) it is the binary
+// LegionCarryEnv names, and a target that names none fails the test by name rather than build the
+// command. Outside Bazel it builds the command with go from src, the command's package directory
+// relative to the test's own.
+func LegionCarry(t testing.TB, src string) string {
+	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		runfile := os.Getenv(LegionCarryEnv)
+		if runfile == "" {
+			t.Fatalf("%s is unset under Bazel: the target holds //tools/moves/cmd/legion-carry in its data and names its rlocationpath in %s", LegionCarryEnv, LegionCarryEnv)
+		}
+		return filepath.Join(srcdir, runfile)
+	}
+	bin := filepath.Join(t.TempDir(), "legion-carry")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, src)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build %s: %v\n%s", src, err, out)
+	}
+	return bin
 }

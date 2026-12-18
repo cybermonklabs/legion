@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The live proof that when an issue Legion started closes and its last run had no retro, Legion
-# runs that retro after the close, in the way it runs a production check after a merge, and that
-# the retro of an open issue whose pull request merged sends its findings to the root architect
-# the same way (INFRA-5602, A1 and A2).
+# runs that retro after the close, as it runs a production check after a merge.
+# The task of an open issue's retro whose pull request merged tells it to report an unmet
+# requirement with report_defect.
 #
 # The proof runs twenty-one steps against one booted Go daemon (`legion start`'s `run`) over a real
 # PostgreSQL and a native `nats-server`, with `liveDispatch` (the whole-daemon proofs' Dispatch
@@ -21,24 +21,27 @@
 #      open for step 10.
 #   4. backlog-then-closed: a third child run into implementing, parked in backlog (no retro task),
 #      then closed done -> implementer resumed in its kept session, retro completes.
-#   5. retro-had: a fourth child completes its retro and closes by merge -> no retro after close.
+#   5. retro-had: a fourth child completes its retro, merges and closes on its checks -> no retro
+#      after close.
 #   6. never-started: a fifth child closed before its first phase -> none.
 #   7. parent-closed: parent P held short of its first phase (blocked_by an open issue) while its
 #      child PC starts, closed done -> one retro task to P's implementer (Spawn), retro completes.
 #   8. closed-in-retro: a sixth child closed done while its retro turn runs -> completion taken
 #      200 with rating, claim and session kept with no suspend/resume/spawn, no second retro task.
-#   9. merged-early: a seventh child whose PR merges before merging -> open retro task names T's
-#      architect and the pending-sibling clause, completes, then merges closed with no second retro.
+#   9. merged-early: a seventh child whose PR merges before merging -> open retro task names
+#      report_defect and not T's architect's role topic. The retro completes, then the child
+#      closes on its checks after its merge with no second retro.
 #  17. sent-back-then-closed: another child whose retro moves work back to implementing (row
 #      ends failed, no rating), then closed done -> no retro after close.
 #  18. retro-task-held-at-close: another child signed off into its retro while its implementer
 #      runs a turn of its own, then closed done -> the retro's task the claim held reaches the
 #      agent once its turn ends, completes with rating, no other retro task.
-#  14. todo-ends-retro: another child closed (retro row starts), set back to todo (row ends
-#      stopped, no rating), then closed again before run 2's first phase -> no retro after close.
+#  14. todo-ends-retro: another child closed (retro row starts), a person's backlog and then todo,
+#      which confirms that its work never merged (row ends stopped, no rating), then closed again
+#      before run 2's first phase -> no retro after close.
 #  19. todo-drops-held-task: another child closed done while its implementer runs a turn of its
-#      own (the retro's task waits on the claim), then set back to todo (row ends stopped) -> once
-#      its turn ends the agent gets no retro task.
+#      own (the retro's task waits on the claim), then a person's backlog and then todo (row ends
+#      stopped) -> once its turn ends the agent gets no retro task.
 #  20. member-left-open: another child closed done -> one retro task, its retro left open past
 #      T's close for step 21.
 #  11. root-closed: once all children close, T starts its own first phase and a person closes T ->
@@ -47,8 +50,9 @@
 #      completes.
 #  10. member-open-at-root-close: step 3's open retro survived T's close and completes with rating.
 #  21. todo-ends-lingering-trees-last-retro: T's woken architect ends its turn, and step 20's
-#      child, the last open retro of T's lingering tree, is set back to todo (row ends stopped) ->
-#      T's architect suspended, and its stop for the hour after queued (linger_close retrosEnded).
+#      child, the last open retro of T's lingering tree, takes a person's backlog and then todo
+#      (row ends stopped) -> T's architect suspended, and its stop for the hour after queued
+#      (linger_close retrosEnded).
 #  12. root-closed-in-linger: root R2 run into implementing, parked in icebox, closed done inside
 #      its default linger -> implementer resumed in its kept session, retro completes; R2's
 #      architect woken for the finding.
@@ -59,8 +63,8 @@
 #      in a reopened tree lifecycle, retro completes.
 #  23. past-linger-todo-reserves-cleanup: root R4 with a started child closed done (retro left
 #      open), R4 closed done and its retro completed, R4's linger end brought forward, then the
-#      child set back to todo (row ends stopped) and the hour after made to pass -> R4's tree
-#      cleanup reserved.
+#      child takes a person's backlog and then todo (row ends stopped) and the hour after made to
+#      pass -> R4's tree cleanup reserved.
 #
 # Each step runs on its own, printing `== <step>` and `ok <step>` or `FAIL <step> at <assertion>`,
 # so a step that fails does not stop the next; the run exits non-zero if any step failed.
@@ -70,7 +74,7 @@
 #     bash scripts/e2e/retro-after-close.sh
 # LEGION_TEST_PG_DSN is required and names a loopback PostgreSQL server; prerequisites refuses any
 # non-loopback host with exit 2 before the driver builds or the broker starts. The broker is the
-# run's own: LEGION_E2E_NATS_BIN, or the pinned v2.15.1 installed with `go install`, started with
+# run's own: LEGION_E2E_NATS_BIN, or the v2.15.4 that packages/envoy pins, started with
 # JetStream on a port the kernel picks and stopped on any exit. RETRO_AFTER_CLOSE_EVIDENCE_DIR
 # (default a fresh directory under TMPDIR, or /tmp when unset, kept and printed) holds the
 # transcript, the nats-server's log, the daemon's own log and the driver's output.

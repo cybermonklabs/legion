@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -38,7 +39,7 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 // record gives what the index held at the cut, and the answer leaves both out (checksAtTheCut).
 // One batch reads the version and what the index recorded of its blocks, and nothing is read
 // from the live document.
-func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]model.CheckBlock, error) {
+func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	markdown, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
@@ -48,7 +49,7 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 		return nil, err
 	}
 	if len(checks) == 0 {
-		return []model.CheckBlock{}, nil
+		return []displaymodel.CheckBlock{}, nil
 	}
 	addressChecks(checks, artifact)
 	return checks, nil
@@ -56,12 +57,12 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 
 // checkBlocksOfRendering is checkBlocksIn of markdown, a rendering of document artifactID, with
 // texts the text the block index stores for each block, by id (visitTypedBlocks).
-func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]model.CheckBlock, error) {
-	var checks []model.CheckBlock
+func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+	var checks []displaymodel.CheckBlock
 	var typedTrees []typedBlockTree
 	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
 		check := docs.CheckBlockOf(node)
-		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []model.CheckResult{}
+		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []displaymodel.CheckResult{}
 		checks = append(checks, check)
 		if trees != nil {
 			typedTrees = append(typedTrees, tree)
@@ -87,18 +88,14 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 // leaves out not_counted, which the present read writes from that deploy now (markNotCounted).
 // It also leaves out, for reason E, each check's version and digest, which no record gives at
 // the cut (checkBlocksAtTheCut), and whether the words of the check moved after each result,
-// which compares them, and each check's repo, the repository its issue resolves to, which the
-// read at a cut does not resolve (it makes no comparisonReader) and which no record gives at
-// every cut: a migration filled each project's default repository, and the boot's rename pass
-// rewrites stored repository names, with no event.
-func checksAtTheCut(ctx context.Context, checks []model.CheckBlock) {
+// which compares them.
+func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 	at := elementsOf("/checks")
 	for index := range checks {
 		check := &checks[index]
 		place := at(index)
 		leaveOut(ctx, place+"/version", place+"/sha256")
 		leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
-		leaveOut(ctx, place+"/repo")
 		if validCICheck(*check, len(check.Results) > 0) {
 			leaveOut(ctx, place+"/ci")
 		}

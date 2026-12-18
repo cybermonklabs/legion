@@ -1,0 +1,20 @@
+{
+  "binary": "/usr/bin/tmux of Debian 13's tmux 3.5a-3",
+  "environment": "env -i HOME=<dir> PATH=/usr/bin:/bin TMUX_TMPDIR=<dir>, <dir> a directory of the capture's own",
+  "window": [
+    "tmux -L layout-capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
+    "tmux -L layout-capture -f /dev/null split-window -h -t capture 'sleep 600'"
+  ],
+  "version": {
+    "command": "tmux -L layout-capture -f /dev/null display-message -p -t capture '#{version}'",
+    "stdout": "3.5a\n"
+  },
+  "layout": {
+    "command": "tmux -L layout-capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+    "stdout": "537b,200x60,0,0{100x60,0,0,0,99x60,101,0,1}\n"
+  },
+  "panes": {
+    "command": "tmux -L layout-capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+    "stdout": "%0\n%1\n"
+  }
+}
