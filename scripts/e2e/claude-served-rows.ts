@@ -94,6 +94,7 @@ import {
   goneTakenUnsaved,
   goneUndecided,
   handoffMainDispatch,
+  takenIncomplete,
   undecidedLive,
 } from "./lib/served-rows-notlost";
 import { givenUpView, stopWaitView } from "./lib/served-rows-notlost-view";
@@ -801,6 +802,15 @@ const ROWS: Row[] = [
     hooks: "no: the holds are the capture's and the restart's",
     run: heldDrainKeeps,
   },
+  {
+    name: "taken-incomplete",
+    check: "c-crash-context-recovery",
+    procedure:
+      "(c-take) and C3 on the served stack: a durable take killed within its 30 s sync bound, its turn cut mid-answer (stopped) or ended by its own result after a Bash call (ended); the transcript unwritable from before F through the restart, a storage fault that outlasts it, since otherwise the start's lost-row repair writes F's turn back and the restart takes F whole; the repair stays owed, nothing replays, the plugin posts the restart's turn_incomplete report once, and F's card, live row and Inbox thread read its words",
+    hooks:
+      "no: the kill waits for the take and, in the ended part, for the turn's own result, which the hooks only move later",
+    run: takenIncomplete,
+  },
 ];
 
 // Each control is a patch under claude-served-rows/controls/ that the shell applies to the
@@ -826,6 +836,8 @@ const CONTROLS: Record<string, string[]> = {
   "relay-counts-unrecorded": ["unrecorded-refused"],
   "stop-skips-unrecorded": ["unrecorded-stopped"],
   "no-handoff-record": ["gone-undecided"],
+  "gone-unwritten-not-delivered": ["gone-undecided"],
+  "gone-expires-recorded-handoff": ["gone-undecided"],
   "handoff-before-queue": ["gone-never-handed"],
   "handoff-held-on-no-route": ["handoff-main-dispatch"],
   "layout-waiting-beside": ["undecided-live"],
@@ -918,6 +930,10 @@ const CONTROLS: Record<string, string[]> = {
   "cancel-drop-no-withdrawal": ["unread-absent"],
   "coded-reply-no-reason": ["legacy-unknown"],
   "drain-clears-holds": ["held-drain-keeps"],
+  "thread-taken-no-status": ["taken-incomplete"],
+  "taken-ended-reads-stopped": ["taken-incomplete"],
+  "taken-incomplete-reads-unsaved": ["taken-incomplete"],
+  "taken-incomplete-unposted": ["taken-incomplete"],
 };
 
 // The rows a run on main's whole stack runs (claude-served-rows.sh --main-stack): past its anchor,

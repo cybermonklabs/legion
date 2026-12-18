@@ -13,7 +13,7 @@
 # Dispatch as a tmux deployment's do, through DISPATCH_URL and DISPATCH_TOKEN_FILE, here given as
 # provider keys: a daemon with a dispatch_url opens the workflow, which logs in as GitHub Apps.
 #
-# Cases (UPGRADE_ROW_CASES, comma-separated; A,W by default):
+# Cases (UPGRADE_ROW_CASES, comma-separated; A,W,R by default):
 #   A  the daemon built at UPGRADE_ROW_OLD_ROOT starts the pane with claude-envoy 7.3.0
 #      (UPGRADE_ROW_LEGACY_TGZ, held to its sha256) in LEGION_CLAUDE_PLUGIN_DIR; that daemon
 #      stops, the directory takes this checkout's plugin, and this checkout's daemon boots on the
@@ -49,14 +49,14 @@
 #
 # Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT (for C, D, N and O, a checkout
 # of main's merge base with HEAD), UPGRADE_ROW_LEGACY_TGZ (a published claude-envoy package held to
-# its sha256: 7.3.0 for A and W, 8.3.3 for E, 9.0.2 for F), UPGRADE_ROW_EVIDENCE (kept),
+# its sha256: 7.3.0 for A, M, R and W, 8.3.3 for E, 9.0.2 for F), UPGRADE_ROW_EVIDENCE (kept),
 # UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read only where no tmux is on PATH),
 # LEGION_TEST_PG_DSN (a loopback PostgreSQL the run creates and drops its databases on).
 set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
 . "$(dirname "$0")/lib/subreaper.sh"
 
-cases=${UPGRADE_ROW_CASES:-A,W}
+cases=${UPGRADE_ROW_CASES:-A,W,R}
 pin=${UPGRADE_ROW_PIN:-}
 old_root=${UPGRADE_ROW_OLD_ROOT:-}
 legacy_tgz=${UPGRADE_ROW_LEGACY_TGZ:-}

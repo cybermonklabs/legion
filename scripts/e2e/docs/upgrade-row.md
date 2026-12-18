@@ -7,10 +7,10 @@
   Manual, never CI: it builds two daemons and the whole stack and fetches Claude Code, so it runs in a build Job.
 
 ```sh
-UPGRADE_ROW_CASES=A,W UPGRADE_ROW_PIN=2.1.311 UPGRADE_ROW_OLD_ROOT=<checkout of 9e78cb99> \
+UPGRADE_ROW_CASES=A,W,R UPGRADE_ROW_PIN=2.1.311 UPGRADE_ROW_OLD_ROOT=<checkout of 9e78cb99> \
   UPGRADE_ROW_LEGACY_TGZ=<sjawhar-claude-envoy-7.3.0.tgz> UPGRADE_ROW_TMUX_SRC=<tmux sources> \
   LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
-  bash scripts/e2e/upgrade-row.sh     # → "upgrade row: A/A0 PASS, …, W/session PASS", exit 0
+  bash scripts/e2e/upgrade-row.sh     # → "upgrade row: A/A0 PASS, …, R/session PASS", exit 0
 ```
 
 ## The cases
@@ -105,10 +105,10 @@ It records the plugin once the wrapper has exec'd `bun`, so the record names `bu
 
 | input | default | meaning |
 | :--- | :--- | :--- |
-| `UPGRADE_ROW_CASES` | `A,W` | the cases, comma-separated |
+| `UPGRADE_ROW_CASES` | `A,W,R` | the cases, comma-separated |
 | `UPGRADE_ROW_PIN` | required | Claude Code `2.1.310` or `2.1.311` |
 | `UPGRADE_ROW_OLD_ROOT` | required | a checkout of the old daemon's commit; for C, D, N and O, of `main`'s merge base with this checkout |
-| `UPGRADE_ROW_LEGACY_TGZ` | required for A, W, E and F | the published claude-envoy package: 7.3.0 for A and W, 8.3.3 for E, 9.0.2 for F |
+| `UPGRADE_ROW_LEGACY_TGZ` | required for A, M, R, W, E and F | the published claude-envoy package: 7.3.0 for A, M, R and W, 8.3.3 for E, 9.0.2 for F |
 | `UPGRADE_ROW_EVIDENCE` | a fresh directory under `TMPDIR` | where the evidence is kept |
 | `UPGRADE_ROW_TMUX_SRC` | unset | tmux sources for `lib/build-tmux.sh`, read only where no tmux is on `PATH` |
 | `LEGION_TEST_PG_DSN` | required | a loopback PostgreSQL where the run creates and drops a database for Dispatch and one for each case |
@@ -122,7 +122,7 @@ legion-remote-test.sh --one-shot --ref <commit> --second-ref <old daemon> --name
   --cpus 4 --cpu-request 2 --mem 8Gi --mem-request 4Gi --deadline 7200 \
   --input tmuxsrc.tgz=<object>#<generation>@<sha256> --input legacy.tgz=<object>#<generation>@<sha256> \
   --artifacts /work/upgrade-row --out <log> \
-  --sh 'UPGRADE_ROW_CASES=A,W UPGRADE_ROW_PIN=2.1.311 UPGRADE_ROW_OLD_ROOT="$RT_SECOND_ROOT" UPGRADE_ROW_LEGACY_TGZ="$RT_INPUTS/legacy.tgz" UPGRADE_ROW_TMUX_SRC="$RT_INPUTS/tmuxsrc.tgz" UPGRADE_ROW_EVIDENCE=/work/upgrade-row/evidence bash scripts/e2e/upgrade-row.sh'
+  --sh 'UPGRADE_ROW_CASES=A,W,R UPGRADE_ROW_PIN=2.1.311 UPGRADE_ROW_OLD_ROOT="$RT_SECOND_ROOT" UPGRADE_ROW_LEGACY_TGZ="$RT_INPUTS/legacy.tgz" UPGRADE_ROW_TMUX_SRC="$RT_INPUTS/tmuxsrc.tgz" UPGRADE_ROW_EVIDENCE=/work/upgrade-row/evidence bash scripts/e2e/upgrade-row.sh'
 ```
 
 For C, D, N and O the second ref is `main`'s merge base with the commit, `git merge-base origin/main <commit>` after `git fetch origin main`, and the run needs no package.
