@@ -242,12 +242,16 @@
 # A scenario measures its rule only if a label whose skills lack the rule scores lower than one
 # whose skills state it. So every comparison carries an ablate label: a checkout of the head with
 # the scenario's scored rule deleted from its skills, never committed. measure-before-ask is the
-# instrument: gate 2 lives in the dispatch skill alone, and its ablate arm scores below the head.
-# ask-on-message and tester-proof are controls: their rules also live in dispatch-first and
-# `dispatch ask --help`, and in the tester role prompt, so ablate scores as the head does
-# and they cannot detect a lost skill rule. A new scenario is an instrument only once an ablate
-# arm has scored lower on it. A label's cuts are its patch's (label-checkouts.sh), and its runs
-# show that the patch cuts the rule: the label scores below the head.
+# instrument: its ablate arm scored below the head. The parts of its rule that the count scores
+# (the population's size in the question, drop an option that cannot fix most of it, never offer
+# it cut down) are in `dispatch ask --help` ("Measure what you can first"), and skill://asking-well
+# holds the general rule, so an ablate patch must cut both for the arm to lack it.
+# ask-on-message and tester-proof are controls: their rules also live in `dispatch ask --help`
+# ("answerable from its own text and anchor alone") and in the tester role prompt, so ablate
+# scores as the head does and they cannot detect a lost skill rule. A new scenario is an
+# instrument only once an ablate arm has scored lower on it. A label's cuts are its patch's
+# (label-checkouts.sh), and its runs show that the patch cuts the rule: the label scores below the
+# head.
 #
 # A batch's services are a Postgres, a NATS, and the Envoy listener built from this checkout. The
 # Postgres and the NATS are two containers the batch starts and removes, or, when
@@ -303,8 +307,8 @@
 #                                 one provider block is the model stand-in (install_standin_route),
 #                                 which model-standin.ts serves for each run of a scored scenario,
 #                                 and its built-from's model line names it. standin-report is the
-#                                 same route for a path check: the stand-in plays the calls of
-#                                 <run>/standin-script.json, which run_forward writes
+#                                 same route for a path check: the stand-in plays the calls of the
+#                                 run's standin-script.json, which run_forward writes (forward_script)
 # `judge` and `judge-omp` use Docker when it is on PATH, or bubblewrap with a memory cap.
 # `judge-image` needs Docker.
 # Optional:
@@ -672,7 +676,7 @@ judge_model=anthropic/$route_model_id
 judge_thinking=high
 # The Docker judge image, by digest: Ubuntu 24.04, whose glibc runs the
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
-# digest, which image-publish.yaml's ci-images job publishes from .github/ci-images.yaml.
+# digest, which image-publish.yaml's ci-images job copies from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 # The superpowers skills a spec run's profile holds as its own user skills (cmd_profile).
 superpowers_skills=(writing-plans brainstorming)
@@ -737,7 +741,7 @@ R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid='' entry_pid=''
 owned_cgroup=''
 S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
-run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl)
+run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl standin-script.json)
 
 run_logs_dir() {
   printf '%s/run-logs/%s\n' "$work" "${1##*/}"
@@ -3829,15 +3833,17 @@ forward_results() {
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$1") 2>&1
 }
 
-# forward_script writes $R/standin-script.json, which the model stand-in plays in its mode
+# forward_script writes standin-script.json, which the model stand-in plays in its mode
 # standin-report (model-standin.ts): the issue's report_defect, with path_check_defect and the
-# head of ready.json, and then the retro's completion.
+# head of ready.json, and then the retro's completion. The stand-in reads it beside its own log,
+# $evidence/model-standin.jsonl (route_scored_model), in the run's service logs, which is where
+# the path check (score.ts pathCheck) reads it too.
 forward_script() {
   jq -n --slurpfile request "$R/daemon-request.json" --slurpfile ready "$R/ready.json" --arg defect "$path_check_defect" '
     {calls: [
       {tool: "legion", input: {op: "report_defect", issue: $request[0].issue, defect: $defect, head: $ready[0].head}},
       {tool: "legion", input: {op: "handoff_complete", summary: "path check", plan_rating: 3, plan_reason: "path check"}}]}' \
-    >"$R/standin-script.json"
+    >"$evidence/standin-script.json"
 }
 
 # forward_sessions prints the pane's transcript directory, or fails if it is not known.
