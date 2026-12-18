@@ -53,3 +53,11 @@ func setAsideWords(approved string, pr PullRequest) string {
 func stuckRoleMessageWords(reason string) string {
 	return "The round you approved is stuck: " + reason + "."
 }
+
+// roundWords is what the work point of the obligation of task's review round at place tells its
+// reviewer (openRound): neutral, so it is right for an approval waiting on GitHub too.
+func roundWords(task string, place int64) string {
+	return fmt.Sprintf("task %s's review round at place %d has answered nothing: no task moved and none returned. "+
+		"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. "+
+		"The architect is told if the round stays open.", task, place)
+}

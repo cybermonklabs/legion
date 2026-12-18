@@ -1805,3 +1805,126 @@ var r3gWorkflowGateRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Ga
 func TestLean_GateRules_mergeAttested_reads(t *testing.T) {
 	r3gWorkflowGateRules.Check(t, "Workflow.SettleAttest.mergeAttested_reads")
 }
+
+var mergedRejectionRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedRejectionRules",
+	"Workflow.MergedRejectionRules.rejectedAttestation_rule",
+	"Workflow.MergedRejectionRules.tellRejection_rule")
+
+func TestLean_MergedRejectionRules_rejectedAttestation_rule(t *testing.T) {
+	mergedRejectionRules.Check(t, "Workflow.MergedRejectionRules.rejectedAttestation_rule")
+}
+
+func TestLean_MergedRejectionRules_tellRejection_rule(t *testing.T) {
+	mergedRejectionRules.Check(t, "Workflow.MergedRejectionRules.tellRejection_rule")
+}
+
+var faultsMergedReturns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedReturns",
+	"Workflow.Faults.MergedReturns.facts",
+	"Workflow.Faults.MergedReturns.lengths",
+	"Workflow.Faults.MergedReturns.controls",
+	"Workflow.Faults.MergedReturns.refutes_ownTester",
+	"Workflow.Faults.MergedReturns.refutes_ownReviewer",
+	"Workflow.Faults.MergedReturns.refutes_plainTester",
+	"Workflow.Faults.MergedReturns.refutes_attesterMerged",
+	"Workflow.Faults.MergedReturns.refutes_inputsMerged",
+	"Workflow.Faults.MergedReturns.refutes_noPull",
+	"Workflow.Faults.MergedReturns.refutes_closedPull",
+	"Workflow.Faults.MergedReturns.refutes_rule")
+
+func TestLean_Faults_MergedReturns_facts(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.facts")
+}
+
+func TestLean_Faults_MergedReturns_lengths(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.lengths")
+}
+
+func TestLean_Faults_MergedReturns_controls(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.controls")
+}
+
+func TestLean_Faults_MergedReturns_refutes_ownTester(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_ownTester")
+}
+
+func TestLean_Faults_MergedReturns_refutes_ownReviewer(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_ownReviewer")
+}
+
+func TestLean_Faults_MergedReturns_refutes_plainTester(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_plainTester")
+}
+
+func TestLean_Faults_MergedReturns_refutes_attesterMerged(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_attesterMerged")
+}
+
+func TestLean_Faults_MergedReturns_refutes_inputsMerged(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_inputsMerged")
+}
+
+func TestLean_Faults_MergedReturns_refutes_noPull(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_noPull")
+}
+
+func TestLean_Faults_MergedReturns_refutes_closedPull(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_closedPull")
+}
+
+func TestLean_Faults_MergedReturns_refutes_rule(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_rule")
+}
+
+var faultsMergedRejection = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedRejection",
+	"Workflow.Faults.MergedRejection.facts",
+	"Workflow.Faults.MergedRejection.controls",
+	"Workflow.Faults.MergedRejection.refutes_rejection",
+	"Workflow.Faults.MergedRejection.refutes_site4",
+	"Workflow.Faults.MergedRejection.refutes_tell",
+	"Workflow.Faults.MergedRejection.refutes_tell_undecided",
+	"Workflow.Faults.MergedRejection.copy_keeps")
+
+func TestLean_Faults_MergedRejection_facts(t *testing.T) {
+	faultsMergedRejection.Check(t, "Workflow.Faults.MergedRejection.facts")
+}
+
+func TestLean_Faults_MergedRejection_controls(t *testing.T) {
+	faultsMergedRejection.Check(t, "Workflow.Faults.MergedRejection.controls")
+}
+
+func TestLean_Faults_MergedRejection_refutes_rejection(t *testing.T) {
+	faultsMergedRejection.Check(t, "Workflow.Faults.MergedRejection.refutes_rejection")
+}
+
+func TestLean_Faults_MergedRejection_refutes_site4(t *testing.T) {
+	faultsMergedRejection.Check(t, "Workflow.Faults.MergedRejection.refutes_site4")
+}
+
+func TestLean_Faults_MergedRejection_refutes_tell(t *testing.T) {
+	faultsMergedRejection.Check(t, "Workflow.Faults.MergedRejection.refutes_tell")
+}
+
+func TestLean_Faults_MergedRejection_refutes_tell_undecided(t *testing.T) {
+	faultsMergedRejection.Check(t, "Workflow.Faults.MergedRejection.refutes_tell_undecided")
+}
+
+func TestLean_Faults_MergedRejection_copy_keeps(t *testing.T) {
+	faultsMergedRejection.Check(t, "Workflow.Faults.MergedRejection.copy_keeps")
+}
+
+var faultsMergedStands = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedStands",
+	"Workflow.Faults.MergedStands.controls",
+	"Workflow.Faults.MergedStands.refutes_settle",
+	"Workflow.Faults.MergedStands.refutes_pull_request")
+
+func TestLean_Faults_MergedStands_controls(t *testing.T) {
+	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.controls")
+}
+
+func TestLean_Faults_MergedStands_refutes_settle(t *testing.T) {
+	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.refutes_settle")
+}
+
+func TestLean_Faults_MergedStands_refutes_pull_request(t *testing.T) {
+	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.refutes_pull_request")
+}

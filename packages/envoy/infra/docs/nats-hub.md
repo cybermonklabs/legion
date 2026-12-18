@@ -155,9 +155,11 @@ It refuses:
   session's consumer. Set `githubWebhook: true` beside it on the user of the one listener that
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
-  GitHub's lane, `notifications.github.>`. Every other set denies that lane, so the server
-  refuses every GitHub event a webhook listener publishes as a user without the flag, its webhook
-  deliveries and its CI settlements alike.
+  GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
+  create the `ENVOY_CI_EVENTS` stream. Every other set denies GitHub's lane, and every other set
+  but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
+  listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
+  its CI-lane publishes alike.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
@@ -932,6 +934,14 @@ settlements alike, until the input is set. The auth service answers a connection
 sets, deny included, since it and the hub's renderer both read `natsgrant`. It denies GitHub's
 lane to a `listener` entry of `BROKER_NATS_SERVICES`, so list a listener that receives GitHub's
 webhook through it as a `webhook-listener` entry, whose grant publishes that lane.
+The release that adds the CI lane adds `notifications.ci.>` to the publish deny of
+`ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, a subscribe deny of it to
+`HostPermissions`, and the `ENVOY_CI_EVENTS` stream's info and create to
+`WebhookListenerHostPermissions`; `DispatchPermissions` keeps the lane open (see
+[Permission sets](../README.md#permission-sets)). That changes the rendered users of every hub with
+a `listener`, a `machineId` or a `listenerMachineId` user: upgrading such a hub to it replaces its
+VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
+its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the

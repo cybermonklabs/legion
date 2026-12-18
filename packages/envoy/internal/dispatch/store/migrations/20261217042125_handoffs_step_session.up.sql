@@ -1,4 +1,4 @@
--- 20261217230839_handoffs_step_session.up.sql
+-- 20261217042125_handoffs_step_session.up.sql
 --
 -- Gives a handoff the session of the step it reports. The Legion daemon of an issue's own project
 -- writes the handoff a step's completion carries once that step's own session is gone, and it
@@ -20,7 +20,7 @@
 -- release writes the column:
 --   alter table handoffs drop constraint handoffs_step_session_check;
 --   alter table handoffs drop column step_session;
---   delete from schema_migrations where version = 20261217230839;
+--   delete from schema_migrations where version = 20261217042125;
 -- That loses which session each daemon-written handoff reports, which nothing else holds. With the
 -- version row deleted, the next boot of a release that carries this migration adds the column
 -- again, empty, so those handoffs then read as written by the daemon for no named step.

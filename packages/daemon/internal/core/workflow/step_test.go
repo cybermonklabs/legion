@@ -1503,10 +1503,10 @@ func sequences() []sequence {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.Rows[3] = reviewedRow(DecisionApproved, "h1")
 					s.MovedAt = 200
-					s.LastEffect = 1
+					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
 					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2: a push since may have changed code, so only an APPROVE of h2 or a REQUEST_CHANGES ends the round",
-					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}}},
+					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
 			},
 		},
 		{
@@ -1518,10 +1518,10 @@ func sequences() []sequence {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.Rows[3] = reviewedRow("", "")
 					s.MovedAt = 200
-					s.LastEffect = 1
+					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
 					Why:     undecidedPrefix + "h2" + undecidedSuffix,
-					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}}},
+					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
 			},
 		},
 		{
@@ -1566,15 +1566,15 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "the implementer's completion with no pull request recorded moves nothing",
-			control: "the implementer's completion moves on with no pull request recorded",
+			// LEGION 2026-12-17 23:07Z (INFRA-3570): taken, the completion would move nothing and tell no one,
+			// so the refusal is the implementer's next move.
+			name:    "the implementer's completion with no pull request recorded is refused and records nothing",
+			control: "the implementer's completion moves on with no pull request recorded; or it is taken and moves nothing",
 			start:   atImplementing(PullRequest{}),
 			steps: []step{
-				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) {
-					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
-					s.Rows = append(s.Rows, implementerRow(200))
-					s.MovedAt = 200
-				}), nil},
+				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) { s.LastEffect = 1 }),
+					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "no pull request of task a's branch is recorded, so this completion cannot move the task; "+
+						"nothing was recorded. Open the pull request and complete again.")}},
 			},
 		},
 		{

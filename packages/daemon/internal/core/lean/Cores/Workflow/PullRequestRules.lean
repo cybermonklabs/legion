@@ -117,8 +117,16 @@ def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
     notice := { (default : Notice) with
       to := s.owner, kind := NoticePullRequestMissing, task := T.id, place := T.«at»,
       why := pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer } }
+/-- LEGION's rule of 2026-12-17 22:52Z (INFRA-3570), which doc.go:667-674 does not hold yet: no step changes a task
+whose own pull request merged to main except to close it, so a task whose steps passed and whose own pull request
+merged to main (`onMainByOwnPullRequest`, a merge into another issue's branch is none) stands as on main, and its own
+pull request's event moves nothing. -/
+def StandsOnMain (T : Task) : Prop := onMainByOwnPullRequest T = true ∧ stepsPassed T = true
 
-/-- The whole output doc.go:667-674 gives a pull request event `p` at time `t` in the state `s`. -/
+instance (T : Task) : Decidable (StandsOnMain T) := by unfold StandsOnMain; infer_instance
+
+/-- The whole output doc.go:667-674 gives a pull request event `p` at time `t` in the state `s`, with LEGION's case
+of a task that stands as on main (`StandsOnMain`). -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
   -- "changes nothing where p is not Own"
   if ¬ Own s p then (s, [])
@@ -128,7 +136,9 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
     | some ti =>
       let T := s.tasks.getD ti default
       let row := implementerRow s T
-      if Judged T row then
+      -- LEGION 2026-12-17 22:52Z: a task that stands as on main is not moved
+      if StandsOnMain T then (recorded s p, [])
+      else if Judged T row then
         if row.commit = p.pullRequest.head then
           -- "where the tree does not linger and PullRequest lets an implementation move"
           if s.lingers = false ∧ LetsMove p.pullRequest then moved s t p ti T row
@@ -253,6 +263,14 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
     | some ti =>
       simp only []
       generalize s.tasks.getD ti default = T
+      by_cases hM : StandsOnMain T
+      · have hM' : (onMainByOwnPullRequest T && stepsPassed T) = true := by
+          simp only [Bool.and_eq_true]; exact hM
+        simp only [hM', hM, ↓reduceIte, ite_self]
+        rfl
+      have hM' : (onMainByOwnPullRequest T && stepsPassed T) = false := by
+        cases h1 : onMainByOwnPullRequest T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
+      simp only [hM', hM, Bool.false_eq_true, ↓reduceIte]
       simp only [CaseRules.standing_rule, CaseRules.rolePlace_rule, CaseRules.entryRun_rule]
       rw [rowAt_eq]
       unfold implementerRow

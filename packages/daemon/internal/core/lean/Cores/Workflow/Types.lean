@@ -136,6 +136,8 @@ structure ReviewDecision where
 structure PullRequest where
   state : String
   head : String
+  /-- GitHub's draft flag, `record.PullRequest.Draft`: a linked draft merges in no review round (`mergesInRound`). -/
+  draft : Bool
   repo : String
   number : Int64
   task : String

@@ -396,6 +396,27 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 		containsAttestationHeads(stored, task, evidence), err
 }
 
+// ownPullRequestMerged is whether task's own pull request merged as the issue's work, whoever merged
+// it (record.IssueMerged). A merge into another issue's branch is no such merge.
+func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
+	s, _ := scopeOn(issue, stored, task.Task)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	return err == nil && record.IssueMerged(pr), err
+}
+
+// inputDone is whether need holds no stopped merge (stoppedMergeVerifies): it is done, or its steps
+// passed and its own pull request merged, so it stands as merged, as the workflow core's gate reads
+// it (core/workflow's inputDone).
+func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
+	if need.State == record.TaskDone {
+		return true, nil
+	}
+	if !need.State.StepsPassed() {
+		return false, nil
+	}
+	return e.ownPullRequestMerged(ctx, tx, issue, stored, need)
+}
+
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	position := task.Place.Position

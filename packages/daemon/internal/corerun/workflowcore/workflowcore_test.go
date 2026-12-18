@@ -3,6 +3,7 @@ package workflowcore_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -270,24 +271,35 @@ func TestARestartBetweenEventsKeepsEveryOwedTask(t *testing.T) {
 }
 
 // A report of the owed step taken before its task's delivery closes the task's wait as advanced,
-// and the close settles the owed task the runner kept.
+// and the close settles the owed task the runner kept. The task's pull request stands open at the
+// report's commit, since an implementer's completion that no pull request lets move is refused
+// (HANDOFF_NO_PULL_REQUEST), so the task moves on and its tester's start is the one owed after it.
 func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	owe := workflowEffects(r.apply(report.Key, workflow.NewReport(0, report)).Effects)[0]
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
 	implemented := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: owe.Owe.Claim,
 		Role: string(claim.RoleImplementer), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2",
 		Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement", Version: 1, Session: "ses-implementer"}
 	got := r.apply(implemented.Key, workflow.NewReport(0, implemented))
-	if effects := workflowEffects(got.Effects); len(effects) != 0 {
-		t.Fatalf("the implementer's report emitted workflow effects %+v, want its close consumed into the table", effects)
+	effects := workflowEffects(got.Effects)
+	kinds := make([]workflow.EffectKind, len(effects))
+	for i, effect := range effects {
+		kinds[i] = effect.Kind
+	}
+	if !slices.Equal(kinds, []workflow.EffectKind{workflow.EffectOweTask, workflow.EffectNotice, workflow.EffectEndStep}) ||
+		effects[0].Owe.Role != string(claim.RoleTester) {
+		t.Fatalf("the implementer's report emitted workflow effects %+v, want its close consumed into the table and the move on: the tester's owed start, the phase notice and the step's end", effects)
 	}
 	r.requireTableEntry(composed.ID{Kind: workflow.ObligationStep, Subject: "LEGION-208/default/2/implementer/1", Episode: int64(owe.ID)}, false)
-	if owed := r.load(workflow.NewRestart(0)).Owed; owed != nil {
-		t.Fatalf("after the report the issue owes %+v, want nothing", owed)
+	for _, owed := range r.load(workflow.NewRestart(0)).Owed {
+		if owed.Effect == owe.ID {
+			t.Fatalf("after the report the issue still owes the implementer's start: %+v", owed)
+		}
 	}
-	if kept := r.keptIDs(); len(kept) != 0 {
-		t.Fatalf("kept effects = %v, want none after the report", kept)
+	if kept := r.keptIDs(); len(kept) != 1 || kept[0] != effects[0].ID {
+		t.Fatalf("kept effects = %v, want only the tester's owed start %d after the report", kept, effects[0].ID)
 	}
 }
 
@@ -308,9 +320,11 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 			Body: `{"head":"c3"}`, Write: workflow.WriteWritten, Record: "rec-review", Version: 1, Session: "ses-reviewer"}
 		got := r.apply(reviewed.Key, workflow.NewReport(0, reviewed))
 		effects := workflowEffects(got.Effects)
-		if len(effects) != 1 || effects[0].Kind != workflow.EffectNotice || effects[0].Notice.Kind != workflow.NoticeReviewStuck ||
-			effects[0].Notice.Topic == "" || effects[0].Notice.Summary == "" {
-			t.Fatalf("the reviewer's report emitted %+v, want the review-stuck notice naming the reviewer's topic and the completion", got.Effects)
+		// The round answers nothing, so the review-stuck notice is followed by the round's ask (site
+		// (ii)), which the runner sends nothing for at once (TestARoundIsNotSentAtOnce).
+		if len(effects) != 2 || effects[0].Kind != workflow.EffectNotice || effects[0].Notice.Kind != workflow.NoticeReviewStuck ||
+			effects[0].Notice.Topic == "" || effects[0].Notice.Summary == "" || effects[1].Kind != workflow.EffectRound {
+			t.Fatalf("the reviewer's report emitted %+v, want the review-stuck notice naming the reviewer's topic and the completion, then the round", got.Effects)
 		}
 		n := effects[0].Notice
 		r.requireNotice(record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: n.Summary, Reason: n.Why, Topic: n.Topic})

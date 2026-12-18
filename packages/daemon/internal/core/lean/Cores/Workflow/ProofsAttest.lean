@@ -15,17 +15,24 @@ set_option linter.unusedSimpArgs false
 
 /-! ## A round's rejection -/
 
+/-- What `rejectedAttestation` writes: only evidence; nothing where it returns no work; and, where `t`'s own pull
+request has not merged to main (LEGION 2026-12-17 22:52Z: no rejection returns a task whose own pull request merged to
+main), no evidence and a return for a task that implements or a step that attests nothing. -/
 theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     EvidenceOnly st (rejectedAttestation st t row).2 ∧
     ((rejectedAttestation st t row).1 = false → (rejectedAttestation st t row).2 = st) ∧
-    ((implements t = true ∨ attestedInputs st.s t t.«at» = []) → rejectedAttestation st t row = (true, st)) := by
+    (onMainByOwnPullRequest t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+      rejectedAttestation st t row = (true, st)) := by
   unfold rejectedAttestation
   simp only [Id.run_pure, Id.run_bind]
   split
-  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ => rfl⟩
+  · rename_i hm
+    exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => absurd hm (by simp [h])⟩
+  split
+  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ _ => rfl⟩
   rename_i hi
   split
-  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ => rfl⟩
+  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ _ => rfl⟩
   rename_i hn
   have hcontra : ¬ (implements t = true ∨ attestedInputs st.s t t.«at» = []) := by
     rintro (h | h)
@@ -34,18 +41,59 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
   split
   · refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
       (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
-        ((implements t = true ∨ attestedInputs st.s t t.«at» = []) → d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
+        (onMainByOwnPullRequest t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+          d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
     · intro id b hb
       repeat' split
       all_goals simp only [ForInStep.run]
       all_goals first | exact Or.inr rfl | exact Or.inl rfl | exact hb
     · rintro p (hp | hp) <;> simp only [hp]
-      · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ => rfl⟩
-      · exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => absurd h hcontra⟩
+      · exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun _ h => absurd h hcontra⟩
+      · exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun _ h => absurd h hcontra⟩
   repeat' split
   all_goals first
-    | exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => absurd h hcontra⟩
-    | exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun h => absurd h hcontra⟩
+    | exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun _ h => absurd h hcontra⟩
+    | exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ h => absurd h hcontra⟩
+
+/-- What LEGION's rejection that returns nothing tells (2026-12-17 22:48Z (i)(b), (iii), (iv)): at most one role
+message, to the reviewer's role. -/
+def ReviewerTells (l : List Effect) : Prop :=
+  l.length ≤ 1 ∧ ∀ f ∈ l, f.kind = EffectRoleMessage ∧ f.message.role = Reviewer
+
+/-- A step that writes only the state's told records and its effect allocator, and appends only the reviewer's tell
+(`ReviewerTells`). -/
+def TellsOnly (st p : Stepping) : Prop :=
+  (∃ told last, p.s = { st.s with told, lastEffect := last }) ∧
+  (∃ msgs, p.effects = st.effects ++ msgs ∧ ReviewerTells msgs) ∧ p.«at» = st.«at»
+
+theorem TellsOnly.refl (st : Stepping) : TellsOnly st st :=
+  ⟨⟨st.s.told, st.s.lastEffect, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
+
+theorem TellsOnly.tasks {st p : Stepping} (h : TellsOnly st p) : p.s.tasks = st.s.tasks := by
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := h
+  rw [hs]
+
+/-- `tellReviewerOnce` writes its told record and tells the reviewer by a role message, or does nothing. -/
+theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
+    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind words) := by
+  unfold tellReviewerOnce
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact TellsOnly.refl st
+  · split
+    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
+
+/-- `tellRejection` tells only (`TellsOnly`). -/
+theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    TellsOnly st (tellRejection st t row other) := by
+  unfold tellRejection
+  split
+  · exact tellReviewerOnce_shape _ _ _ _ _ _
+  · exact TellsOnly.refl st
+
+theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    (tellRejection st t row other).s.tasks = st.s.tasks := (tellRejection_shape st t row other).tasks
 
 
 /-! ## A return of failed inputs -/
