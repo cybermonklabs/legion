@@ -23,7 +23,9 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * failing row and never an error its caller has to handle: `measureCapabilities` never throws.
  * Each row's detail leaves as its check found it: the daemon
  * (`packages/daemon/internal/capabilities`) cleans every detail it takes to one line with no
- * credential in it before it keeps, logs or shows a report. Every collaborator a check needs is
+ * credential in it before it keeps, logs or shows a report, since the report reaches the
+ * daemon's state route, which every role of the project reads with its own secret and Dispatch
+ * reads with its read-only bearer. Every collaborator a check needs is
  * behind `CapabilityHost`, so a test fakes it; `ompCapabilityHost()` is the production one.
  */
 

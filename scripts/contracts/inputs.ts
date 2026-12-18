@@ -299,6 +299,12 @@ export function generatorInputs(root: string, steps: Step[]): GeneratorInputs {
     } = JSON.parse(asked.stdout) as Record<(typeof GO_ENV)[number], string>;
     if (!goroot || !tools || !values.GOVERSION)
       throw new Error("go env did not identify the generator's toolchain");
+    // -modcacherw only leaves the module cache writable, which changes no byte a step writes.
+    // The Bazel go tool sets it (bazel/tools/with-tools.sh); the same SDK reuses the stamp.
+    values.GOFLAGS = (values.GOFLAGS ?? "")
+      .split(/\s+/)
+      .filter((flag) => flag !== "" && flag !== "-modcacherw")
+      .join(" ");
     add(`${index}/go`, join(goroot, "bin/go"));
     add(`${index}/gofmt`, join(goroot, "bin/gofmt"));
     for (const tool of ["compile", "link", "asm", "cgo"])

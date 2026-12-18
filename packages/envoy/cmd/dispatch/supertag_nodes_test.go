@@ -204,12 +204,16 @@ const (
 // through releaseBeforePlanRole, 20261129151022_graph_supertags_decision_reading among them: the
 // store of the release before, which meets the three as its pending type migrations.
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them with every type
-// migration after the backfill over a store that holds none of them. The runner applies them
-// and every later migration in version order, and the store must build the file's schema and keep
-// what the backfill wrote, as in that test. The control is 20261201193844 with one block type, check
-// say, left at version 14 in its row and in its tuple: run over the store of the release before, it
-// leaves check at 14, below the file's 15, and this test fails naming check
-// (requireEveryBlockTypeCarriesTheFilesVersion).
+// migration after the backfill over a store that holds none of them. The runner applies the
+// migrations through planRoleTypeMigration, and every block type must carry 13, then those through
+// versionFifteenTypeMigration, and every block type must carry 15, then every later migration in
+// version order, 20261211221433_graph_supertags_check_branches among them, and the store must build
+// the file's schema and keep what the backfill wrote, as in that test. Each control fails at its own
+// check, before a later type migration moves the types again: a plan_role migration that puts
+// plan_role at version 6 and moves no other block type leaves plan_role at 6 and the seven other
+// types at 12, and 20261201193844 with one block type, check say, left at version 14 in its row and
+// in its tuple leaves check at 14; each check names the type it finds below its version
+// (requireEveryBlockTypeCarriesVersion).
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -223,8 +227,16 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
 	}
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
+	if err := database.MigrateThrough(ctx, planRoleTypeMigration); err != nil {
+		t.Fatalf("apply the migrations through %d over %s: %v", planRoleTypeMigration, over, err)
+	}
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 13)
+	if err := database.MigrateThrough(ctx, versionFifteenTypeMigration); err != nil {
+		t.Fatalf("apply %d, %d and the migrations through %d over %s: %v", planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration, over, err)
+	}
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 15)
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d, %d, %d and the migrations after them over %s: %v", planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration, over, err)
+		t.Fatalf("apply the migrations after %d over %s: %v", versionFifteenTypeMigration, over, err)
 	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
@@ -237,8 +249,11 @@ const (
 )
 
 // TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema compares the block
-// schema after migrating the release before with blocks.json. Without the migration,
-// schemaDrift reports the difference on ask.
+// schema after migrating the release before with blocks.json. Without this migration, the later
+// migrations 20261210181500_graph_supertags_plan_task_size_skills_docs and
+// 20261211221433_graph_supertags_check_branches still write ask's full attributes before Migrate
+// finishes; requireTypeNodeValuesAreTheirTuples catches the missing waits_on_person tuple rather
+// than schemaDrift.
 func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -282,6 +297,50 @@ func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
 	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskMetadataMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+const (
+	planTaskSizeCreatableMigration = 20261212000635
+	// The newest migration of the release before, the build of 16 the move follows: the store the
+	// test starts from, which creates plan_task's size from 16, as 20261210181500 wrote it.
+	releaseBeforePlanTaskSizeCreatable = 20261211035406
+)
+
+// TestThePlanTaskSizeCreatableMoveInstallsFromTheStore migrates the release before, whose store
+// creates plan_task's size from 16 as 20261210181500 wrote it, then applies the migration that
+// moves its creatable_since to 19, and compares the block schema with blocks.json, which reads
+// size from 16 and creates it from 19. The store of the release before is the control: it builds a
+// schema that creates size from 16, and without the migration schemaDrift reports plan_task/size.
+func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskSizeCreatable); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskSizeCreatable, err)
+	}
+	before, err := schemanodes.Read(ctx, pool)
+	if err != nil {
+		t.Fatalf("build the schema of the release before from its nodes: %v", err)
+	}
+	var size pmdoc.BlockAttributeSchema
+	for _, typ := range before.Types {
+		if typ.Name == "plan_task" {
+			size, _ = typ.Attributes.Lookup("size")
+		}
+	}
+	if size.Since != 16 || size.CreatableSince != 16 {
+		t.Fatalf("the store of the release before holds plan_task's size at since %d and creatable_since %d, want both 16", size.Since, size.CreatableSince)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskSizeCreatableMigration, err)
 	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
@@ -530,11 +589,19 @@ func requireTypeNodeValuesAreTheirTuples(t *testing.T, ctx context.Context, pool
 // fails, since then nothing was compared.
 func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema) {
 	t.Helper()
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, file.Version)
+}
+
+// requireEveryBlockTypeCarriesVersion is requireEveryBlockTypeCarriesTheFilesVersion at the
+// version it is given rather than the file's: a test that applies the type migrations a few at a
+// time holds every block type to the version the last one applied moves them to, and it fails
+// naming each type whose node carries another.
+func requireEveryBlockTypeCarriesVersion(t *testing.T, ctx context.Context, pool *store.Pool, version int) {
+	t.Helper()
 	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
 	if err != nil {
 		t.Fatalf("read the supertag nodes: %v", err)
 	}
-	want := file.Version
 	compared := 0
 	for _, node := range nodes {
 		carried := node.Attributes.(schemanodes.SupertagAttributes)
@@ -542,13 +609,13 @@ func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Conte
 			continue
 		}
 		compared++
-		if got := carried.Version; got != want {
-			t.Errorf("block type %s carries version %d, and %s declares version %d: a type migration moves every block type's supertag node to the file's version, and writes %s",
-				node.ID, got, blockSchemaFile, want, typeMigrationShape)
+		if got := carried.Version; got != version {
+			t.Errorf("block type %s carries version %d, want version %d: a type migration moves every block type's supertag node to the expected version, and writes %s",
+				node.ID, got, version, typeMigrationShape)
 		}
 	}
 	if compared == 0 {
-		t.Fatalf("the store holds no live block type's supertag node, so no version was compared with the file's")
+		t.Fatalf("the store holds no live block type's supertag node, so no version was compared with the expected version")
 	}
 }
 
@@ -1223,7 +1290,7 @@ func requirePointersListed(t *testing.T, ctx context.Context, pool *store.Pool, 
 }
 
 // servesEdges counts the serves edges of a read whose far end is node.
-func servesEdges(edges []model.GraphEdge, node string) int {
+func servesEdges(edges []refs.Edge, node string) int {
 	count := 0
 	for _, edge := range edges {
 		if edge.Kind == "serves" && edge.Node.ID == node {

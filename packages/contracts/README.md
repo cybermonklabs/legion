@@ -29,6 +29,29 @@ Builds, typechecks and tests prepare their registered inputs with `bun run contr
 - `src/dashboard-pages.json`, the dashboard's pages file, is no such file.
   It is written from the dashboard's route table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 
+## Browser snippet authority and accounts
+
+Both snippet routes keep the JSON `{snippet}` unchanged.
+Responses with source also carry `X-Dispatch-Snippet-Repository-ID` and `X-Dispatch-Snippet-Validity-Ms`.
+The validity is remaining authority in whole milliseconds, rounded down.
+`readGitHubSnippetMetadata` reads those headers with the request's start time.
+Missing, non-decimal, unsafe or spent values return null.
+Valid metadata holds `repositoryId` and `deadline`, measured from request start.
+`GitHubSnippetRead` pairs the unchanged wire answer with that client-only metadata.
+A cache hit never restarts the deadline.
+
+`AuthenticatedUser.principal_key` is optional on `/auth/whoami`.
+It is an opaque purpose-signed key of the verified issuer and subject, not an email address or an access grant.
+A signing-key rotation changes it and discards retained browser answers.
+Older clients ignore the added field.
+Without a verified principal, the field is absent.
+
+`DELETE /api/v1/me/github-account` and `DELETE /api/v2/me/github-account` answer the existing `GitHubAccountStatus` shape.
+They end only the caller's own connection generation and reader proofs.
+The v2 route uses the existing keyed-write path.
+Both versions require a verified browser principal and a same-origin request.
+The GET route's identity refusals also apply to DELETE.
+
 ## GitHub Topic Hierarchy
 
 The GitHub receiver publishes per-resource topics.
@@ -45,7 +68,7 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 
 | Event type | Published topic |
 |-----------|----------------|
-| PR opened/closed/merged | `notifications.github.{owner}.{repo}.pr.{number}` |
+| PR opened/closed/merged, or out of the merge queue (a `dequeued` payload has an optional `reason`, GitHub's word for why the pull request left the queue; an `auto_merge_enabled` or `auto_merge_disabled` payload has GitHub's `reason` too) | `notifications.github.{owner}.{repo}.pr.{number}` |
 | PR check settlement | `notifications.github.{owner}.{repo}.pr.{number}.checks` |
 | PR comment | `notifications.github.{owner}.{repo}.pr.{number}.comment` |
 | PR review | `notifications.github.{owner}.{repo}.pr.{number}.review` |
@@ -57,6 +80,10 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 | Actions job finished on the default branch, of a run with no PR (`githubJobSubject`) | `notifications.github.{owner}.{repo}.job.{run_id}.completed` |
 | Workflow run with no PR (`githubWorkflowSubject`) | `notifications.github.{owner}.{repo}.workflow.{file}.{action}` |
 | The same run on the default branch, of the repository's own head (`githubDefaultBranchWorkflowSubject`) | `notifications.github.{owner}.{repo}.default_branch.workflow.{file}.{action}.{event}` |
+| Repository lifecycle or visibility | `notifications.github.{owner}.{repo}.repository` |
+| Installation deleted or suspended | `notifications.github.unknown.unknown.installation` |
+| Repositories removed from an installation | `notifications.github.unknown.unknown.installation_repositories` |
+| GitHub App authorization revoked | `notifications.github.unknown.unknown.github_app_authorization` |
 
 ### Subscription granularity
 
@@ -74,15 +101,45 @@ The `*` wildcard matches exactly one level.
 a dot in either is written `_`, as `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under `notifications.github.sjawhar._github`.
 The spelling is lossy (`a.b` and `a_b` share one), so a consumer takes the repository from the payload's `repo`.
 
+### Repository authority payloads
+
+These events retain the existing envelope and delivery deduplication key.
+Their payload remains a flat JSON object of strings, so existing readers can decode it.
+Readers ignore unknown kinds and fields.
+The numeric repository id identifies the repository even after a rename or transfer.
+
+- `repository`: `kind`, `action`, `repo`, `repository_id` and optional `installation_id`.
+  The actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+- `installation`: `kind`, `action`, `installation_id`, optional `account` and optional comma-separated `repository_ids`.
+  The actions are `deleted` and `suspend`.
+- `installation_repositories`: the same installation fields, with action `removed`.
+- `github_app_authorization`: `kind`, action `revoked`, `github_user_id` and optional `sender`.
+
+The listener publishes no unsupported action.
+An installation list longer than 2,048 characters becomes `repositories_truncated: "true"` instead of a partial list.
+Dispatch then invalidates every repository.
+Events can only end authority.
+A `publicized` event does not grant public source.
+
+The Dispatch browser stream carries `github_repository.invalidated` in the transaction that applies a repository or installation event that names repositories, or every repository.
+Its payload is `{repository_ids: string[], every_repository: boolean}`.
+The ids are numeric GitHub ids as decimal strings, matching `X-Dispatch-Snippet-Repository-ID`.
+When `every_repository` is true, the array is empty and every repository is affected.
+This ownerless event wakes no agent, changes no document and grants no access.
+A page built before the type existed reads it as an unknown event and offers a reload.
+`GitHubRepositoryInvalidatedPayloadSchema` accepts additional fields for rolling releases.
+
 ### CI check settlement
 
 `notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head.
 The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
 
-The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion}`, sorted by name.
+The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion, app_id}`, sorted by name.
 `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included;
 `fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`.
 It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run.
+`app_id` is the id of the GitHub App that posted the run, a number, as a base branch's rules name a required check's App (`integration_id`).
+It is left out where the listener's record names no App for the run, a listener of an earlier release sends it for no run, and the snapshot does not include it.
 A consumer shows a check by its word and decides by the groups, not by the word:
 the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`.
 `skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass:

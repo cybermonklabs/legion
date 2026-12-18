@@ -4,6 +4,13 @@
 **/dist
 **/build
 **/coverage
+# What `bun run contracts` writes, and where installation wrote it before; image builds generate
+# their own copies.
+packages/contracts/generated
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/src/dispatch-api.generated.ts
+packages/contracts/src/dispatch-api-v2.generated.ts
 *.log
 .env
 .env.*
@@ -58,7 +65,6 @@ packages/envoy/infra/*
 # that first ships it renders it into its GitHub release notes. Each published plugin ships only
 # the paths its package.json "files" names, and packages/claude-envoy/scripts/build-inputs.txt
 # already calls these fragments non-inputs, so the context leaves them out. The worker image's
-# target holds them in its data, through the context files of the packages it names, so a merge
-# group whose change only writes a changelog entry under one of those packages builds the worker
-# image in ci.yaml's worker-image job: a run that costs runner time and misses no test.
+# target holds them in its data, through the context files of the packages it names; no route
+# selects that target by its data, so a change that only writes a changelog entry costs no run.
 packages/*/.changes/

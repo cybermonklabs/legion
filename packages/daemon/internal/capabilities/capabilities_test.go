@@ -283,8 +283,9 @@ func readCase(t *testing.T, input json.RawMessage, into any) {
 }
 
 // Normalize cleans every detail as the cases of capability-redaction-patterns.json say — one line,
-// every credential redacted, cut at MaxReportDetail — since a kept detail reaches the
-// unauthenticated state route, the log and the store whatever the session sent. Each case's answer
+// every credential redacted, cut at MaxReportDetail — since a kept detail reaches the state route,
+// which every role of the project reads with its own secret, the log and the store whatever the
+// session sent. Each case's answer
 // is the detail Normalize keeps of its padded detail, less its padding. Cleaning is idempotent: a
 // daemon cleans a report it reads back from the store again, so what it kept stays as it is.
 func TestNormalizeCleansEachDetailAsTheSharedFixtureSays(t *testing.T) {

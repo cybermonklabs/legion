@@ -152,10 +152,12 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # The direct fallback uses Git, which the Alpine Go image does not include.
 RUN apk add --no-cache git
 
-# The image's third-party notices: go-licenses (pinned in go-third-party-notices.sh) is built in a
+# The image's third-party notices: go-licenses (built from tools/pinned/go-licenses, whose go.mod
+# and go.sum go-third-party-notices.sh finds at /usr/local/tools/pinned/go-licenses) is built in a
 # layer of its own, before the module files, so neither a source change nor a dependency bump
 # rebuilds it.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 RUN go mod download
@@ -182,10 +184,10 @@ COPY --from=go-dispatch /tmp/go-dispatch-compiled /tmp/go-dispatch-compiled
 # that connects to NATS names after its connection's name (internal/buildversion's commit;
 # legacy-subjects-gate.sh reads it from the hub's census of connections). The release workflow
 # passes its own github.sha, for the image it publishes and for the smoke image it tests first.
-# Left empty — a local compose or hand build, and the pull-request lane's smoke image, which
-# publishes nothing to match — envoy-dispatch reports null, envoy-broker names `(devel)`, and no
-# connection names a build; anything else must be a full commit sha, so no placeholder is ever
-# reported as a commit.
+# Left empty — a local compose or hand build, and CI's smoke image (//packages/envoy:smoke_image),
+# which publishes nothing to match — envoy-dispatch reports null, envoy-broker names `(devel)`,
+# and no connection names a build; anything else must be a full commit sha, so no placeholder is
+# ever reported as a commit.
 ARG LEGION_COMMIT=
 # Reuse go-dispatch's cache with the same CGO_ENABLED=0, GOOS, GOARCH and -trimpath settings.
 # These builds can link while the web stage generates contracts and builds the SPA; only the

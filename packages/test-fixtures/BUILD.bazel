@@ -1,8 +1,7 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job test-fixtures (unit test-fixtures/test-fixtures): the package's test script
-# (`bun run test`).
-# Its contracts rows execute the fixture register's real Go emitter and read shared recordings.
+# Job test-arm64: the package's test script (`bun run test`). Its contracts rows execute the fixture
+# register's real Go emitter and read shared recordings.
 bun_test(
     name = "bun_test",
     srcs = glob(["src/**/*.test.ts"]),
@@ -17,21 +16,23 @@ bun_test(
     ],
 )
 
-# Job test-fixtures (unit test-fixtures/test-fixtures): the package's typecheck
-# (`bun run typecheck`).
+# Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + ["//:contracts_fixture_inputs"],
 )
 
-# The sources a package that imports @legion/test-fixtures reads: its modules and its manifest,
-# whose exports map names them.
+# The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose
+# exports map names them, and its tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
         exclude = ["**/*.test.ts"],
-    ) + ["package.json"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
     visibility = ["//visibility:public"],
 )
 

@@ -23,9 +23,10 @@ import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 import {
-  minutesAttributeText,
+  minutesText,
+  minutesValue,
   parseMinutesAttribute,
-  validateMinutesAttribute,
+  parseWrittenMinutesAttribute,
 } from "./minutes-attribute.js";
 import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
@@ -186,7 +187,7 @@ export function validateBlockSchema(schema: BlockSchema): void {
         );
       }
       if (attribute.kind === "minutes" && attribute.default !== undefined) {
-        validateMinutesAttribute(type.name, name, attribute.default);
+        minutesValue(type.name, name, attribute.default);
       }
       if (attribute.targets !== undefined && attribute.kind !== "block[]") {
         throw new Error(
@@ -241,7 +242,8 @@ function parseAttribute(
   typeName: string,
   name: string,
   attribute: BlockAttributeSchema,
-  value: string
+  value: string,
+  written = false
 ): string | boolean | number | string[] {
   switch (attribute.kind) {
     case "string":
@@ -259,7 +261,9 @@ function parseAttribute(
         );
       return value === "true";
     case "minutes":
-      return parseMinutesAttribute(typeName, name, value);
+      return written
+        ? parseWrittenMinutesAttribute(typeName, name, value)
+        : parseMinutesAttribute(typeName, name, value);
     case "enum":
       if (!attribute.choices?.includes(value)) {
         throw new Error(
@@ -336,10 +340,13 @@ function schemaAttrs(
 
 // An attribute whose `markdown` field is false (pmdoc `InMarkdown`) is never written into markdown,
 // and markdown that names it is read as if it did not, since its value lives on the block's node.
+// A write's parse (`written`) reads a value of an attribute the editor creates as a write sets it,
+// as pmdoc's typedDirectiveRefusal does.
 function directiveAttrs(
   type: BlockTypeSchema,
   attrs: Record<string, string> | undefined,
-  version: number
+  version: number,
+  written = false
 ): Record<string, TypedAttributeValue> {
   const parsed: Record<string, TypedAttributeValue> = {};
   for (const [name, attribute] of Object.entries(type.attributes)) {
@@ -347,7 +354,13 @@ function directiveAttrs(
     parsed[name] =
       value === undefined
         ? writtenDefault(attribute, version)
-        : parseAttribute(type.name, name, attribute, value);
+        : parseAttribute(
+            type.name,
+            name,
+            attribute,
+            value,
+            written && creatable(version, attribute)
+          );
   }
   for (const name of Object.keys(attrs ?? {})) {
     if (name !== "id" && name !== "className" && !(name in type.attributes)) {
@@ -371,7 +384,7 @@ function attributeText(
   attribute: BlockAttributeSchema,
   value: unknown
 ): string {
-  if (attribute.kind === "minutes") return minutesAttributeText(typeName, name, value);
+  if (attribute.kind === "minutes") return minutesText(typeName, name, value);
   if (attribute.kind === "string[]") return JSON.stringify(value);
   if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
   return String(value);
@@ -423,7 +436,8 @@ function domAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, 
  * issue than the document's, `documentRef` (`otherIssueRefusal`), which the document service
  * refuses on every write that takes markdown and records no tie of on a browser's write: a paste -
  * HTML, or plain text, which the editor reads through this rule too - builds no block a write of
- * the document would be refused for.
+ * the document would be refused for. A section is read only from a paste or a drop, so each value
+ * is read as a write sets it (`parseAttribute`'s `written`).
  */
 function parsedDomAttrs(
   type: BlockTypeSchema,
@@ -437,7 +451,7 @@ function parsedDomAttrs(
     const value = dom.getAttribute(domAttributeName(name));
     if (value === null) continue;
     try {
-      attributes[name] = parseAttribute(type.name, name, definition, value);
+      attributes[name] = parseAttribute(type.name, name, definition, value, true);
     } catch {
       return false;
     }
@@ -536,17 +550,21 @@ export function blockSchemaPlugins(
   );
 }
 
-/** Why the schema refuses the container directive `node`, as `visit` throws it, or undefined when it is accepted. */
+/**
+ * Why the schema refuses the container directive `node`, as `visit` throws it, or undefined when it
+ * is accepted. `written` marks a write's parse (`directiveAttrs`).
+ */
 export function typedBlockRefusal(
   schema: BlockSchema,
-  node: { name?: string; attributes?: Record<string, string> }
+  node: { name?: string; attributes?: Record<string, string> },
+  written = false
 ): string | undefined {
   const name = node.name ?? "";
   const type = schema.types.find((candidate) => candidate.name === name);
   if (!type)
     return `unknown typed block ${JSON.stringify(name)} (known types: ${knownNames(schema)})`;
   try {
-    directiveAttrs(type, node.attributes, schema.version);
+    directiveAttrs(type, node.attributes, schema.version, written);
   } catch (error) {
     return (error as Error).message;
   }

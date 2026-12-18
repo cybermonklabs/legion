@@ -360,24 +360,27 @@ Those environment values participate in the action key.
 CI installs the pinned host Go version; the action assumes that installation does not change in place during a run.
 The action does not hash undeclared host binaries.
 The write command separately checks the actual generator executables before reusing a stamp, so an unexpected replacement regenerates instead of serving stale outputs, but can lose the shared action's reuse.
+The toolchain identity leaves `-modcacherw` out of `GOFLAGS`: the flag only keeps the module cache writable, and the Go tool of `bazel/tools/with-tools.sh` sets it, so a target that runs that Go reuses a stamp written with the same SDK.
 Copied Bun consumers that declare the generation or fixture inputs receive this tree through `bazel/bun/defs.bzl`.
 The runner places it in each copy before its package script or ordered `GENERATE_CONTRACTS` hook runs.
 That invocation checks the stamp and runs no generator when the inputs and outputs still match.
+A `bun_build` action that names `contracts = "//packages/contracts:generated"` receives the same tree in its copy, with `//:contracts_generation_inputs` among its sources.
+The action has no Go, so its script must not run the root command: `//packages/dispatch:web_dist` runs `build:web:generated` and `:typecheck_declarations` runs `typecheck:declarations:generated`, the parts of `build:web` and `typecheck:declarations` after `bun run contracts`, and Vite's stamp check still refuses missing or stale outputs.
 The stamp keeps its original `written_at_ns` when copied; files whose metadata changed are hashed again.
 `//:contracts_generation_listing_inputs` shares the complete source populations of the watched Go directories, including child-package entries, so extra test and BUILD files in a consumer do not invalidate an otherwise identical listing.
 The stamp still refuses any changed listing; the compile closure remains an independent source-only declaration, not a compilation or a generated output.
 Installed dependencies and `bun install` generate nothing.
 
-The package unit `contracts/contracts` remains separate from the full root-check unit `contracts/check`.
-The latter runs `//scripts:bun_test_contracts_command` in the real checkout, with its complete Git index, tracked and unignored source population, landing-base ref and immutable comparison objects.
+The package's own targets stay separate from the full root check, `//scripts:bun_test_contracts_command`.
+The root check runs in the real checkout, with its complete Git index, tracked and unignored source population, landing-base ref and immutable comparison objects.
 It receives no generated-tree dependency and no runner overlay.
 Its ordered preparation runs `bun run contracts:check` before writing anything, then `bun run contracts`.
 Its final command runs every root command test with `--parallel=4` and JUnit reporting.
-The job and this target retain their 15-minute bound.
-The independent fixture Go decoder runs through `//.github/ci/jobs:contracts_gotypes`, in a separate later workflow-unit invocation with `GOWORK=off`, `-count=1` and gotestsum events.
-Target-list order supplies no execution ordering.
-`.github/workflows/ci-job-contracts.yaml` holds these two ordered action invocations, and `.github/ci/configurations.json` owns their targets and flags.
-The job points `origin/main` at the landing base through `.github/scripts/edited-migrations-base.sh --require-ancestor`, then fetches the exact comparison commits that `scripts/contracts/comparison-sources.ts` reads from the metadata.
+The target keeps its 15-minute bound.
+The independent fixture Go decoder runs through `//packages/contracts:contracts_gotypes`, a step of its own from the checkout with `GOWORK=off` and `-count=1`.
+No order joins the two targets.
+CI selects both from the Bazel graph, as it selects every test.
+Each test leg fetches main's history and points `origin/main` at the change's base (`.github/scripts/ci-leg.sh`), so the comparison commits that `scripts/contracts/comparison-sources.ts` reads from the metadata are commits of main the leg already holds.
 
 ## The generated layout
 

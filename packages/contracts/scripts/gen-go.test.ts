@@ -21,10 +21,10 @@ const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generate
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
 const dispatchToolsOutput = [
   ...new Bun.Glob("dispatch_tool_*_generated.go").scanSync(
-    resolve(import.meta.dir, "../../envoy/internal/contracts")
+    resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec")
   ),
   "dispatch_tools_head_generated.go",
-].map((name) => resolve(import.meta.dir, "../../envoy/internal/contracts", name));
+].map((name) => resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name));
 const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
@@ -174,6 +174,7 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "bun"));
     expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+    expect(existsSync(join(root, "packages/envoy/internal/dispatch/toolspec"))).toBe(false);
     const env = { ...process.env, PATH: bin };
     const listed = Bun.spawnSync(
       [process.execPath, "run", join(packageDir, "scripts/gen-go.ts"), "--list-outputs"],
@@ -182,6 +183,7 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     expect(listed.exitCode).toBe(0);
     expect(listed.stdout.toString()).toContain("packages/envoy/internal/contracts/generated.go");
     expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+    expect(existsSync(join(root, "packages/envoy/internal/dispatch/toolspec"))).toBe(false);
 
     const spawned = Bun.spawn([process.execPath, "scripts/gen-go.ts"], {
       cwd: packageDir,

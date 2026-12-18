@@ -566,4 +566,15 @@ check "and says gh's reason" "$(contains "$err" 'exited 1: HTTP 404: Not Found')
 check "and prints no row" "$(is "$(count_rows)" 0)"
 check "and leaves no temporary directory either" "$(is "$(ls -A "$g/tmp")" "")"
 
+echo "case: graph-run harnesses have no pooled per-case clock record"
+graph="$work/graph"
+mkdir -p "$graph/artifacts/bazel-bep-test-arm64-2/ordinary"
+printf '{"jobs":[%s]}\n' \
+  "$(job 601 'test-arm64 (2)' "Keep this leg's evidence" success)" > "$graph/jobs.json"
+read_run --from-dir "$graph/artifacts" --jobs-json "$graph/jobs.json"
+check "a graph run is refused, not reported as having no cases" "$(is "$status" 2)"
+check "the refusal identifies the historical-only reader and label-based evidence" \
+  "$(contains "$err" 'historical.*bazel-bep-.*label.*test.xml.*test.log')"
+check "no per-case timings are invented from graph evidence" "$(is "$(count_rows)" 0)"
+
 summary "harness_case_times.py"

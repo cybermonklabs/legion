@@ -354,7 +354,7 @@ func redactionBranches(t *testing.T) []redactionBranch {
 // branch's row open on its redacted text.
 func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redactionBranch) {
 	t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d; body %s", status, body)
 	}
@@ -382,10 +382,10 @@ func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redacti
 	}
 }
 
-// GET /legion/v1/state answers anyone who reaches the daemon's port, a worker pod included, so a
-// session's report reaches it redacted whatever the session sent: here a ready carries each
-// upstream text a check quotes as it came, credential and all, as the Legion plugin, which cleans
-// nothing itself, or a pod the daemon cannot trust sends it.
+// GET /legion/v1/state answers every registered role of the project with its own secret, a worker
+// pod included, so a session's report reaches it redacted whatever the session sent: here a ready
+// carries each upstream text a check quotes as it came, credential and all, as the Legion plugin,
+// which cleans nothing itself, or a pod the daemon cannot trust sends it.
 func TestStateShowsWhatASessionReportedRedacted(t *testing.T) {
 	t.Parallel()
 	branches := redactionBranches(t)
