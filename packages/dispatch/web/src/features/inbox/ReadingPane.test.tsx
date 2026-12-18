@@ -5970,6 +5970,109 @@ test("a decision whose readiness read is out when the feed hears its block's ver
   }
 });
 
+// Events can keep coming while the early form waits. Each read the column sends lands older than
+// the event heard after it began, so the column sends the next, one at a time, and the scheduler
+// sends none beside it. The answer that lands with no newer event completes the open, inside the
+// scheduler's second, and nothing is read after it.
+test("a decision whose block the feed reports changed again and again while its early form waits keeps one read out at a time, and completes its open on the read no event follows", async () => {
+  jest.useFakeTimers();
+  const ask = decisionAsk();
+  const answers: ((answer: BlockReadiness) => void)[] = [];
+  let out = 0;
+  let mostOut = 0;
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => {
+    out += 1;
+    mostOut = Math.max(mostOut, out);
+    const { promise, resolve } = Promise.withResolvers<BlockReadiness>();
+    answers.push((answer) => {
+      out -= 1;
+      resolve(answer);
+    });
+    return promise;
+  });
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const timed = timedOpen();
+  const { client, view } = renderPane({
+    ask,
+    openTiming: timed.open,
+    seed: (seeded) => trackQueryFetches(seeded),
+  });
+  const sentAt = Date.now();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  function Feed(): ReactNode {
+    useEventFeed();
+    return null;
+  }
+  const feed = render(
+    <QueryClientProvider client={client}>
+      <Feed />
+    </QueryClientProvider>
+  );
+  const drawnStale: string[] = [];
+  const watch = new MutationObserver(() => {
+    const early = view.container.querySelector(
+      '[data-inbox-pane-early] section[aria-label="Decision"]'
+    );
+    if (early?.textContent?.includes("Ship behind a flag?")) drawnStale.push(early.textContent);
+  });
+  watch.observe(view.container, { characterData: true, childList: true, subtree: true });
+  const advance = () => act(() => jest.advanceTimersByTime(1));
+  const events = 4;
+  try {
+    await tick(0);
+    expect(answers).toHaveLength(1);
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const version = coreEvent("artifact.version", { artifact_id: "artifact-1", name: "spec.md" });
+    for (let event = 1; event <= events; event += 1) {
+      act(() => onEvent(String(100 + event), version));
+      await act(async () => answers[event - 1]?.(readinessOf({ state: "writable" })));
+      await onRealTurns(() => answers.length === event + 1, `read ${event + 1} sent`, {
+        each: advance,
+      });
+      expect(out).toBe(1);
+      expect(timed.open.ready).toBe(0);
+      // Past the batch's refresh of this event, with the column's read still out.
+      await tick(150, 50);
+      expect(answers).toHaveLength(event + 1);
+    }
+    await act(async () =>
+      answers[events]?.(
+        readinessOf(
+          { state: "writable" },
+          {},
+          ":::ask{#ship_it}\nShip behind a canary?\n\n- Ship: Release it\n- Hold\n:::\n"
+        )
+      )
+    );
+    await onRealTurns(() => timed.open.ready > 0, "the open completed", { each: advance });
+    expect(Date.now() - sentAt).toBeLessThan(MIN_REFETCH_INTERVAL_MS);
+    expect(mostOut).toBe(1);
+    expect(
+      view.container.querySelector('[data-inbox-pane-early] section[aria-label="Decision"]')
+    ).toHaveTextContent("Ship behind a canary?");
+    expect(drawnStale).toEqual([]);
+    await tick(2 * MIN_REFETCH_INTERVAL_MS);
+    expect(answers).toHaveLength(events + 1);
+  } finally {
+    watch.disconnect();
+    feed.unmount();
+    subscription.mockRestore();
+    view.unmount();
+    realClock();
+    timed.restore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // The base opens a decision in its document whatever its readiness does, and so does the column
 // once the early form's reads have stayed out past the open's target, which they have missed.
 test("a decision whose readiness stays out past the open's target is shown in its built document", async () => {

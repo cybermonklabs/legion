@@ -665,7 +665,7 @@ test("a read begun before an event the feed heard lands owed that event's refres
     await advance(50);
     expect(queryOf(queryClient, key).state.fetchStatus).toBe("idle");
     expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(true);
-    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }], { heard: true });
     settleHeardRefreshes(queryClient);
     expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(true);
     await advance(2_000);
@@ -689,7 +689,7 @@ test("a read begun after an event the feed heard settles that event's debt as it
     void queryOf(queryClient, key).fetch(undefined, { cancelRefetch: false });
     await advance(60);
     expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(false);
-    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }], { heard: true });
     settleHeardRefreshes(queryClient);
     expect(queryOf(queryClient, key).state.isInvalidated).toBe(false);
     await advance(2_000);
@@ -714,6 +714,178 @@ test("a read begun after an event's refresh was asked settles that refresh as it
     expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(false);
     await advance(2_000);
     expect(read.starts).toEqual([0, 60]);
+  } finally {
+    read.stop();
+  }
+});
+
+const INBOX: QueryKey = ["inbox"];
+
+/** An event the feed heard at 60 ms and a read of the Inbox begun at 80 ms, which lands at 130 ms
+ *  with what it read; `meanwhile` runs at 100 ms, and `refresh` at 160 ms. */
+async function readBetween(
+  queryClient: QueryClient,
+  meanwhile: () => void,
+  refresh: () => void
+): Promise<ServedQuery> {
+  const read = servedQuery(queryClient, INBOX, 50);
+  await advance(60);
+  hearRefresh(queryClient, [{ queryKey: INBOX }]);
+  await advance(20);
+  void queryOf(queryClient, INBOX).fetch(undefined, { cancelRefetch: false });
+  await advance(20);
+  meanwhile();
+  await advance(60);
+  refresh();
+  settleHeardRefreshes(queryClient);
+  await advance(2_000);
+  return read;
+}
+
+// A read begun between two events can answer only the first. The second can reach the query by a
+// target with a test of its data, or be one the feed takes only at its batch - the whole cache
+// after a gap - or come from a caller of the scheduler apart from the feed: each still owes a read
+// begun after it, which the interval holds to a second after the read before.
+for (const { name, meanwhile, refresh } of [
+  {
+    meanwhile: (queryClient: QueryClient) =>
+      hearRefresh(queryClient, [{ queryKey: INBOX, when: () => true }]),
+    name: "a later event whose target tests the data",
+    refresh: (queryClient: QueryClient) =>
+      refreshQueries(queryClient, [{ queryKey: INBOX }, { queryKey: INBOX, when: () => true }], {
+        heard: true,
+      }),
+  },
+  {
+    meanwhile: () => {},
+    name: "the whole cache's refresh after a gap",
+    refresh: (queryClient: QueryClient) => refreshQueries(queryClient),
+  },
+  {
+    meanwhile: () => {},
+    name: "a refresh asked apart from the feed's batch",
+    refresh: (queryClient: QueryClient) => refreshQueries(queryClient, [{ queryKey: INBOX }]),
+  },
+]) {
+  test(`a read begun after an event the feed heard does not pay ${name}`, async () => {
+    const queryClient = newClient();
+    const read = await readBetween(
+      queryClient,
+      () => meanwhile(queryClient),
+      () => refresh(queryClient)
+    );
+    try {
+      expect(read.starts).toEqual([0, 80, 80 + MIN_REFETCH_INTERVAL_MS]);
+    } finally {
+      read.stop();
+    }
+  });
+}
+
+// A read begun after the feed heard an event pays its refresh only with an answer: one that fails,
+// or that a cancel takes back, still out at the batch's refresh, reads nothing that came after
+// the event, which is then read again.
+for (const { name, respond, meanwhile } of [
+  {
+    meanwhile: () => {},
+    name: "fails",
+    respond: (fetch: number) => (fetch === 2 ? Promise.reject(new Error("refused")) : fetch),
+  },
+  {
+    meanwhile: (queryClient: QueryClient) => void queryClient.cancelQueries({ queryKey: INBOX }),
+    name: "a cancel takes back",
+    respond: (fetch: number) => fetch,
+  },
+]) {
+  test(`a read begun after an event the feed heard that ${name} before it lands leaves the event's refresh owed`, async () => {
+    const queryClient = newClient();
+    const read = servedQuery(queryClient, INBOX, 50, respond);
+    try {
+      await advance(60);
+      hearRefresh(queryClient, [{ queryKey: INBOX }]);
+      await advance(20);
+      void queryOf(queryClient, INBOX)
+        .fetch(undefined, { cancelRefetch: false })
+        .catch(() => undefined);
+      await advance(10);
+      meanwhile(queryClient);
+      await advance(10);
+      refreshQueries(queryClient, [{ queryKey: INBOX }], { heard: true });
+      settleHeardRefreshes(queryClient);
+      await advance(2_000);
+      expect(read.starts).toEqual([0, 80, 80 + MIN_REFETCH_INTERVAL_MS]);
+    } finally {
+      read.stop();
+    }
+  });
+}
+
+// A next page's read refreshes none of the pages a query holds, even where it cancels a read of
+// them begun after the event: the first page still owes the event's refresh.
+test("a next page's read that cancels a full read begun after an event the feed heard leaves the first page owed", async () => {
+  const queryClient = newClient();
+  const key: QueryKey = ["comments", "CORE-1", "threads", { view: "conversation" }];
+  type Page = { readonly before: string | null };
+  const origin = Date.now();
+  const firstPages: number[] = [];
+  const observer = new InfiniteQueryObserver<
+    Page,
+    Error,
+    InfiniteData<Page, string | null>,
+    QueryKey,
+    string | null
+  >(queryClient, {
+    getNextPageParam: (page) => page.before ?? undefined,
+    initialPageParam: null,
+    queryFn: ({ pageParam }) => {
+      if (pageParam === null) firstPages.push(Date.now() - origin);
+      const { promise, resolve } = Promise.withResolvers<Page>();
+      setTimeout(() => resolve({ before: pageParam === null ? "older" : null }), 50);
+      return promise;
+    },
+    queryKey: key,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stop = observer.subscribe(() => {});
+  try {
+    await advance(60);
+    hearRefresh(queryClient, [{ queryKey: ["comments", "CORE-1"] }]);
+    await advance(20);
+    void observer.refetch();
+    await advance(10);
+    const nextPage = observer.fetchNextPage();
+    await advance(70);
+    await nextPage;
+    refreshQueries(queryClient, [{ queryKey: ["comments", "CORE-1"] }], { heard: true });
+    settleHeardRefreshes(queryClient);
+    await advance(2_000);
+    expect(firstPages).toEqual([0, 80, 80 + MIN_REFETCH_INTERVAL_MS]);
+  } finally {
+    stop();
+    queryClient.clear();
+  }
+});
+
+// An answer written in place came from no read, so it pays no event's refresh, even over an answer
+// a read begun after the event brought.
+test("an answer written in place over one a read begun after an event brought leaves the event's refresh owed", async () => {
+  const queryClient = newClient();
+  const read = servedQuery(queryClient, INBOX, 50);
+  try {
+    await advance(60);
+    hearRefresh(queryClient, [{ queryKey: INBOX }]);
+    await advance(10);
+    void queryOf(queryClient, INBOX).fetch(undefined, { cancelRefetch: false });
+    await advance(60);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX), true)).toBe(false);
+    queryClient.setQueryData(INBOX, "written in place");
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX), true)).toBe(true);
+    await advance(30);
+    refreshQueries(queryClient, [{ queryKey: INBOX }], { heard: true });
+    settleHeardRefreshes(queryClient);
+    await advance(2_000);
+    expect(read.starts).toEqual([0, 70, 70 + MIN_REFETCH_INTERVAL_MS]);
   } finally {
     read.stop();
   }

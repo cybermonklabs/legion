@@ -9,7 +9,12 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "../../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
-import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
+import {
+  hearRefresh,
+  refreshQueries,
+  settleHeardRefreshes,
+  trackQueryFetches,
+} from "../../api/query-refresh";
 import {
   fullBatches,
   type ReadMember,
@@ -218,6 +223,33 @@ test("a first read does not take a sibling's answer while an event's check waits
   } finally {
     unsubscribe();
     held.release();
+    client.clear();
+  }
+});
+
+// The feed hears an event as it arrives and hands its refresh to the scheduler at the end of its
+// batch window: inside the window the thread holds no stale mark and owes the scheduler nothing,
+// though its answer is older than the event.
+test("a first read does not take a sibling's answer that an event the feed has heard owes", async () => {
+  const held = holdingEach();
+  const { client, target, thread } = gatheredAskReads(held);
+  trackQueryFetches(client);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    await until("the thread's first read is sent", () => held.sent.length === 1);
+    held.release();
+    await until("the thread holds its first answer", () => client.getQueryData(thread.queryKey));
+    const beforeTheEvent = client.getQueryData<AskBody>(thread.queryKey);
+    hearRefresh(client, [{ queryKey: ["ask-thread"] }, { queryKey: ["ask"] }]);
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    const answer = client.fetchQuery(target);
+    await afterTheLoadersTurn();
+    held.release();
+    expect<AskBody>(await answer).not.toEqual(beforeTheEvent);
+  } finally {
+    unsubscribe();
+    held.release();
+    settleHeardRefreshes(client);
     client.clear();
   }
 });
