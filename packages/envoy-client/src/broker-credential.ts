@@ -34,6 +34,7 @@ import { BrokerRefusedError, isFinalRefusal } from "@legion/cipher-client/token-
 import { PROXY_APPROVE_NAME, SCOPE_APPROVE } from "@legion/cipher-client/wire";
 import type { ApproveRoute, RequestCredential } from "./bearer";
 import { LoggableError } from "./errors";
+import { presentableCredentialFailure } from "./trade-failure";
 
 /**
  * The session a trade writes under, which the broker records the minted token against and the
@@ -289,11 +290,16 @@ export interface TradedToken {
 
 /**
  * `promise`, or `signal`'s reason the moment it ends: a caller's wait for the one client
- * {@link clientFor} makes for a session, which reads the identity's source and makes its key.
+ * {@link clientFor} makes for a session, which reads the identity's source and makes its key. A
+ * signal that has ended already still has the client's failure handled, so a later rejection,
+ * which can quote a setting's value, is never an unhandled one the runtime prints.
  */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return promise;
-  if (signal.aborted) return Promise.reject(signal.reason);
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
   return new Promise<T>((resolve, reject) => {
     const stop = () => reject(signal.reason);
     signal.addEventListener("abort", stop, { once: true });
@@ -343,27 +349,34 @@ async function tokenFor(
  * once where its retry loop trades again on it, and a pod's missing registration is waited out
  * within `signal` either way (`BrokerTokenClient.token`, `RegistrationPendingError`). A person's
  * sign-in refused for good is remembered against that sign-in (`Held.refused`), so later calls
- * fail with the same words.
+ * fail with the same words. A failure whose message can quote a setting's value, such as a
+ * setting the client refuses as written, is thrown as `presentableCredentialFailure` names it, so
+ * no caller and no printer of theirs gets that value: the NATS credential, the listener and
+ * Dispatch clients, and the commands that print it.
  */
 async function tradedToken(
   env: BrokerEnvironment,
   own: string,
   { signal, waitForReady = false, read }: TradeOptions
 ): Promise<TradedToken> {
-  const { entry, made } = await untilAborted(clientFor(env, own, read), signal);
-  const { client } = made;
-  if (client === undefined) {
-    throw new LoggableError(
-      "AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY no longer name a broker and an identity to trade"
-    );
+  try {
+    const { entry, made } = await untilAborted(clientFor(env, own, read), signal);
+    const { client } = made;
+    if (client === undefined) {
+      throw new LoggableError(
+        "AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY no longer name a broker and an identity to trade"
+      );
+    }
+    const { session, variables } = keyOf(env, own, read);
+    return {
+      token: await tokenFor(client, entry, made.signIn, signal, waitForReady),
+      key: client.key,
+      session: own,
+      identity: JSON.stringify([session, variables, made.signIn]),
+    };
+  } catch (error) {
+    throw presentableCredentialFailure(error, signal === undefined ? [] : [signal]);
   }
-  const { session, variables } = keyOf(env, own, read);
-  return {
-    token: await tokenFor(client, entry, made.signIn, signal, waitForReady),
-    key: client.key,
-    session: own,
-    identity: JSON.stringify([session, variables, made.signIn]),
-  };
 }
 
 /**
@@ -491,10 +504,19 @@ export function brokerCredential(
       // person and the box key whose sign-in that client holds, under the same session name. A
       // session narrowed to reading trades as its read trade asks, and the broker refuses it the
       // placeholder: such a session approves nothing.
-      const { entry, made } = await untilAborted(clientFor(env, own(undefined), read), signal);
-      const { client, signIn } = made;
-      if (client === undefined || signIn === "") return undefined;
-      const { scope } = await tokenFor(client, entry, signIn, signal);
+      // A failure of the client's making or of its trade is named as the session's own calls name
+      // it (`presentableCredentialFailure`): it can quote a setting's value.
+      const traded = await (async () => {
+        const { entry, made } = await untilAborted(clientFor(env, own(undefined), read), signal);
+        const { client, signIn } = made;
+        if (client === undefined || signIn === "") return undefined;
+        const { scope } = await tokenFor(client, entry, signIn, signal);
+        return { client, scope };
+      })().catch((error: unknown) => {
+        throw presentableCredentialFailure(error, signal === undefined ? [] : [signal]);
+      });
+      if (traded === undefined) return undefined;
+      const { client, scope } = traded;
       if (scope.split(" ").includes(SCOPE_APPROVE)) return undefined;
 
       const held = await client.proxyPlaceholder(signal).catch((error: unknown) => {

@@ -4,6 +4,7 @@ import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
 import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings"
 import { keyTakenText } from "@legion/envoy-client/tool-contract"
+import { tradeFailureReason } from "@legion/envoy-client/trade-failure"
 import { EnvoySendUnconfirmedError } from "@legion/envoy-client/transport"
 import { configuredSessionId } from "../src/claude-session"
 import { sendEnvoyMessage } from "../src/envoy-client"
@@ -55,17 +56,18 @@ function printResend(resend: Resend): void {
 
 /**
  * The one line a send the listener stored without this machine's credential prints beside its
- * Sent line, naming why it went without: the credential's error as the transport names it where
- * the send fails for it (`messageFor`, which names no token), after what went without it. A final
- * refusal (`isFinalRefusal`: a revoked sign-in, a broker's refusal no retry cures) is named as one,
- * since every later send from this machine goes without the credential too, and a listener that
- * asks for it refuses each; its remedy is in its own words (`run: agent-secrets login`).
+ * Sent line, naming why it went without: the credential's error as every line naming a failed
+ * trade names it (`tradeFailureReason`), which quotes no value a setting holds, after what went
+ * without it. A final refusal (`isFinalRefusal`: a revoked sign-in, a broker's refusal no retry
+ * cures) is named as one, since every later send from this machine goes without the credential
+ * too, and a listener that asks for it refuses each; its remedy is in its own words
+ * (`run: agent-secrets login`).
  */
 function wentWithout(error: unknown): string {
   const why = isFinalRefusal(error)
     ? "the credential was refused for good, so no retry mints it, and a listener that asks for it refuses every send from this machine until the refusal is cured"
     : "the credential could not be minted"
-  return `Claude Envoy sent the message without this machine's Envoy credential, which this listener does not ask for; ${why}: ${messageFor(error)}\n`
+  return `Claude Envoy sent the message without this machine's Envoy credential, which this listener does not ask for; ${why}: ${tradeFailureReason(error)}\n`
 }
 
 scrubProcessStreams()

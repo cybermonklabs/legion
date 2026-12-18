@@ -11,7 +11,7 @@ import { isHttpUrl } from "@legion/contracts/log-text";
 import { DeviceLoginIdentity, deviceLoginSessionName } from "./device-login";
 import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "./device-login-file";
 import { type DpopKey, importDpopKey, newDpopKey } from "./dpop";
-import { readErrorCode } from "./error-text";
+import { readErrorCode, SettingError } from "./error-text";
 import {
   ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
   ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
@@ -26,6 +26,7 @@ import {
   chooseSignIn,
   PERSON_TRADE_VAR,
   PERSON_VAR,
+  personNamed,
   personTradeOff,
   SIGNIN_CLIENT_ID_VAR,
   SIGNIN_CLIENT_SECRET_FILE_VAR,
@@ -142,7 +143,7 @@ function value(env: BrokerEnvironment, name: keyof BrokerVariables): string {
 /** A variable a named identity cannot do without. */
 function required(env: BrokerEnvironment, name: keyof BrokerVariables, kind: string): string {
   const named = value(env, name);
-  if (named === "") throw new Error(`${name} is required by ${IDENTITY_VAR}=${kind}`);
+  if (named === "") throw new SettingError(`${name} is required by ${IDENTITY_VAR}=${kind}`);
   return named;
 }
 
@@ -190,7 +191,7 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
     }
     default:
       // Its value is not quoted: a secret pasted into the wrong variable would be printed.
-      throw new Error(
+      throw new SettingError(
         `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS} or ${IDENTITY_DEVICE_LOGIN}`
       );
   }
@@ -230,20 +231,23 @@ export function tradeProjects(env: BrokerEnvironment): string[] {
     .split(/\s+/)
     .filter((key) => key !== "");
   if (keys.length > MAX_PROJECTS) {
-    throw new Error(
+    throw new SettingError(
       `${PROJECTS_VAR}: ${keys.length} projects are named, and a token names at most ${MAX_PROJECTS}`
     );
   }
   for (const key of keys) {
     if (!PROJECT_KEY_PATTERN.test(key)) {
+      // Quoted, so a plain `Error`, which a line naming a failed trade withholds (`SettingError`):
+      // the key failed the check, and may be a secret pasted into the wrong variable.
       throw new Error(`${PROJECTS_VAR}: "${key}" is not a project key: ${PROJECT_KEY_RULE}`);
     }
   }
   const sorted = keys.sort();
   for (let at = 1; at < sorted.length; at += 1) {
     if (sorted[at] === sorted[at - 1]) {
-      throw new Error(
-        `${PROJECTS_VAR}: ${sorted[at]} is named twice, and a list names each project once`
+      // The key is not named: a key of the project shape may still be a secret pasted here.
+      throw new SettingError(
+        `${PROJECTS_VAR} names a project twice, and a list names each project once`
       );
     }
   }
@@ -273,9 +277,9 @@ async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   try {
     pem = await readFile(join(dir, ROLE_KEY_FILE), "utf8");
   } catch (error) {
-    throw new Error(`read ${ROLE_KEY_NAMED}: ${readErrorCode(error)}`);
+    throw new SettingError(`read ${ROLE_KEY_NAMED}: ${readErrorCode(error)}`);
   }
-  return await importDpopKey(pem, ROLE_KEY_NAMED);
+  return await importDpopKey(pem, ROLE_KEY_NAMED, SettingError);
 }
 
 /** A client {@link brokerTokenClient} made, and the sign-in it trades. */
@@ -375,7 +379,8 @@ export async function brokerTokenClient(
   if (brokerUrl === "" || machine === undefined) return undefined;
   // Not quoted: every trade's text names this URL, and a value that is none may be a token pasted
   // into the variable.
-  if (!isHttpUrl(brokerUrl)) throw new Error(`${BROKER_URL_VAR} is not an http or https URL`);
+  if (!isHttpUrl(brokerUrl))
+    throw new SettingError(`${BROKER_URL_VAR} is not an http or https URL`);
   const narrowed = read === undefined ? {} : { scope: SCOPE_READ, asOf: read.asOf };
   // A read trade of a client whose key signs launcher proofs, the person's or the device login's,
   // with a holder key made for that client alone.
@@ -383,7 +388,7 @@ export async function brokerTokenClient(
     read === undefined ? {} : { ...narrowed, holderKey: await newDpopKey() };
   if (machine instanceof DeviceLoginIdentity) {
     if (personTradeOff(env)) {
-      throw new Error(
+      throw new SettingError(
         `${PERSON_TRADE_VAR}=off turns off every trade made as a person, and ${IDENTITY_VAR}=${IDENTITY_DEVICE_LOGIN} trades this machine's device login as the person who approved it; unset one of them`
       );
     }
@@ -411,13 +416,17 @@ export async function brokerTokenClient(
   }
   const flow = await signInFlow(env);
   if (flow === undefined) {
-    throw new Error(
-      `${record.person} is signed in on this machine, and this machine configures no sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}`
+    throw new SettingError(
+      `${personNamed(record.person)} is signed in on this machine, and this machine configures no sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}`
     );
   }
   const client = new BrokerTokenClient({
     brokerUrl,
-    key: await importDpopKey(record.box_key, `${record.person}'s box key`),
+    key: await importDpopKey(
+      record.box_key,
+      `${personNamed(record.person)}'s box key`,
+      SettingError
+    ),
     subject: personIdentity(record, flow),
     actor: machine,
     session: own.trim() || signInSessionName(record),

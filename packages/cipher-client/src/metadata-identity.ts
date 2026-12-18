@@ -2,7 +2,8 @@
 
 import { Agent, request } from "node:http";
 import type { LookupFunction } from "node:net";
-import { errorClass } from "@legion/contracts/log-text";
+import { errorClass, isCleanUrl } from "@legion/contracts/log-text";
+import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
 import type { SubjectToken, TokenSource } from "./source";
 import { SUBJECT_TOKEN_TYPE_GOOGLE } from "./wire";
 
@@ -146,9 +147,14 @@ export function metadataIdentity(
     },
     // A Compute Engine VM's metadata server is at Google's own address, which no setting names,
     // so the variable is named only while it is set (as the Go client's MetadataIdentity.Describe).
-    describe: () =>
-      (env[METADATA_HOST_VAR] ?? "").trim() === ""
-        ? `this machine's Google identity token for ${audience}`
-        : `this machine's Google identity token for ${audience} (${METADATA_HOST_VAR} names the metadata server)`,
+    // The audience is named as written only where it is a clean URL (as `githubActionsIdentity`
+    // names it): the token client prints these words whole while it retries a trade, and any
+    // other value may be a secret pasted into the variable.
+    describe: () => {
+      const named = isCleanUrl(audience) ? audience : `the audience ${MACHINE_AUDIENCE_VAR} names`;
+      return (env[METADATA_HOST_VAR] ?? "").trim() === ""
+        ? `this machine's Google identity token for ${named}`
+        : `this machine's Google identity token for ${named} (${METADATA_HOST_VAR} names the metadata server)`;
+    },
   };
 }

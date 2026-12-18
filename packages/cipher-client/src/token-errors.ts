@@ -15,7 +15,7 @@ import {
   type RefusalContext,
   shownOAuthCode,
 } from "./refusal-text";
-import { SIGNIN_COMMAND } from "./signins";
+import { SIGNIN_COMMAND, signInNamed } from "./signins";
 import { POD_SESSION_NOT_REGISTERED } from "./wire";
 
 /** What the broker answers a proof whose `iat` is outside its 60 s skew window. */
@@ -252,15 +252,17 @@ export class TokenClientClosedError extends Error {
  * Go client's `ErrSignInEnded` (`packages/envoy/internal/cipherclient/device.go`), and like a
  * broker's permanent refusal it is final ({@link isFinalRefusal}): no retry and no other caller
  * cures it, only a new {@link SIGNIN_COMMAND}. `issuer` is the issuer as a text names it
- * (`urlForText`), and it keeps no cause: the library's error holds the issuer's answer.
+ * (`urlForText`), and it keeps no cause: the library's error holds the issuer's answer. Its
+ * message names the sign-in as {@link signInNamed} does, never a person field that is no address,
+ * and it keeps no `person` property: an error printed whole shows each own property.
  */
 export class SignInEndedError extends Error {
   constructor(
     readonly issuer: string,
-    readonly person: string
+    person: string
   ) {
     super(
-      `${issuer} no longer honours ${person}'s sign-in on this machine; run: ${SIGNIN_COMMAND}`
+      `${issuer} no longer honours ${signInNamed(person)} on this machine; run: ${SIGNIN_COMMAND}`
     );
     this.name = "SignInEndedError";
   }

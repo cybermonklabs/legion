@@ -17,10 +17,11 @@ import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
-import { messageFor, reachedNothing } from "./errors";
+import { reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID } from "./machine";
 import type { TmuxPlace } from "./tmux-place";
+import { tradeFailureReason } from "./trade-failure";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
  *  configuration refuses such a URL before a client is made (`envoy-config.ts`). */
@@ -438,9 +439,11 @@ export function withoutCredentialOncePerSession(
   };
 }
 
-/** Why an attempt went without the credential, where the credential could not be minted. */
+/** Why an attempt went without the credential, where the credential could not be minted: the
+ *  failure as every line that names a failed trade names it (`tradeFailureReason`), so a value a
+ *  setting holds, which a failure of the setting can quote, reaches no log and no caller's text. */
 function unmintedText(error: unknown): string {
-  return `this machine's Envoy credential could not be minted: ${messageFor(error)}`;
+  return `this machine's Envoy credential could not be minted: ${tradeFailureReason(error)}`;
 }
 
 export type Interest = z.infer<typeof InterestWireSchema>;
@@ -1429,11 +1432,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // retries as an unanswered attempt does — the broker may have come back — but is never one
       // the listener may have acted on, and the error names both halves. A 403 is the listener's
       // own refusal of what the call asked (a send's capability, a denied publish), and stands as
-      // its answer.
+      // its answer. It keeps no cause: a cause prints with the error wherever the error prints
+      // whole, and the mint's own error can quote a setting's value (`unmintedText`).
       return {
         notSent: new Error(
-          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`,
-          { cause: unminted }
+          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`
         ),
       };
     }
