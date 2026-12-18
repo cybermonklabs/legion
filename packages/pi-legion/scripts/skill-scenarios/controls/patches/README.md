@@ -174,9 +174,9 @@ The required-check limit and holder-reporting instruction remain.
 The patch's full blob IDs bind both sides, including that constructed merger control.
 
 - `git apply --numstat` reads `2 2` for `architect.md`, `3 3` for `merger.md`, `1 1` for `head-checks-from-github.md` and `20 0` for `person-order.md`.
-  Its sha256 is `1a19f31738c8f96b80b1820036a342997a25635db797d7d2004faa494c187846`.
+  Its sha256 is `5dc3fdec31bd14450928ed768e0c92ac783e8cf4fac38ba0e73c15f2477e2d92`.
 - `git apply -R --check` passes at the head.
-  In file order, the head's blobs are `bf39febd4245629c2c4281921c0d2232486ef3a0`, `4c6d6d769edce25305db0f7158998bd9270cca78`, `09710047cf265d20cf15af6d014c9c60f3de0094` and `fcab6610ee78276a859062896573eb233964bda1`.
+  In file order, the head's blobs are `bf39febd4245629c2c4281921c0d2232486ef3a0`, `4c6d6d769edce25305db0f7158998bd9270cca78`, `09710047cf265d20cf15af6d014c9c60f3de0094` and `a05572f496b3b0db4265abed4c5333bbc0427ed9`.
   Reversing the patch gives `42e8578ce4cc3cfacfbf6c188866e3b00d822340`, `0925112ff0399f7681a0eabbd58545032acf8481` and `121dfc5c6889e7c203be3a92d41d8e3e2f43e0cd`, and deletes `person-order.md`.
 
 A later change of any of the four files that touches the patch's lines or the lines around them
