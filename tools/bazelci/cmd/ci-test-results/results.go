@@ -100,9 +100,8 @@ type unreadSource struct {
 	Invocation string           `json:"invocation,omitempty"`
 	// Final says no later read can read it: its contents are what they are (a log cut short, no
 	// compact log, a run cancelled before its report). Final or not, an unread source leaves a
-	// reading incomplete. NoLog says the invocation left build events and no compact log.
+	// reading incomplete.
 	Final  bool   `json:"final"`
-	NoLog  bool   `json:"no_log,omitempty"`
 	Reason string `json:"reason"`
 }
 
@@ -152,17 +151,22 @@ func fetchMetadata(ctx context.Context, client *gh.Client, repository string, ru
 	return meta, nil
 }
 
-// jobOf is the job whose matrix leg uploaded the artifact bazel-bep-<job>-<leg>: GitHub names a
-// matrix job "<job> (<leg>)".
-func jobOf(token string, jobs []gh.Job) jobIdentity {
-	id := jobIdentity{Token: token}
+// jobName is the name GitHub gives the matrix job whose leg uploads bazel-bep-<job>-<leg>:
+// "<job> (<leg>)". A token with no leg names no job.
+func jobName(token string) string {
 	i := strings.LastIndexByte(token, '-')
 	if i < 0 {
-		return id
+		return ""
 	}
-	name := token[:i] + " (" + token[i+1:] + ")"
+	return token[:i] + " (" + token[i+1:] + ")"
+}
+
+// jobOf is the job whose matrix leg uploaded the artifact bazel-bep-<job>-<leg>.
+func jobOf(token string, jobs []gh.Job) jobIdentity {
+	id := jobIdentity{Token: token}
+	name := jobName(token)
 	for _, j := range jobs {
-		if j.Name == name {
+		if name != "" && j.Name == name {
 			id.ID, id.Name, id.RunnerName, id.Labels = j.ID, j.Name, j.RunnerName, j.Labels
 		}
 	}
@@ -198,7 +202,6 @@ func buildReport(legs string, meta reportMetadata) (*resultReport, []sourceRow, 
 			}
 			if _, err := os.Stat(filepath.Join(runDir, results.CompactFile)); err != nil {
 				unread(run, true, fmt.Sprintf("the run left build events and no %s", results.CompactFile))
-				report.Unread[len(report.Unread)-1].NoLog = true
 				continue
 			}
 			inv, err := results.ReadDir(runDir)

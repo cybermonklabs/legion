@@ -12,11 +12,16 @@ Each run of ci.yaml publishes one report for each attempt, `ci-results-<attempt>
 A row holds the result's input key, computed from the leg's compact execution log, together with its target, configuration, shard, attempt, status, time and JUnit cases.
 The reading's cutoff is the start of the current day in UTC, or the earlier day's start that a dispatch names.
 It reads the day before the cutoff, and takes the six days before that from earlier readings' artifacts, which it reads again only where one is missing, incomplete or of another schema.
-It finds the day's runs by every leg artifact (`bazel-bep-<job>-<leg>`, each job's legs 1 to 16) and every `ci-results-1` to `ci-results-5` published that day, so a re-run of any leg is found.
-For each run it reads the run and its artifact list once. It catalogs every `ci-results-*` report of the run published that day, whatever its attempt, and each leg published after the run's newest report, which no report can hold, to read from its original.
-A report is held to that API data: its run, attempt, event, ref and workflow, each source leg's id and digest, and each row's leg, job and invocation. A leg published before the report that it does not declare is read from its original. A report the API contradicts, or one that cannot be read whole, is set aside, and its run's legs are read from their originals.
+It finds the day's runs by every leg artifact (`bazel-bep-<job>-<leg>`, each job's legs 1 to 16) and every `ci-results-1` to `ci-results-5` published that day, so a re-run of any leg is found. It catalogs each run as a listing finds it, so a listing that fails keeps the runs found before it.
+For each run it reads the run, its artifact list and the jobs of all its attempts, with their steps, once. The run owes the day each leg artifact it lists published that day, and the artifact of each leg job of any attempt that ended that day whose step "Run this leg's ordinary bazel test" ran to its end, since such a leg wrote its evidence and its upload keeps it. A leg whose tests never ran owes none.
+It reads every `ci-results-*` report of the run published that day, whatever its attempt, and reads each leg that no report it read holds from its original. A report published after the cutoff holds no leg of the day.
+A run's reports are read together: where one cannot be downloaded, the run and its reports are left unread, and the next reading resolves the run whole.
+A report is held to that API data: its run, attempt, event, ref and workflow; each source leg's id, name and digest, published while its job ran; the job token its leg's name gives; and that job's id, name and attempt. Each row must name its source's leg, job and invocation. A report the API contradicts, or one that cannot be read whole, is set aside, and its run's legs are read from their originals.
+A leg read from its original keeps the attempt and job that uploaded it.
+A leg job whose artifact the run no longer lists and that no report read holds, because a later attempt's artifact of its name replaced it, is unread.
 Each archive downloaded must have the SHA-256 its listing gives.
-A leg whose every invocation left build events and no compact execution log was made without the producer: the run records that, and it holds no row.
+An invocation that left build events and no compact execution log is unread.
+Rows name no path of the reading's own, so two readings of the same sources write the same bytes.
 For each day, `catalog.json` names every source the reading found, and `interval.json` names each source read, set aside or left unread, with the reason.
 A row is as old as its leg artifact, as GitHub's API lists it: a report that republishes an earlier leg never makes its rows newer.
 A failure counts when its leg was published in the last 24 hours before the cutoff; a pass counts when its leg was published in the last 7 days.

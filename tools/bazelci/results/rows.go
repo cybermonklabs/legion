@@ -19,8 +19,10 @@ package results
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -128,23 +130,33 @@ type Invocation struct {
 // ReadDir reads one invocation's directory: its build events (bep.json) and compact execution log
 // (execution-log.binpb.zst), with bep.ReadNative, which refuses a log cut short and a log of
 // another invocation, and the copies of its reports under testlogs/, as .github/scripts/
-// leg-evidence.sh lays them out.
+// leg-evidence.sh lays them out. Its errors and rows name files by their place in the directory,
+// never by where the directory is, so two readings of one directory write the same bytes.
 func ReadDir(dir string) (*Invocation, error) {
 	events, err := os.Open(filepath.Join(dir, EventsFile))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", EventsFile, bare(err))
 	}
 	defer events.Close()
 	compact, err := os.Open(filepath.Join(dir, CompactFile))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", CompactFile, bare(err))
 	}
 	defer compact.Close()
 	s, log, err := bep.ReadNative(events, compact)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", dir, err)
+		return nil, err
 	}
 	return FromStreams(s, log, filepath.Join(dir, TestlogsName)), nil
+}
+
+// bare is err without the path a file operation names.
+func bare(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
 }
 
 // Read decodes one invocation's build events and compact log with bep.ReadNative, and reads no
@@ -385,7 +397,7 @@ func cases(r bep.TestResult, row Row, runners []*execlog.Spawn, testlogs string)
 	}
 	data, err := os.ReadFile(filepath.Join(testlogs, filepath.FromSlash(rel)))
 	if err != nil {
-		return nil, fmt.Sprintf("the directory holds no copy of testlogs/%s: %v", rel, err)
+		return nil, fmt.Sprintf("the directory holds no copy of testlogs/%s: %v", rel, bare(err))
 	}
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])

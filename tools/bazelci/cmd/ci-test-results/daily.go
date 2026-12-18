@@ -75,10 +75,24 @@ func inPopulation(r gh.Run) bool {
 // fork says the artifact's run came from another repository than the one it ran in.
 func fork(a gh.Artifact) bool { return a.WorkflowRun.HeadRepositoryID != a.WorkflowRun.RepositoryID }
 
-// runInventory is a run as GitHub's API names it now, with every artifact it holds.
+// runInventory is a run as GitHub's API names it now, with every artifact it holds and the jobs of
+// every attempt: the expected source population of each of its attempts.
 type runInventory struct {
 	run       *gh.Run
 	artifacts []gh.Artifact
+	jobs      []gh.Job
+}
+
+// legJob is the job that uploaded the leg artifact: the job of its name (bazel-bep-<job>-<leg> is
+// uploaded by "<job> (<leg>)") whose time on its runner holds the artifact's publication.
+func (inv runInventory) legJob(a gh.Artifact) (gh.Job, bool) {
+	name := jobName(strings.TrimPrefix(a.Name, legPrefix))
+	for _, j := range inv.jobs {
+		if j.Name == name && !a.CreatedAt.Before(j.StartedAt) && (j.CompletedAt.IsZero() || !a.CreatedAt.After(j.CompletedAt)) {
+			return j, true
+		}
+	}
+	return gh.Job{}, false
 }
 
 // collector reads intervals of ci.yaml's results through the REST API. A diagnosis reads named
@@ -90,12 +104,10 @@ type collector struct {
 	diagnostic  bool
 	producer    time.Time
 	inventories map[int64]runInventory
-	jobs        map[int64][]gh.Job
 }
 
 func newCollector(client *gh.Client, repository, scratch string) *collector {
-	return &collector{client: client, repository: repository, scratch: scratch, producer: producerStart,
-		inventories: map[int64]runInventory{}, jobs: map[int64][]gh.Job{}}
+	return &collector{client: client, repository: repository, scratch: scratch, producer: producerStart, inventories: map[int64]runInventory{}}
 }
 
 // collect writes into out the collection of the reading whose cutoff is until, and returns its
@@ -302,16 +314,16 @@ func extract(z *zip.Reader, dir string) error {
 	return nil
 }
 
-// discover lists the interval's runs into its catalog: each run, of this repository, that published
-// a leg artifact or a ci-results report in it. A listing that fails stops discovery, which the next
-// reading of the interval finishes.
+// discover lists the interval's runs into its catalog as it finds them: each run, of this
+// repository, that published a leg artifact or a ci-results report in it. A listing that fails
+// stops discovery, which the next reading of the interval finishes; the runs it found stay in the
+// catalog and are read.
 func (co *collector) discover(ctx context.Context, iv *loadedInterval) {
 	from, to := iv.Record.From, iv.Record.Until
 	names := slices.Clone(legNames)
 	for attempt := 1; attempt <= reportAttempts; attempt++ {
 		names = append(names, reportPrefix+strconv.Itoa(attempt))
 	}
-	runs := map[int64]bool{}
 	for _, name := range names {
 		listed, err := co.client.NamedArtifacts(ctx, name, from)
 		if err != nil {
@@ -320,12 +332,9 @@ func (co *collector) discover(ctx context.Context, iv *loadedInterval) {
 		}
 		for _, a := range listed {
 			if !fork(a) && !a.CreatedAt.Before(from) && a.CreatedAt.Before(to) {
-				runs[a.WorkflowRun.ID] = true
+				iv.Catalog.add(catalogSource{ID: sourceID(kindRun, a.WorkflowRun.ID), Kind: kindRun, Run: a.WorkflowRun.ID})
 			}
 		}
-	}
-	for _, run := range slices.Sorted(maps.Keys(runs)) {
-		iv.Catalog.add(catalogSource{ID: sourceID(kindRun, run), Kind: kindRun, Run: run})
 	}
 	iv.Catalog.Discovery = true
 }
@@ -339,13 +348,28 @@ func (iv *loadedInterval) unread(s catalogSource, final bool, reason string) {
 	iv.Record.Unread = append(iv.Record.Unread, u)
 }
 
-// inWindow says the artifact was published in the interval; a diagnosis reads every one.
-func (co *collector) inWindow(iv *loadedInterval, a gh.Artifact) bool {
-	return co.diagnostic || (!a.CreatedAt.Before(iv.Record.From) && a.CreatedAt.Before(iv.Record.Until))
+// inWindow says t is in the interval; a diagnosis reads every time.
+func (co *collector) inWindow(iv *loadedInterval, t time.Time) bool {
+	return co.diagnostic || (!t.Before(iv.Record.From) && t.Before(iv.Record.Until))
+}
+
+// ordinaryStep is the step of a test leg that runs its tests: ci.yaml's &ordinary, which
+// .github/scripts/ci-leg.test.sh also reads by its name.
+const ordinaryStep = "Run this leg's ordinary bazel test"
+
+// owesLeg says the job is a leg of one of ci.yaml's test jobs, of the legs discovery finds, whose
+// ordinary step ran to its end: such a leg wrote its evidence, which its upload step keeps. A leg
+// whose tests never ran (its setup failed, or it was cancelled before them) owes none.
+func owesLeg(j gh.Job) bool {
+	if !slices.ContainsFunc(legNames, func(n string) bool { return jobName(strings.TrimPrefix(n, legPrefix)) == j.Name }) {
+		return false
+	}
+	i := slices.IndexFunc(j.Steps, func(s gh.Step) bool { return s.Name == ordinaryStep })
+	return i >= 0 && (j.Steps[i].Conclusion == "success" || j.Steps[i].Conclusion == "failure")
 }
 
 // process reads each catalog source the interval has not read, resolved or named unread. Resolving
-// a run catalogs its reports and legs, and reading a report can catalog legs, which it then reads.
+// a run reads its reports and catalogs the legs no report it read holds, which it then reads.
 // Once ctx ends it reads nothing more and names each source left unread.
 func (co *collector) process(ctx context.Context, iv *loadedInterval) {
 	handled := iv.processed()
@@ -364,16 +388,15 @@ func (co *collector) process(ctx context.Context, iv *loadedInterval) {
 		}
 		switch s.Kind {
 		case kindRun:
-			co.resolveRun(ctx, iv, s)
-		case kindReport:
-			co.readReport(ctx, iv, s)
+			co.resolveRun(ctx, iv, s, handled)
 		case kindLeg:
 			co.readLeg(ctx, iv, s)
 		}
 	}
 }
 
-// inventory is the run as GitHub's API names it now and its every artifact, read once a reading.
+// inventory is the run as GitHub's API names it now, its every artifact and the jobs of its every
+// attempt, read once a reading.
 func (co *collector) inventory(ctx context.Context, id int64) (runInventory, error) {
 	if inv, ok := co.inventories[id]; ok {
 		return inv, nil
@@ -386,7 +409,11 @@ func (co *collector) inventory(ctx context.Context, id int64) (runInventory, err
 	if err != nil {
 		return runInventory{}, err
 	}
-	inv := runInventory{run: run, artifacts: artifacts}
+	jobs, err := co.client.AllJobs(ctx, id)
+	if err != nil {
+		return runInventory{}, err
+	}
+	inv := runInventory{run: run, artifacts: artifacts, jobs: jobs}
 	co.inventories[id] = inv
 	return inv, nil
 }
@@ -397,12 +424,16 @@ func reportAttempt(name string) (int, bool) {
 	return attempt, strings.HasPrefix(name, reportPrefix) && err == nil && attempt > 0
 }
 
-// resolveRun resolves a run that published results in the interval: one still running is unread,
-// and one outside the reading's population has none to read. Otherwise it catalogs every
-// ci-results report of the run published in the interval, of any attempt, and, to read from its
-// original, each leg artifact published in the interval after the run's newest report, which no
-// report can hold.
-func (co *collector) resolveRun(ctx context.Context, iv *loadedInterval, s catalogSource) {
+// resolveRun resolves a run that published results in the interval. One still running is unread,
+// and one outside the reading's population has none to read. Otherwise the run's sources in the
+// interval are the population the interval owes: each leg artifact the run lists published in
+// it, and the artifact of each leg job of any attempt that ended in it whose tests ran (owesLeg).
+// It reads each ci-results report of the run published in the interval, of any attempt, and
+// catalogs each leg that no report it read holds, to read from its original. A leg job whose
+// artifact the run no longer lists and no report read holds (a later attempt's artifact of its
+// name replaced it) is unread for good. Its reports are read all or none: where one cannot be
+// read now, the run and its reports are unread, so the next reading resolves the run whole.
+func (co *collector) resolveRun(ctx context.Context, iv *loadedInterval, s catalogSource, handled map[string]bool) {
 	inv, err := co.inventory(ctx, s.Run)
 	if err != nil {
 		iv.unread(s, false, fmt.Sprintf("its run could not be read: %v", err))
@@ -420,26 +451,62 @@ func (co *collector) resolveRun(ctx context.Context, iv *loadedInterval, s catal
 		resolved(fmt.Sprintf("not of the reading's population: %s of %s", run.Event, run.HeadBranch))
 		return
 	}
-	var newestReport time.Time
+	var reports []catalogSource
 	for _, a := range inv.artifacts {
-		if _, ok := reportAttempt(a.Name); ok && a.CreatedAt.After(newestReport) {
-			newestReport = a.CreatedAt
+		if attempt, ok := reportAttempt(a.Name); ok && co.inWindow(iv, a.CreatedAt) {
+			src := catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: s.Run, Attempt: attempt, Artifact: &a}
+			iv.Catalog.add(src)
+			handled[src.ID] = true
+			reports = append(reports, src)
 		}
 	}
-	reports, legs := 0, 0
+	read := loadedInterval{}
+	covered, uploaded := map[int64]bool{}, map[int64]bool{}
+	for _, src := range reports {
+		err := ctx.Err()
+		if err == nil {
+			var held reconciled
+			held, err = co.readReport(ctx, &read, src)
+			maps.Copy(covered, held.present)
+			for _, j := range held.jobs {
+				uploaded[j.ID] = true
+			}
+		}
+		if err != nil {
+			iv.unread(s, false, fmt.Sprintf("%s could not be read: %v", src.ID, err))
+			for _, r := range reports {
+				iv.unread(r, false, fmt.Sprintf("the reports of its run are read together, and %s could not be read: %v", src.ID, err))
+			}
+			return
+		}
+	}
+	iv.Rows = append(iv.Rows, read.Rows...)
+	iv.Record.Reports = append(iv.Record.Reports, read.Record.Reports...)
+	iv.Record.Superseded = append(iv.Record.Superseded, read.Record.Superseded...)
+	iv.Record.Unread = append(iv.Record.Unread, read.Record.Unread...)
+	legs := 0
 	for _, a := range inv.artifacts {
-		if !co.inWindow(iv, a) {
+		if !strings.HasPrefix(a.Name, legPrefix) {
 			continue
 		}
-		if attempt, ok := reportAttempt(a.Name); ok {
-			iv.Catalog.add(catalogSource{ID: sourceID(kindReport, a.ID), Kind: kindReport, Run: s.Run, Attempt: attempt, Artifact: &a})
-			reports++
-		} else if strings.HasPrefix(a.Name, legPrefix) && newestReport.Before(a.CreatedAt) {
-			iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, a.ID), Kind: kindLeg, Run: s.Run, Attempt: run.RunAttempt, Artifact: &a})
+		attempt := run.RunAttempt
+		if j, ok := inv.legJob(a); ok {
+			uploaded[j.ID], attempt = true, j.RunAttempt
+		}
+		if co.inWindow(iv, a.CreatedAt) && !covered[a.ID] &&
+			iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, a.ID), Kind: kindLeg, Run: s.Run, Attempt: attempt, Artifact: &a}) {
 			legs++
 		}
 	}
-	resolved(fmt.Sprintf("attempt %d: %d report(s) cataloged, and %d leg(s) that no report can hold", run.RunAttempt, reports, legs))
+	for _, j := range inv.jobs {
+		if !owesLeg(j) || uploaded[j.ID] || !co.inWindow(iv, j.CompletedAt) {
+			continue
+		}
+		iv.Record.Unread = append(iv.Record.Unread, unreadSource{Run: s.Run, Attempt: j.RunAttempt, Final: true,
+			Reason: fmt.Sprintf("job %d, %s of attempt %d, ended in the interval, and its run lists no artifact it uploaded and no report read holds one: a later attempt's artifact of its name replaced it, or its upload failed", j.ID, j.Name, j.RunAttempt)})
+	}
+	resolved(fmt.Sprintf("attempt %d: %d report(s) read or set aside, %d leg(s) held by a report read, %d leg(s) to read from their originals",
+		run.RunAttempt, len(reports), len(covered), legs))
 }
 
 // reportPart is one report.json and rows.jsonl of a ci-results archive: at its root, or in the
@@ -450,21 +517,24 @@ type reportPart struct {
 	hasRow bool
 }
 
-// readReport reads one ci-results report into the interval. Each part must agree with GitHub's
-// API (reconcile); its rows that the reading keeps are stamped with the report and take their leg
-// artifact's identity from the API. Each leg of the run published before the report that no part
-// declares, and each leg a part could not read, is cataloged to read from its original. A report
-// that cannot be read whole, or that the API contradicts, is superseded by its run's original legs.
-func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catalogSource) {
+// readReport reads one ci-results report into iv and returns what it holds: each source a part
+// declares that is the run's artifact of that id and digest, uploaded by the API's job of that id,
+// name and attempt (reconcile). Its rows that the reading keeps are stamped with the report and
+// take their leg's and job's identities from the API. A report that cannot be read whole, or that
+// the API contradicts, is set aside and holds nothing, so its legs are read from their originals.
+// An error says the report could not be read now, and nothing was put in iv.
+func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catalogSource) (reconciled, error) {
 	a := *s.Artifact
+	setAside := func(reason string) (reconciled, error) {
+		iv.Record.Superseded = append(iv.Record.Superseded, supersededReport{Artifact: identityOf(a), Reason: reason})
+		return reconciled{}, nil
+	}
 	inv, err := co.inventory(ctx, s.Run)
 	if err != nil {
-		iv.unread(s, false, fmt.Sprintf("its run could not be read: %v", err))
-		return
+		return reconciled{}, fmt.Errorf("its run could not be read: %w", err)
 	}
 	if a.Expired {
-		co.supersede(iv, s, inv, "the report expired")
-		return
+		return setAside("the report expired")
 	}
 	parts := map[string]*reportPart{}
 	var corrupt error
@@ -500,180 +570,149 @@ func (co *collector) readReport(ctx context.Context, iv *loadedInterval, s catal
 		return nil
 	})
 	if err != nil {
-		iv.unread(s, false, fmt.Sprintf("the report could not be downloaded: %v", err))
-		return
+		return reconciled{}, fmt.Errorf("the report could not be downloaded: %w", err)
 	}
 	if corrupt == nil && len(parts) == 0 {
 		corrupt = fmt.Errorf("the archive holds no %s", reportFile)
 	}
-	var identities map[int64]artifactIdentity
+	var held reconciled
 	if corrupt == nil {
-		identities, corrupt = reconcile(parts, a, s.Attempt, inv)
+		held, corrupt = reconcile(parts, a, s.Attempt, inv)
 	}
 	if corrupt != nil {
-		co.supersede(iv, s, inv, corrupt.Error())
-		return
+		return setAside(corrupt.Error())
 	}
 	id := identityOf(a)
 	iv.Record.Reports = append(iv.Record.Reports, id)
-	declared := map[int64]bool{}
 	for _, dir := range slices.Sorted(maps.Keys(parts)) {
 		p := parts[dir]
-		for _, src := range p.report.Sources {
-			declared[src.Artifact.ID] = true
-		}
 		for _, u := range p.report.Unread {
-			if u.Artifact.ID != 0 {
-				declared[u.Artifact.ID] = true
-			}
+			// A leg the part could not read is no leg it holds: its interval reads it from its
+			// original. An invocation it read and could not decode is evidence the reading lacks.
 			if !u.Final && u.Artifact.ID != 0 {
-				co.catalogLeg(iv, inv, u.Artifact, u.Attempt)
 				continue
 			}
 			iv.Record.Unread = append(iv.Record.Unread, u)
 		}
 		for _, r := range p.rows {
 			if kept(r) {
-				r.Report, r.Artifact = &id, identities[r.Artifact.ID]
+				r.Report, r.Artifact, r.Job = &id, held.artifacts[r.Artifact.ID], held.jobs[r.Artifact.ID]
 				iv.Rows = append(iv.Rows, r)
 			}
 		}
 	}
-	for _, l := range inv.artifacts {
-		if strings.HasPrefix(l.Name, legPrefix) && !l.CreatedAt.After(a.CreatedAt) && !declared[l.ID] {
-			iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, l.ID), Kind: kindLeg, Run: s.Run, Attempt: s.Attempt, Artifact: &l})
-		}
-	}
+	return held, nil
 }
 
-// catalogLeg catalogs a leg a report named unread, to read from its original: the run's artifact of
-// that id, or the report's own identity of it, which reading it then names gone.
-func (co *collector) catalogLeg(iv *loadedInterval, inv runInventory, leg artifactIdentity, attempt int) {
-	a := gh.Artifact{ID: leg.ID, Name: leg.Name, Digest: leg.Digest, CreatedAt: leg.CreatedAt}
-	if i := slices.IndexFunc(inv.artifacts, func(o gh.Artifact) bool { return o.ID == leg.ID }); i >= 0 {
-		a = inv.artifacts[i]
-	}
-	iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, a.ID), Kind: kindLeg, Run: inv.run.ID, Attempt: attempt, Artifact: &a})
+// reconciled is what a report's sources are in GitHub's API: each declared leg's identity and its
+// job's, by artifact id, and the legs the run still lists, which the report holds.
+type reconciled struct {
+	artifacts map[int64]artifactIdentity
+	jobs      map[int64]jobIdentity
+	present   map[int64]bool
 }
 
-// supersede sets the report aside for its run's original legs published by the time it was: each is
-// cataloged to read. With no such leg left, the report is unread.
-func (co *collector) supersede(iv *loadedInterval, s catalogSource, inv runInventory, reason string) {
-	legs := 0
-	for _, l := range inv.artifacts {
-		if strings.HasPrefix(l.Name, legPrefix) && !l.CreatedAt.After(s.Artifact.CreatedAt) {
-			iv.Catalog.add(catalogSource{ID: sourceID(kindLeg, l.ID), Kind: kindLeg, Run: s.Run, Attempt: s.Attempt, Artifact: &l})
-			legs++
-		}
-	}
-	if legs == 0 {
-		iv.unread(s, true, fmt.Sprintf("%s, and no original leg of it remains", reason))
-		return
-	}
-	iv.Record.Superseded = append(iv.Record.Superseded, supersededReport{Artifact: identityOf(*s.Artifact),
-		Reason: fmt.Sprintf("%s: its run's %d leg(s) are read from their originals", reason, legs)})
-}
-
-// reconcile holds each part of the report to GitHub's API and to its own inventory: its run is the
-// API's run of the artifact (repository, head, ref, event, workflow), its attempt is no later than
-// the one the artifact's name gives, nor that the run's last; each source it declares is an
-// artifact of the run with the same name and digest, or one that a later attempt replaced; and each
-// row is of a declared source, of that source's job and of one of its invocations. It returns the
-// API's identity of each declared source.
-func reconcile(parts map[string]*reportPart, a gh.Artifact, attempt int, inv runInventory) (map[int64]artifactIdentity, error) {
+// reconcile holds each part of the report to GitHub's API. Its run is the API's run of the
+// artifact (repository, head, ref, event, workflow), and its attempt no later than the one the
+// artifact's name gives, nor than the run's last. Each source it declares names the job token its
+// artifact's name gives; its job is the API's job of that id, of that token's name and of the
+// part's attempt; and its artifact is the run's artifact of that id, name and digest, published
+// while that job ran, or, one the run no longer lists, one a later attempt replaced, published
+// while that job ran and before the report. Each row is of a declared source, as the source
+// declares it, and of one of its invocations.
+func reconcile(parts map[string]*reportPart, a gh.Artifact, attempt int, inv runInventory) (reconciled, error) {
 	run := inv.run
 	head := ""
 	if run.HeadRepository != nil {
 		head = run.HeadRepository.FullName
 	}
-	ids := map[int64]artifactIdentity{}
+	held := reconciled{artifacts: map[int64]artifactIdentity{}, jobs: map[int64]jobIdentity{}, present: map[int64]bool{}}
 	for _, dir := range slices.Sorted(maps.Keys(parts)) {
 		p := parts[dir]
 		if p.report == nil || !p.hasRow {
-			return nil, fmt.Errorf("%s holds no pair of %s and %s", strings.TrimSuffix(dir, "/"), reportFile, rowsFile)
+			return reconciled{}, fmt.Errorf("%s holds no pair of %s and %s", strings.TrimSuffix(dir, "/"), reportFile, rowsFile)
 		}
 		r := p.report
 		if r.Schema != reportSchema {
-			return nil, fmt.Errorf("%sreport schema %d, and this reader reads %d", dir, r.Schema, reportSchema)
+			return reconciled{}, fmt.Errorf("%sreport schema %d, and this reader reads %d", dir, r.Schema, reportSchema)
 		}
 		if a.WorkflowRun.ID != run.ID || r.Run.ID != run.ID || r.Run.Repository != run.Repository.FullName || r.Run.HeadRepository != head ||
 			r.Run.HeadSHA != run.HeadSHA || r.Run.HeadBranch != run.HeadBranch || r.Run.Event != run.Event || r.Run.Workflow != run.Path ||
 			r.Run.Workflow != workflowCI || r.Run.Attempt < 1 || r.Run.Attempt > attempt || attempt > run.RunAttempt {
-			return nil, fmt.Errorf("%sthe report names run %d attempt %d (%s, %s at %s of %s, %s), and GitHub's API names run %d to attempt %d (%s, %s at %s of %s, %s) for %s",
+			return reconciled{}, fmt.Errorf("%sthe report names run %d attempt %d (%s, %s at %s of %s, %s), and GitHub's API names run %d to attempt %d (%s, %s at %s of %s, %s) for %s",
 				dir, r.Run.ID, r.Run.Attempt, r.Run.Event, r.Run.HeadBranch, r.Run.HeadSHA, r.Run.HeadRepository, r.Run.Workflow,
 				run.ID, run.RunAttempt, run.Event, run.HeadBranch, run.HeadSHA, head, run.Path, a.Name)
 		}
 		if len(p.rows) > 0 && len(r.Sources) == 0 {
-			return nil, fmt.Errorf("%sthe report holds %d row(s) and declares no source", dir, len(p.rows))
+			return reconciled{}, fmt.Errorf("%sthe report holds %d row(s) and declares no source", dir, len(p.rows))
 		}
 		sources := map[int64]reportSource{}
 		for _, src := range r.Sources {
-			id, err := reconcileArtifact(src.Artifact, a.CreatedAt, inv)
-			if err != nil {
-				return nil, fmt.Errorf("%s%w", dir, err)
+			token, ok := strings.CutPrefix(src.Artifact.Name, legPrefix)
+			if !ok || src.Job.Token != token {
+				return reconciled{}, fmt.Errorf("%sthe source %s declares the job token %q, and its name gives %q", dir, src.Artifact.Name, src.Job.Token, token)
 			}
-			ids[src.Artifact.ID], sources[src.Artifact.ID] = id, src
+			i := slices.IndexFunc(inv.jobs, func(j gh.Job) bool { return j.ID == src.Job.ID })
+			if i < 0 || inv.jobs[i].Name != jobName(token) || inv.jobs[i].Name != src.Job.Name || inv.jobs[i].RunAttempt != r.Run.Attempt {
+				return reconciled{}, fmt.Errorf("%sthe source %s declares job %d (%s) of attempt %d, which GitHub's API does not name of run %d", dir, src.Artifact.Name, src.Job.ID, src.Job.Name, r.Run.Attempt, run.ID)
+			}
+			j := inv.jobs[i]
+			id, present, err := reconcileArtifact(src.Artifact, a.CreatedAt, j, inv)
+			if err != nil {
+				return reconciled{}, fmt.Errorf("%s%w", dir, err)
+			}
+			held.artifacts[src.Artifact.ID], held.jobs[src.Artifact.ID], sources[src.Artifact.ID] = id,
+				jobIdentity{Token: token, ID: j.ID, Name: j.Name, RunnerName: j.RunnerName, Labels: j.Labels}, src
+			if present {
+				held.present[src.Artifact.ID] = true
+			}
 		}
 		for _, row := range p.rows {
 			src, ok := sources[row.Artifact.ID]
 			switch {
 			case !ok:
-				return nil, fmt.Errorf("%sa row of %s is of artifact %d, which the report declares no source of", dir, row.Target, row.Artifact.ID)
+				return reconciled{}, fmt.Errorf("%sa row of %s is of artifact %d, which the report declares no source of", dir, row.Target, row.Artifact.ID)
 			case row.Run != r.Run:
-				return nil, fmt.Errorf("%sa row of %s names run %d attempt %d, another than its report's", dir, row.Target, row.Run.ID, row.Run.Attempt)
+				return reconciled{}, fmt.Errorf("%sa row of %s names run %d attempt %d, another than its report's", dir, row.Target, row.Run.ID, row.Run.Attempt)
 			case row.Artifact != src.Artifact || !reflect.DeepEqual(row.Job, src.Job):
-				return nil, fmt.Errorf("%sa row of %s names artifact %s and job %s, and its source declares %s and %s", dir, row.Target, row.Artifact.Name, row.Job.Token, src.Artifact.Name, src.Job.Token)
+				return reconciled{}, fmt.Errorf("%sa row of %s names artifact %s and job %s, and its source declares %s and %s", dir, row.Target, row.Artifact.Name, row.Job.Token, src.Artifact.Name, src.Job.Token)
 			case !slices.ContainsFunc(src.Invocations, func(i invocationIdentity) bool { return reflect.DeepEqual(i, row.Invocation) }):
-				return nil, fmt.Errorf("%sa row of %s is of invocation %s %s, which its source %s does not declare", dir, row.Target, row.Invocation.Run, row.Invocation.UUID, src.Artifact.Name)
+				return reconciled{}, fmt.Errorf("%sa row of %s is of invocation %s %s, which its source %s does not declare", dir, row.Target, row.Invocation.Run, row.Invocation.UUID, src.Artifact.Name)
 			}
 		}
 	}
-	return ids, nil
+	return held, nil
 }
 
-// reconcileArtifact is the API's identity of a source a report declares: the run's artifact of
-// that id, with the same name and digest. One the run no longer holds keeps the report's identity
-// only where a later attempt replaced it (an artifact of its name published after the report) and
-// the report says it was published before itself.
-func reconcileArtifact(recorded artifactIdentity, reportCreated time.Time, inv runInventory) (artifactIdentity, error) {
+// ranIn says t is in the job's time on its runner.
+func ranIn(t time.Time, j gh.Job) bool {
+	return !t.Before(j.StartedAt) && (j.CompletedAt.IsZero() || !t.After(j.CompletedAt))
+}
+
+// reconcileArtifact is the API's identity of a source a report declares, and whether the run still
+// lists it: the run's artifact of that id, with the same name and digest, published while its job
+// ran. One the run no longer lists keeps the report's identity only where a later attempt replaced
+// it (an artifact of its name published after the report) and the report says it was published
+// while its job ran and before the report.
+func reconcileArtifact(recorded artifactIdentity, reportCreated time.Time, j gh.Job, inv runInventory) (artifactIdentity, bool, error) {
 	if i := slices.IndexFunc(inv.artifacts, func(o gh.Artifact) bool { return o.ID == recorded.ID }); i >= 0 {
 		api := inv.artifacts[i]
-		if api.Name != recorded.Name || api.Digest != recorded.Digest {
-			return artifactIdentity{}, fmt.Errorf("the report's source %s (%d, %s) is %s (%s) in GitHub's API", recorded.Name, recorded.ID, recorded.Digest, api.Name, api.Digest)
+		if api.Name != recorded.Name || api.Digest != recorded.Digest || !ranIn(api.CreatedAt, j) {
+			return artifactIdentity{}, false, fmt.Errorf("the report's source %s (%d, %s) is %s (%s, published %s) in GitHub's API, of job %d",
+				recorded.Name, recorded.ID, recorded.Digest, api.Name, api.Digest, api.CreatedAt.Format(time.RFC3339), j.ID)
 		}
-		return identityOf(api), nil
+		return identityOf(api), true, nil
 	}
 	replaced := slices.ContainsFunc(inv.artifacts, func(o gh.Artifact) bool { return o.Name == recorded.Name && o.CreatedAt.After(reportCreated) })
-	if replaced && !recorded.CreatedAt.IsZero() && !recorded.CreatedAt.After(reportCreated) {
-		return recorded, nil
+	if replaced && ranIn(recorded.CreatedAt, j) && !recorded.CreatedAt.After(reportCreated) {
+		return recorded, false, nil
 	}
-	return artifactIdentity{}, fmt.Errorf("the report's source %s (%d) is not an artifact of its run, nor one a later attempt replaced", recorded.Name, recorded.ID)
-}
-
-// legMetadata is what buildReport needs of the run to read one of its legs: the run's last attempt
-// and its jobs.
-func (co *collector) legMetadata(ctx context.Context, inv runInventory) (reportMetadata, error) {
-	run := inv.run
-	jobs, ok := co.jobs[run.ID]
-	if !ok {
-		var err error
-		if jobs, err = co.client.Jobs(ctx, run.ID, run.RunAttempt); err != nil {
-			return reportMetadata{}, err
-		}
-		co.jobs[run.ID] = jobs
-	}
-	head := ""
-	if run.HeadRepository != nil {
-		head = run.HeadRepository.FullName
-	}
-	return reportMetadata{Run: runIdentity{ID: run.ID, Attempt: run.RunAttempt, Repository: run.Repository.FullName, HeadRepository: head,
-		HeadSHA: run.HeadSHA, HeadBranch: run.HeadBranch, Event: run.Event, Workflow: run.Path}, Artifacts: inv.artifacts, Jobs: jobs}, nil
+	return artifactIdentity{}, false, fmt.Errorf("the report's source %s (%d) is not an artifact of its run, nor one a later attempt replaced", recorded.Name, recorded.ID)
 }
 
 // readLeg reads one leg artifact from its original into the interval, as the run's report job
-// would have: its rows, and the invocations it could not read. A leg whose every invocation left
-// build events and no compact execution log was made without the producer: it holds no row to
-// read, and the run records that.
+// would have, for the job and attempt that uploaded it: its rows, and every invocation it could not
+// read, which leaves the interval incomplete.
 func (co *collector) readLeg(ctx context.Context, iv *loadedInterval, s catalogSource) {
 	inv, err := co.inventory(ctx, s.Run)
 	if err != nil {
@@ -690,11 +729,18 @@ func (co *collector) readLeg(ctx context.Context, iv *loadedInterval, s catalogS
 		return
 	}
 	a := inv.artifacts[i]
-	meta, err := co.legMetadata(ctx, inv)
-	if err != nil {
-		iv.unread(s, false, fmt.Sprintf("its run's jobs could not be read: %v", err))
+	j, ok := inv.legJob(a)
+	if !ok {
+		iv.unread(s, true, fmt.Sprintf("no job %q of its run ran when it was published", jobName(strings.TrimPrefix(a.Name, legPrefix))))
 		return
 	}
+	run := inv.run
+	head := ""
+	if run.HeadRepository != nil {
+		head = run.HeadRepository.FullName
+	}
+	meta := reportMetadata{Run: runIdentity{ID: run.ID, Attempt: j.RunAttempt, Repository: run.Repository.FullName, HeadRepository: head,
+		HeadSHA: run.HeadSHA, HeadBranch: run.HeadBranch, Event: run.Event, Workflow: run.Path}, Artifacts: []gh.Artifact{a}, Jobs: []gh.Job{j}}
 	dir, err := os.MkdirTemp(co.scratch, "leg-")
 	if err != nil {
 		iv.unread(s, false, err.Error())
@@ -705,18 +751,12 @@ func (co *collector) readLeg(ctx context.Context, iv *loadedInterval, s catalogS
 		iv.unread(s, false, fmt.Sprintf("the artifact could not be read: %v", err))
 		return
 	}
-	meta.Artifacts = []gh.Artifact{a}
 	report, rows, err := buildReport(dir, meta)
 	if err != nil {
 		iv.unread(s, false, err.Error())
 		return
 	}
 	iv.Record.Legs = append(iv.Record.Legs, identityOf(a))
-	if len(report.Sources) == 0 && len(report.Unread) > 0 && !slices.ContainsFunc(report.Unread, func(u unreadSource) bool { return !u.NoLog }) {
-		iv.Record.Runs = append(iv.Record.Runs, resolvedRun{Run: s.Run, Attempt: s.Attempt,
-			Outcome: fmt.Sprintf("%s holds build events and no compact execution log: made without the producer", a.Name)})
-		return
-	}
 	iv.Record.Unread = append(iv.Record.Unread, report.Unread...)
 	for _, r := range rows {
 		if kept(r) {
