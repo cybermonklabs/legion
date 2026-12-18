@@ -7,7 +7,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges, and the title becomes the commit's subject.
-  They come through GitHub's merge queue while `main`'s rules (`gh api repos/cybermonklabs/legion/rules/branches/main`) hold a `merge_queue` rule, and from Dispatch's merge bot while they require the check `merge-bot`.
+  They come through GitHub's merge queue while `main`'s rules (`gh api --paginate repos/cybermonklabs/legion/rules/branches/main`) hold a `merge_queue` rule, and from Dispatch's merge bot while they require the check `merge-bot`.
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
   A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`, once an approving review stands on it (below).
@@ -47,6 +47,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - While `main`'s rules require the check `merge-bot`, nobody enqueues: Dispatch's merge bot tests ready pull requests whose trunk is `main` in groups and merges each pull request of a passed group itself, and no agent merges one into `main`.
   A pull request's trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`; a pull request into another branch, such as a task's into its tree's join branch, merges into that branch as before.
+  A pull request that leaves a group gets the reason in a comment on its Dispatch issue; a failure of its own, a conflict, a stacked layer without its current lower layer or a third unknown cause needs a new head before the bot takes it again.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
