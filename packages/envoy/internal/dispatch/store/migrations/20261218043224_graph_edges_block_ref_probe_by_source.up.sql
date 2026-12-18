@@ -21,6 +21,8 @@
 -- The rest of each read follows the node's own edges. A block holds a handful of links (1.16 on
 -- average for the blocks citing that document, 14 for those citing that issue), so the probe now
 -- reads that handful of rows through block_refs_node_address for each tuple, under either plan.
+-- A block of L links reads its L rows for each of its L tuples, where the BitmapAnd read the same
+-- L entries of block_refs_node_address and every entry of each target besides.
 -- The sub-select's `offset 0` keeps the planner from moving the tests of the kind and the target
 -- into its scan of block_refs, where they would key block_refs_to_source again. An index on
 -- block_refs (node_kind, node_address, kind, to_kind, to_id) would also serve the probe, but it

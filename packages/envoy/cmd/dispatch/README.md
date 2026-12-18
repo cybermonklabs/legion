@@ -6645,7 +6645,7 @@ From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `
 
 Migration `20261218043224_graph_edges_block_ref_probe_by_source` is the view's last restatement: `20261126050007`'s definition with the tuple arm's `block_ref` probe read by the tuple's source alone.
 The probe reads the `block_refs` rows of the tuple's node through `block_refs_node_address`, in a sub-select that `offset 0` keeps whole, and tests the kind and the target on those rows.
-Tested in one condition, the probe was read as a BitmapAnd with `block_refs_to_source` keyed on the tuple's target, so an inbound read of a node that N blocks mention read the N links into it N times.
+A probe that tests all five columns in one condition is read as a BitmapAnd with `block_refs_to_source` keyed on the tuple's target, so an inbound read of a node that N blocks mention would read the N links into it N times.
 It answers the same rows, so the release before reads the view as it did, and its `.down.sql`, run by hand, states `20261126050007`'s definition again.
 A database runs it after every other restatement and ends on its definition, the arm list a later migration re-states from.
 

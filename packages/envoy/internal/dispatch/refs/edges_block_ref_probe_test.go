@@ -49,15 +49,14 @@ const edgeRowsOpening = "select kind, other_kind, other_id, created_at, source_s
 // mention, each block holding six more links, the statement Edges sends for each node, explained
 // under each plan-cache mode (explaintest.PlanCacheModes), reads block_refs for the tuple arm
 // through block_refs_node_address alone, never through block_refs_to_source, and reads at most
-// twice the block_refs rows of the blocks that mention the node: 11,900 rows for the issue and
-// 21,000 for the document. The count is of rows, not of time, so it holds on any machine.
+// three times the block_refs rows of the blocks that mention the node (11,900 rows for the issue,
+// 21,000 for the document): a bitmap scan of the right index counts its rows twice, once in the
+// index and once in the heap. The count is of rows, not of time, so it holds on any machine.
 //
-// The probe once tested every column in one condition, and the planner read it as a BitmapAnd of
+// A probe that tests every column in one condition is read as a BitmapAnd of
 // block_refs_node_address and of block_refs_to_source keyed on the tuple's target, so each of the
-// N tuples into a node read all N links into it. On production's database (PostgreSQL 18.7),
-// under the generic plan, for an issue that 1,701 blocks mention, that was 1,701 reads of 1,701
-// index entries each, 141 ms of the statement's 364 ms; for the document with the most
-// references into it, 2,950 reads of 2,951, 460 ms of 559 ms and 141,600 of its 174,000 buffers.
+// N tuples into a node reads all N links into it; migration 20261218043224's header gives what
+// that cost on production.
 //
 // Negative control: the same statement read through the view as blockRefProbeBefore states it,
 // created beside the migrated one (viewBefore), fails the check under each mode, with its probe
@@ -139,8 +138,8 @@ func TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource(t *testing.T) {
 				tb.Errorf("under %s, the read into %s %s reads block_refs for the tuple arm other than through block_refs_node_address:\n%s",
 					mode, node.kind, node.id, strings.Join(astray, "\n"))
 			}
-			if rows > 2*held {
-				tb.Errorf("under %s, the read into %s %s reads %.0f rows of block_refs for the tuple arm, more than twice the %.0f rows of the %d blocks that mention it",
+			if rows > 3*held {
+				tb.Errorf("under %s, the read into %s %s reads %.0f rows of block_refs for the tuple arm, more than three times the %.0f rows of the %d blocks that mention it",
 					mode, node.kind, node.id, rows, held, node.citers)
 			}
 		}
