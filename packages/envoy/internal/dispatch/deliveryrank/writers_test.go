@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -127,7 +128,7 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 // agent token.
 func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	t.Helper()
-	people := store.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("delivery-rank-tests"), nil)
+	people := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("delivery-rank-tests"), nil)
 	if err := people.Record(t.Context(), "alice"); err != nil {
 		t.Fatal(err)
 	}
