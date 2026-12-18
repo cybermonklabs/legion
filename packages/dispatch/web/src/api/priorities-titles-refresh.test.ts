@@ -39,7 +39,12 @@ function refreshesPriorities(event: DispatchEvent, cited: readonly string[]): bo
     priorities: [
       {
         description: "cites",
-        description_references: cited.map((ref) => ({ gone: false, kind: "issue", name: "", ref })),
+        description_references: cited.map((ref) => ({
+          gone: false,
+          kind: "issue",
+          name: "",
+          ref,
+        })),
         id: "p1",
       },
     ],
@@ -71,8 +76,8 @@ test("a cited issue's rename reads the priorities again, and its assignee's move
 });
 
 test("an event that changes nothing a description cites reads no priorities", () => {
-  expect(refreshesPriorities(event("comment.deleted", { id: commentID }), ["dispatch://OPS-4"])).toBe(
-    false
-  );
+  expect(
+    refreshesPriorities(event("comment.deleted", { id: commentID }), ["dispatch://OPS-4"])
+  ).toBe(false);
   expect(refreshesPriorities(event("issue.updated", { changed: ["title"] }), [])).toBe(false);
 });
