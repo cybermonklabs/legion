@@ -135,13 +135,6 @@ type Call struct {
 // a token that can no longer call GitHub is kept beyond it.
 const tokenLife = 2 * time.Hour
 
-// rateLimitPaths are GitHub's GET /rate_limit at its API root and at a GitHub Enterprise Server's,
-// whose REST root is /api/v3. The endpoint costs nothing (GitHub's rate-limit page: "Calling this
-// endpoint does not count against your REST API rate limit"), so no call to it is counted. Only
-// these two paths are the endpoint: a repository named rate_limit, GET /repos/OWNER/rate_limit, is
-// a charged read like any other.
-var rateLimitPaths = map[string]bool{"/rate_limit": true, "/api/v3/rate_limit": true}
-
 // Counter counts the calls a program makes to GitHub. For the installation tokens it registered,
 // it counts the calls on each installation's core and GraphQL counters by caller kind, and the
 // GraphQL points they cost, since each counter's last reset as GitHub's answers name it (Own,
@@ -253,16 +246,19 @@ func (c *Counter) SetRecorder(record func(Call)) {
 // ignored; idle answers count in a live window but move none. A GraphQL answer there costs the
 // rise of its X-RateLimit-Used over the largest used count its window held, none for the first
 // answer of a window, and none for an equal or a lower count. Neither GitHub's GET /rate_limit
-// endpoint (rateLimitPaths), which costs nothing, nor an answer of 304 Not Modified, which GitHub
-// charges an authenticated request nothing for, is ever counted. It also notes each secondary
-// limit GitHub answers a registered installation token with (SecondaryUntil). An App JWT
-// registered with RegisterApp is no installation token: its calls are counted under the App only
-// where WithApp marks them, and under None otherwise. Nor is a user token RegisterUser registered:
-// its calls are counted under None. When a receipt stream is installed, every attempt is also
-// recorded on it, apart from these counts (SetReceiptStream): Transport is CountingTransport over
-// ReceiptTransport.
-func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
-	return c.CountingTransport(c.ReceiptTransport(base))
+// endpoint at the API root root (root + "/rate_limit": "" for api.github.com, "/api/v3" for a
+// GitHub Enterprise Server), which costs nothing (GitHub's rate-limit page: "Calling this
+// endpoint does not count against your REST API rate limit"), nor an answer of 304 Not Modified,
+// which GitHub charges an authenticated request nothing for, is ever counted; a repository named
+// rate_limit, GET root/repos/OWNER/rate_limit, is a charged read like any other. It also notes
+// each secondary limit GitHub answers a registered installation token with (SecondaryUntil). An
+// App JWT registered with RegisterApp is no installation token: its calls are counted under the
+// App only where WithApp marks them, and under None otherwise. Nor is a user token RegisterUser
+// registered: its calls are counted under None. When a receipt stream is installed, every attempt
+// is also recorded on it, apart from these counts (SetReceiptStream): Transport is
+// CountingTransport over ReceiptTransport.
+func (c *Counter) Transport(root string, base http.RoundTripper) http.RoundTripper {
+	return c.CountingTransport(root, c.ReceiptTransport(base))
 }
 
 // CountingTransport is Transport without the receipt stream: it counts each call and notes each
@@ -270,12 +266,13 @@ func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
 // answer's body under the counter puts ReceiptTransport under that reading and CountingTransport
 // outside it, so each answer receipt keeps the time its headers arrived. The duration it counts
 // runs to the answer's headers where a ReceiptTransport under it marks them (callSpan), and else
-// to the answer of the transport it wraps.
-func (c *Counter) CountingTransport(base http.RoundTripper) http.RoundTripper {
+// to the answer of the transport it wraps. root is the path of the client's API base URL, with no
+// slash at its end.
+func (c *Counter) CountingTransport(root string, base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return countingTransport{counter: c, base: base}
+	return countingTransport{counter: c, base: base, rateLimit: root + "/rate_limit"}
 }
 
 // ReceiptTransport is base, or http.DefaultTransport when base is nil, recording each attempt and
@@ -293,6 +290,8 @@ func (c *Counter) ReceiptTransport(base http.RoundTripper) http.RoundTripper {
 type countingTransport struct {
 	counter *Counter
 	base    http.RoundTripper
+	// rateLimit is the path of GitHub's GET /rate_limit under the client's API root.
+	rateLimit string
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -304,7 +303,7 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if !span.answered.IsZero() {
 		took = span.answered.Sub(span.sent)
 	}
-	free := rateLimitPaths[request.URL.Path]
+	free := request.URL.Path == t.rateLimit
 	if err != nil {
 		// A closed receipt stream sent nothing, so there is no call to count.
 		if !free && !errors.Is(err, errReceiptStreamClosed) {
