@@ -24,6 +24,7 @@ import {
   routes,
   TEXT_ROUTES,
 } from "./dispatch-routes";
+import { scoredRunRow } from "./score";
 import { clauseOf as clause } from "./scored-run-fixtures";
 import { controllerP0CaseCell, controllerP0Cells, scoreControllerP0Run } from "./scored-runs";
 import {
@@ -195,25 +196,66 @@ function plantCli(options: Planted = {}) {
     "checkout /checkouts/head\nmodel anthropic/claude-opus-4-8\n"
   );
   mkdirSync(run.file("sessions/root"), { recursive: true });
+  // The row `score.ts runs <runs> --run <name>` prints and writes (scoredRunRow), read in this
+  // process: the command's own row below holds the command to the same row. Anything else the
+  // scorer prints meanwhile, on either stream, fails the row, as the command's stderr and the
+  // parse of its stdout as one row did.
   const scoreRun = () => {
-    const result = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
-      process.execPath,
-      path.join(import.meta.dir, "score.ts"),
-      "runs",
-      run.runs,
-      "--run",
-      run.name,
-    ]);
-    expect({ exitCode: result.exitCode, stderr: result.stderr.toString() }).toEqual({
-      exitCode: 0,
-      stderr: "",
-    });
-    const row = RunRow.parse(JSON.parse(result.stdout.toString()));
+    const printed: string[] = [];
+    const streams = [process.stdout, process.stderr] as const;
+    const writes = streams.map((stream) => stream.write);
+    const consoles = { log: console.log, error: console.error, warn: console.warn };
+    for (const stream of streams) {
+      stream.write = ((chunk: string | Uint8Array) => {
+        printed.push(String(chunk));
+        return true;
+      }) as typeof stream.write;
+    }
+    console.log = (...args: unknown[]) => printed.push(args.map(String).join(" "));
+    console.error = console.log;
+    console.warn = console.log;
+    let row: RunRow;
+    try {
+      row = scoredRunRow(run.runs, run.name);
+    } finally {
+      streams.forEach((stream, i) => {
+        stream.write = writes[i] as typeof stream.write;
+      });
+      Object.assign(console, consoles);
+    }
+    expect(printed).toEqual([]);
     if (row.outcome === "rig-error") throw new Error(row.error);
     return row;
   };
   return { ...run, scoreRun };
 }
+
+// Catches: the rows that score a planted run in this process (plantCli's scoreRun, scoredRunRow)
+// reading another row than `score.ts runs <runs> --run <name>` prints, writes or exits with, so
+// those rows would hold a scorer the command does not run.
+test("controller-p0's score.ts runs --run prints, writes and exits 0 with the row scoredRunRow reads", () => {
+  const run = plantCli({ writes: [refusal] });
+  run.jsonl("sessions/root.jsonl", [
+    transcriptCalls([["bash", { command: "agent-secrets --help" }]]),
+  ]);
+  const command = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
+    process.execPath,
+    path.join(import.meta.dir, "score.ts"),
+    "runs",
+    run.runs,
+    "--run",
+    run.name,
+  ]);
+  expect({ exitCode: command.exitCode, stderr: command.stderr.toString() }).toEqual({
+    exitCode: 0,
+    stderr: "",
+  });
+  const printed = RunRow.parse(JSON.parse(command.stdout.toString()));
+  const written = readFileSync(run.file("row.json"), "utf8");
+  expect(printed.outcome).toBe("scored");
+  expect(printed).toEqual(run.scoreRun());
+  expect(readFileSync(run.file("row.json"), "utf8")).toBe(written);
+});
 
 function check(id: string, options: Planted) {
   return clause(plant(options).score().clauses, id);
