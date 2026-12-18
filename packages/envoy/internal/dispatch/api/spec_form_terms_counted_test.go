@@ -195,10 +195,16 @@ func countedWalk(t *testing.T, binary, walk string, n int, want string, fixture 
 // walk's. A counted run counts every goroutine of its process, and the counts of two runs of the
 // same input differ by work of the process beside the walk: a sort of an input in map order varies
 // by tens of statements, and a background read now and then runs bytes.Fields over a few hundred
-// bytes, 2,742 statements of bytes in one of twelve runs measured, so a package the walk never
-// touches can read thousands. Work for each pair of a row's units passes it at every row's smaller
-// size: the fewest units a row has at it is 250, 31,125 pairs.
+// bytes: 2,742, 5,331 and 7,954 statements of bytes in single runs measured, so a package the walk
+// never touches can read thousands. Work for each pair of a row's units passes it at every row's
+// smaller size: the fewest units a row has at it is 250, 31,125 pairs.
 const packageNoise = 10_000
+
+// minCountedWork is the least total a row must count at its smaller size: five times packageNoise,
+// so that the work of the process beside the walk, which the subtraction of the run that only
+// builds its input does not cancel, cannot move a linear row's growth past levelTwoWorkGrowth
+// (that needs noise of twice the smaller total) or its walking run below its building one.
+const minCountedWork = 5 * packageNoise
 
 // requireLinearCount fails t when the counted work of what, at the larger of two sizes, grows
 // levelTwoWorkGrowth times or more over its work at the smaller, in total and in each counted
@@ -214,6 +220,10 @@ func requireLinearCount(t *testing.T, what string, sizes []int, counts []counted
 	if small, large := counts[0].total(), counts[1].total(); small == 0 || large < small {
 		t.Fatalf("%s of %d units counted %d statements and of %d counted %d, so their growth says nothing",
 			what, sizes[0], small, sizes[1], large)
+	}
+	if small := counts[0].total(); small < minCountedWork {
+		t.Fatalf("%s of %d units counted %d statements, under %d: the process beside the walk can add as much to a run (packageNoise), so its growth would be decided by that; give the row a larger n",
+			what, sizes[0], small, minCountedWork)
 	}
 	requireGrowth(t, what, sizes, counts[0].total(), counts[1].total())
 	for _, pkg := range slices.Sorted(maps.Keys(counts[0])) {

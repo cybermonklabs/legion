@@ -43,7 +43,8 @@ func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
 
 // termListWalk is one walk of the list that reads the record in memory: its name, the n of its
 // smaller size, and walk, which builds its input of n units and returns the walk, which answers
-// what it found.
+// what it found. n is large enough that the walk's own counted work at n is several times what the
+// process beside it can add to a run (minCountedWork).
 type termListWalk struct {
 	name string
 	n    int
@@ -59,7 +60,7 @@ func termListWalks() []termListWalk {
 	const root = "ACME-1"
 	roots := []string{root}
 	return []termListWalk{
-		{"the unread list of a judgment", 1_000, func(t *testing.T, n int) func() int {
+		{"the unread list of a judgment", 20_000, func(t *testing.T, n int) func() int {
 			issue, rooted := "ACME-2", root
 			document := specFormDocument{
 				artifact: model.Artifact{ID: "judged", Name: "spec.md", IssueKey: &issue}, version: 1,
@@ -100,7 +101,7 @@ func termListWalks() []termListWalk {
 				return len(joins)
 			}
 		}},
-		{"the parents of many issues", 1_000, func(_ *testing.T, n int) func() int {
+		{"the parents of many issues", 15_000, func(_ *testing.T, n int) func() int {
 			history := parentHistory{}
 			keys := make([]string, n)
 			for index := range keys {
