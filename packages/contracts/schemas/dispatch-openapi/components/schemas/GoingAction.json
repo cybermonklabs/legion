@@ -1,0 +1,43 @@
+{
+  "properties": {
+    "action": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "example": {},
+    "relations": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "request": {
+      "items": {
+        "$ref": "#/components/schemas/ToolField"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "routes": {
+      "items": {
+        "$ref": "#/components/schemas/GoingRoute"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "action",
+    "description",
+    "routes",
+    "request",
+    "example"
+  ],
+  "type": "object"
+}

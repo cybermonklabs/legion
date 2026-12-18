@@ -1,5 +1,12 @@
-import type { Table } from "@tanstack/react-table";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import type { SortingState, Table } from "@tanstack/react-table";
+import {
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import type { IssueSummary } from "../../api/types";
 import { Chip } from "../../components/Chip";
@@ -24,8 +31,10 @@ import {
 import { issueStatuses, statusLabel } from "./board-model";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
+import { AllInContext } from "./issues-table-columns";
 import {
   defaultView,
+  ISSUE_ROWS_WAIT,
   type Item,
   isDefaultStatus,
   readUrl,
@@ -219,11 +228,15 @@ type ToolbarPanel = "flags" | "view";
  * a priority's margin.
  */
 export function IssueTableToolbar({
+  defaultSorting,
   selection,
   stateKey,
   table,
   unclaimedUnchecked,
 }: {
+  /** The sort the table opens with (`useTableView`), which **Clear filters** reads an address
+   *  that names none as; unset is Queue, every table's but one read in pages. */
+  defaultSorting?: SortingState;
   /** The chip of the issues a link names, which the row draws first among its chips. */
   selection?: FilterChip;
   /** The prefix this table's view is written under (`useTableView`), which **Clear filters**
@@ -318,14 +331,15 @@ export function IssueTableToolbar({
       const next = writeUrl(
         current,
         {
-          ...readUrl(current, stateKey),
+          ...readUrl(current, stateKey, defaultSorting),
           // Back to the view the table opens with, not to no filter at all: an empty status pick
           // asks the server for every closed issue in the project.
           filters: defaultView.filters,
           search: "",
           page: 0,
         },
-        stateKey
+        stateKey,
+        defaultSorting
       );
       for (const flag of ["needs-you", "unread"]) next.delete(flag);
       return next;
@@ -400,7 +414,8 @@ export function IssueTableToolbar({
  * and its steps take the List's compact size, as its control row does.
  *
  * Its groups, in this order: Count ("N selected" and "Select all N matching"), Start next, Move
- * (the epic list and its Move), Epic (Take out of epic, New epic from these) and Clear. A screen
+ * (the epic list and its Move), Epic (Take out of epic, New epic from these) and Clear. "Select
+ * all N matching" and Start next wait for every issue of the listing (`AllInContext`). A screen
  * too narrow for one line moves the last groups that do not fit to the next line whole, so every
  * action stays in sight and nothing scrolls sideways. Below `sm` the bar stands under the header;
  * from `sm` up it stands at the foot of the screen, where the List keeps room for its whole
@@ -437,6 +452,7 @@ export function IssueTableSelection({
   newEpic?: (keys: readonly string[]) => void;
 }): ReactNode {
   const selectedKeys = table.getSelectedRowModel().flatRows.map((row) => row.original.issue.key);
+  const allIn = useContext(AllInContext);
   const leafCount = table.getFilteredRowModel().rows.length;
   const setSelection = table.setRowSelection;
   /** The epic the reader has picked to move the selection into; no write has been sent yet. */
@@ -449,7 +465,7 @@ export function IssueTableSelection({
       barRef={barRef}
       count={selectedKeys.length}
       countAction={
-        selectedKeys.length < leafCount ? (
+        allIn && selectedKeys.length < leafCount ? (
           <StepButton
             ariaDisabled={busy}
             onClick={() => table.toggleAllRowsSelected(true)}
@@ -467,13 +483,13 @@ export function IssueTableSelection({
       {/* A selection the reader cannot see all of — "Select all N matching" — is asked
           about first: Start next writes once per issue. */}
       <StepButton
-        ariaDisabled={busy}
+        ariaDisabled={busy || !allIn}
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
         }
         size="compact"
       >
-        Start next
+        Start next{allIn ? null : ` ${ISSUE_ROWS_WAIT}`}
       </StepButton>
       {/* Two steps, since a Move reparents every selected issue: the list stages an epic and
           Move commits it, so no press or key in the list writes anything. While a press is out

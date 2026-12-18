@@ -1,3 +1,4 @@
+/** @stack real comments made from the live document editor */
 import { createIssue, createProject, createProjectDocument, listArtifactComments } from "./api";
 import {
   composer,

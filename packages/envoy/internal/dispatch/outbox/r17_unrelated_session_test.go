@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // R17 timing: the architect's staging shape. role:reviewer is unheld at the batch read, the
@@ -21,7 +21,7 @@ func TestR17UnrelatedAuthorCopyFirstPass(t *testing.T) {
 	const role = "reviewer"
 	const holder = "ses-r"
 	const author = "ses-u"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 
 	rig := newRoleRig(t)
@@ -78,7 +78,7 @@ func TestR17UnrelatedAuthorCopyOrder(t *testing.T) {
 	t.Parallel()
 	const role = "reviewer"
 	const author = "ses-u"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 
 	rig := newRoleRig(t)
@@ -108,8 +108,8 @@ func TestR17UnrelatedAuthorCopyOrder(t *testing.T) {
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 	// The sender finds no holder and fails the attempt, as it does within a round trip.
-	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set state = 'failed', error = 'no live session' where comment_id = $1 and target = $2`,
-		firstID, target); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set state = 'failed', error = $3 where comment_id = $1 and target = $2`,
+		firstID, target, contracts.NoLiveSession); err != nil {
 		t.Fatal(err)
 	}
 	dueNow(t, rig.database, first.ID)

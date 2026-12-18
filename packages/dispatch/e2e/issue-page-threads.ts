@@ -37,7 +37,7 @@ import { isViewer } from "../web/src/features/refs/actor";
 import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { type FakeSession, legionAgentEntry, setLegionAgents, setLiveSessions } from "./agents";
+import { type FakeSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -52,6 +52,7 @@ import {
   getMyState,
   listAgents,
   listMyReplies,
+  putIssueRoleHolders,
   putIssueState,
   replyToCommentBlock,
   replyToMessageBlock,
@@ -370,9 +371,6 @@ export const TESTER: Actor = {
 function as(actor: Actor) {
   return { actor, as: "agent" as const };
 }
-
-/** The Legion project token the fake registry's entries are written under (`roleToken`). */
-const LEGION_TOKEN = "threadslegion";
 
 /** The sentences of the seeded issue's spec that its comments on text quote. */
 const QUOTES = {
@@ -938,19 +936,12 @@ export const LIVE_PLANNER: FakeSession = {
 };
 
 /** The parties of New thread's chooser and of the `@` picker: the planner live, holding its
- *  role, and the reviewer's Legion role on the issue, which no live session holds (R10). The
- *  registry is the fake Envoy's, which the harness gives every row. */
+ *  role, in the fake Envoy's session list, which the harness gives every row; and the reviewer's
+ *  Legion role on the issue, which no live session holds (R10), in the issue's role holders as
+ *  the Legion daemon publishes them. */
 export async function seedParties(seed: ThreadsSeed): Promise<void> {
   await setLiveSessions([{ ...LIVE_PLANNER, last_seen: Date.now() - 5_000 }]);
-  await setLegionAgents([
-    legionAgentEntry({
-      issue: seed.key,
-      legionProject: LEGION_TOKEN,
-      role: "reviewer",
-      sessionId: REVIEWER.id,
-      startedAt: new Date(Date.now() - 60_000).toISOString(),
-    }),
-  ]);
+  await putIssueRoleHolders(seed.key, [{ role: "reviewer", session: REVIEWER.id }]);
 }
 
 // =============================================================================================

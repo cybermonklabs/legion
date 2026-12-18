@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The account and the stored value of the one anthropic-federation secret these rows mint, in the
@@ -48,23 +49,24 @@ func TestTheBrokersAnthropicMinterMintsAtTheStands(t *testing.T) {
 			out.AnthropicAnswerURL, out.AnthropicTokensURL, out.IAMTokensURL, out.RecordsURL)
 	}
 	t.Setenv(googleidentity.MetadataHostVar, out.Stands[standMetadata].Address)
+	at := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 	minter := &secrets.AnthropicFederation{
 		Accounts:      map[string]string{standsAnthropicSecret: standsAnthropicAccount},
 		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: out.Stands[standIAM].URL}).Read,
 		TokenURL:      out.Stands[standAnthropicToken].URL + "/v1/oauth/token",
+		Now:           func() time.Time { return at },
 	}
 	mint := func() (secrets.Minted, error) {
-		return minter.Mint(t.Context(), secrets.MintRequest{
+		return minter.Mint(testwait.Context(t), secrets.MintRequest{
 			Name: standsAnthropicSecret, Source: standsAnthropicSecret, Type: "anthropic-federation", HumanTier: true, Value: standsAnthropicValue,
 		})
 	}
-	asked := time.Now()
 	minted, err := mint()
 	if err != nil || !strings.HasPrefix(minted.Value, anthropicTokenPrefix) {
 		t.Fatalf("the minter answered a value of %d bytes, %v; want an %s token from the exchange stand", len(minted.Value), err, anthropicTokenPrefix)
 	}
-	if life := minted.Expires.Sub(asked); life < 59*time.Minute || life > 61*time.Minute {
-		t.Errorf("the minted token lives %s; want the hour the exchange stand answers until a check sets another", life)
+	if want := at.Add(time.Hour); !minted.Expires.Equal(want) {
+		t.Errorf("the minted token expires at %v; want %v, the hour the exchange stand answers from the minter's clock", minted.Expires, want)
 	}
 
 	var identities []identityToken
@@ -114,6 +116,7 @@ func TestTheBrokersAnthropicMinterMintsAtTheStands(t *testing.T) {
 // refuses a lifetime of zero, leaving the hour in place. Each is what the service it stands in for
 // refuses, so a broker that skipped a step reads a refusal rather than a token.
 func TestTheAnthropicStandsRefuseWhatTheirServicesRefuse(t *testing.T) {
+	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir())
 	metadata := out.Stands[standMetadata].URL + metadataTokenPath
 	if status, _ := askStand(t, http.MethodGet, metadata, nil, ""); status != http.StatusForbidden {
@@ -182,6 +185,7 @@ func TestTheAnthropicStandsRefuseWhatTheirServicesRefuse(t *testing.T) {
 // Admin API's name in the anthropic stand's certificate, so a command behind the airlock verifies
 // it under that name as it verifies the real API, and the stand records what it was sent.
 func TestTheAnthropicStandIsTheAdminAPIUnderItsName(t *testing.T) {
+	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--host", "anthropic=api.anthropic.com")
 	stand := out.Stands[standAnthropic]
 	if stand.CertFile == "" {
@@ -193,10 +197,10 @@ func TestTheAnthropicStandIsTheAdminAPIUnderItsName(t *testing.T) {
 	}
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(pem)
-	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+	client := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "api.anthropic.com", MinVersion: tls.VersionTLS12},
 	}}
-	request, err := http.NewRequest(http.MethodGet, stand.URL+"/v1/organizations/workspaces", nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, stand.URL+"/v1/organizations/workspaces", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +231,7 @@ func getJSON(t *testing.T, url string, into any) {
 // askStand makes one request with the headers and the body given and answers its status and body.
 func askStand(t *testing.T, method, url string, headers map[string]string, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequest(method, url, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, url, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -50,13 +50,15 @@ func newAllHeadsDisk(t *testing.T) *allHeadsDisk {
 	return &allHeadsDisk{t: t, run: run, root: root, clone: clone, ws: ws, launcher: newSessionRig(t, Config{Workspace: ws})}
 }
 
-// answer is the launcher's answer to one all-head read, a refusal included.
-func (d *allHeadsDisk) answer() shimwire.WorkspaceWorkResult {
+// answer is the launcher's answer to one all-head read, a refusal included, given mergedHeads, the
+// final heads of the issue's merged pull requests the read leaves out.
+func (d *allHeadsDisk) answer(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	d.t.Helper()
 	var request shimwire.WorkspaceWork
 	if err := json.Unmarshal([]byte(`{"id":"all-heads","issue":"LEGION-208","timeoutMs":120000,"allHeads":true}`), &request); err != nil {
 		d.t.Fatal(err)
 	}
+	request.MergedHeads = mergedHeads
 	got, ok := d.launcher.roleConn.answer(request).(shimwire.WorkspaceWorkResult)
 	if !ok || got.ID != request.ID {
 		d.t.Fatalf("the launcher answered %#v, want the result of the all-head read", got)
@@ -64,10 +66,11 @@ func (d *allHeadsDisk) answer() shimwire.WorkspaceWorkResult {
 	return got
 }
 
-// read is the launcher's answer to an all-head read that must succeed and affirm its scope.
-func (d *allHeadsDisk) read() shimwire.WorkspaceWorkResult {
+// read is the launcher's answer to an all-head read that must succeed and affirm its scope, given
+// mergedHeads.
+func (d *allHeadsDisk) read(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	d.t.Helper()
-	got := d.answer()
+	got := d.answer(mergedHeads...)
 	if !got.OK {
 		d.t.Fatalf("all-head read = %+v, want a successful launcher read", got)
 	}
@@ -208,6 +211,7 @@ func markerRan(t *testing.T, left string) bool {
 // A pause's clean-disk proof must include a side head that no working copy or
 // bookmark reaches, and a commit reachable only through a nonstandard Git ref.
 func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
+	t.Parallel()
 	d := newAllHeadsDisk(t)
 	run, root, clone, ws, read := d.run, d.root, d.clone, d.ws, d.read
 	if got := read(); got.Count != 0 || got.Changed || got.Head == "" {
@@ -275,6 +279,23 @@ func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 	}
 }
 
+// After GitHub squash-merged the issue's last pull request and deleted its branch, its final head H
+// is the one commit of the disk origin does not hold, under the empty working copy a role left on
+// it (squashMergedHead). The single-role launcher's all-head read, made in its own process
+// (readWith), leaves H out given H, as the daemon sends the merged heads it recorded: no work.
+// Given no head it counts H.
+func TestTheAllHeadReadLeavesOutTheMergedHeadTheDaemonNames(t *testing.T) {
+	t.Parallel()
+	d := newAllHeadsDisk(t)
+	merged := squashMergedHead(t, d.run, d.root, d.ws)
+	if got := d.read(); got.Changed || !slices.Equal(got.Commits, []string{merged}) {
+		t.Fatalf("all-head read given no merged head = %+v, want the merged head %s counted", got, merged)
+	}
+	if got := d.read(merged); got.Changed || got.Count != 0 {
+		t.Fatalf("all-head read given the merged head %s = %+v, want no work", merged, got)
+	}
+}
+
 // The all-head read decides a commit only Git holds as the launcher, which holds every role's
 // launcher token, over the shared clone, whose .git/config every role can write. A role that sets
 // log.showSignature there and names a signature program for each format Git verifies
@@ -284,6 +305,7 @@ func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 // still decides each one: a described commit is work, an undescribed one with a change is work, and
 // an undescribed one with no change is not, though its signature holds a blank continuation line.
 func TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames(t *testing.T) {
+	t.Parallel()
 	d := newAllHeadsDisk(t)
 	base, baseTree := d.rev("refs/remotes/origin/main"), d.rev("refs/remotes/origin/main^{tree}")
 	changed := d.treeWith("signed-change", "a change only Git holds\n")
@@ -328,6 +350,7 @@ func TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames(t *test
 // so a merge that keeps main's tree over a parent that adds a file is work, and a merge whose tree
 // and parents' trees are one tree is not.
 func TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange(t *testing.T) {
+	t.Parallel()
 	d := newAllHeadsDisk(t)
 	base, baseTree := d.rev("refs/remotes/origin/main"), d.rev("refs/remotes/origin/main^{tree}")
 	side := d.gitOnlyCommit("refs/archive/side", commitObject(d.treeWith("side-change", "a change one parent holds\n"), []string{base}, "", ""))
@@ -355,6 +378,7 @@ func TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange(t *testi
 // second one's. Each stash's change is staged, so each index commit is a commit of its own: two
 // index commits of one tree, parent and message made in one second are one commit.
 func TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest(t *testing.T) {
+	t.Parallel()
 	d := newAllHeadsDisk(t)
 	for _, change := range []string{"first stash\n", "second stash\n"} {
 		if err := os.WriteFile(filepath.Join(d.clone, "base.txt"), []byte(change), 0o644); err != nil {
@@ -389,6 +413,7 @@ func TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest(t *testing.T) {
 // The row first shows that a diff of that commit under the read's own environment runs the
 // program, so a read that fetches would be seen.
 func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNames(t *testing.T) {
+	t.Parallel()
 	d := newAllHeadsDisk(t)
 	const missingTree = "2222222222222222222222222222222222222222"
 	lazy := d.gitOnlyCommit("refs/archive/lazy", commitObject(missingTree, []string{d.rev("refs/remotes/origin/main")}, "", ""))
@@ -430,6 +455,7 @@ func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNam
 // gitReadOptions), under a graft file that does not exist (launcherReadEnv). So it reads the
 // parents the child's own object names, and counts the work.
 func TestTheAllHeadReadCountsACommitTheClonesGitFilesHide(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		cut  bool
@@ -511,4 +537,27 @@ func layIssueDisk(t *testing.T, run fixturegit.Runner, root string) (clone, ws s
 	run.Run(clone, fixturegit.JJInit(clone, true)...)
 	run.Run(clone, "jj", "workspace", "add", ws, "--name", "legion-208", "--revision", "main", "-R", clone)
 	return clone, ws
+}
+
+// squashMergedHead leaves the disk layIssueDisk laid out under root holding one commit origin does
+// not: H, the final head of the issue's last pull request, after GitHub squash-merged it and
+// deleted its branch. The workspace ws commits H and pushes it as the issue's branch; origin's main
+// takes a new commit of H's tree, and the branch goes; and a fetch in ws, which keeps unreachable
+// commits as Legion's clones do, deletes the tracked local bookmark with it. The working copy stays
+// an empty commit on H, which is no ancestor of origin's main. It answers H.
+func squashMergedHead(t *testing.T, run fixturegit.Runner, root, ws string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("the pull request's change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run.Run(ws, "jj", "commit", "-m", "the pull request's change")
+	merged := run.Run(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	run.Run(ws, "jj", "bookmark", "create", "legion/LEGION-208", "--revision", merged)
+	run.Run(ws, "jj", "git", "push", "--bookmark", "legion/LEGION-208")
+	origin := "--git-dir=" + filepath.Join(root, "origin")
+	squash := run.Run(root, "git", origin, "commit-tree", merged+"^{tree}", "-p", "main", "-m", "the pull request's change (#1)")
+	run.Run(root, "git", origin, "update-ref", "refs/heads/main", squash)
+	run.Run(root, "git", origin, "update-ref", "-d", "refs/heads/legion/LEGION-208")
+	run.Run(ws, "jj", "--config=git.abandon-unreachable-commits=false", "git", "fetch")
+	return merged
 }

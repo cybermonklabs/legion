@@ -47,9 +47,9 @@ func giveLongBlockIDs(t *testing.T, service *Service, artifactID string) []strin
 		if first.Type != "callout" || outer.Type != "callout" || first.Children[0].Type != "paragraph" || outer.Children[0].Type != "paragraph" {
 			t.Fatalf("the live tree is %#v, want boundSpec's two callouts", tree.Children)
 		}
-		first.Attrs[pmdoc.BlockIDAttr] = long[0]
-		first.Children[0].Attrs[pmdoc.BlockIDAttr] = long[1]
-		outer.Children[0].Attrs[pmdoc.BlockIDAttr] = long[2]
+		first.Attrs.BlockID = pmdoc.Some(long[0])
+		first.Children[0].Attrs.BlockID = pmdoc.Some(long[1])
+		outer.Children[0].Attrs.BlockID = pmdoc.Some(long[2])
 		return tree
 	})
 	waitForLandedAppends(t, service, artifactID)
@@ -167,7 +167,7 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 		if ask := tree.Children[1]; ask.Type != "ask" {
 			t.Fatalf("the live tree is %#v, want the ship ask second", tree.Children)
 		}
-		tree.Children[1].Attrs[pmdoc.BlockIDAttr] = long
+		tree.Children[1].Attrs.BlockID = pmdoc.Some(long)
 		return tree
 	})
 	settleCurrentGeneration(t, service, original)

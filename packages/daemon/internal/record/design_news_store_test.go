@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // raisedTo is the raise of each step of versions to its version from whatever the row took
@@ -45,7 +46,7 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, child, sibling} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
@@ -100,6 +101,49 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	}
 }
 
+// A `decisions` row an earlier release wrote stays in design_gates, whose step column's check still
+// admits the step (`check (step in ('decisions', 'criteria', 'spec'))`,
+// migrations/20261105201323_design_gate_step.up.sql), and neither baseline takes a version of it,
+// the architect's (BaselineTold) nor a fresh holder agent's from the gate (BaselineAgentTold with
+// no record to start from): each told row holds the steps of this release alone, as every read of
+// the gate rows does (Postgres.GatesOf), so no news, credit or raise of the row names that step.
+func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	root := issueFixture("LEGION-310")
+	child := issueFixture("LEGION-311")
+	child.Tree = root.Key
+	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{root, child} {
+			seedAt(t, tx, issue, issue.Phase)
+		}
+		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
+		if _, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
+			values ($1, 'decisions', 'doc-decisions', 2, 2)`, root.Key); err != nil {
+			t.Fatalf("store the decisions row of %s as an earlier release wrote it: %v", root.Key, err)
+		}
+		must(t, records.BaselineTold(ctx, tx, root.Key, root.Key, at))
+		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
+	})
+	var rows []DesignTold
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		rows, err = records.TreeTold(ctx, tx, root.Key)
+		must(t, err)
+	})
+	for _, row := range []struct {
+		issue    string
+		audience DesignAudience
+	}{{root.Key, AudienceArchitect}, {child.Key, AudienceHolder}} {
+		if got, want := ToldRow(rows, row.issue, row.audience, ""), (DesignTold{Issue: row.issue, Audience: row.audience,
+			Versions: map[DesignStep]int{DesignStepSpec: 3}, ToldAt: at}); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s's %s baseline = %+v, want %+v: the spec's version alone, and none of the decisions row", row.issue, row.audience, got, want)
+		}
+	}
+}
+
 // Each settlement of the gate's opening on a told row gives the row its next opening number
 // (DesignTold.Opening), through the one SQL function every writer of the owed opening calls: an
 // opening owed to a holder owed news, the opened role message, and the close, which settles every
@@ -116,7 +160,7 @@ func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
 	other := issueFixture("LEGION-330")
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, child, other} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 	})
 	read := func() map[string]DesignTold {
@@ -175,7 +219,7 @@ func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
 	var settled, rows []DesignTold
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
 		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceHolder, "", true))
 		var err error
@@ -217,7 +261,7 @@ func TestOneReconcileOfATreesNewsStandsQueued(t *testing.T) {
 		return rows
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
 		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
 	})
@@ -259,7 +303,7 @@ func TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff(t *testing.T) {
 	}
 	backoff := now.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
 		_, err := tx.Exec(ctx, `update outbox set attempts = 1, next_at = $3 where kind = $1 and issue = $2`,
 			string(OutboxKindDesignChanges), root.Key, backoff)
@@ -285,7 +329,7 @@ func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	var id int64
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
 		must(t, tx.QueryRow(ctx, `select id from outbox where kind = $1 and issue = $2`, string(OutboxKindDesignChanges), root.Key).Scan(&id))
 	})
@@ -364,8 +408,8 @@ func TestChangeSetsAreRecordedPerPairAndAReadOneIsFinal(t *testing.T) {
 // of the text outside every section with the place Dispatch named it at, before the first section
 // or after a named `##` section, kept in the sections column beside the `##` sections, which carry
 // none. A run recorded with no place, as a Dispatch from before the place names it, reads back with
-// none. The control is a decision-only pair, which is not unchanged. An unchanged set that is
-// unavailable, or decision-only too, is refused before the write, naming the pair.
+// none. The control is an ask-only pair, which is not unchanged. An unchanged set that is
+// unavailable, or ask-only too, is refused before the write, naming the pair.
 func TestAChangeSetKeepsWhetherItIsUnchangedAndWhereEachRunStands(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -395,14 +439,14 @@ func TestAChangeSetKeepsWhetherItIsUnchangedAndWhereEachRunStands(t *testing.T) 
 		must(t, err)
 	})
 	if !got[unchanged.VersionPair].Unchanged || got[decisionOnly.VersionPair].Unchanged {
-		t.Fatalf("unchanged read back = %t for the unchanged pair and %t for the decision-only one, want true and false",
+		t.Fatalf("unchanged read back = %t for the unchanged pair and %t for the ask-only one, want true and false",
 			got[unchanged.VersionPair].Unchanged, got[decisionOnly.VersionPair].Unchanged)
 	}
 	if !reflect.DeepEqual(got[placed.VersionPair].Sections, placed.Sections) {
 		t.Fatalf("the sections read back = %+v, want %+v, each run at its place", got[placed.VersionPair].Sections, placed.Sections)
 	}
 	if !got[unchanged.VersionPair].WorkUnchanged() || !got[decisionOnly.VersionPair].WorkUnchanged() || got[placed.VersionPair].WorkUnchanged() {
-		t.Fatalf("work unchanged = %t, %t, %t for the unchanged, decision-only and placed pairs, want true, true and false",
+		t.Fatalf("work unchanged = %t, %t, %t for the unchanged, ask-only and placed pairs, want true, true and false",
 			got[unchanged.VersionPair].WorkUnchanged(), got[decisionOnly.VersionPair].WorkUnchanged(), got[placed.VersionPair].WorkUnchanged())
 	}
 
@@ -498,7 +542,7 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, child, other} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: other.Key, Step: DesignStepSpec, ArtifactID: "doc-other", LatestVersion: 1, ApprovedVersion: new(1)}))
@@ -563,7 +607,7 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, stacked, merged} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 5,
 			ApprovedVersion: new(5), EverOpened: true}))

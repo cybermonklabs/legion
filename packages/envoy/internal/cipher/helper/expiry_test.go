@@ -183,7 +183,9 @@ func TestTheHelperWarnsADayBeforeTheExpiry(t *testing.T) {
 
 // TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces: a re-login installs a fresh
 // credential before the old one lapses; the old one's warning and expiry must then say nothing,
-// and above all must not drop the credential that replaced it.
+// and above all must not drop the credential that replaced it. The old one's warning fires while
+// the install holds the fresh credential and has not yet closed the old one's gone channel, the
+// moment a timer can fire in on a busy host.
 func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -203,15 +205,44 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	f.loginLifetime = 3 * time.Hour
 	f.mu.Unlock()
 	old := expiryLogin(t, b)
+	// The first install reads testInstalled on the poll goroutine after it publishes old, and only
+	// then starts old's watch, which arms its warning under the fake's lock: waiting for that arm
+	// orders the write of the hook below after that read.
+	timers.fake.AwaitArmedAt(t, "the old credential's warning", old.expiresAt.Add(-time.Hour))
+	inWindow := make(chan struct{})
+	release := make(chan struct{})
+	b.testInstalled = func() {
+		close(inWindow)
+		<-release
+	}
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
 	f.mu.Lock()
 	f.loginLifetime = 7 * 24 * time.Hour
 	f.mu.Unlock()
 	fresh := expiryLogin(t, b)
+	testwait.Receive(t, "the newer login's install to stop before it ends the old credential", inWindow)
 	if at := timers.fire(t, "the warning of the credential the newer login replaced"); !at.Before(fresh.expiresAt.Add(-time.Hour)) {
 		t.Fatalf("the move to the old credential's warning went to %s, not before the newer credential's own warning at %s", at, fresh.expiresAt.Add(-time.Hour))
 	}
-	// The old credential's watch has said all it will once it ends; another watch may end first.
-	for testwait.Receive(t, "the expiry watch of the credential the newer login replaced to end", watchEnded) != old {
+	// The install ends the old credential only once its watch has read the warning's timer, by
+	// ending or by logging, so the watch cannot see the old credential end first.
+	ended := testwait.Until(t, "the old credential's watch to end or to log its warning", func() (bool, bool) {
+		select {
+		case cred := <-watchEnded:
+			return true, cred == old
+		default:
+			return false, strings.Contains(out.String(), expiresSoonMsg)
+		}
+	})
+	close(release)
+	// The old credential's watch has said all it will once it ends.
+	for !ended && testwait.Receive(t, "the expiry watch of the credential the newer login replaced to end", watchEnded) != old {
 	}
 
 	if b.cred.Load() != fresh {

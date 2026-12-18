@@ -61,6 +61,24 @@ func TestSplitTransform(t *testing.T) {
 		}
 	})
 
+	// The split of a skeleton, which splits again into the skeleton alone, joins only with the
+	// entry files beside it, so a second application of a map with a joiner joins nothing.
+	t.Run("split again by a map with a joiner", func(t *testing.T) {
+		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide, "README.md": "readme\n"})
+		tree, m := splittest.WithRegistry(t, r, tree, splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs/guide", "^entry "))
+		got, err := transform.Apply(ctx, r, tree, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if skeleton, err := r.Run(ctx, nil, "cat-file", "blob", got+":docs/guide.md"); err != nil || string(skeleton) != splitSkel {
+			t.Fatalf("docs/guide.md = %q (%v), want the skeleton %q", skeleton, err, splitSkel)
+		}
+		again, err := transform.Apply(ctx, r, got, m)
+		if err != nil || again != got {
+			t.Fatalf("a second application changed the tree: %s, %v; want %s", again, err, got)
+		}
+	})
+
 	t.Run("no shared file", func(t *testing.T) {
 		r, _, tree := repo(t, map[string]string{"README.md": "readme\n"})
 		tree, m := splittest.WithRegistry(t, r, tree, splitMap())

@@ -1,3 +1,4 @@
+/** @stack real creates an issue and opens what the API returned; status and rank writes */
 import { createIssue, createProject, getIssue } from "./api";
 import { openBoard, seedBoard } from "./keyboard";
 import { expect, type Page, test } from "./test";

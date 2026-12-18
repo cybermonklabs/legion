@@ -1,15 +1,19 @@
 import { type Stats, unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   legacyAgentSubject,
+  MOVED_ACCEPTED_SEND_REPLY,
   ROLE_TOPIC_PREFIX,
   zodSchemaApi,
 } from "@legion/contracts"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
 import {
+  type CloseRefusal,
   type ConsumerDelivery,
   type ConsumerDeliverySnapshot,
   type ConsumerFrame,
@@ -20,11 +24,13 @@ import {
 import {
   createDeliveryDedupe,
   type DeliveryClaim,
+  type DeliveryReplyArgs,
   type DispatchDelivery,
   inboundTimestamp,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
+  renderWithWholeBody,
 } from "@legion/envoy-client/delivery"
 import {
   closeReplayedRemoval,
@@ -51,7 +57,6 @@ import {
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { machineID } from "@legion/envoy-client/machine"
-import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
 import { refusedTopicsNoticeText, registerWithRelay } from "@legion/envoy-client/relay-registration"
 import {
   type SessionConfigFile,
@@ -91,11 +96,11 @@ import {
   newClientInstanceID,
   roleHeldBy,
   type SubscribeResult,
+  withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
-  MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
@@ -106,11 +111,16 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
 import { connect } from "nats"
 import { z } from "zod"
-import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import {
+  type ModContentBlock,
+  type ModEvent,
+  WITHDRAWABLE_MESSAGE_LIMIT,
+} from "../hooks/mod-protocol"
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
+import { rememberBounded } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,
@@ -128,7 +138,19 @@ import {
   createChannelTopics,
   deliveryIdentity,
 } from "./channel-topics"
-import { claudeProjectDirectory, claudeSessionId, configuredValue } from "./claude-session"
+import {
+  claudeProjectDirectory,
+  claudeSessionId,
+  configuredValue,
+  pluginDataDirectory,
+} from "./claude-session"
+import {
+  bridgeSupportsStop,
+  type ClaudeStop,
+  type ClaudeStopHost,
+  createClaudeStop,
+  type StopQueueMark,
+} from "./claude-stop"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -141,7 +163,13 @@ import {
   startLegionClaim,
   stopPane,
 } from "./legion-claim"
-import { createInboxNotifier, INBOX_CAPABILITIES, INBOX_VARIABLE } from "./legion-inbox"
+import {
+  createInboxNotifier,
+  INBOX_CAPABILITIES,
+  INBOX_STOP_VARIABLE,
+  INBOX_VARIABLE,
+  trackPaneCards,
+} from "./legion-inbox"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_TOOL_NAME,
@@ -182,10 +210,16 @@ import {
   sessionTitleFile,
   touchStateFile,
 } from "./session-state"
-import { type SessionTitle, sessionTitle } from "./session-title"
+import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
+import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
+import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  COMMAND_WAITING_MS,
+  COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
+  type PreparedUserTurn,
+  pendingWrites,
   replyWarning,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -199,7 +233,7 @@ import {
 } from "./user-turn-state"
 
 const CHANNEL_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `dispatch` skill teaches them). Dispatch asks stay on Dispatch."
+  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `using-dispatch` skill teaches them). Dispatch asks stay on Dispatch."
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
@@ -266,13 +300,64 @@ export interface ChannelNotification {
   readonly content: string
   /** The envelope this line is, where it is one: the id the Legion bridge answers it by. */
   readonly eventId?: string
+  /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
+  readonly messageId?: string
+  /**
+   * The Dispatch message a card delivers, whoever wrote it (`deliveredDispatchMessage`): a
+   * person's Send the session takes as a card - its Dispatch attempt spent, the copy Envoy sends
+   * again after the relay closed among them -, another session's message, an issue's. The row the
+   * card becomes is tagged with it on the live view, which draws the stored message where the
+   * session took it once the card's body says that message. The card is still the card: no host
+   * takes it as the person's turn, and the bridge is sent no such field.
+   */
+  readonly dispatchMessageId?: string
+  /** Attribution for a message card, not a person's own turn (`messageId`). */
+  readonly take?: TakenMessage
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
    *  pictures); the text alone is still `content`, for a reader that does not know the field. */
   readonly blocks?: readonly ModContentBlock[]
 }
 
+/**
+ * Where a terminal session's lines go: the mod's own write (`ModSession.show`), which is a row of
+ * the turn running and the prompt of a new turn while the session is idle, since an appended row
+ * an idle session never reads would wait for the person to type. A Legion pane's go to the
+ * bridge's inbox instead (`trackPaneCards`, `./legion-inbox`).
+ */
+export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
+  return {
+    notification: async ({ content, blocks, eventId, dispatchMessageId }) => {
+      await claude.show({
+        content: blocks ?? [{ type: "text", text: content }],
+        text: content,
+        // The Envoy event this line is, where it is one: what the mod's write is idempotent by,
+        // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
+        ...(eventId === undefined ? {} : { eventId }),
+        ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+      })
+      return "taken"
+    },
+  }
+}
+
+/** The Legion bridge's answer that a Stop withdrew the line before Claude Code took it, with the
+ *  reason the bridge gave. Final, like `taken`: neither the relay ledger nor the inbox list
+ *  records that Claude Code saw the message. */
+export interface ChannelWithdrawal {
+  readonly outcome: "withdrawn"
+  readonly reason: string
+}
+
+export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
+
 export interface ChannelNotifier {
-  notification(notification: ChannelNotification): Promise<void>
+  /** Notifiers that cannot withdraw a delivery may resolve without an outcome. */
+  notification(
+    notification: ChannelNotification,
+  ): Promise<ChannelNotificationOutcome> | Promise<void>
+  /** Write a rendered Envoy card or Envoy's own notice into a pane. Resolves with the inbox's
+   *  outcome, or with nothing from a notifier that cannot withdraw a delivery. */
+  card?(notification: ChannelNotification): Promise<ChannelNotificationOutcome | undefined>
 }
 
 export type RoleRegainReason = "reclaimed" | "reregistered"
@@ -287,9 +372,11 @@ export interface ChannelInboxEntry {
 
 type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
-type ChannelDeliveryResult = boolean | { readonly settlement: Promise<RelaySettlement> }
+type ChannelDeliveryResult =
+  | ChannelDeliveryOutcome
+  | { readonly settlement: Promise<RelaySettlement> }
 type PreparedChannelHandoff =
-  | { readonly handoff: () => void | Promise<void> }
+  | { readonly handoff: PreparedUserTurn["handoff"] }
   | { readonly settle: ReplyOnClose }
 
 interface UserTurnRouting {
@@ -322,18 +409,29 @@ export interface ChannelDelivery {
    * A relay supplies its lifetime and tracks when each frame starts handoff.
    */
   enqueue(
-    input: { readonly subject: string; readonly raw: string; readonly late?: boolean },
+    input: ChannelDeliveryFrame,
     lifetime: ChannelDeliveryLifetime,
   ): Promise<ChannelDeliveryResult>
   /** Latest inbound metadata, most recent first; no envelope body is retained. */
   inbox(): readonly ChannelInboxEntry[]
 }
 
+interface ChannelDeliveryFrame {
+  readonly subject: string
+  readonly raw: string
+  readonly late?: boolean
+  readonly frame?: ConsumerFrame
+  readonly deliveryKey?: string | undefined
+}
+
+type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
+
 /**
  * The delivery path of a running session, which also shows Envoy's own notices on the same
  * notifier as a live frame: the mod's write into the conversation, or the Legion bridge's inbox.
  */
 export interface ChannelDeliveryPath extends ChannelDelivery {
+  markWaitingPersonMessages(): StopQueueMark
   /**
    * Shows a notice of Envoy's own; a rejection says it was not shown. `addressed` names the
    * session the notice is for: the notice waits its turn behind every frame queued before it,
@@ -373,6 +471,8 @@ export interface UnfollowResult {
 
 export interface ChannelSession {
   readonly delivery: ChannelDelivery
+  /** Claude Code turn control; omitted by other hosts of the channel session. */
+  readonly turnStop?: ClaudeStop
   /** Every subject this session follows, direct route included. */
   topics(): readonly string[]
   /**
@@ -419,14 +519,16 @@ export interface ChannelSession {
   /** The Dispatch message a delivered row of the conversation is, or undefined for a row of the
    *  session's own: what tags that row on the live view's frames. */
   messageOf(row: string): string | undefined
-  /** Drain NATS, deregister this listener route, and release timer resources. */
-  shutdown(): Promise<void>
+  /** Close the relay and release local resources. Keep the listener route only when a shared
+   *  owner is handing off a thread that is still loaded. */
+  shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
 }
 
 export interface ChannelSessionOptions {
   readonly identity: SessionIdentity
   readonly connection: ChannelConnection
   readonly notifier: ChannelNotifier
+  readonly claudeStop?: ClaudeStopHost
   /**
    * The delivery modes the session advertises to the listener, which Dispatch checks every
    * targeted delivery against. Read at each registration rather than once, because what the
@@ -442,7 +544,13 @@ export interface ChannelSessionOptions {
    * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`.
    * Omitted, every frame arrives as the card it renders as.
    */
-  readonly router?: (state: UserTurnState, reply: UserTurnRouterOptions["reply"]) => UserTurnRouter
+  readonly router?: (
+    state: UserTurnState,
+    reply: UserTurnRouterOptions["reply"],
+    taken: UserTurnRouterOptions["taken"],
+  ) => UserTurnRouter
+  /** Reports a relayed card before its write can start a turn. Local notices are not news. */
+  readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -453,6 +561,10 @@ export interface ChannelSessionOptions {
    * Dispatch URL and token read from it at that moment.
    */
   readonly configFile: SessionConfigFile
+  /** The Dispatch client a card's body its event carried in part is read whole through
+   *  (`renderWithWholeBody`), bounded to `ms`, or undefined while nothing configures Dispatch;
+   *  omitted, every card goes out with the part its event carried. */
+  readonly dispatch?: (ms: number) => Promise<DispatchClient | undefined>
   readonly handoffFlushTimeoutMs?: number
   /**
    * Moves the NATS connection to the broker token of the id now bound and returns once the
@@ -536,22 +648,6 @@ export interface ChannelSessionOptions {
    * `@sjawhar/codex-envoy` under Codex, the package each host's sessions update.
    */
   readonly pluginName: string
-  /**
-   * Where the claim's task values go (`ChannelTaskValues`). No caller of this release sets it: the
-   * Legion pane's claim is to take them. Left out, a task frame reaching the session is dropped.
-   */
-  readonly taskValues?: ChannelTaskValues
-}
-
-/**
- * What the session's relay tells the taker of a claim's task value, if one is set: each value a
- * task frame relays (`relayed`, the relay's `onTaskValue`), and the relay beginning a new epoch
- * (`epoch`, the first registration answer of each), after which a frame the listener relayed while
- * the session was not subscribed is lost, so the taker is to read its claim's value again.
- */
-export interface ChannelTaskValues {
-  readonly relayed: (value: RelayTaskValue) => void
-  readonly epoch: () => void
 }
 
 // The shared tool contract builds schemas from each host's Zod API. Claude's server builds one
@@ -613,15 +709,17 @@ class UnsupportedEnvoyToolError extends Error {
  * Answer a targeted Dispatch delivery, on the sender's behalf: the reply this session has for it,
  * or the error that stopped it, so the sender sees the attempt fail instead of waiting on a reply
  * that never comes. `followUp` asks Dispatch to post an answer to an attempt its first reply
- * already settled, which every answer after the first needs (`postDeliveryReply`). `userAgent`
- * names the program that answers.
+ * already settled, which every answer after the first needs (`postDeliveryReply`). If the host
+ * has moved, only the original session could report a command outcome. The ordinary reply can
+ * still go out as the live session. `userAgent` names the program that answers.
  */
 export async function postDispatchReply(
   identity: Pick<SessionIdentity, "id" | "directory">,
   configFile: SessionConfigFile,
   delivery: DispatchDelivery,
-  result: { readonly body?: string; readonly error?: string; readonly followUp?: boolean },
+  result: DeliveryReplyArgs,
   userAgent: string,
+  acceptingSessionId?: string,
 ): Promise<void> {
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
@@ -630,7 +728,13 @@ export async function postDispatchReply(
     })
   ).dispatch
   if (!config.enabled) throw new Error(config.error ?? config.notice)
-  await postDeliveryReply(config, identity.id, delivery, result, userAgent)
+  const replySessionId = identity.id
+  if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
+    const { command_outcome: _, ...ordinaryReply } = result
+    await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent)
+    return
+  }
+  await postDeliveryReply(config, replySessionId, delivery, result, userAgent)
 }
 
 /** How the delivery queue's stderr line for a frame whose delivery failed begins; the failure's
@@ -672,6 +776,35 @@ export async function userTurnDispatchClient(
       })
 }
 
+interface WaitingPersonDelivery {
+  readonly recipient: string
+  readonly messageId: string
+  readonly lifetime: ChannelDeliveryLifetime
+  readonly result: PromiseWithResolvers<ChannelDeliveryResult>
+  admission?: Promise<"refused" | undefined>
+  admitted: boolean
+  marks?: Set<Promise<void>>
+  withdrawn: boolean
+}
+
+/**
+ * The Dispatch message a card of `rendered` delivers to this session, whoever wrote it, read off
+ * the delivery's structured fields alone and never off the card's words: any client on the bus can
+ * write words, and a card's words are no evidence of who sent them. The live view tags the row the
+ * card becomes with it, and the page checks that row's body against its own stored copy before
+ * the row takes the message's place
+ * (`packages/dispatch/web/src/features/agent-view/conversation.ts`, `matchTurnBody`). Undefined
+ * for every other card, and for one whose payload the card shows as its sender's text, which holds
+ * no body to compare. A card whose body its event carried in part names its message all the same:
+ * the page compares that part with its own cut of the stored body (`dispatchEventBody`).
+ */
+function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
+  if (rendered.envelope?.source !== "dispatch" || rendered.delivery?.resource !== "message") {
+    return undefined
+  }
+  return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
+}
+
 /**
  * Render inbound Envoy envelopes through the shared renderer and hand each one to the session,
  * one at a time, in the order they were queued.
@@ -693,6 +826,14 @@ export function createChannelDelivery(input: {
   readonly reply: ChannelReply
   /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
   readonly routing?: () => UserTurnRouting | undefined
+  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
+  readonly taken?: (take: TakenMessage) => void
+  /** The Dispatch client a card's cut body is read whole through (`ChannelSessionOptions`). */
+  readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
+  /** Count potential person turns before asking Dispatch, only for a stop-capable bridge. */
+  readonly bridgeQueue?: boolean
+  /** The unread person's rows owned by the mod, including those written by a prior server. */
+  readonly unreadPersonMessages?: () => Promise<readonly string[]>
   /** Writes one stderr line of the queue's own: the session's tell gate (`gatedStderr`), so
    *  a notice queued before the stop that fails after it says nothing. */
   readonly stderr: (line: string) => void
@@ -704,6 +845,32 @@ export function createChannelDelivery(input: {
   const inbox: ChannelInboxEntry[] = []
   let tail = Promise.resolve()
   let preparing = Promise.resolve()
+  const waiting = new Set<WaitingPersonDelivery>()
+  const reservations = new Set<WaitingPersonDelivery>()
+  const stopHolds = new Set<Promise<void>>()
+  /** Each Stop of this server's that has not answered yet. The bridge answers a stop and the
+   *  deliveries it withdrew on separate connections, so a delivery's withdrawal can arrive
+   *  before the stop's own answer, and waits for these (`bridgeWithdrew`). */
+  const stopsInFlight = new Set<Promise<void>>()
+  /** The messages a `stopped` answer this server returned named, each until the bridge's
+   *  withdrawal of it arrives: Dispatch marks those Not run from that answer. */
+  const namedByStops = new Set<string>()
+  let readingUnread:
+    | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
+    | undefined
+  const releaseSlot = (entry: WaitingPersonDelivery): void => {
+    reservations.delete(entry)
+  }
+
+  const whileQueued = async <T>(
+    entry: WaitingPersonDelivery,
+    work: () => Promise<T>,
+  ): Promise<T | "withdrawn"> => {
+    while (!entry.withdrawn && ((entry.marks?.size ?? 0) > 0 || stopHolds.size > 0)) {
+      await Promise.race([...(entry.marks ?? []), ...stopHolds])
+    }
+    return entry.withdrawn ? "withdrawn" : work()
+  }
 
   const queued = <T>(work: () => Promise<T>): Promise<T> => {
     const run = tail.then(work)
@@ -748,12 +915,35 @@ export function createChannelDelivery(input: {
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
   }
 
-  /** The notification a rendered frame is, as `content`: the line, and the envelope's id where
-   *  it has one, which is what the Legion bridge answers the line by. */
-  const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => ({
-    content,
-    ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
-  })
+  /** The notification a rendered frame is, as `content`: the line, the envelope's id where it
+   *  has one, which is what the Legion bridge answers the line by, the Dispatch message a
+   *  person's Send that arrives as this card is (`deliveredDispatchMessage`), and the take a
+   *  message card records once the session took it (`take`). */
+  const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => {
+    const delivered = deliveredDispatchMessage(rendered)
+    return {
+      content,
+      ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
+      ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
+      ...(rendered.delivery?.resource === "message"
+        ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
+        : {}),
+    }
+  }
+
+  /** `rendered` again with the body its event carried in part read whole (`renderWithWholeBody`),
+   *  so the card holds the stored body; `rendered` itself where nothing configures Dispatch. */
+  const readWhole = async (
+    rendered: RenderInboundResult,
+    raw: string,
+    subject: string,
+    recipient: string,
+  ): Promise<RenderInboundResult> =>
+    input.dispatch === undefined
+      ? rendered
+      : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
+          renderInbound(raw, recipient, subject, whole),
+        )
 
   // A late BTW is never answered: the question was asked while this session was not taking
   // messages, and Dispatch has long since recorded the attempt. Only a live one runs
@@ -766,10 +956,107 @@ export function createChannelDelivery(input: {
     return true
   }
 
+  /** Answers `delivery` on Dispatch with `reason` as its error, in place of handing it to the
+   *  session. `refusal` names the answer in the lines that say it did not land as sent. */
+  const refuse = async (
+    delivery: DispatchDelivery,
+    recipient: string,
+    refusal: string,
+    reason: string,
+  ): Promise<"refused"> => {
+    try {
+      await input.reply(delivery, { error: reason }, recipient)
+    } catch (error) {
+      if (!(error instanceof DispatchWriteLandedError)) {
+        throw new Error(
+          `Could not report the ${refusal} for ${delivery.id}: ${messageFor(error)}`,
+          { cause: error },
+        )
+      }
+      input.stderr(
+        `envoy-channel: the ${refusal} landed on Dispatch, which gave no copy of its answer — ${error.message}\n`,
+      )
+    }
+    return "refused"
+  }
+
+  const refuseFull = (delivery: DispatchDelivery, recipient: string): Promise<"refused"> =>
+    refuse(
+      delivery,
+      recipient,
+      "queue-full refusal",
+      `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+    )
+
+  /**
+   * Settles a person's message the Legion bridge answered withdrawn. Dispatch marks a message Not
+   * run only from a `stopped` answer this server returned to the live view, so a message such an
+   * answer named is settled in silence. Any other withdrawal, from a stop line another client of
+   * the inbox socket wrote or from a stop whose answer came after this server stopped waiting for
+   * it, is answered on Dispatch with the bridge's reason, as the queue bound is. A stop of this
+   * server's still waiting for its answer is waited out first; each is bounded (`stopTurn`).
+   */
+  const bridgeWithdrew = async (
+    delivery: DispatchDelivery,
+    recipient: string,
+    reason: string,
+  ): Promise<"withdrawn" | "refused"> => {
+    if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
+    if (namedByStops.delete(delivery.id)) return "withdrawn"
+    return await refuse(
+      delivery,
+      recipient,
+      "bridge's withdrawal",
+      `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
+    )
+  }
+
+  const admitTerminal = async (
+    entry: WaitingPersonDelivery,
+    delivery: DispatchDelivery,
+    unread: () => Promise<readonly string[]>,
+  ): Promise<"refused" | undefined> => {
+    if (stopHolds.size > 0) await Promise.all(stopHolds)
+    if (!entry.lifetime.isOpen()) return undefined
+    // A row can cross the mod's snapshot and its write acknowledgement. Count its id once.
+    const held = new Set<string>()
+    for (const other of reservations) {
+      if (
+        other.recipient === entry.recipient &&
+        other.lifetime.isOpen() &&
+        other.admitted &&
+        !waiting.has(other)
+      ) {
+        held.add(other.messageId)
+      }
+    }
+    if (readingUnread?.recipient !== entry.recipient) {
+      const promise = unread().finally(() => {
+        if (readingUnread?.promise === promise) readingUnread = undefined
+      })
+      readingUnread = { recipient: entry.recipient, promise }
+    }
+    for (const id of await readingUnread.promise) held.add(id)
+    if (!entry.lifetime.isOpen()) return undefined
+    for (const other of reservations) {
+      if (other.recipient === entry.recipient && other.lifetime.isOpen() && other.admitted) {
+        held.add(other.messageId)
+      }
+    }
+    if (held.size >= WITHDRAWABLE_MESSAGE_LIMIT && !held.has(entry.messageId)) {
+      waiting.delete(entry)
+      releaseSlot(entry)
+      entry.lifetime.started()
+      return await refuseFull(delivery, entry.recipient)
+    }
+    entry.admitted = true
+    return undefined
+  }
+
   /** A second POST for this attempt returns the stored reply. It never asks for a follow-up. */
   const movedReply = async (
     target: DispatchDelivery,
-    result: { readonly body?: string; readonly error?: string },
+    result: DeliveryReplyArgs,
     recipient: string,
   ): Promise<boolean> => {
     try {
@@ -789,7 +1076,14 @@ export function createChannelDelivery(input: {
   ): Promise<RelaySettlement> => {
     try {
       const posted = await state.settleCommand(key, () =>
-        movedReply(target, { body: MOVED_COMMAND_REFUSAL }, recipient),
+        movedReply(
+          target,
+          {
+            body: MOVED_COMMAND_REFUSAL,
+            command_outcome: "not_sent",
+          },
+          recipient,
+        ),
       )
       return posted ? "done" : "nak"
     } catch (error) {
@@ -801,15 +1095,10 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late }, lifetime) {
+    enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
-      // A targeted Dispatch delivery the shared renderer could not validate is
-      // never shown to the model: it is answered on Dispatch when it names a
-      // message, and dropped with a log line when it does not. A report Dispatch
-      // made and gave no copy of its answer for (`DispatchWriteLandedError`)
-      // answered the attempt, and its line says it landed.
       if (rendered.rejectedDelivery !== undefined) {
         const rejected = rendered.rejectedDelivery
         input.stderr(
@@ -848,11 +1137,43 @@ export function createChannelDelivery(input: {
         if (!lifetime.isOpen()) throw new ClosedRelayError()
         checkSession()
       }
+      const routing = rendered.delivery === undefined ? undefined : input.routing?.()
+      const candidate =
+        input.bridgeQueue === true || input.unreadPersonMessages !== undefined
+          ? routing?.router.withdrawalCandidate?.(rendered)
+          : undefined
+      let entry: WaitingPersonDelivery | undefined
+      if (candidate !== undefined) {
+        let reserved = 0
+        for (const other of reservations) {
+          if (other.recipient === recipient && other.lifetime.isOpen()) reserved += 1
+        }
+        if (reserved >= WITHDRAWABLE_MESSAGE_LIMIT) {
+          lifetime.started()
+          return refuseFull(candidate, recipient)
+        }
+        entry = {
+          recipient,
+          messageId: candidate.id,
+          lifetime,
+          result: Promise.withResolvers<ChannelDeliveryResult>(),
+          admitted: input.unreadPersonMessages === undefined,
+          withdrawn: false,
+        }
+        waiting.add(entry)
+        reservations.add(entry)
+        if (input.unreadPersonMessages !== undefined) {
+          entry.admission = admitTerminal(entry, candidate, input.unreadPersonMessages)
+          void entry.admission.catch(() => undefined)
+        }
+      }
       const startHandoff = (): void => {
         checkRecipient()
+        if (entry !== undefined) waiting.delete(entry)
         lifetime.started()
       }
-      const routing = rendered.delivery === undefined ? undefined : input.routing?.()
+      const guardWrite = <T>(write: () => Promise<T>): Promise<T | "withdrawn"> =>
+        entry === undefined ? write() : whileQueued(entry, write)
       const btw =
         routing !== undefined && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined
       if (btw !== undefined) {
@@ -863,39 +1184,68 @@ export function createChannelDelivery(input: {
       const prepared: Promise<PreparedChannelHandoff | undefined> | undefined =
         routing === undefined
           ? undefined
-          : preparing.then<PreparedChannelHandoff | undefined>(() => {
+          : preparing.then<PreparedChannelHandoff | undefined>(async () => {
               checkRecipient()
+              if (entry?.admission !== undefined) {
+                const outcome = await entry.admission
+                if (outcome !== undefined) return undefined
+              }
+              if (entry?.withdrawn) return undefined
               if (!isUserTurnCandidate(rendered)) {
-                return routing.router.prepare(rendered, checkRecipient, startHandoff)
+                return routing.router.prepare(rendered, checkRecipient, startHandoff, frame)
               }
               const target = rendered.delivery
               const { state } = routing
               const key = handledAttemptKey(target.id, target.attempt)
+              // A different event can name a live queued command. At its ordered host slot,
+              // that command will have started; on closure, both frames share the refusal.
               if (state.command(key) !== undefined) {
-                // A different event can name a live queued command. At its ordered host slot,
-                // that command will have started; on closure, both frames share the refusal.
+                if (entry !== undefined) {
+                  waiting.delete(entry)
+                  releaseSlot(entry)
+                }
                 let settlement: Promise<RelaySettlement> | undefined
                 const settle = (): Promise<RelaySettlement> =>
                   (settlement ??= settleReturnedCommand(state, key, target, recipient))
                 lifetime.replyOnClose(settle)
                 return { settle }
               }
-              const turn = routing.router.prepare(rendered, checkRecipient, startHandoff)
+              const turn = routing.router.prepare(
+                rendered,
+                checkRecipient,
+                startHandoff,
+                frame,
+                guardWrite,
+              )
               const recorded = turn.then(async (write) => {
+                if (write === undefined && entry !== undefined) {
+                  waiting.delete(entry)
+                  releaseSlot(entry)
+                }
                 if (write?.acceptedKind !== "command") return write
                 await state.queueCommand(key)
                 return {
-                  handoff: () =>
-                    state.startCommand(key, checkRecipient, () => {
-                      lifetime.started()
-                      write.handoff()
-                    }),
+                  handoff: async () => {
+                    await state.startCommand(
+                      key,
+                      checkRecipient,
+                      () => {
+                        startHandoff()
+                        write.handoff()
+                      },
+                      async (start) => {
+                        await guardWrite(async () => start())
+                      },
+                    )
+                    return entry?.withdrawn ? ("withdrawn" as const) : undefined
+                  },
                 }
               })
               lifetime.replyOnClose(async () => {
+                if (entry?.withdrawn) return "done"
                 const write = await turn
+                if (entry?.withdrawn) return "done"
                 if (write?.acceptedKind === "command") {
-                  // The refusal's state write follows the queued write, even if that write failed.
                   return settleReturnedCommand(state, key, target, recipient)
                 }
                 if (write?.acceptedKind === "plain") {
@@ -911,22 +1261,116 @@ export function createChannelDelivery(input: {
           () => undefined,
         )
       }
-      return queued(async () => {
+      const run = queued<ChannelDeliveryResult>(async () => {
         const write = prepared === undefined ? undefined : await prepared
+        if (entry?.admission !== undefined) {
+          const outcome = await entry.admission
+          if (outcome !== undefined) return outcome
+        }
+        if (entry?.withdrawn) return "withdrawn"
         if (write !== undefined && "settle" in write) return { settlement: write.settle() }
         checkRecipient()
+        const shown =
+          write === undefined ? await readWhole(rendered, raw, subject, recipient) : rendered
         // A failed write leaves the frame for replay under the same Envoy event id, which the
         // mod uses to write it only once (`../hooks/mod-writer.ts`, `writeOnce`).
-        if (write === undefined) {
-          startHandoff()
-          await input.notifier.notification(notification(rendered, rendered.content))
-        } else {
-          await write.handoff()
+        const outcome =
+          write === undefined
+            ? await guardWrite(async () => {
+                startHandoff()
+                input.deliveryWritten?.(deliveryKey)
+                const card = notification(shown, shown.content)
+                return shown.envelope !== undefined && input.notifier.card !== undefined
+                  ? input.notifier.card(card)
+                  : input.notifier.notification(card)
+              })
+            : await write.handoff()
+        if (typeof outcome === "object") {
+          // The bridge withdraws only a person's message, which a card never carries.
+          if (write === undefined || rendered.delivery === undefined) {
+            throw new Error(
+              `the Legion inbox withdrew ${rendered.envelope?.event_id ?? "a line"}, which carries no person's message: ${outcome.reason}`,
+            )
+          }
+          return await bridgeWithdrew(rendered.delivery, recipient, outcome.reason)
         }
+        if (outcome === "withdrawn" || outcome === "refused") return outcome
         checkSession()
+        if (
+          write === undefined &&
+          outcome === "taken" &&
+          rendered.delivery?.resource === "message"
+        ) {
+          input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
+        }
         list(rendered)
         return true
       })
+      if (entry === undefined) return run
+      const reservedEntry = entry
+      void run.then(
+        (outcome) => {
+          waiting.delete(reservedEntry)
+          releaseSlot(reservedEntry)
+          reservedEntry.result.resolve(outcome)
+        },
+        (error: unknown) => {
+          waiting.delete(reservedEntry)
+          releaseSlot(reservedEntry)
+          reservedEntry.result.reject(error)
+        },
+      )
+      return reservedEntry.result.promise
+    },
+    markWaitingPersonMessages() {
+      const captured: WaitingPersonDelivery[] = []
+      const hold = Promise.withResolvers<void>()
+      for (const entry of waiting) {
+        if (entry.recipient !== input.identity.id || !entry.lifetime.isOpen()) continue
+        entry.marks ??= new Set()
+        entry.marks.add(hold.promise)
+        captured.push(entry)
+      }
+      if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
+      stopsInFlight.add(hold.promise)
+      return {
+        async ids() {
+          await Promise.allSettled(captured.map((entry) => entry.admission))
+          return captured
+            .filter((entry) => entry.admitted && !entry.withdrawn && entry.lifetime.isOpen())
+            .map((entry) => entry.messageId)
+        },
+        finish(stopped) {
+          const withdrawn: string[] = []
+          for (const entry of captured) {
+            if (
+              !entry.marks?.delete(hold.promise) ||
+              stopped === undefined ||
+              !entry.admitted ||
+              entry.withdrawn ||
+              !waiting.has(entry) ||
+              !entry.lifetime.isOpen()
+            ) {
+              continue
+            }
+            entry.withdrawn = true
+            waiting.delete(entry)
+            releaseSlot(entry)
+            entry.lifetime.started()
+            entry.result.resolve("withdrawn")
+            withdrawn.push(entry.messageId)
+          }
+          // A stop names at most the person's messages this session holds at the bridge, which
+          // the queue bound keeps within `WITHDRAWABLE_MESSAGE_LIMIT`.
+          for (const id of stopped ?? []) {
+            rememberBounded(namedByStops, id, WITHDRAWABLE_MESSAGE_LIMIT)
+          }
+          stopHolds.delete(hold.promise)
+          stopsInFlight.delete(hold.promise)
+          hold.resolve()
+          return withdrawn
+        },
+      }
     },
     notice(content, addressed) {
       return queued(async () => {
@@ -936,7 +1380,11 @@ export function createChannelDelivery(input: {
             `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
           )
         }
-        await input.notifier.notification({ content })
+        if (input.notifier.card !== undefined) {
+          await input.notifier.card({ content })
+        } else {
+          await input.notifier.notification({ content })
+        }
       })
     },
     inbox() {
@@ -1076,8 +1524,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   let routing: UserTurnRouting | undefined
   /** The program these replies name, and how the router answers a frame it handed off. */
   const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
-  const reply: UserTurnRouterOptions["reply"] = (target, result) =>
-    postDispatchReply(identity, options.configFile, target, result, userAgent)
+  const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId) =>
+    postDispatchReply(identity, options.configFile, target, result, userAgent, acceptingSessionId)
   const userTopics = new Set<string>()
   let heldRole: string | undefined
   // Whether this session's stop has begun (R24 of dispatch://INFRA-3589): from the server's
@@ -1098,9 +1546,24 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // are written to stderr with no gate (`shutdown`).
   // The relay checks the stop before starting acceptance or handing each frame to the host.
   const sessionStderr = gatedStderr(() => shuttingDown)
+  const terminalMod =
+    options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
+  /** The take records the server starts itself, kept until they land. A stop waits for them
+   *  (`shutdown`), so a message taken just before it is on disk when the process goes. */
+  const landing = pendingWrites()
+  /** Every router this server built: the session's, and each one a `/clear` replaced, which can
+   *  still be finishing a delivery that started before the `/clear`. A stop waits for each. */
+  const routers = new Set<UserTurnRouting["router"]>()
+  const taken = (take: TakenMessage): Promise<void> =>
+    landing.track(
+      recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
+        sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
+      }),
+    )
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
+    taken,
     reply: (target, result, recipient) =>
       postDispatchReply(
         { id: recipient, directory: identity.directory },
@@ -1108,11 +1571,29 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         target,
         result,
         userAgent,
+        recipient,
       ),
     routing: () => routing,
+    deliveryWritten: options.deliveryWritten,
+    dispatch: options.dispatch,
+    bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
+    ...(terminalMod === undefined
+      ? {}
+      : { unreadPersonMessages: async () => (await terminalMod.stopState()).unread }),
     stderr: sessionStderr,
     stopping: () => shuttingDown,
   })
+  const turnStopLifetime = options.claudeStop === undefined ? undefined : new AbortController()
+  const turnStop =
+    options.claudeStop === undefined
+      ? undefined
+      : createClaudeStop({
+          ...options.claudeStop,
+          sessionId: () => identity.id,
+          markWaiting: delivery.markWaitingPersonMessages,
+          log: sessionStderr,
+          signal: turnStopLifetime?.signal,
+        })
   /** A notice card of Envoy's own (`ChannelDeliveryPath.notice`), through the tell gate: one the
    *  gate drops resolves at once, shown to nobody. A notice queued before the stop waits its turn
    *  behind the frames queued before it, and the queue reads the stop again when that turn comes
@@ -1257,12 +1738,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    */
   const restoreTurns = async (): Promise<void> => {
     routing = undefined
-    if (options.router === undefined) return
+    const build = options.router
+    if (build === undefined) return
+    const route = (state: UserTurnState): UserTurnRouting => {
+      const router = build(state, reply, taken)
+      routers.add(router)
+      return { router, state }
+    }
     const closing = closingRelays.get(identity.id)?.turns
     if (closing !== undefined) {
       // A fast return can reopen this id before its original accept or refusal finishes.
       // Share its record until then, rather than restoring an older snapshot of the file.
-      routing = { router: options.router(closing, reply), state: closing }
+      routing = route(closing)
       return
     }
     const file = userTurnStateFile(options.stateDirectory, identity.id)
@@ -1273,8 +1760,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return undefined
     })
     if (restored === undefined) return
-    const state = userTurnState(file, restored)
-    routing = { router: options.router(state, reply), state }
+    // Preserve positive legacy row evidence before the bounded JSON rows list can evict it.
+    // Hooks keep reading that list too, including before this server has restored it.
+    for (const row of restored.rows) {
+      taken({ sessionId: identity.id, messageId: row.message_id })
+    }
+    routing = route(userTurnState(file, restored))
   }
 
   interface RelayHandoff {
@@ -1310,6 +1801,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   >()
   const relayOpen = (owner: Relay): boolean =>
     !shuttingDown && relay === owner && owner.sessionID === identity.id
+  // Why the session refuses a frame of a relay that is not open (`relayOpen`), or closes one: its
+  // stop has begun, or it is no longer on the frame's session (a `/clear`).
+  const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch")
 
   /**
    * A `subscription.removed` the relay delivered: the topics it names leave this session, the
@@ -1327,14 +1821,23 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  /** Returns a frame, or settles a command or BTW once Dispatch has its refusal. */
-  const finishClosedHandoff = (handoff: RelayHandoff): Promise<void> | undefined => {
+  /**
+   * Returns a frame, or settles a command or BTW once Dispatch has its refusal. `refusal` is read
+   * when the relay closed, so a frame answered after Dispatch's reply goes back for why its relay
+   * closed, whatever began since.
+   */
+  const finishClosedHandoff = (
+    handoff: RelayHandoff,
+    refusal: CloseRefusal,
+  ): Promise<void> | undefined => {
     if (!handoff.handed) handoff.claim.release()
     if (handoff.replyOnClose === undefined) {
-      handoff.frame.nak()
+      handoff.frame.nak(refusal)
       return undefined
     }
-    handoff.closing ??= handoff.replyOnClose().then((answer) => handoff.frame[answer]())
+    handoff.closing ??= handoff
+      .replyOnClose()
+      .then((answer) => (answer === "nak" ? handoff.frame.nak(refusal) : handoff.frame.done()))
     return handoff.closing
   }
 
@@ -1351,12 +1854,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     // The session moved to another id (a `/clear`) or is shutting down: whoever takes it next
     // gets the frame again.
     if (!relayOpen(owner)) {
-      frame.nak()
+      frame.nak(closedRelayRefusal())
       return
     }
     await closeRemovedSubscriptions(frame)
     if (!relayOpen(owner)) {
-      frame.nak()
+      frame.nak(closedRelayRefusal())
       return
     }
     const identityOf = deliveryIdentity(frame.data)
@@ -1368,10 +1871,16 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     const handoff: RelayHandoff = { frame, claim, handed: false, replyOnClose: undefined }
     owner.handoffs.add(handoff)
-    let outcome: boolean | RelaySettlement
+    let outcome: ChannelDeliveryOutcome | RelaySettlement
     try {
       const queued = delivery.enqueue(
-        { subject: frame.subject, raw: frame.data, late: frame.late },
+        {
+          subject: frame.subject,
+          raw: frame.data,
+          late: frame.late,
+          frame,
+          deliveryKey: identityOf?.dedupe_key,
+        },
         {
           isOpen: () => relayOpen(owner),
           started: () => {
@@ -1385,10 +1894,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       )
       frame.release()
       const result = await queued
-      outcome = typeof result === "boolean" ? result : await result.settlement
+      outcome = typeof result === "object" ? await result.settlement : result
     } catch (error) {
       if (error instanceof ClosedRelayError) {
-        await finishClosedHandoff(handoff)
+        await finishClosedHandoff(handoff, closedRelayRefusal())
         return
       }
       claim.release()
@@ -1396,10 +1905,19 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     } finally {
       owner.handoffs.delete(handoff)
     }
+    if (outcome === "withdrawn" || outcome === "refused") {
+      // A lost `done` can bring the frame back, but it never becomes a card or ledger entry.
+      claim.settle()
+      frame.done()
+      owner.delivery.persist()
+      return
+    }
     if (outcome !== true) {
       claim.release()
-      if (typeof outcome === "string") frame[outcome]()
-      else if (!handoff.handed && !relayOpen(owner)) frame.nak()
+      // A queued command this frame shares settles it on whether Dispatch has its refusal.
+      if (outcome === "nak") frame.nak("other")
+      else if (outcome === false && !handoff.handed && !relayOpen(owner))
+        frame.nak(closedRelayRefusal())
       else frame.done()
       return
     }
@@ -1426,14 +1944,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           sessionStderr(
             `envoy-channel: ${message}${error === undefined ? "" : ` — ${messageFor(error)}`}\n`,
           )
-        },
-        // A claim's task value, which the listener relays to the session holding the claim's
-        // role: handed to the session's task values, if any were given (`taskValues`). A relay
-        // this session has closed, or one draining in while the session shuts down, hands over
-        // nothing.
-        onTaskValue: (value) => {
-          if (shuttingDown || relay !== owner) return
-          options.taskValues?.relayed(value)
         },
       },
       // The connection held as the answer goes out: one that replaced a connection closed for
@@ -1561,21 +2071,24 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   function closeRelay(): void {
     const owner = relay
     if (owner === undefined) return
+    // Read now: the frames answered after Dispatch's replies below, and a close that waits for
+    // them, go back for why the relay closed.
+    const refusal = closedRelayRefusal()
     relay = undefined
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
     const settling: Promise<void>[] = []
     for (const handoff of owner.handoffs) {
-      const pending = finishClosedHandoff(handoff)
+      const pending = finishClosedHandoff(handoff, refusal)
       if (pending !== undefined) settling.push(pending)
     }
     if (settling.length === 0) {
-      owner.delivery.close()
+      owner.delivery.close(refusal)
       return
     }
     const previous = closingRelays.get(owner.sessionID)
     const closed = Promise.allSettled(settling).then(() => {
-      owner.delivery.close()
+      owner.delivery.close(refusal)
       return previous?.closed
     })
     closingRelays.set(owner.sessionID, { closed, turns: routing?.state })
@@ -1606,16 +2119,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * What a registration's answer says of consumer delivery, for the id it registered and the
    * relay it asked for. An answer for an id this process has left, or for a relay since closed,
    * changes nothing.
-   *
-   * The first answer of each epoch of the relay (its first subscription, a NATS reconnect) tells
-   * the session's task values that the relay began again: a task frame the listener relayed while
-   * the session was not subscribed is lost, so their taker, if one is set, is to read its claim's
-   * value again. It goes once the listener has answered, which is when it relays to this session's
-   * subject again.
    */
   const takeDeliveryAnswer = (sessionID: string, asked: Relay, result: SubscribeResult): void => {
     if (sessionID !== identity.id || relay !== asked) return
-    if (asked.delivery.answered(result.delivery)) options.taskValues?.epoch()
+    asked.delivery.answered(result.delivery)
   }
 
   // Nothing is subscribed per topic: this holds the followed set a registration carries, and
@@ -2379,16 +2886,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     else void heartbeat()
   }
 
-  // The session's delivery record comes first, so a redelivery of a frame it was shown before is
+  // What this session has already done with the messages Dispatch sent it, before any frame can
+  // arrive: an attempt a process before this one spent must not be spent again. So it comes before
+  // the relay below is subscribed: a frame that arrived while this record loaded would find no
+  // router and keep its card, never becoming the person's own turn.
+  await restoreTurns()
+  // The session's delivery record comes next, so a redelivery of a frame it was shown before is
   // dropped against it. The topics it followed come back with it: a session the listener reaped
   // (ten minutes after it stopped) still follows them, and its consumer still holds them. Its
   // relay comes with it too, restored and subscribed before the first registration asks for it;
   // on a connection already closed for good it is subscribed on the one that replaces it
   // (`subscribeRelay`), as the flush below finds.
   const remembered = await restoreDelivery()
-  // What this session has already done with the messages Dispatch sent it, before any frame can
-  // arrive: an attempt a process before this one spent must not be spent again.
-  await restoreTurns()
   // The NATS subscription precedes registration so the listener never routes
   // a direct delivery to an advertised but deaf channel process.
   followedTopics.follow(directSubject)
@@ -2628,6 +3137,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   return {
     delivery,
+    ...(turnStop === undefined ? {} : { turnStop }),
     topics: () => followedTopics.topics(),
     async follow(topics) {
       // Every topic named here is followed, and the registration carries each one but a private
@@ -2724,10 +3234,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     stopping() {
       return shuttingDown
     },
-    async shutdown() {
+    async shutdown(retainRegistration) {
       if (shutdownStarted) return
       shutdownStarted = true
       shuttingDown = true
+      turnStopLifetime?.abort()
       clearInterval(heartbeatTimer)
       // The extra call a failed tick scheduled goes too: nothing may register behind the DELETE,
       // and a timer still pending would hold this process open for the whole of its delay.
@@ -2748,7 +3259,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // two full waits before it is killed.
       const settleBy = Date.now() + shutdownSettleMs
       const deregistered = settledOrGivenUp(registryWrites, shutdownSettleMs)
-        .then(() => deregister(identity.id, Math.max(0, settleBy - Date.now())))
+        .then(async () => {
+          const retain = await retainRegistration?.().catch((error: unknown) => {
+            process.stderr.write(
+              `envoy-channel: could not check the session handoff — ${messageFor(error)}\n`,
+            )
+            return false
+          })
+          if (!retain) await deregister(identity.id, Math.max(0, settleBy - Date.now()))
+        })
         .then(
           () => undefined,
           (error: unknown) => ({ error }),
@@ -2770,7 +3289,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // What was written meanwhile (a resume point, a ledger record, a message taken) lands
       // before the process goes.
       await stateWriter?.idle()
-      await routing?.state.idle()
+      for (const router of routers) await router.idle()
+      await landing.idle()
       // The handoff directory stays: Claude Code restarts this server inside the
       // same `claude` process (plugin reload, changed config), and the hook does
       // not rewrite the file until the next SessionStart. Startup pruning removes
@@ -2944,7 +3464,7 @@ function refuseClaimWhileStopping(session: ChannelSession, role: string): void {
 }
 
 function pluginStateDirectory(): string {
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   if (pluginData === undefined) {
     throw new Error(
       "CLAUDE_PLUGIN_DATA is required to preserve an Envoy role across channel server restarts",
@@ -2997,7 +3517,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // `CLAUDE_PLUGIN_DATA` is read here, rather than through `pluginStateDirectory` below, because
   // that throws when it is unset and runs only after the Envoy-off return: a session with Envoy
   // off and no plugin data must still serve.
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   const title = await sessionTitle(
     {
       ENVOY_SESSION_TITLE: process.env["ENVOY_SESSION_TITLE"],
@@ -3059,11 +3579,17 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // In a Legion pane a person's message goes to the bridge's inbox, which makes it a user turn;
   // in a terminal session everything this server writes goes through the mod.
   const inboxSocket = configuredValue(process.env[INBOX_VARIABLE])
+  const stopSocket = process.env[INBOX_STOP_VARIABLE]
   // The plugin's own bundle, which Claude Code runs from its plugin cache when installed.
   const bundlePath = process.argv[1] ?? ""
-  // One connection to the bridge carries every line this server writes into the session: each
-  // Envoy delivery, and the reminders and notices the phase endpoint writes.
+  // One delivery connection carries Envoy deliveries, reminders and notices; Stop and its turn
+  // watch use separate connections so a delivery waiting behind a turn cannot hold them up.
   const inbox = inboxSocket === undefined ? undefined : createInboxNotifier(inboxSocket)
+  // The Envoy override never names a Claude Code transcript or mod socket.
+  const claudeRuntimeId = claudeSessionId({
+    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+  })
+  const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox, claudeRuntimeId)
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -3073,6 +3599,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
     baseUrl: envoy.url,
     fetch: globalThis.fetch,
     credential: envoy.credential,
+    noCredential: envoy.noCredential,
+    // A listener that asks for no credential answers a request without one as it answers any
+    // other, so the only record that this session's calls carry none is this line.
+    withoutCredential: withoutCredentialOncePerSession(warnOnStderr, () => identity.id),
     // The stop gate: once `stop` has begun, no call of the session's registration or role
     // state is sent, the DELETE of the stop apart.
     stopping: () => stopping,
@@ -3117,6 +3647,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // bound. A pane given no task at all is the bound's to cover, and a later prompt costs
   // nothing — the step itself claims once however often it runs.
   let reportFirstTurn: (() => void) | undefined
+  // The live id, which follows a `/clear`: the marker is the session's own, in the state directory
+  // the turn-end stale-ask hook reads for the id its `Stop` names.
+  const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -3125,9 +3658,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
           firstTurnStarted: () => reportFirstTurn?.(),
+          sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
+          reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
-          inbox: inbox === undefined ? undefined : (text) => inbox.notification({ content: text }),
+          inbox:
+            inbox === undefined
+              ? undefined
+              : async (text) => {
+                  await inbox.notification({ content: text })
+                },
           publish: client.publish,
           env: process.env,
           log: phaseLog,
@@ -3147,6 +3687,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         claim: () => claim?.capability(),
         // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
         // names, which the pane's `dispatch handoff-write` wrote the record to.
+        env: process.env,
         handoffReport: paneHandoffReport(
           configFile,
           process.env,
@@ -3154,17 +3695,23 @@ export async function runEnvoyChannelServer(): Promise<void> {
           identity.id,
           CLAUDE_ENVOY_USER_AGENT,
         ),
-        branchHead: () => findPushedBranchHead({ env: process.env }),
+        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
       // for a restarting daemon.
       // A `ready_for_update` that answered blocks no `Stop` of its turn (`answerLegionTool`), as
       // the Oh My Pi host's `onUpdateAnswered` does (`createLegionTool` in
-      // `packages/pi-legion/src/tools.ts`).
+      // `packages/pi-legion/src/tools.ts`): neither the phase reminder's nor, through the marker
+      // in the live session's Dispatch state directory, the turn-end stale-ask check's.
       const answer = await answerLegionTool(
         legionRuntime,
         request.params.arguments ?? {},
-        { updateAnswered: () => phaseHook?.updateAnswered() },
+        {
+          updateAnswered: () => phaseHook?.updateAnswered(),
+          waitDeclared: (id) => phaseHook?.waitDeclared(id),
+          sessionStateDirectory,
+          warn: logLegionLine,
+        },
         extra.signal,
       )
       return mcpResult(answer)
@@ -3194,7 +3741,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // The session itself, as this server drives it (`./mod-session`). The link binds after this
   // server starts and can fail to bind at all, so every call goes through the holder above: a
   // session with no mod answers none of them, which is what "no mod" means here.
+  const paneInput =
+    inboxSocket === undefined
+      ? tmuxPaneInput({ TMUX: process.env["TMUX"], TMUX_PANE: process.env["TMUX_PANE"] })
+      : undefined
   const claude: ModSession = modSession({
+    ...(paneInput === undefined ? {} : { pane: paneInput }),
     link: {
       request: (call, args, requestOptions) => {
         const link = modLink
@@ -3208,20 +3760,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   })
   // Every line this server writes into the session: the bridge's inbox in a Legion pane, and the
-  // mod's own write in a terminal session, which is a row of the turn running and the prompt of
-  // a new turn while the session is idle (`ModSession.show`), since an appended row an idle
-  // session never reads would wait for the person to type.
-  const notifier: ChannelNotifier = inbox ?? {
-    notification: async ({ content, blocks, eventId }) => {
-      await claude.show({
-        content: blocks ?? [{ type: "text", text: content }],
-        text: content,
-        // The Envoy event this line is, where it is one: what the mod's write is idempotent by,
-        // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
-        ...(eventId === undefined ? {} : { eventId }),
-      })
-    },
-  }
+  // mod's own write in a terminal session (`terminalNotifier`).
+  const notifier: ChannelNotifier = paneCards ?? terminalNotifier(claude)
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
   const booting = new AbortController()
@@ -3241,7 +3781,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
     // A reminder waiting on a 15-minute WAITING wait holds no shutting-down server open.
     phaseHook?.stop()
     void modLink?.close().catch(() => undefined)
-    agentStream?.stop()
+    if (agentStream === undefined) paneCards?.move(undefined)
+    else agentStream.stop()
     if (session === undefined) {
       stopped.resolve()
       return
@@ -3263,9 +3804,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // Kept, so a start that fails still waits for the bind and closes what it bound (the `finally`
   // below): a link bound after the failure would otherwise hold its socket for a dead session.
   const linking = startModLink({
-    // The id Claude Code gave this process, which is what the mod reads as `$.session.id()`;
-    // the ENVOY_SESSION_ID override names an Envoy identity, never a Claude Code session.
-    sessionId: claudeSessionId({ CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"] }),
+    sessionId: claudeRuntimeId,
     env: process.env,
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   }).then(
@@ -3281,14 +3820,27 @@ export async function runEnvoyChannelServer(): Promise<void> {
     },
   )
 
+  // Read once, so a refused value is warned about once, however many routers the session builds.
+  const commandWaitingMs = shorterInterval(
+    process.env,
+    COMMAND_WAITING_VARIABLE,
+    COMMAND_WAITING_MS,
+    (text) => serverStderr(`envoy-channel: ${text}\n`),
+  )
+
   /**
    * The router of a person's messages, built again for each session id the session binds
    * (`ChannelSessionOptions.router`). Everything it needs that does not move with the id - the
    * Claude Code session, Dispatch, where a pane's message goes - is this process's; the answer
    * it posts to a delivery is the session's (`reply`), under the session's User-Agent.
    */
-  const router = (state: UserTurnState, reply: UserTurnRouterOptions["reply"]): UserTurnRouter => {
+  const router = (
+    state: UserTurnState,
+    reply: UserTurnRouterOptions["reply"],
+    taken: UserTurnRouterOptions["taken"],
+  ): UserTurnRouter => {
     const options: UserTurnRouterOptions = {
+      commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
       refreshSettings: () => agentStream?.refresh(),
@@ -3296,9 +3848,17 @@ export async function runEnvoyChannelServer(): Promise<void> {
       session: claude,
       sessionId: () => identity.id,
       state,
+      taken,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inboxSocket === undefined ? {} : { inbox: (input) => notifier.notification(input) }),
+      ...(inbox === undefined
+        ? {}
+        : {
+            inbox: (input) => {
+              void phaseHook?.news()
+              return inbox.notification(input)
+            },
+          }),
     }
     return createUserTurnRouter(options)
   }
@@ -3387,11 +3947,23 @@ export async function runEnvoyChannelServer(): Promise<void> {
         identity,
         connection,
         notifier,
+        claudeStop: {
+          inboxSocket,
+          stopSocket,
+          ...(paneInput === undefined ? {} : { tmux: { pane: paneInput, mod: claude } }),
+          ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
+        },
         capabilities,
         router,
+        ...(phaseHook === undefined
+          ? {}
+          : {
+              deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+            }),
         client,
         heartbeatMs: envoy.heartbeatMs,
         configFile,
+        dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
         stateDirectory,
         clientInstanceID,
         title,
@@ -3405,7 +3977,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         // The live view follows a `/clear` the mod reported before it began listening.
-        adopted: (previous, next) => agentStream?.sessionAdopted(previous, next),
+        adopted: (previous, next) => {
+          if (agentStream === undefined) paneCards?.move(next)
+          else agentStream.sessionAdopted(previous, next)
+        },
         reopen,
         startSignal: booting.signal,
       }).catch((error: unknown) => {
@@ -3423,39 +3998,48 @@ export async function runEnvoyChannelServer(): Promise<void> {
       const live = session
       void linked.promise.then((link) => {
         if (stopping || connection === undefined) return
+        const followsSessionId = configuredValue(overrideSessionId) === undefined
         agentStream = startAgentStream({
           connection,
           liveView: dialled.liveView,
           // Through the server's tell gate: a read the link's close at the stop ends says nothing.
           warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
           // Only a Claude-minted id follows `/clear`; the override names a fixed identity.
-          followsSessionId: configuredValue(overrideSessionId) === undefined,
+          followsSessionId,
           ...(admission === undefined ? {} : { admitted: (id: string) => admission.admitted(id) }),
           // A pane is the session whose person messages go to the bridge's inbox, which is the
           // same signal the router reads (`inPane`): a pane holds a daemon claim only where a
           // daemon started it, and the row the bridge seeds is there either way.
           isPane: inbox !== undefined,
+          ...(paneCards === undefined ? {} : { paneCards }),
           link,
           sessionId: identity.id,
-          // The link's events have one consumer, and two things behind it need them: the
-          // session's own turn tracking, which must not ride on a router this id may have none
-          // of (`restoreTurns`), and the router itself, in that order.
-          observe: (event) => {
+          ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
+          transcript: {
+            configDir:
+              configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+            sessionId: claudeRuntimeId,
+          },
+          // Track Claude's turn regardless of whether this id has a Dispatch router. A proven
+          // pane card is not a candidate for the router's text match of a person's message; one
+          // that delivered a person's Dispatch message names it as the mod's stamp does, and the
+          // router records the row as that message before any match (`./user-turn-router`).
+          observe: (event, paneCard) => {
             claude.observe(event)
-            live.observe(event)
+            if (!paneCard || (event.kind === "append" && event.dispatchMessageId !== undefined)) {
+              live.observe(event)
+            }
           },
           // The rows this session claims as its own, each asked by the row's own id and each
           // drawn by what it is (`./agent-stream-claude`). The `observe` above runs
           // first, so the session has already claimed a row when this stream records it.
           //
-          //   - the echo row a command this session ran for a person claimed: the view draws
-          //     nothing of it, since Claude Code echoes the command it ran rather than the one
-          //     they sent (`claude.runsCommandRow`);
+          //   - the echo row a command this session ran for a person claimed
+          //     (`claude.runsCommandRow`);
           //   - the row of a prompt at the messages a turn never read, which quotes rows the
           //     view has already drawn (`claude.runsUnreadPrompt`);
-          //   - a row this session appended, which is the one `isMeta` row the view draws: a
-          //     card handed to a running turn is such a row and nothing else
-          //     (`claude.appendedRow`).
+          //   - a row this session appended, which keeps the ordinary delivery path and
+          //     Dispatch message match (`claude.appendedRow`).
           appendedRow: (row) => claude.appendedRow(row),
           runsCommandRow: (row) => claude.runsCommandRow(row),
           runsUnreadPrompt: (row) => claude.runsUnreadPrompt(row),
@@ -3468,8 +4052,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // before this listener existed is gone. So the link's own word that a mod is talking to
         // it says so too - now, if one already is (INFRA-1026 review).
         link.onSessionId(() => live.capabilitiesChanged())
-        link.onConnected(() => live.capabilitiesChanged())
-        if (link.connected()) live.capabilitiesChanged()
+        link.onConnected(() => {
+          live.capabilitiesChanged()
+          if (paneInput !== undefined) claude.refreshStopState()
+        })
+        if (link.connected()) {
+          live.capabilitiesChanged()
+          if (paneInput !== undefined) claude.refreshStopState()
+        }
       })
     }
     runtime = { identity, client, session, clientInstanceID }

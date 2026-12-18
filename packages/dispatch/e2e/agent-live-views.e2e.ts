@@ -1,3 +1,6 @@
+/** @stack real a view that sleeps and comes back is answered with the session's replay, which the
+ *  live relay alone gives; a reply seeded through Dispatch after load changes the unread count the
+ *  rail reads, and the view in front writes the read mark that clears it */
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   createAgentMessage,

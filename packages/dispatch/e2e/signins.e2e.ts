@@ -1,3 +1,4 @@
+/** @stack real the broker's machine list and a Revoke decided there */
 import type { FakeSignIn } from "./fake-broker";
 import { setSignIns } from "./fake-broker-helpers";
 import { expect, test } from "./test";

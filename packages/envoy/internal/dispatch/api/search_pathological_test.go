@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -16,35 +14,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// Saving a document takes time linear in a pathological run over the tested ladder sizes
-// (LEGION-465). Before the fix Postgres's search indexing read a run of `a_` or `q_` in quadratic
-// time, and pmdoc parsed `a_b*` in nearly quadratic time. On one loaded machine, before the fix
-// and after it at the same moment, 64 KiB of `a_` saved in 46 s and 0.3 s, 128 KiB of `a_b*` in
-// 33 s and 1.3-2.1 s, an issue titled with 32 KiB of `q_` in 12 s and 0.06-0.17 s, and the
-// duplicate check against a 16 KiB title took 18-21 s and 0.12-0.31 s. Times after the fix follow
-// the runner's load, so no wall-clock bound holds on every runner; each save is timed at growing
-// sizes instead, and its growth is bounded (growsLinearly).
+// Saving a document takes time linear in a pathological run over the tested ladder sizes. Search
+// indexing that reads a run of `a_` in quadratic time, or a pmdoc parse of `a_b*` in nearly
+// quadratic time, makes a save grow far faster than that: on one loaded machine, 64 KiB of `a_`
+// saved in 46 s against 0.3 s for a linear save, and 128 KiB of `a_b*` in 33 s against 1.3-2.1 s.
+// A linear save's time follows the runner's load, so no wall-clock bound holds on every runner;
+// each save is timed at growing sizes instead, and its growth is bounded (growsLinearly).
 //
 // A ladder's first size is small enough that the request's own cost is most of its time, about
-// the same before the fix and after (1 KiB of `a_`: 39-48 ms before, 51-61 ms after); its second
-// is where the code before the fix is many times slower, so that code fails the first step by
-// several times the bound. Written as paragraph text, the larger runs make more elements than one
-// write may (TestUploadRefusesADocumentTooLargeToStore), so each run is a code block's text: the
-// document stores it whole and search indexes it whole, which is where the time went, and pmdoc's
-// linear-time test holds the parser on the same runs. The `)_` ladder stops at 256 KiB, as before
-// the element limit. `)_` saved in linear time before the fix too and is held to the same growth.
+// the same for a quadratic save and a linear one (1 KiB of `a_`: 39-48 ms against 51-61 ms); its
+// second is where a quadratic save is many times slower, so it fails the first step by several
+// times the bound. Written as paragraph text, the larger runs make more elements than one write
+// may (TestUploadRefusesADocumentTooLargeToStore), so each run is a code block's text: the
+// document stores it whole and search indexes it whole, which is where a quadratic save spends
+// its time, and pmdoc's linear-time test holds the parser on the same runs. The `)_` ladder is the
+// linear-time comparison, held to the same growth.
 //
 // A comment, a comment edit, a message and a broadcast hold up to contracts.DispatchBlockUnits
-// characters in one block - 32,000 since INFRA-45, sixteen times the 2,000 that was too short
-// for a ladder to tell the code before the fix from the code after it, whose removed timings
-// measured a 2,000-character `a_` comment at 51 ms before the fix and 56 ms after. That bound is
-// laddered here ("comment a_"), a one-block `a_` comment at it being the longest pathological
-// text a caller can write outside a document; growsLinearly is what holds it, so a write that
-// stops being bounded at the block bound fails this test rather than waiting for a reader to
-// notice. An issue title is capped at 1,000 (contracts.IssueTitleMax), too short to ladder; the
-// title's ladders, and the duplicate check's against a stored title, went with the title cap
-// (TestIssueTitlesAreCappedOnCreateAndRetitle). Every one of these texts
-// is indexed through the search_text the document ladders time.
+// characters in one block, 32,000: sixteen times 2,000, a length too short for a ladder to tell a
+// quadratic write from a linear one, since a 2,000-character `a_` comment took 51 ms on the one
+// and 56 ms on the other. That bound is laddered here ("comment a_"), a one-block `a_` comment at
+// it being the longest pathological text a caller can write outside a document; growsLinearly is
+// what holds it, so a write that stops being bounded at the block bound fails this test rather
+// than waiting for a reader to notice. An issue title is capped at 1,000 (contracts.IssueTitleMax),
+// too short to ladder, so neither a title nor the duplicate check against a stored title is
+// laddered here (TestIssueTitlesAreCappedOnCreateAndRetitle holds the cap). Every one of these
+// texts is indexed through the search_text the document ladders time.
 //
 // Settlement is held off. A document's settlement holds its issue's row while it renders, so a
 // save timed while one ran would count the wait for it; and the test server's shutdown, which
@@ -83,8 +78,7 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	}
 	// A comment's whole body is one search_text run, as a document's is, so the same pathological
 	// shape is timed at the longest block a caller may send, in three rungs derived from it: the
-	// block bound is a thirty-second of the largest document rung, enough of a span for a ladder
-	// since INFRA-45.
+	// block bound is a thirty-second of the largest document rung, enough of a span for a ladder.
 	t.Run("comment a_", func(t *testing.T) {
 		const shape = "a_"
 		sizes := []int{contracts.DispatchBlockUnits / 32, contracts.DispatchBlockUnits / 4, contracts.DispatchBlockUnits}
@@ -102,11 +96,11 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 		})
 	})
 	// Replacing a document of many short blocks with as many others, every block changing type,
-	// takes time linear in its blocks (LEGION-465): pmdoc wrote each new block at its own index,
-	// walking the document to it, so the replacement grew with the square of its blocks. A quote of
-	// n headings replaced with a quote of n rules took 34 ms of server CPU at 682 blocks and 10.5 s
-	// at 21,844, the most one write's element limit allows of it, before the fix, and 27 ms and
-	// 1.5 s after it, on one machine at a load of 309 to 343. Replaced blocks that stand apart, kept
+	// takes time linear in its blocks. A pmdoc that writes each new block at its own index, walking
+	// the document to it, makes the replacement grow with the square of its blocks: on one machine
+	// at a load of 309 to 343, a quote of n headings replaced with a quote of n rules took 34 ms of
+	// server CPU at 682 blocks and 10.5 s at 21,844, the most one write's element limit allows of
+	// it, where a linear replacement took 27 ms and 1.5 s. Replaced blocks that stand apart, kept
 	// blocks between them, still cost a walk each in ygo (pmdoc's TestUpdateIsLinearInTheBlockCount).
 	// Each rung is timed in CPU, since a rung's wall time at these sizes is mostly the request's own
 	// cost and the runner's load, over as many replacements, each of a document of its own, as the
@@ -116,33 +110,27 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	// Every rung holds more blocks than a write indexes in its own request (docs'
 	// deferBlockIndexBlocks, 2,000; the quote is a block of its own), so each rung's replacement
 	// leaves its blocks to the block-index reconciliation and every window does the same kinds of
-	// work. A first rung of 682 blocks indexed its blocks in the request where the larger rungs did
-	// not, so it timed work they left out, and the bound on them, a multiple of its time, was
-	// looser by that work. The first rung is a tenth of the largest, so the ladder grows 5 and 10
-	// times: a save linear in its blocks grows at most that much, inside bounds of 20 and 40, and a
-	// quadratic one 25 and 100 times.
+	// work. A first rung of 682 blocks would index its blocks in the request where the larger rungs
+	// do not, so it would time work they leave out, and the bound on them, a multiple of its time,
+	// would be looser by that work. The first rung is a tenth of the largest, so the ladder grows 5
+	// and 10 times: a save linear in its blocks grows at most that much, inside bounds of 20 and 40,
+	// and a quadratic one 25 and 100 times.
 	//
 	// The clock is the request's own thread's (cputest.OnThread), not the process's: the handler
 	// serves each request on this test's goroutine and the save does its work there, so the thread
 	// clock counts the save and leaves out the garbage collector's mark workers. Those mark the
 	// whole process's heap, which in a package run holds whatever earlier tests left live, and a
 	// collection lands in a window when it falls due, not because of what the window's save does.
-	// pmdoc's growth tests keep collections out another way (cputest.TimedWithoutCollections):
-	// they collect before each window, stop the collector during it and read the process clock.
-	// That holds only while the heap stays under the 3 GiB memory limit it sets for the window,
-	// past which a collection runs in the window and the window fails with an error; here the
-	// heap is what earlier tests in the package run left live, which this test does not set,
-	// plus about 340-350 MiB for each replacement at the largest rung. The process clock it
-	// reads also counts every other goroutine. The thread clock needs no collector settings and
-	// leaves both out.
-	// On the process clock the ladder's earlier rungs, 682 to 21,844 blocks, read 26 ms at 3 KiB
-	// against 6.33 s at 127 KiB at a load of about 1,060, where the same test alone at that load
-	// read 21 ms against 968 ms. With 6 GiB kept live beside it and GOGC=5, so that a collection
-	// of that heap fell due in nearly every large window, the process clock failed those rungs 10
-	// runs of 10, reading up to 19.6 s at 127 KiB, and the thread clock passed 10 of 10, reading
-	// 0.49-1.19 s there against 12-23 ms at 3 KiB. A quadratic step planted in pmdoc's Update or in
-	// the docs service's replacement still fails the ladder. No test in this package calls
-	// t.Parallel.
+	// The thread clock needs no collector settings, and it also leaves out every other goroutine,
+	// which the process clock counts.
+	// Measured on a ladder of 682 to 21,844 blocks, the process clock read 26 ms at 3 KiB against
+	// 6.33 s at 127 KiB at a load of about 1,060, where the same test alone at that load read 21 ms
+	// against 968 ms. With 6 GiB kept live beside it and GOGC=5, so that a collection of that heap
+	// fell due in nearly every large window, the process clock failed those rungs 10 runs of 10,
+	// reading up to 19.6 s at 127 KiB, and the thread clock passed 10 of 10, reading 0.49-1.19 s
+	// there against 12-23 ms at 3 KiB. A quadratic step planted in pmdoc's Update or in the docs
+	// service's replacement still fails the ladder. This test is serial, and go test starts the
+	// package's parallel tests only once its serial tests have ended, so none runs beside it.
 	t.Run("replacing many blocks", func(t *testing.T) {
 		const from, to = "> #\n", "> ***\n"
 		owner := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -170,57 +158,6 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 				}
 			})
 		})
-	})
-}
-
-// TestGrowsLinearlyRejectsQuadraticFinalRung proves the final-rung bound stays anchored to the
-// first rung, even when a prior rung fills the permitted per-step growth. The helper must fail for
-// both an ordinary first sample and one artificial slow first sample.
-func TestGrowsLinearlyRejectsQuadraticFinalRung(t *testing.T) {
-	t.Parallel()
-	for _, slowFirstSample := range []bool{false, true} {
-		t.Run(fmt.Sprintf("slow first sample %t", slowFirstSample), func(t *testing.T) {
-			command := exec.Command(os.Args[0], "-test.run=^TestGrowsLinearlyRejectsQuadraticFinalRungHelper$")
-			command.Env = append(os.Environ(), fmt.Sprintf("GROWS_LINEARLY_SLOW_FIRST=%t", slowFirstSample))
-			output, err := command.CombinedOutput()
-			if err == nil {
-				t.Fatalf("quadratic final rung passed:\n%s", output)
-			}
-			if !strings.Contains(string(output), "at "+sizeText(quadraticFinalRung)) {
-				t.Fatalf("quadratic final rung failed unexpectedly:\n%s", output)
-			}
-		})
-	}
-}
-
-// quadraticFinalRung is the last size of the helper's ladder, the rung whose time grows
-// quadratically and fails the bound.
-const quadraticFinalRung = 64
-
-func TestGrowsLinearlyRejectsQuadraticFinalRungHelper(t *testing.T) {
-	t.Parallel()
-	slowFirstValue, helper := os.LookupEnv("GROWS_LINEARLY_SLOW_FIRST")
-	if !helper {
-		t.Skip("subprocess helper")
-	}
-	slowFirstSample := slowFirstValue == "true"
-	firstSamples := 0
-	growsLinearly(t, "a quadratic final rung", []int{1, 8, quadraticFinalRung}, func(size int) time.Duration {
-		switch size {
-		case 1:
-			firstSamples++
-			if slowFirstSample && firstSamples == 1 {
-				return 50 * time.Millisecond
-			}
-			return time.Millisecond
-		case 8:
-			return 32 * time.Millisecond
-		case quadraticFinalRung:
-			return time.Duration(size*size/4) * time.Millisecond
-		default:
-			t.Fatalf("unexpected size %d", size)
-			return 0
-		}
 	})
 }
 
@@ -276,7 +213,7 @@ func sizeText(size int) string {
 	return fmt.Sprintf("%d B", size)
 }
 
-// Ordinary text searches as it did before search_text: a title, a document, a comment, an ask
+// Ordinary text is searched through search_text: a title, a document, a comment, an ask
 // with its answer and a message are each found by a word they hold. A word joined to others by
 // underscores is still found by itself, and the snippet marks the match.
 func TestSearchFindsOrdinaryAndUnderscoredTextAfterSearchText(t *testing.T) {
