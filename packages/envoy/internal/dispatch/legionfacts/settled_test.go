@@ -243,8 +243,11 @@ func TestLegionFactsOwedNamesEachFeedsTailAndTheWorkflowCompare(t *testing.T) {
 			return "observations_tail"
 		}},
 		{"outbox", func(t *testing.T, run *consumer) string {
-			run.exec(t, "leave a change in the outbox", `insert into delivery_changes_pending (kind, repo, ref)
-				values ('issue_facts', $1, $2)`, run.fixture.Project, run.fixture.Open[0])
+			// Through the pool, since run.exec drains the outbox into the change log at once.
+			if _, err := run.database.Pool.Exec(t.Context(), `insert into delivery_changes_pending (kind, repo, ref)
+				values ('issue_facts', $1, $2)`, run.fixture.Project, run.fixture.Open[0]); err != nil {
+				t.Fatalf("leave a change in the outbox: %v", err)
+			}
 			return "delivery_changes_pending"
 		}},
 		{"change_log", func(t *testing.T, run *consumer) string {

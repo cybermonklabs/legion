@@ -528,7 +528,8 @@ func TestTheChangedPullRequestsReadProbesThePrimaryKey(t *testing.T) {
 // change left with a merge no pull request backs (lostMergesQuery), which every page of changes
 // holding a pull request's makes, reaches issue_facts through issue_facts_merged (migration
 // 20261117100000), a probe a merge, and the pull requests through an index keyed on the stored
-// row it probes for: delivery_pull_requests_issue by its issue (migration 20261130131125) or
+// row it probes for: delivery_pull_requests_issue (migration 20261130131125) or
+// delivery_pull_requests_issue_repo (migration 20261217081057) by its issue, or
 // delivery_pull_requests_merged_at by its merge (migration 0080), whichever the planner prices
 // lower. It scans neither table, with the values and under the generic plan pgx's cached
 // statement settles on, each with the planner's settings as the pass runs it. The store holds
@@ -600,10 +601,10 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 			t.Errorf("%s, the lost merges read reads %v; want issue_facts_merged:\n%s", how, scans, plan)
 		}
 		if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool {
-			return scan.Index == "delivery_pull_requests_issue" && strings.Contains(scan.Cond, "issue_key") ||
+			return (scan.Index == "delivery_pull_requests_issue" || scan.Index == "delivery_pull_requests_issue_repo") && strings.Contains(scan.Cond, "issue_key") ||
 				scan.Index == "delivery_pull_requests_merged_at" && strings.Contains(scan.Cond, "merged_at")
 		}) {
-			t.Errorf("%s, the lost merges read reads %v; want delivery_pull_requests_issue keyed on the issue or delivery_pull_requests_merged_at keyed on the merge:\n%s", how, scans, plan)
+			t.Errorf("%s, the lost merges read reads %v; want delivery_pull_requests_issue or delivery_pull_requests_issue_repo keyed on the issue, or delivery_pull_requests_merged_at keyed on the merge:\n%s", how, scans, plan)
 		}
 		t.Logf("%s, of 20,000 stored rows of five projects and 18,000 merged pull requests, the read of two merges answered %v through %v", how, left, scans)
 	}
