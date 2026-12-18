@@ -137,10 +137,11 @@ type Recorded struct {
 // owner's, or one of its owner's that a token naming repositories leaves out) is 404, and a write with
 // a token that does not reach that repository or may only read gets GitHub's refusal (403, "Resource
 // not accessible by integration"). A write GitHub refuses with 422 fails the test naming the request,
-// since no capture holds that answer: a COMMENT or REQUEST_CHANGES review with no body, a second
-// pending review of one App on one pull request, and a comment with no body. Known limit: the World
-// keeps no commit history of a pull request, so it stores a review's commit_id as sent, where GitHub
-// refuses one the pull request never held.
+// since no capture holds that answer: a COMMENT or REQUEST_CHANGES review with no body, any review of
+// an App while its pending review on that pull request is open ("User can only have one pending
+// review per pull request"), and a comment with no body. Known limit: the World keeps no commit
+// history of a pull request, so it stores a review's commit_id as sent, where GitHub refuses one the
+// pull request never held.
 type World struct {
 	t                  testing.TB
 	allowAll           bool
@@ -541,10 +542,10 @@ func (w *World) createReview(repo *repoState, pull *Pull, body []byte, grant Gra
 	if request.Body == "" && (state == "COMMENTED" || state == "CHANGES_REQUESTED") {
 		return w.uncaptured(route, "a "+request.Event+" review with no body", docReviewCreate)
 	}
-	if state == "PENDING" && slices.ContainsFunc(repo.reviews[pull.Number], func(review Review) bool {
+	if slices.ContainsFunc(repo.reviews[pull.Number], func(review Review) bool {
 		return review.State == "PENDING" && review.Author == grant.Login
 	}) {
-		return w.uncaptured(route, "a second pending review of "+grant.Login, docReviewCreate)
+		return w.uncaptured(route, "a review of "+grant.Login+" while its pending review is open", docReviewCreate)
 	}
 	if request.CommitID == "" {
 		request.CommitID = pull.Head
