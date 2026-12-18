@@ -307,7 +307,17 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 	}
 	inside := blockRangeIn(whole, unread)
 	inside = Range{From: inside.From + 1, To: inside.To - 1}
+	// A mark from inside the block the edit read over the whole unread block, ending or starting
+	// at the unread block's edge, covers that block's text though neither end lies inside it.
+	other := blockRangeIn(whole, unread)
+	covering := Range{From: own.From + 1, To: other.To}
+	if unread < index {
+		covering = Range{From: other.From, To: own.To - 1}
+	}
 	rows = append(rows,
+		sparseOperationRow{name: fmt.Sprintf("mark a range covering the unread block %d whole", unread), fills: fills, standIn: true, run: func(valid ValidDocument) (*Node, bool, error) {
+			return applied(MarkTreeRange(valid.Node(), covering, Mark{Type: "proofFlagged", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("f1")}}}))
+		}},
 		sparseOperationRow{name: fmt.Sprintf("splice inside the unread block %d", unread), fills: fills, standIn: true, run: func(valid ValidDocument) (*Node, bool, error) {
 			return applied(valid.Splice(inside, document(paragraphOf(textOf("spliced")))))
 		}},

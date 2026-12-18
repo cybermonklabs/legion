@@ -35,7 +35,7 @@ func MarkTreeRange(doc *Node, r Range, mark Mark) (*Node, error) {
 	if err := attrNestingError("mark", mark.Type, maxMarkAttrNesting, nil, mark.Attrs.carried); err != nil {
 		return nil, err
 	}
-	if err := standInWithin(doc, r); err != nil {
+	if err := standInMarked(doc, r); err != nil {
 		return nil, err
 	}
 	spans := markedTextSpans(doc, r)

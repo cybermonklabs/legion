@@ -84,14 +84,16 @@ func (editCostPrimitives) ReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.Y
 }
 
 // BlockIndex is the block-id locator: the top-level index of the first holder of id in document
-// order, or with last the last holder in pre-order.
+// order, or with last the last holder in pre-order. The whole-tree answer it is compared with has
+// no refusal, and a refused walk answers no holder, as that answer does for a document it cannot read.
 func (editCostPrimitives) BlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string, last bool) (int, bool) {
 	var index int
 	var found bool
+	var err error
 	doc.Transact(func(txn *crdt.Transaction) {
-		index, found = NewLiveFinder(txn, fragment).BlockIndex(id, last)
+		index, found, err = NewLiveFinder(txn, fragment).BlockIndex(id, last)
 	})
-	return index, found
+	return index, found && err == nil
 }
 
 // RangeBlocks maps a located range to the top-level blocks it spans, which the edit
@@ -155,14 +157,15 @@ func (editCostPrimitives) FindHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment
 
 // SubstitutedBlockIndex locates a block id over the document a change makes
 // (NewSubstitutedFinder): the blocks the change touched as it left them, every other block
-// streamed from the live document.
+// streamed from the live document. A refused walk answers no holder, as BlockIndex does.
 func (editCostPrimitives) SubstitutedBlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, id string, last bool) (int, bool) {
 	var index int
 	var found bool
+	var err error
 	doc.Transact(func(txn *crdt.Transaction) {
-		index, found = NewSubstitutedFinder(txn, fragment, runs, blocks).BlockIndex(id, last)
+		index, found, err = NewSubstitutedFinder(txn, fragment, runs, blocks).BlockIndex(id, last)
 	})
-	return index, found
+	return index, found && err == nil
 }
 
 // SubstitutedRangeBlocks maps a located range to the top-level blocks it spans over
