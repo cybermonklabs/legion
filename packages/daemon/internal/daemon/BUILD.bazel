@@ -21,7 +21,12 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agenthistory",
         "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/answerchains",
+        "//packages/daemon/internal/answerloop",
+        "//packages/daemon/internal/answerrunner",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/backoff",
@@ -36,11 +41,13 @@ go_library(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatchtool",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/fleetalert",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghtool",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
@@ -50,6 +57,7 @@ go_library(
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
@@ -71,6 +79,7 @@ go_library(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/tmux",
         "//packages/daemon/internal/runtime/workerbin",
+        "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
@@ -80,6 +89,7 @@ go_library(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/websearch",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
@@ -136,6 +146,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
+    "//packages/daemon:docker/worker.Dockerfile",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
@@ -306,6 +317,10 @@ go_test(
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/answerchains",
+        "//packages/daemon/internal/answerloop",
+        "//packages/daemon/internal/answerrunner",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/apifixture",
         "//packages/daemon/internal/appauth",
@@ -324,6 +339,7 @@ go_test(
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/dispatchtool",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/experiment",
@@ -334,6 +350,7 @@ go_test(
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghtool",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/intake",

@@ -176,8 +176,10 @@ type ConfigureCredentialRequest struct {
 // failure fails it — one in every run the daemon sends, the boot's and each launch's, which waits
 // nothing out (internal/daemon's verifyBeforeLaunch), and zero for no limit, which waits every
 // such failure out (bootprobe.Daemon) — Contract the daemon API version the plugin must
-// declare, and RoleReferences the task agents and skills the role prompts name, as
-// promptrefs.Names encodes them.
+// declare, RoleReferences the task agents and skills the role prompts name, as
+// promptrefs.Names encodes them, and SessionStorage whether the gate also proves the Oh My Pi
+// build carries the session.storage setting, which panes that keep their sessions in Postgres
+// (`runtime.tmux.session_store: postgres`) need.
 //
 // Every probe the helper runs reads /dev/null: a launch prefix that would ask for something at
 // a terminal is answered by nobody — the helper's own input carries this request and the
@@ -192,6 +194,7 @@ type GateRequest struct {
 	Attempts       int               `json:"attempts,omitempty"`
 	Contract       int               `json:"contract"`
 	RoleReferences string            `json:"role_references,omitempty"`
+	SessionStorage bool              `json:"session_storage,omitempty"`
 }
 
 // WarmCodegraphRequest is the warm-codegraph op: the workspace whose codegraph index is built,

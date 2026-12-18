@@ -92,20 +92,21 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 // are handed one event twice, which a host shows once (packages/envoy-client delivery.ts,
 // createDeliveryDedupe), as it shows a takeover's copy of a frame it read.
 type pastWithdrawn struct {
-	frame  contracts.Envelope
-	holder string
-	msgID  string
-	keep   bus.Keep
+	frame    contracts.Envelope
+	holder   string
+	msgID    string
+	keep     bus.Keep
+	optedOut bool
 }
 
-func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
+func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string, optedOut bool) (contracts.Envelope, string, bool) {
 	if p.msgID == "" {
-		return forwarded, bus.ForwardMsgID(forwarded.DedupeKey, subject)
+		return forwarded, bus.ForwardMsgID(forwarded.DedupeKey, subject), optedOut
 	}
 	if holder == p.holder {
-		return p.frame, p.msgID
+		return p.frame, p.msgID, p.optedOut
 	}
-	return p.frame, bus.ForwardMsgID(p.frame.DedupeKey, subject)
+	return p.frame, bus.ForwardMsgID(p.frame.DedupeKey, subject), p.optedOut
 }
 
 // standing reads back the forward the stream holds at seq on the holder's agent subject, which a
@@ -177,7 +178,7 @@ func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 	return storedAt.Sub(time.UnixMilli(frame.IssuedAt)) >= lateFrameAge-streamClockAllowance
 }
 
-// readStoredFrame reads the acknowledged frame with its store time and keep headers, whether
+// readStoredFrame reads the acknowledged frame with its store time and headers, whether
 // the send stored it or met it as a duplicate. The storedAt test seam can supply the store time.
 func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	frame, stored, err := storedCopy(ctx, reader, subject, item, seq)
@@ -249,7 +250,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, stored.Keep)
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, stored.Keep, storedHandoffOptOut(stored.Header))
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)

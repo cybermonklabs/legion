@@ -315,7 +315,7 @@ func wakeProducers() []wakeProducer {
 func keepWakingCopy(t *testing.T, cfg listenerDeliveryHandlerConfig, role string) {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "wake-row-kept-"+role)
-	if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+	if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}, false); err != nil {
 		t.Fatalf("keep a copy on %s's kept lane: %v", role, err)
 	}
 }

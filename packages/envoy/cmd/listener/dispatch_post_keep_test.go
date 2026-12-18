@@ -670,7 +670,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			if kind := bus.ClassifyKeptCopy(item); kind != bus.KeptCopyDispatchDelivery {
 				t.Fatalf("the copy is kind %d, want a copy of Dispatch's delivery of a post", kind)
 			}
-			kept, err := keepRoleMessage(harness.config, tc.role, item, bus.Keep{})
+			kept, err := keepRoleMessage(harness.config, tc.role, item, bus.Keep{}, false)
 			if err != nil {
 				t.Fatalf("keep the copy of Dispatch's delivery: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}

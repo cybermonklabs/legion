@@ -100,6 +100,14 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		w.conn.Store(nil)
 		return natsauth.WithLastError(err, conn)
 	}
+	if w.answers != nil {
+		w.answers.handoffs, err = intake.OpenHandoffs(ctx, js, w.pool, spec)
+		if err != nil {
+			conn.Close()
+			w.conn.Store(nil)
+			return natsauth.WithLastError(err, conn)
+		}
+	}
 	// The decoder's index of the pull requests the issues link is loaded before the consumers run,
 	// so no event of a linked pull request on a branch other than legion/<KEY> is decoded as
 	// nobody's while the index is empty (decision 17); the links the boot reads from Dispatch
@@ -188,6 +196,11 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
+	if w.answers != nil {
+		group.Go(func() error {
+			return w.answers.run(running, func(err error) error { return natsauth.WithLastError(err, w.conn.Load()) })
+		})
+	}
 	group.Go(func() error {
 		w.pollHoldRelease(pg.Worker(running, pg.ClassSupervise))
 		return nil

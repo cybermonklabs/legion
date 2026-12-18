@@ -45,6 +45,10 @@
         "scripts/e2e/lib/dispatch-session-settings.ts",
         // packages/envoy/scripts/e2e-api.sh.
         "scripts/e2e/lib/dispatch-live-events.ts",
+        // scripts/e2e/answer-loop.sh runs it to ask from the Collaborators tab.
+        "scripts/e2e/lib/dispatch-user-turns.ts",
+        // scripts/e2e/answer-loop.sh runs it to make and clean up smoke pull requests and comments.
+        "scripts/e2e/lib/smoke-pull-request.ts",
         // packages/envoy/scripts/e2e-local.sh imports it, and scripts/e2e/envoy-session-delivery.sh
         // runs it.
         "scripts/e2e/lib/nats-stream.ts",

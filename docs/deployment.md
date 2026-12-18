@@ -974,6 +974,14 @@ visibility read. Its help read of the real gh runs in a process group of its own
 its timeout stops whole, and a SIGINT, SIGTERM or SIGHUP that comes before the real gh starts stops
 that group and the leak guard's children whole.
 
+When the answer loop is on, its `gh` tool runs the real `gh` on the daemon's host under either runtime (`answersGH`).
+Boot refuses to start if it cannot resolve the executable through `LEGION_GH_PATH` or `PATH`.
+With the loop off, boot does not look for `gh` on behalf of the answer loop.
+The tool runs only permitted commands, adds the agent's Legion footer to comments and reviews, and uses a separate environment.
+It creates a GitHub credential bundle for each answer under `<state_dir>/answers`.
+See `docs/kubernetes/the-answer-loop.md` for the credential and leak checks.
+That page also describes `runtime.tmux.session_store: postgres`, which gives the panes the session database connection.
+
 The daemon runs tmux itself: the tmux `LEGION_TMUX_PATH` names in the daemon's own environment,
 which must be an absolute executable and is refused naming the variable when it is anything
 else, and otherwise the first `tmux` on the daemon's `PATH` past the launcher directory, which
@@ -1339,6 +1347,8 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
 | `CLAUDE_CODE_DISABLE_CRON` | sets | `1` on a Claude Code pane: a scheduled prompt would start a turn no task of the daemon's asked for. |
 | `OMP_SESSION_EXCLUSIVE` | sets | `1` on a pane that resumes a recorded Oh My Pi session, which holds that Oh My Pi to the session it was told to resume. |
+| `OMP_SESSION_STORAGE` | sets | `sql`, only on a pane of a runtime given a session database, so its Oh My Pi keeps its session as a row of that database, as a pod's does. This release's daemon gives the runtime none, whatever `session_store` says, so no pane is told it yet. |
+| `OMP_SESSION_SQL_DSN_FILE` | sets | Only beside `OMP_SESSION_STORAGE`: the file holding the session database's URL, never the URL itself, which is a credential. No pane is told it yet, for the same reason. |
 | `JJ_USER` | sets | The git identity the launch's role commits as, which jj reads over every configuration scope. |
 | `JJ_EMAIL` | sets | The same identity's address for jj. |
 | `GIT_AUTHOR_NAME` | sets | The same identity for a plain `git commit`'s author. |

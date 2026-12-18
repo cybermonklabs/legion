@@ -109,7 +109,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		architectStalls = workflow.admission
 		// A replay applies a stored message through the handlers a live delivery runs, on the
 		// consumers' pool and spec, so it is judged as the same message delivered now would be.
-		replays, err := intake.NewGiveUps(workflow.consumers.Records(), workflow.handlers...)
+		intakeRecords := workflow.consumers.Records()
+		if workflow.answers != nil {
+			intakeRecords.Handoff = workflow.answers.loop.Receive
+		}
+		replays, err := intake.NewGiveUps(intakeRecords, workflow.handlers...)
 		if err != nil {
 			return fmt.Errorf("build the replay of the intake's give-ups: %w", err)
 		}

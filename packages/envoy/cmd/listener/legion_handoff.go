@@ -518,6 +518,28 @@ func legionHandoffWindow() time.Duration {
 // reads as (sendHandedOff.deliveryStatus), so both hand-offs say the same word for it.
 const legionHandedOffDeliveryStatus = "handed_off"
 
+// The opt-out belongs to the stored message, not its envelope or its dedupe key. A missing
+// header (including on messages stored by older listeners) leaves the hand-off rules unchanged.
+const handoffHeader = "Envoy-Handoff"
+
+func handoffHeaders(optedOut bool) nats.Header {
+	if !optedOut {
+		return nil
+	}
+	return nats.Header{handoffHeader: []string{"false"}}
+}
+
+func storedHandoffOptOut(header nats.Header) bool {
+	return header.Get(handoffHeader) == "false"
+}
+
+func messagePublish(client *bus.Client, keep bus.Keep, optedOut bool) storedPublish {
+	header := handoffHeaders(optedOut)
+	return func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+		return client.PublishAckWithHeader(ctx, item, keep, header)
+	}
+}
+
 // offerAgentDeliveryToLegion offers one agent-subject delivery this listener found no session
 // record for to the stopped Legion agent's daemon, and reports whether that offer was the
 // message's whole outcome. The decision on a message with no record reaches it
@@ -559,7 +581,9 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	var read legionEntryRead
-	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID, read: &read})
+	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{
+		envelope: item, session: sessionID, optedOut: storedHandoffOptOut(message.msg.Header), read: &read,
+	})
 	switch {
 	case err != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{

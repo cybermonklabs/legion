@@ -230,6 +230,9 @@ filegroup(
     srcs = [
         # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
         ".omp-pin",
+        # answer-loop-reads.test.ts's A13 row runs the guide's answering rollback block, which
+        # answer-loop.sh's a13_disable_base_answers reads from this page.
+        "docs/rollbacks/sections/rolling-back-below-the-release-that-answers-for-a-stopped-agent.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
@@ -605,7 +608,12 @@ filegroup(
         "//packages/daemon:all_files",
         "//packages/daemon/cmd/legion:all_files",
         "//packages/daemon/internal/admit:all_files",
+        "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/alertline:all_files",
+        "//packages/daemon/internal/answer:all_files",
+        "//packages/daemon/internal/answerchains:all_files",
+        "//packages/daemon/internal/answerloop:all_files",
+        "//packages/daemon/internal/answerrunner:all_files",
         "//packages/daemon/internal/api:all_files",
         "//packages/daemon/internal/apifixture:all_files",
         "//packages/daemon/internal/appauth:all_files",
@@ -627,6 +635,7 @@ filegroup(
         "//packages/daemon/internal/daemon:all_files",
         "//packages/daemon/internal/dispatch:all_files",
         "//packages/daemon/internal/dispatch/dispatchtest:all_files",
+        "//packages/daemon/internal/dispatchtool:all_files",
         "//packages/daemon/internal/envlisting:all_files",
         "//packages/daemon/internal/execfile:all_files",
         "//packages/daemon/internal/experiment:all_files",
@@ -639,6 +648,7 @@ filegroup(
         "//packages/daemon/internal/ghrepo:all_files",
         "//packages/daemon/internal/ghroute:all_files",
         "//packages/daemon/internal/ghroute/ghroutetest:all_files",
+        "//packages/daemon/internal/ghtool:all_files",
         "//packages/daemon/internal/githubrest:all_files",
         "//packages/daemon/internal/githubtest:all_files",
         "//packages/daemon/internal/intake:all_files",
@@ -656,6 +666,7 @@ filegroup(
         "//packages/daemon/internal/notify/publishfixture:all_files",
         "//packages/daemon/internal/ompdirs:all_files",
         "//packages/daemon/internal/omplaunch:all_files",
+        "//packages/daemon/internal/omprpc:all_files",
         "//packages/daemon/internal/ompsessions:all_files",
         "//packages/daemon/internal/paneuser:all_files",
         "//packages/daemon/internal/paneuser/paneusertest:all_files",
@@ -674,6 +685,7 @@ filegroup(
         "//packages/daemon/internal/record/recordtest:all_files",
         "//packages/daemon/internal/redact:all_files",
         "//packages/daemon/internal/registry:all_files",
+        "//packages/daemon/internal/registrywrite:all_files",
         "//packages/daemon/internal/reopenreport:all_files",
         "//packages/daemon/internal/repocache:all_files",
         "//packages/daemon/internal/repocache/fakegcs:all_files",
@@ -730,6 +742,7 @@ filegroup(
         "//packages/daemon/internal/volumestat:all_files",
         "//packages/daemon/internal/wait:all_files",
         "//packages/daemon/internal/wakepace:all_files",
+        "//packages/daemon/internal/websearch:all_files",
         "//packages/daemon/internal/workflow:all_files",
         "//packages/daemon/internal/workspace:all_files",
         "//packages/daemon/internal/xdgstate:all_files",

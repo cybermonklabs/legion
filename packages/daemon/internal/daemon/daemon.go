@@ -648,6 +648,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 	}
+	// No machine exists until s.start. Set history after the host check, before
+	// starting supervision, so the first registration uses the final mirror.
+	var history *conversationHistory
+	plan.registered = func(ctx context.Context, c supervise.Claim) {
+		history.recorder.Registered(ctx, c)
+	}
 	s, err := openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
 		listener.Close()
@@ -693,6 +699,43 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterModelFallback = bootBudget(ctx)
 		defer cancelAfterModelFallback()
 	}
+	stopProxy := func() {}
+	if workflow != nil {
+		lookup := environLookup(o.environment())
+		getenv := o.getenv
+		if getenv == nil {
+			getenv = func(key string) string {
+				value, _ := lookup(key)
+				return value
+			}
+		}
+		workflow.checkAnswersHost(ctx, cfg, getenv, lookup, s.imageReport, o.answerLaunch)
+		if workflow.answers != nil {
+			var err error
+			cfg, plan.answers.backfillDSN, plan.answers.sessionTableURL, stopProxy, err = answerConversationStore(ctx, cfg, plan.answers.backfillDSN, o.startConversationProxy)
+			if err != nil {
+				s.stop()
+				listener.Close()
+				workflow.stop()
+				st.Close()
+				return err
+			}
+		}
+	} else if cfg.Answers != nil {
+		// A standalone daemon cannot offer the loop, but its log still reports what config
+		// check can learn about the configured answers.
+		status := CheckAnswerStatus(ctx, cfg, environLookup(o.environment()))
+		status.logMemory(log)
+		status.logTools(log)
+		why := status.releaseErr
+		if why == nil {
+			why = errors.New("the daemon has no configured workflow for the answer loop")
+		}
+		status.logOff(log, why)
+	}
+	defer stopProxy()
+	history = newConversationHistory(cfg, plan, st, o.environment(), workflow != nil && workflow.answers != nil, log)
+	stopAnswers := func() {}
 	// The deployment's capability report: a gap is logged here, shown in
 	// `legion state` and named to the controller on every tick, and never refused.
 	s.reportCapabilities()
@@ -820,6 +863,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		stopAnswers, err = workflow.attachAnswers(ctx, cfg, plan, s, st, o.environment())
+		if err != nil {
+			s.stop()
+			listener.Close()
+			workflow.stop()
+			st.Close()
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
@@ -853,6 +907,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// it recorded it, so a second daemon of the project is refused naming it.
 		hold.nameBoot(ctx, bootID)
 	}
+	stopHistory := history.start(ctx)
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on
 	// starting, and the settle's, which run on ctx. Supervision's start, the settle and serve run on
@@ -947,6 +1002,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// when the goroutine later reaches workflowRuntime.stop, because closing the connection is
 	// idempotent.
 	closeWorkflowNATS(workflow, log)
+	stopAnswers()
+	stopHistory()
 
 	stopErr := stampBoot(ctx, st, bootID)
 	closeStore(st, log)

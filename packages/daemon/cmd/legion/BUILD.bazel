@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "legion_lib",
     srcs = [
+        "answer_runner.go",
         "claims.go",
         "claude_bridge.go",
         "cli.go",
@@ -75,6 +76,7 @@ go_library(
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/answerrunner",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/backoff",
@@ -153,6 +155,7 @@ go_test(
     name = "legion_test",
     srcs = [
         "admission_rank_line_test.go",
+        "answers_config_test.go",
         "bounds_test.go",
         "branch_refused_test.go",
         "claims_compact_test.go",
@@ -283,11 +286,13 @@ go_test(
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
+        "//:go_work",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
+        "//packages/daemon:legion_go_srcs",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
@@ -443,6 +448,7 @@ filegroup(
     srcs = glob(["testdata/gh-help/*"]),
     visibility = [
         "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/ghtool:__pkg__",
     ],
 )
 

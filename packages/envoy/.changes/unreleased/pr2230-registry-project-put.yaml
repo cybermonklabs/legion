@@ -12,7 +12,7 @@ body: |-
   write the Legion agent registry`, writes nothing, and logs one WARN line naming the token's
   session and the path, never the token. An edge listener refuses every write with its own 403,
   as it does for the agent registry's other writes. A credential that names no session, such as
-  the shared token or an identity token, writes the record. No Legion daemon writes it yet.
+  the shared token or an identity token, writes the record.
 time: 2026-11-26T12:00:41.000000000Z
 custom:
     Issue: pr2230

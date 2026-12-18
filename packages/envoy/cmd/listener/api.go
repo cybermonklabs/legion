@@ -1188,6 +1188,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		hasEntry := err == nil
 		var known session.KnownSession
+		optedOut := optedOutOfHandoff(body)
 		// wakeOwed is a send whose target has no entry and whose message no daemon took: it owes
 		// the target's agent wake, which wake reports at each answer from the point the wake is
 		// owed, before the answer is written (the request's line names the sender of a charge that
@@ -1220,7 +1221,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// in the agent's place is not the agent connected.
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
+				optedOut: optedOut || request.ConnectedOnly, read: &entryRead,
 			}, record, sender, &item)
 			if handoffErr != nil {
 				record.refuseBusUnavailable(w, handoffErr)
@@ -1311,10 +1312,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
-		}
-		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		duplicate, err := publishHeld(ctx, d.client, messagePublish(d.client, keep, optedOut), record, sender, &item)
 		if err != nil {
 			// A publish that failed leaves no copy this send read, whether it stored nothing or
 			// its duplicate verdict named a copy that could not be read. The wake names the message
@@ -1951,10 +1949,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}
-		// The send (bus.Client.PublishAckOn) and the counts take the transport's one judgement, on
-		// the subjects that read kept, so a read landing between cannot set them apart. A core
-		// answer leaves both counts out: no read for this request found the topic uncaptured, so
-		// whether a stream stores the message is unknown (recipientCounts). The counts are of the
+		// The send (bus.Client.PublishAckOnWithHeader) and the counts take one transport
+		// judgement, so a read landing between cannot set them apart. A core answer leaves both
+		// counts out: no read for this request found the topic uncaptured, so whether a stream
+		// stores the message is unknown (recipientCounts). The counts are of the
 		// moment of the publish, read from memory alone but for a controller notice lane's role
 		// claim, read once, so they cost any other publish below no JetStream request. Only this
 		// branch counts: a role send names its holder, and a refused topic reaches nobody. A Legion
@@ -1971,8 +1969,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
+		header := handoffHeaders(optedOutOfHandoff(request.MessageBody))
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			return d.client.PublishAckOn(ctx, item, jetStream)
+			return d.client.PublishAckOnWithHeader(ctx, item, jetStream, bus.Keep{}, header)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
 		if err != nil {

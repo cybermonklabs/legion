@@ -68,6 +68,27 @@ func TestDescribeFileLimitsTheHeadRead(t *testing.T) {
 	}
 }
 
+func TestProbeReadsTheSessionTablesWithoutRequiringThem(t *testing.T) {
+	t.Parallel()
+	conn := connect(t)
+	ctx := t.Context()
+	if err := Probe(ctx, conn); err != nil {
+		t.Fatalf("probe without session tables: %v", err)
+	}
+	if _, err := Import(ctx, conn, "/s/a.jsonl", []byte(describedSession), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := Probe(ctx, conn); err != nil {
+		t.Fatalf("probe with session tables: %v", err)
+	}
+	if err := conn.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := Probe(ctx, conn); err == nil {
+		t.Fatal("probe accepted a closed connection")
+	}
+}
+
 // The table's sessions list with the title column where Oh My Pi set one, and otherwise the title
 // slot of the content Import copied.
 func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {

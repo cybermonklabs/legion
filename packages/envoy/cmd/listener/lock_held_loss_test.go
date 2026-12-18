@@ -245,7 +245,7 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 			role := "guard-loss-" + strings.ToLower(handover.name)
 			holder := "ses_guard_loss_" + strings.ToLower(handover.name)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
-			if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+			if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}, false); err != nil {
 				t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 			}
 			claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
@@ -437,7 +437,7 @@ func newSweptGuardRig(t *testing.T, upstream, role, holder string) *sweptGuardRi
 func (r *sweptGuardRig) keep(t *testing.T, keep bus.Keep, name string) contracts.Envelope {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, r.role+"-"+name)
-	if _, err := keepRoleMessage(r.cfg, r.role, item, keep); err != nil {
+	if _, err := keepRoleMessage(r.cfg, r.role, item, keep, false); err != nil {
 		t.Fatalf("keep the copy %s; the listener log says why:\n%s", name, r.harness.logs.String())
 	}
 	return item

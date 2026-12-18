@@ -137,11 +137,15 @@ type lateWithdrawal struct {
 // forward's one withdrawal mark.
 func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message string) lateWithdrawal {
 	t.Helper()
+	return withdrawLateForwardWithBody(t, rig, a, b, role, message, keyedRoleMessage(t, role, crashSender, message))
+}
+
+func withdrawLateForwardWithBody(t *testing.T, rig *crashRig, a, b, role, message, body string) lateWithdrawal {
+	t.Helper()
 	rig.gone(a)
 	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
 		t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
 	}
-	body := keyedRoleMessage(t, role, crashSender, message)
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
