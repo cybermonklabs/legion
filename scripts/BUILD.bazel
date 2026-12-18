@@ -141,6 +141,21 @@ bun_test(
     script = None,
 )
 
+# Job test-arm64: the comment-only diff checker's test (`bun test scripts/same-code.test.ts` from
+# the root), which also runs the checker on commits of a scratch git repository, with the git that
+# @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data).
+bun_test(
+    name = "bun_test_same_code",
+    srcs = ["same-code.test.ts"],
+    bun_args = ["scripts/same-code.test.ts"],
+    data = [
+        "same-code.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
 # Job test-arm64: the guides' semantic line breaks (`bun test
 # scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
 bun_test(
