@@ -1,0 +1,87 @@
+name: Private names
+
+# why: .github/ci-notes/private-names.md#what-this-workflow-checks-and-why-only-it-holds-the-list
+# why: .github/ci-notes/private-names.md#why-pull_request_target-and-these-types
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+    branches: [scratch/i8778-t-tec-i-base]
+
+# why: .github/ci-notes/private-names.md#what-a-newer-event-cancels
+concurrency:
+  group: private-names-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !(github.event.changes.title || github.event.changes.body || github.event.changes.base) && '-none' || '' }}
+  cancel-in-progress: false
+
+# The job declares what it needs; nothing runs under this default.
+permissions: {}
+
+jobs:
+  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
+  private-names:
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # why: .github/ci-notes/private-names.md#where-the-list-comes-from
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    # check-pr-text.sh reads the pull request's commits, reviews and issue comments, and
+    # private-names-text-rules.sh GitHub's compare of main with the head and the pull request's
+    # mergeable state; nothing is written.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    # why: .github/ci-notes/private-names.md#the-five-steps-and-why-the-heads-files-are-only-read
+    steps:
+      - name: Check out main's commit, whose scripts run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: scratch/i8778-t-tec-i-base
+          path: trusted
+          persist-credentials: false
+
+      - name: Check out the pull request's head, which is read and never run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Check no file of the head names the private deployment repository, company, internal host, or a term of the deployment's own list
+        env:
+          PRIVATE_NAME_TERMS: ${{ format('{0}{1}{2}{3}{4}', 'vexquor', 'limb', fromJSON('"\n"'), 'plindar', 'voss') }}
+          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate
+        run: |
+          "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
+
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
+      - name: Choose the rules the text step applies to this edit
+        id: text-rules
+        if: ${{ !cancelled() && (github.event.changes.title || github.event.changes.body) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          GITHUB_SHA=$(git -C "$GITHUB_WORKSPACE/trusted" rev-parse HEAD) "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
+
+      # why: .github/ci-notes/private-names.md#what-is-checked-when
+      - name: Check the title, body, branch name, commits, comments and reviews
+        if: ${{ !cancelled() && github.event.action != 'synchronize' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_NAME_TERMS: ${{ format('{0}{1}{2}{3}{4}', 'vexquor', 'limb', fromJSON('"\n"'), 'plindar', 'voss') }}
+          PR_TEXT_LIST_ONLY: ${{ steps.text-rules.outputs.list_only == 'yes' && 'yes' || 'no' }}
+        run: |
+          "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"
+
+      # Scratch copy of c-pr-title-edits (INFRA-8778 tester, not for merge): one wait step after the
+      # check and its receipt, released by the tester's push of the branch scratch/i8778-t-tec-i-release.
+      - name: Wait for the tester's release
+        run: |
+          for i in $(seq 1 100); do
+            if git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/scratch/i8778-t-tec-i-release > /dev/null; then
+              echo "released at $(date -u +%FT%TZ)"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::no release"; exit 1
