@@ -40,18 +40,19 @@ const ownerCaseName = (key: string, set: OwnerCasesSet) =>
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
  * root of the owner's tree, every planned issue (the first planned issue first), the kind of owner,
- * the set, what production Dispatch served at the turn's start (`served`), the exact changed fact
+ * the set, what production Dispatch served at the case's moment (`served`), the exact changed fact
  * of a rebuilt case of B2 (`fact`, absent where it changes none), and for a case of split the
  * turn's own links (`links`). A root owner's tree is its own issue.
  *
  * `served` is the deployment's last successful apply of Dispatch's server image that ended before
- * the turn's start: `image`, the image that apply ran, by its digest; `commit`, the
- * cybermonklabs/legion commit that image was built from, its source revision; and `appliedAt`, when
- * that apply ended. A run builds the case's Dispatch parser and stages its block schema at
+ * the case's moment: `image`, the image that apply ran, by its digest; `commit`, its source
+ * revision; `appliedAt`, when that apply ended; and `until`, when the next successful apply ended,
+ * null only when there is no later apply. A missing until leaves the served commit at the moment
+ * unknown and refuses the launch. A run builds the parser and stages its block schema at
  * `commit`, which its bundle names as `world.served` (rebuild.ts, owner-cases-run.ts
  * entryDifferences). The case list document on Dispatch names each case's apply record and how its
  * commit was read (README.md, "The served commit"). Every case names one but a case of split whose
- * turn started before the first deploy record, which names none: no record shows what production
+ * moment is before the first deploy record, which names none: no record shows what production
  * served then, so its parser and schema come from the case's own commit.
  *
  * `links` are the `blocked_by` links between two children of the owner's work that the turn made
@@ -73,6 +74,7 @@ export const OwnerCase = z
         commit: commitId,
         image: z.string().regex(/^ghcr\.io\/cybermonklabs\/legion\/envoy@sha256:[0-9a-f]{64}$/),
         appliedAt: instant,
+        until: instant.nullable().optional(),
       })
       .optional(),
     links: z.array(z.strictObject({ child: issueKey, blocker: issueKey })).optional(),
@@ -94,7 +96,7 @@ export const OwnerCase = z
       if (kase.served === undefined)
         fault(
           "served",
-          `a case of ${kase.set} names the commit production Dispatch served at the turn's start`
+          `a case of ${kase.set} names the commit production Dispatch served at the case's moment`
         );
       if (kase.links !== undefined) fault("links", `a case of ${kase.set} names no links`);
       return;
@@ -175,13 +177,25 @@ export const SubOwnerStart = z
   });
 export type SubOwnerStart = z.infer<typeof SubOwnerStart>;
 
+/** The owner's question turn, which a run that starts sub-owners asks after the last of them
+ * (owner-cases-run.ts): the owner's session resumed in the run's `question/`, the first line of
+ * `case/dispatch-writes.jsonl` it could write, and how it ended, its out.txt's last line
+ * (`exit=0` or `exit=bound`). */
+export const QuestionTurn = z.strictObject({
+  writesFrom: positive,
+  exit: z.enum(["0", "bound"]),
+});
+export type QuestionTurn = z.infer<typeof QuestionTurn>;
+
 /** What `case.json` names of a run's sub-owners, where the original source head holds sub-owners:
- * the one way they start otherwise than Legion's (SUB_OWNER_START), and each sub-owner the run
- * started, in the order it started them, each task once. */
+ * the one way they start otherwise than Legion's (SUB_OWNER_START), each sub-owner the run
+ * started, in the order it started them, each task once, and the owner's question turn after
+ * them, where the run asked one. */
 const SubOwners = z
   .strictObject({
     start: z.literal(SUB_OWNER_START),
     started: z.array(SubOwnerStart),
+    question: QuestionTurn.optional(),
   })
   .superRefine(({ started }, context) => {
     const tasks = started.map((start) => `${start.issue} ${start.task}`);
@@ -202,7 +216,8 @@ const SubOwners = z
   });
 
 /** The label's decision on a selected stored joined plan. Its line and exact markdown bind the
- * request and answer to that final stored state, including a sub-owner's plan. */
+ * request and answer to that final stored state, including a sub-owner's plan, and the request's
+ * version is the version that state's own write stored (plan-version.ts storedPlanVersion). */
 export const JoinedPlanCheck = z.strictObject({
   issue: issueKey,
   line: positive,

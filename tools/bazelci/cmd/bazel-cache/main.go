@@ -1,8 +1,5 @@
-// Command bazel-cache is the remote cache's program in CI:
+// Command bazel-cache reads CI execution evidence:
 //
-//   - upload writes one ci.yaml run's attempt into the bucket after the run, from each job's
-//     paired results and cache artifacts and the invocation directories in them, which it reads
-//     from GitHub's API as data (upload.go says what it writes and in which order);
 //   - ran reads a run's invocation directories, or a job's results artifact for each invocation
 //     directory in it, and prints, for each target an invocation requested, whether it failed,
 //     ran or a cache served it, and compares the targets that were not served with a list
@@ -10,8 +7,6 @@
 //     invocations with the current run's (ran_diff.go);
 //   - verdict reads one native BEP file and an explicit requested-label file, retaining confirmed
 //     check failures even when later evidence is incomplete (verdict.go);
-//   - bundle collects one invocation's build events, compact log, reports and disk cache into
-//     its results and cache directories with bep.Bundle (bundle.go);
 //   - daily compares two distinct invocations' JSON-lines BEP files against an explicit target
 //     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go).
 //
@@ -81,7 +76,7 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "bazel-cache",
-		Short:         "Write CI cache entries, read native verdicts and target execution, collect artifacts, and compare cached and fresh BEPs",
+		Short:         "Read native verdicts and target execution, and compare cached and fresh BEPs",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          usageArgs(cobra.NoArgs),
@@ -93,6 +88,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newUpload(stdout), newRan(stdout), newVerdict(stdout), newBundle(stdout), newDaily(stdout))
+	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout))
 	return root
 }

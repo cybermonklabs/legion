@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import type {
@@ -38,10 +37,11 @@ import {
   DeliveryRetry,
   DeliveryStatus,
 } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -81,7 +81,7 @@ function BroadcastRecipientRow({
   liveAgents: readonly Agent[] | undefined;
   recipient: BroadcastRecipient;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(recipient.session_id);
   const queryClient = useQueryClient();
   // The recipient is the session the broadcast addressed: `AgentName` draws it wherever the row
   // names it, and the row's accessible name is the same name as text.
@@ -175,6 +175,7 @@ function BroadcastRecipientRow({
           </p>
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
+              taskComments={WHOLE_TEXT}
               markdown={reply.body}
               source={textSourceOf("message", reply.id, reply.issue_key)}
               surface="broadcast-recipient-reply"
@@ -192,7 +193,7 @@ function BroadcastRecipientRow({
 export function BroadcastPage(): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const excluded = exclusionsFromState(useNavigationState());
-  const { agents, current } = useAgents(true, true);
+  const { agents, current } = useAgentRows();
   const broadcast = useQuery(broadcastQuery(id));
 
   if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
@@ -234,6 +235,7 @@ export function BroadcastPage(): ReactNode {
           <MarkdownBody
             markdown={sent.body}
             surface="broadcast-sent-body"
+            taskComments={WHOLE_TEXT}
             tree={sent.body_tree}
             wholeText
           />

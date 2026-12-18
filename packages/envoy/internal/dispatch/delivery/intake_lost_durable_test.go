@@ -47,7 +47,7 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 	tuningFor(t).checked.Store(&checked)
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
-	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.holdClock = holdClock
 	startIntake(t, intake)
 	bound := awaitPushBound(t, natsClient, "", "the intake never bound its durable")

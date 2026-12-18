@@ -17,13 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/internal/tlsalert"
+	"github.com/sjawhar/envoy/tlsalert"
 )
 
 // mintResponseLimit caps what a minter reads of an upstream answer. GitHub's installation pages
-// and an owner-wide token answer and Google's token answer are a few KiB; 1 MiB is the limit
-// Dispatch's own GitHub client reads them with (internal/dispatch/githubapp, responseLimit). A
-// narrowed token's answer names every repository it reaches and is read to its own, larger cap
+// and an owner-wide token answer and Google's token answer are a few KiB. A narrowed token's
+// answer names every repository it reaches and is read to its own, larger cap
 // (accessTokensResponseLimit).
 const mintResponseLimit = 1 << 20
 
