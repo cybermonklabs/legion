@@ -1,4 +1,5 @@
 import { expect, spyOn } from "bun:test";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import { act } from "@testing-library/react";
 
 /** Holds zero-delay page timers for stepping inside `act`, while other timers run normally.
@@ -34,19 +35,35 @@ export function stepPageTasks() {
     return run;
   };
   // Each steps the page's zero-delay tasks one at a time, in the order they were set, until its
-  // fact holds or no task is left, and counts none: how many tasks a paint takes is each task's
-  // budget of this machine's time (`useRenderedMarkdown`'s `SLICE_MS`). A paint is finite, so
-  // the tasks run out where its fact never comes.
+  // fact holds or no task is left, with the row's deadline as its only bound: how many tasks a
+  // paint takes is each task's budget of this machine's time (`useRenderedMarkdown`'s
+  // `SLICE_MS`). The deadline is read before each step (`timeLeft()`), since a paint that sets
+  // its next task forever keeps this loop from yielding to any timer that could end it.
   const stepUntil = (done: () => boolean): void => {
+    let stepped = 0;
     while (!done()) {
+      if (timeLeft() === 0) {
+        throw new Error(
+          `stepUntil gave up waiting for ${String(done)} at the row's deadline: ` +
+            `${stepped} page tasks stepped, ${tasks.size} left`
+        );
+      }
       const run = takeTask();
       if (run === undefined) break;
       act(run);
+      stepped += 1;
     }
     expect(done()).toBe(true);
   };
   const stepUntilError = (): unknown => {
+    let stepped = 0;
     for (;;) {
+      if (timeLeft() === 0) {
+        throw new Error(
+          `no page task threw before the row's deadline: ${stepped} page tasks stepped, ` +
+            `${tasks.size} left`
+        );
+      }
       const run = takeTask();
       if (run === undefined) break;
       let threw = false;
@@ -59,6 +76,7 @@ export function stepPageTasks() {
           thrown = error;
         }
       });
+      stepped += 1;
       if (threw) return thrown;
     }
     throw new Error("Expected a scheduled page task to throw.");
