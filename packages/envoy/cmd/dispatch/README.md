@@ -6156,6 +6156,31 @@ Should a project still have no owner at boot, the boot refuses to serve while an
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
 
+### The records of a project's issues, for a reader outside Dispatch
+
+An operator reads every record a timeline of each issue of some projects is derived from, in one bulk read, with the database credential alone:
+
+```sh
+envoy-dispatch issue-records [--project <KEY>]... [--since <RFC 3339 time>] > records.jsonl
+```
+
+It prints one JSON object a line, whose `record` member says what it is (`issuerecords.Write`):
+
+- `project`: a project's `key` and its `visibility`, `public` or `private`, which the reader carries with each row it derives, so that a private project's rows stay private there.
+- `event`: one event of an issue, with the members `GET /api/v1/issues/{key}/events` answers it with, its `actor` and `payload` as the event log stores them.
+- `step`: one run of a Legion step of an issue, as `GET /api/v1/issues/{key}/steps` answers each run (`workflowstore.StepRead.Record`).
+
+The projects come first by key, then each issue's events by `seq`, issue by issue in key order, then each issue's runs in the order they ran.
+`--project` names a project whose issues it reads, once a flag; with none, it reads every public project, so a private project's issues are read only for an operator who names its key.
+`--since` keeps the issues updated at or after that time, each with all its events.
+It reads `DATABASE_URL`, as every other subcommand does, in one read-only transaction that sees one snapshot, and writes nothing.
+The same records print the same bytes, so a reader keyed by issue and `seq`, and by a run's `id`, stores no record twice from a second run.
+
+It prints records, not rows derived from them: the reader derives what it shows, so one derivation, the reader's, holds what a stage of an issue is, and Dispatch holds none that could drift from it.
+It exits 0 once every line is written, with a count of each record on stderr;
+2 for a key no project holds and for a usage error, writing nothing;
+and 1 when the database cannot be read.
+
 ### Migration guardrails
 
 Dispatch has no pre-deploy migration census.
