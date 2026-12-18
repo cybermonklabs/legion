@@ -29,8 +29,7 @@ type pollRequest struct {
 }
 
 // pollGitHub is a GitHub API stand-in that records every request the conditional reads send and
-// answers each from the handler the test gave it. It mints a token of installation 7 itself
-// (pollToken), apart from the requests it records.
+// answers each from the handler the test gave it.
 type pollGitHub struct {
 	mu       sync.Mutex
 	requests []pollRequest
@@ -41,16 +40,6 @@ func startPollGitHub(t *testing.T, answer http.HandlerFunc) (*Client, *pollGitHu
 	t.Helper()
 	fake := &pollGitHub{answer: answer}
 	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/7":
-			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"checks":"read","statuses":"read","metadata":"read"}}`)
-			return
-		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
-			w.WriteHeader(http.StatusCreated)
-			_, _ = fmt.Fprintf(w, `{"token":"ghs_poll_7","expires_at":%q,"permissions":{"checks":"read","statuses":"read","metadata":"read"}}`,
-				time.Now().Add(time.Hour).Format(time.RFC3339))
-			return
-		}
 		values, sent := r.Header["If-None-Match"]
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, pollRequest{
@@ -77,8 +66,9 @@ func pollToken(t *testing.T, client *Client) string {
 	return token
 }
 
-// revalidating answers body under the ETag pollETag, and 304 with no body to a request naming
-// it, which notModified counts.
+// revalidating answers installation 7's lookup and token mint, so a test reads with a token the
+// client minted (pollToken), and answers every other request body under the ETag pollETag, and
+// 304 with no body to a request naming it, which notModified counts.
 type revalidating struct {
 	body        string
 	notModified atomic.Int32
@@ -87,6 +77,16 @@ type revalidating struct {
 const pollETag = `"poll-1"`
 
 func (a *revalidating) serve(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/app/installations/7":
+		_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"checks":"read","statuses":"read","metadata":"read"}}`)
+		return
+	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_poll_7","expires_at":%q,"permissions":{"checks":"read","statuses":"read","metadata":"read"}}`,
+			time.Now().Add(time.Hour).Format(time.RFC3339))
+		return
+	}
 	w.Header().Set("ETag", pollETag)
 	if r.Header.Get("If-None-Match") == pollETag {
 		a.notModified.Add(1)
@@ -96,12 +96,18 @@ func (a *revalidating) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, a.body)
 }
 
-// readTwice fails t unless GitHub was sent two requests at path with query, the first with no
-// If-None-Match and the second with the first answer's ETag, and answered the second 304.
+// readTwice fails t unless GitHub was sent two repository requests at path with query, the first
+// with no If-None-Match and the second with the first answer's ETag, and answered the second 304.
+// The token's mint (pollToken) is under /app/, so it is not one of them.
 func (f *pollGitHub) readTwice(t *testing.T, answer *revalidating, path, query string) {
 	t.Helper()
 	f.mu.Lock()
-	requests := slices.Clone(f.requests)
+	var requests []pollRequest
+	for _, request := range f.requests {
+		if strings.HasPrefix(request.path, "/repos/") {
+			requests = append(requests, request)
+		}
+	}
 	f.mu.Unlock()
 	want := []pollRequest{
 		{method: http.MethodGet, path: path, query: query},
