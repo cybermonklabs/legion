@@ -46,7 +46,11 @@ func (SDK) AzureModel(baseURL, modelID, deployment string, token func(context.Co
 func (SDK) Options(effort string) provider.ProviderOption {
 	options := anthropic.AnthropicOptions{StructuredOutputMode: anthropic.StructuredOutputFormat}
 	if effort == "off" {
+		// Thinking disabled alone still lets claude-opus-5-5 reason before it writes: measured
+		// on Dispatch's Rewrite, 4 to 6 s and some 300 tokens of hidden reasoning before the
+		// first text. The low effort beside it is what stops that (first text under 1 s).
 		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
+		options.Effort = "low"
 		return options
 	}
 	if effort == "minimal" {
