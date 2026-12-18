@@ -57,23 +57,14 @@ func wrongOrderColumns(statement string) *regexp.Regexp {
 // reads the table without ordering its rows and is not refused. Reading that shape needs a
 // predicate of another kind, a larger change than this guard; a reviewer catches it.
 
-// TestEveryReviewReadOrdersByReviewOrder enforces, over the whole module, what
-// docs/review_order_plan_test.go enforces over the three reads it explains: a statement that
-// reads artifact_reviews and orders its rows orders them by docs.ReviewOrder, the order the
-// reviews' events committed, in each order by clause that names created_at or id and in one
-// clause at least. artifact_reviews.created_at is its transaction's start and its id is
-// random, so `created_at desc, id desc` returns a review that committed first ahead of one that
-// committed after it - an approval committed while a version write was open ahead of the
-// approval that write's own carry made, for one - and a reader of the newest review then reads
-// the wrong verdict. Migration 0120 added event_seq and ReviewOrder for that, and this test
-// exists because the plan test could not catch a read written outside the docs package, as
-// api.newestReviewAsApproval first was.
+// TestEveryReviewReadOrdersByReviewOrder holds per-document review reads to
+// docs.ReviewOrder: the owner's event sequence, not transaction time or random id,
+// decides which verdict committed last. The one cross-owner history read is
+// readMyReviews, whose named exception requires /me/answers's time/global-id order.
 //
-// Its reach is the statement as the module scan can assemble it (TestNoForUpdateOnOwnerTables):
-// string literals and chains of literals and package-level constants, in every non-test Go file
-// of the module. A statement that orders no rows is outside it, as are the migrations, which are
-// SQL files the scan does not read, and test sources, which hold the previous release's
-// statements on purpose.
+// Its reach is each SQL statement the module scan assembles from string literals
+// and package-level constants in non-test Go files. A per-document read with no
+// order by is outside this guard, as are migrations and test sources.
 func TestEveryReviewReadOrdersByReviewOrder(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -83,9 +74,14 @@ func TestEveryReviewReadOrdersByReviewOrder(t *testing.T) {
 	}
 	var offences []string
 	seen := map[string]struct{}{}
+	crossOwnerReads := 0
 	for _, source := range sources {
-		for _, statement := range sqlStatements(source.file, constants) {
-			clause := reviewOrderOffence(statement)
+		for _, located := range sqlStatementsByFunction(source.file, constants) {
+			statement := located.statement
+			if isMyReviewsHistoryRead(source.path, located.function) && readsReviewTable.MatchString(statement) {
+				crossOwnerReads++
+			}
+			clause := reviewOrderOffenceIn(source.path, located.function, statement)
 			if clause == "" {
 				continue
 			}
@@ -97,12 +93,56 @@ func TestEveryReviewReadOrdersByReviewOrder(t *testing.T) {
 			offences = append(offences, offence)
 		}
 	}
+	if crossOwnerReads == 0 {
+		t.Fatal("the named /me/reviews order exception saw no review read")
+	}
 	if len(offences) > 0 {
-		t.Fatalf("an order by clause of a read of artifact_reviews orders its rows otherwise than docs.ReviewOrder:\n\t%s\n"+
-			"Order by docs.ReviewOrder, which reads artifact_reviews_by_artifact_event_seq: "+
-			"created_at is the writing transaction's start and id is random, so the two alone "+
-			"rank a review that committed later below one that committed first.",
+		t.Fatalf("a review read uses an unsupported order:\n\t%s\n"+
+			"Per-document reads use docs.ReviewOrder. Only readMyReviews uses recorded time and global event id. "+
+			"Owner-local event sequences order one owner's verdicts, not a history across owners.",
 			strings.Join(offences, "\n\t"))
+	}
+}
+
+func isMyReviewsHistoryRead(path, function string) bool {
+	return strings.HasSuffix(filepath.ToSlash(filepath.Clean(path)), "internal/dispatch/api/reviews_mine.go") && function == "readMyReviews"
+}
+
+// /me/reviews is a history across owners, not a newest-verdict read on one
+// document. It uses /me/answers's time/global-event-id order. No other reader is
+// exempt from ReviewOrder, including another reader added to this file.
+func reviewOrderOffenceIn(path, function, statement string) string {
+	if isMyReviewsHistoryRead(path, function) && readsReviewTable.MatchString(statement) {
+		clauses := orderByClauses(statement)
+		if len(clauses) == 1 && clauses[0] == "order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc" {
+			return ""
+		}
+		return "readMyReviews must order by recorded time, global event id, then legacy review id"
+	}
+	return reviewOrderOffence(statement)
+}
+
+func TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered(t *testing.T) {
+	t.Parallel()
+	statement := "select review.id from artifact_reviews review join artifacts ar on ar.id = review.artifact_id " +
+		"order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc"
+	path := "internal/dispatch/api/reviews_mine.go"
+	for _, test := range []struct {
+		name, path, function, statement string
+		refused                         bool
+	}{
+		{"the one cross-owner history", path, "readMyReviews", statement, false},
+		{"another reader in its file", path, "anotherReviewRead", statement, true},
+		{"another file", "internal/dispatch/api/other.go", "readMyReviews", statement, true},
+		{"a timestamp-only history", path, "readMyReviews", "select review.id from artifact_reviews review order by review.created_at desc, review.id desc", true},
+		{"owner-local history order", path, "readMyReviews", "select id from artifact_reviews order by " + docs.ReviewOrder, true},
+		{"another reader keeps ReviewOrder", path, "anotherReviewRead", "select id from artifact_reviews order by " + docs.ReviewOrder, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := reviewOrderOffenceIn(test.path, test.function, test.statement); (got != "") != test.refused {
+				t.Fatalf("offence=%q want refused=%t", got, test.refused)
+			}
+		})
 	}
 }
 

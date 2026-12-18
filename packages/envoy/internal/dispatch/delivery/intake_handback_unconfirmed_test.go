@@ -433,7 +433,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 		})
 	holdClock := fakeIntakeClock()
 	durable.holdClock = holdClock
-	if !durable.takeHold(ctx) {
+	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	keepHoldRowLive(t, pool, durable.holder)
@@ -532,8 +532,8 @@ func delivering(durable *heldDurable) *intakeDelivery {
 // A hand-back an earlier delivery has admitted keeps the hold at the stop before its publish begins.
 //
 // The stop's release waits for the latest delivery's own hand-backs, and for an earlier delivery
-// under the same hold it reads only the connection's marks (bus.Client.CarriesUnconfirmed,
-// ConfirmMarked). A subscription callback the earlier delivery's unsubscribe went on without can be
+// under the same hold it reads only the connection's marks (bus.Client.ConfirmMarked). A
+// subscription callback the earlier delivery's unsubscribe went on without can be
 // admitted for a hand-back just before that delivery's seal (admitHandBack). When the connection was
 // marked only after the admission, outside the delivery's lock, a callback descheduled between the
 // two let a later stop read no mark and release the hold, and its -NAK was written after the release.
@@ -580,7 +580,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		}, func(*intakeDelivery, intakeMessage) {})
 	holdClock := fakeIntakeClock()
 	durable.holdClock = holdClock
-	if !durable.takeHold(ctx) {
+	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	keepHoldRowLive(t, pool, durable.holder)
@@ -685,22 +685,36 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 // A release at the stop is no loss to an earlier delivery whose loss watcher is still confirming its
 // hand-back.
 //
-// The stop releases the hold only once every hand-back the connection carries is confirmed, and the
-// release closes the hold's Lost as a loss does. An earlier delivery under the same hold, sealed with a
-// hand-back, keeps its loss watcher flushing until a flush confirms it (heldDurable.watchLoss). A
-// release marked settled only for the latest delivery left that watcher reading the release as a loss:
-// it flushed again (lostWith), and severed the connection when that flush took over intakeFlushWait.
+// A stop that handed nothing back releases the hold only once a flush answers or its connection
+// has closed (heldDurable.handBacksReached), and the release closes the hold's Lost as a loss
+// does. An earlier delivery under the same hold, sealed with a hand-back, keeps its loss watcher
+// until bus.Client.ConfirmMarked answers true or Lost closes (heldDurable.watchLoss). A release
+// marked settled only for the latest delivery leaves that watcher reading the release as a loss,
+// which can sever the connection (lostWith).
 //
 // The row's holder takes the hold and the durable by hand, through a relay it can freeze
-// (testnats.StallRelay.Freeze). Its first delivery hands its one message back on the moving link, with
-// a delay that keeps the server from delivering it again during the row (handBackOwn), and a flush
-// confirms that hand-back, so the connection carries no mark. The row then freezes the link
-// and fills the relay's window, so no flush answers. It stops the first delivery, whose watcher then
-// flushes on the frozen link, subscribes a second delivery under the same hold, which hands nothing
-// back, and stops the holder under a context that has already ended, which releases the hold: the
-// connection carries nothing unconfirmed. Once both deliveries' watchers have ended, the row requires
-// that none severed the connection. The negative control is the settlement of the latest delivery
-// alone: the first delivery's watcher severs, and the row fails naming the severed connection.
+// (testnats.StallRelay.Freeze). Its first delivery hands its one message back, with a delay that
+// keeps the server from delivering it again during the row (handBackOwn). The row holds that
+// hand-back once it is admitted (afterHandBackAdmitted) and stops the first delivery, which seals
+// with the hand-back counted. It then takes the first delivery's lock and lets the publish go:
+// nats.go takes the -NAK, and the publish records it as written on the connection's mark, then waits
+// for that lock to stop counting it (publishHandBack). So a flush on the moving link confirms the
+// mark, and the connection carries nothing unconfirmed, while the first delivery's watcher, which
+// reads whether the hand-back has landed under that lock, has sent no flush. The row freezes the
+// link and fills the relay's window, so no flush answers, subscribes a second delivery under the
+// same hold, which hands nothing back, and stops the holder under a context that has already ended.
+// It requires the hold still live once that stop has returned, since no flush could confirm that
+// what the stop sent reached the server, and the first delivery's watcher still running. It lets
+// the link move, and requires that a flush of the stop's finalizer answered
+// (intakeTuning.beforeRelease) and that the hold was then released. It freezes the link again and
+// lets the first delivery's lock go, so the hand-back lands and the watcher's flush meets the frozen
+// link, and once both deliveries' watchers have ended, it requires that none severed the connection.
+//
+// The negative controls: a stop that releases at once, with no flush, when the connection carries
+// nothing unconfirmed releases the hold on the frozen link, and the row fails at the hold's check
+// after the stop; a release marked settled only for the latest delivery leaves the first delivery's
+// watcher reading the release as a loss, and with nothing confirming its hand-back within
+// intakeFlushWait it severs, so the row fails naming the severed connection.
 func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHandBack(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -723,7 +737,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 			}
 		})
 	watchers := func() int { return lossWatchers(&durable) }
-	if !durable.takeHold(ctx) {
+	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	first := durable.config(durable.tuning)
@@ -748,21 +762,34 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 
 	publishMergedPullRequest(t, publisher, 100)
 	msg := testwait.Receive(t, "the holder's first delivery to be handed the message (control)", handed)
-	earlier.handBackOwn(msg, time.Hour)
-	testwait.Receive(t, "the first delivery's hand-back to return on the moving link (control)", earlier.handBacksLanded())
-	if !earlier.handedBack() {
-		t.Fatalf("control: the first delivery withheld its hand-back; logged %q", loggedMessages(logs()))
+	admitted := make(chan struct{})
+	var reached sync.Once
+	letPublishGo := make(chan struct{})
+	releasePublish := sync.OnceFunc(func() { close(letPublishGo) })
+	t.Cleanup(releasePublish)
+	hook := func() {
+		reached.Do(func() { close(admitted) })
+		<-letPublishGo
 	}
-	// The control's flush is the one handBacksSettled makes on the durable's client
-	// (bus.Client.ConfirmMarked), waiting to the shared give-up (testwait.GiveUpAt) rather than the
-	// stop's own intakeFlushWait on nats.go's wall clock: a loaded machine slow to answer the flush on
-	// the moving link does not fail the control.
-	flushFor := time.Duration(math.MaxInt64)
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		flushFor = time.Until(end)
-	}
-	if !client.ConfirmMarked(flushFor) || client.CarriesUnconfirmed() {
-		t.Fatal("control: a flush on the moving link did not confirm the first delivery's hand-back")
+	earlier.afterHandBackAdmitted.Store(&hook)
+	go earlier.handBackOwn(msg, time.Hour)
+	testwait.Receive(t, "the first delivery's hand-back to be admitted (control)", admitted)
+	durable.StopDelivering(cancelled())
+
+	// Held until the link has frozen again after the release. The hand-back's publish records its
+	// write on the connection's mark before it takes this lock to stop counting the hand-back
+	// (publishHandBack), so a flush can confirm the mark while the first delivery's watcher, which
+	// reads whether the hand-back has landed under this lock, sends no flush (confirmHandBacks).
+	earlier.mu.Lock()
+	unlockEarlier := sync.OnceFunc(earlier.mu.Unlock)
+	t.Cleanup(unlockEarlier)
+	releasePublish()
+	waitFor(t, durable.handBacksSettled, func() string {
+		return "control: no flush on the moving link confirmed the first delivery's hand-back once nats.go took it"
+	})
+	if !earlier.sealed || earlier.publishing != 1 || client.CarriesUnconfirmed() {
+		t.Fatalf("control: the first delivery is not sealed with its hand-back still counted as landing (sealed %v, publishing %d), or the connection carries a mark no flush confirmed (%v)",
+			earlier.sealed, earlier.publishing, client.CarriesUnconfirmed())
 	}
 
 	relay.Freeze()
@@ -771,7 +798,6 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		t.Fatalf("control: the holder's connection did not write the filler into its socket: %v", err)
 	}
 	relay.AwaitParked(t)
-	durable.StopDelivering(cancelled())
 	second := durable.config(durable.tuning)
 	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
@@ -780,14 +806,33 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		t.Fatal("control: the holder's second delivery is not a new one under the same hold that handed nothing back")
 	}
 	waitFor(t, func() bool { return watchers() == 2 }, func() string {
-		return fmt.Sprintf("control: %d loss watchers run, want 2: the first delivery's, flushing on the frozen link, and the second's", watchers())
+		return fmt.Sprintf("control: %d loss watchers run, want 2: the first delivery's, waiting for its hand-back to land, and the second's", watchers())
 	})
 	testwait.Returns(t, "the holder's stop to return", func() { durable.stop(cancelled()) })
-	if holdLive(t, pool, durable.holder) {
-		t.Fatalf("control: the stop did not release its hold, with nothing unconfirmed on the connection; logged %q", loggedMessages(logs()))
+	if !holdLive(t, pool, durable.holder) {
+		t.Fatalf("the stop released its hold on a frozen link, where no flush could confirm that its acknowledgements reached the server; logged %q", loggedMessages(logs()))
 	}
+	waitFor(t, func() bool { return watchers() == 1 }, func() string {
+		return fmt.Sprintf("control: %d loss watchers run once the stop returned, want 1: the first delivery's, still waiting for its hand-back to land", watchers())
+	})
+
+	answered := make(chan struct{})
+	answer := sync.OnceFunc(func() { close(answered) })
+	durable.tuning.beforeRelease.Store(&answer)
+	relay.Move()
+	testwait.Receive(t, "a flush of the stop's finalizer to answer once the link moves", answered)
+	waitFor(t, func() bool { return !holdLive(t, pool, durable.holder) }, func() string {
+		return fmt.Sprintf("the stop's finalizer did not release the hold once its flush answered; logged %q", loggedMessages(logs()))
+	})
+
+	relay.Freeze()
+	if err := writeFiller(holderConn); err != nil {
+		t.Fatalf("control: the holder's connection did not write the second filler into its socket: %v", err)
+	}
+	relay.AwaitParked(t)
+	unlockEarlier()
 	waitFor(t, func() bool { return watchers() == 0 }, func() string {
-		return fmt.Sprintf("%d loss watchers still run since the release", watchers())
+		return fmt.Sprintf("%d loss watchers still run after the first delivery's hand-back landed", watchers())
 	})
 	if loggedMessage(logs(), intakeHandBacksSevered) || holderConn.IsClosed() {
 		t.Fatalf("the stop released its hold with every hand-back confirmed, and the earlier delivery's loss watcher read the release as a loss and severed the connection (status %v); logged %q",

@@ -9,12 +9,32 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load resolves path keys against the file's directory and keeps them as paths. It checks that
-// the prompt files in `role_prompt_files` can be read and are not blank, but keeps no words.
-// Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
-// too, including the owners' plan guidance (`plan_guidance`, Config.ReadPlanGuidance) and the
-// prompt files of hooks and of roles the deployment defines. The daemon reads instructions, the
-// plan guidance and role prompt files again at each launch, so an edit needs no restart.
+// Load resolves path keys against the file's directory and keeps them as paths:
+// `instructions`, `plan_guidance`, `private_name_rules_file`, `envoy_token_file`,
+// `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`,
+// `operator_token_file`, `hooks[].prompt_file`, `roles.<name>.prompt_file`,
+// `role_prompt_files` and `runtime.kubernetes.kubeconfig`. It checks that the prompt files in
+// `role_prompt_files` can be read and are not blank, but keeps no words. Boot and
+// `legion config check` (daemon.CheckStart) read the other files too, through ReadSecretPointer,
+// Config.ReadInstructions, Config.ReadPlanGuidance, ReadHookPrompt, ReadRolePrompt, the daemon's
+// read of the private-name rule file (internal/daemon's launchSecrets), and the runtime's client.
+// The daemon reads instructions, the owners' plan guidance and role prompt files again at each
+// launch, so an edit needs no restart. `answers.conversation_store.dsn_file` and
+// `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
+// them yet. `answers.routes_file`, the agents' Oh My Pi model-routes file, is resolved the same
+// way and read by Load and LoadForValidation alike, for the names of its providers, which every
+// key of `answers.providers` must be (resolveAnswers): a configuration that sets it loads only
+// where that file is, and no other daemon code reads it yet. A model provider's key
+// (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of these.
+// For an answer, Oh My Pi reads it at the answer's first model call and again after a 401, and runs
+// `api_key_command` under its own environment in an empty directory of the answer engine's own, so
+// a key command names its program and its files by absolute path and takes its inputs as
+// arguments; for web_search, the daemon reads it again on each search (AnswerCredential.Read).
+// The load keeps `api_key_file`, as it keeps `answers.routes_file`,
+// `answers.conversation_store.dsn_file`, `runtime.tmux.session_dsn_file` and each entry of
+// `runtime.tmux.pi_config_files`, as an absolute path: an absolute one as written, and a relative
+// one resolved against the file's directory, and against the working directory too where the file
+// is named by a relative path.
 package config
 
 import (
@@ -38,7 +58,6 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -46,6 +65,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -90,9 +110,17 @@ type Config struct {
 	// address on its own.
 	AdvertiseHost string
 	PostgresDSN   string
-	StateDir      string
-	Runtime       Runtime
-	AdmissionCap  int
+	// ConfigFile is the absolute path of the `legion.yaml` Load read, where that file itself
+	// holds a secret the daemon reads — `postgres_dsn`, or a GitHub App's `private_key` written
+	// in the file — and "" where it holds neither, and for a Config no loader made. It is
+	// recorded because the file is then one of the daemon's own keys, which no pane user may
+	// read (DaemonKeyFiles); nothing else reads it, and a deployment that keeps its database URL
+	// in LEGION_POSTGRES_DSN and its App keys behind a command or the secret store leaves it
+	// empty.
+	ConfigFile   string
+	StateDir     string
+	Runtime      Runtime
+	AdmissionCap int
 	// AdmissionP0Bound is `admission_p0_bound`: how many P0 issues may hold a slot at once outside
 	// the cap (R10 of dispatch://INFRA-3199), a whole number from 1 to 2147483647 (the most the
 	// store's integer column holds), or nil where the file gives none, which is no bound. It is the
@@ -110,8 +138,9 @@ type Config struct {
 	// be a second literal to bump.
 	OmpInvocation string
 	// OmpLaunchPrefix is argv prepended to every OMP invocation inside a pane. It may not run
-	// `secrets`: a pane's XDG home is the daemon's isolated one, where the secrets client finds
-	// neither its config nor sops's age identity (ProviderKeys is how a provider key reaches OMP).
+	// `secrets`: a pane runs it with no terminal and no session token, which is what secretsd
+	// scopes a request by, so it decrypts nothing (ProviderKeys is how a provider key reaches
+	// OMP).
 	OmpLaunchPrefix []string
 	// ProviderKeys are the provider credentials every pane's or pod's OMP receives in its
 	// environment, in file order: the variable OMP reads, and where its value is held. Under tmux the
@@ -147,6 +176,14 @@ type Config struct {
 	// refusal of the file names the setting the operator has to change; "" when none is named.
 	PrivateNameRulesFile    string
 	PrivateNameRulesNamedBy string
+	// GitOrigin is where every clone and fetch of the deployment's repositories goes, and what
+	// each clone's origin remote names: `git_base_url`, an https base URL (workspace.ParseGitBaseURL),
+	// with `git_ca_file`, resolved against the file's directory and made absolute, the CA bundle
+	// git trusts for that base alone. The zero GitOrigin, which a file that sets neither key gets,
+	// is GitHub with git's own trust. The loader reads neither file nor network: boot reads the
+	// bundle (internal/daemon's launchSecrets), which every launch carries as
+	// workspace.GitOriginCASecret.
+	GitOrigin workspace.GitOrigin
 	// WorkerStreamPort is the worker stream listener's TCP port under a runtime that dials it by
 	// TCP; Port + 1 unless the file names another.
 	WorkerStreamPort int
@@ -188,16 +225,16 @@ type Config struct {
 	// spends that one allowance, so a deployment sets it near 1 divided by the number of daemons
 	// sharing the installation. It is at least MinGitHubGraphQLShare and at most 1 (readShare).
 	GitHubGraphQLShare float64
-	// GitHubSessionRESTBudget is github_session_rest_budget: the positive hourly REST allowance
-	// for each agent session, told to every daemon-launched role, including the controller, as
-	// ghconfig.SessionRESTBudgetVariable. The default is ghconfig.DefaultSessionRESTBudget.
-	GitHubSessionRESTBudget int
 
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
 	// the file sets none.
 	OperatorTokenFile string
-	EnvoyURL          string
-	NatsURLs          []string
+	// StateTokenFile is the read-only bearer GET /legion/v1/state and an issue's record admit
+	// beside the operator's and a registered session's (Dispatch's whole read presents it), as a
+	// path; "" when the file sets none, and then no service reads the state.
+	StateTokenFile string
+	EnvoyURL       string
+	NatsURLs       []string
 	// EnvoyTokenFile is the Envoy bearer's file, "" when none; every pane receives the token as
 	// a 0600 file of its own.
 	EnvoyTokenFile string
@@ -227,6 +264,12 @@ type Config struct {
 	// takes it, and only beside DispatchURL and runtime.kubernetes.agent_secrets.exchange_audience.
 	// The loader reads no environment, so it decides nothing about that trade: boot makes it.
 	DispatchTokenBroker bool
+	// ControllerOnlyExchange is `controller_only_exchange` in effect: only the daemon-launched
+	// controller's pod carries the exchange identity and trades it for its own Dispatch credential,
+	// while issue pods and the daemon keep their existing credentials. It is false beside
+	// DispatchTokenBroker, under which every role trades its own already
+	// (resolveControllerOnlyExchange).
+	ControllerOnlyExchange bool
 	// DispatchTokenTransitionFile is `dispatch_token_transition_file`, a path like
 	// DispatchTokenFile and "" when the file names none: the file holding the shared Dispatch
 	// token a launch into a pod built before DispatchTokenBroker was on gets. The daemon never
@@ -328,6 +371,12 @@ type Config struct {
 	// WorkerBackends is `worker_backends`: the phase-worker roles that run on a backend other than
 	// Oh My Pi, by role; a role it leaves out runs on Oh My Pi (BackendFor).
 	WorkerBackends map[claim.Role]runtime.Backend
+	// Answers is the `answers` block, settled: the model loop that answers a question to an agent
+	// that is not running, from its own conversation. Nil while the loop is off: the file sets no
+	// block, or sets one that names no model provider or no conversation store its runtime needs,
+	// or sets one beside `dispatch_token_broker: true`, and the loader then adds the warning that
+	// says why (resolveAnswers). The daemon then answers nothing, as before the block existed.
+	Answers *Answers
 	// RoleConfigFiles is `role_config_files`: the Oh My Pi settings overlays one role names in its
 	// PI_CONFIG_FILES and no other role does, by role, each after the overlays every role names
 	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
@@ -336,6 +385,10 @@ type Config struct {
 	// RolePromptFiles is `role_prompt_files`: replacements for built-in step role job text.
 	// Paths are resolved against legion.yaml. Nil while the file names none.
 	RolePromptFiles map[claim.Role]RolePromptFile
+	// Models is `models`: the models the file lists, in the file's order; nil while the file names
+	// none. The models a role an owner's plan defines may name are ListedModels: these, then the
+	// model of each role of `roles` that they do not name.
+	Models []string
 	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
 	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
 	// backstop off for that role (INFRA-1274). A role the file leaves out is not here and runs
@@ -350,6 +403,11 @@ type Config struct {
 	// records keep the name each was written under. The zero value, which answers as
 	// strings.EqualFold does, while the file configures none.
 	RepositoryRenames ghrepo.Renames
+	// PrepushRepositories is `prepush_repositories`: the repository URLs a push from a Legion pod
+	// runs the push step for, which the Kubernetes runtime writes into every role's gh bundle
+	// (ghconfig.PrepushRepositoriesFile), in file order and as written. Empty, which trusts no
+	// repository, while the file names no key or writes `prepush_repositories: []`.
+	PrepushRepositories []string
 	// LeakCheck is `leak_check`, or leakguard.RepositoryVar and leakguard.ManifestVar in the
 	// daemon's environment, which the file's members override one by one: the repository the
 	// deployment's shared public leak check is read from and the check's manifest digest
@@ -367,6 +425,12 @@ type Config struct {
 	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
 	// about rather than refused, since the deployment that writes it releases on its own schedule
 	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
+	// After them comes at most one more: the line saying the answer loop is off because the file
+	// sets `answers` beside `dispatch_token_broker: true` (answersOffUnderBroker), or names no
+	// model provider (answersOffWithNoProvider) or, naming one, no connection to the conversation
+	// store (answersOff). Under the broker it is the broker line alone; when both of the others are
+	// missing it is the provider line alone, which then names both (resolveAnswers). It comes last
+	// since the loader settles `answers` only once it has read every key.
 	// `legion start` logs each before any other work this boot does with the configuration, and
 	// `legion config check` prints each right after its OK line, so an operator reads the
 	// same sentence either way.
@@ -471,9 +535,10 @@ var tossedKeys = map[string]string{
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
-	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
-	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
-	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and prompts each agent of the task's planning, implementation, testing and review steps to stop the rounds, agree one new plan at the root cause and work through it together in one pass, once for each value the cap holds, sends the architect a pr-blocked notice at that round and at each counted round after it, and the work goes on (dispatch://INFRA-956 R4)",
+	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
+	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 }
 
 // migrationKeys are the keys refused with a migration message, mapped to that message verbatim.
@@ -516,11 +581,15 @@ type fileConfig struct {
 	// key: 0 is a value an operator may set, and the count reader refuses it.
 	WorkerWakesPerMinute *int
 	OperatorTokenFile    *string
+	StateTokenFile       *string
 	PrivateNameRulesFile *string
 	EnvoyURL             *string
 	NatsURLs             []string
 	EnvoyTokenFile       *string
 	NatsNkeySeedFile     *string
+	// GitBaseURL is `git_base_url` and GitCAFile `git_ca_file`, nil where the file leaves either out.
+	GitBaseURL *string
+	GitCAFile  *string
 	// NatsDaemonNkeySeedFile is `nats_daemon_nkey_seed_file`.
 	NatsDaemonNkeySeedFile *string
 	// NatsDaemonServiceTokenFile is `nats_daemon_service_token_file`.
@@ -531,6 +600,7 @@ type fileConfig struct {
 	// DispatchTokenTransitionFile `dispatch_token_transition_file`.
 	DispatchTokenBroker         *bool
 	DispatchTokenTransitionFile *string
+	ControllerOnlyExchange      *bool
 	Projects                    map[string]Project
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
@@ -563,8 +633,10 @@ type fileConfig struct {
 	Roles                    []Role
 	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
+	Answers                  *answersFile
 	RoleConfigFiles          map[claim.Role][]string
 	RolePromptFiles          map[claim.Role]string
+	Models                   []string
 	WorkerStallBackstops     map[claim.Role]time.Duration
 	RepositoryRenames        []ghrepo.Rename
 	LeakCheck                *fileLeakCheck
@@ -573,6 +645,8 @@ type fileConfig struct {
 	// Hooks is `hooks`, a pointer so the settle tells a file that names no key, which runs
 	// DefaultHooks(), from one that writes the empty list, which runs no hook.
 	Hooks *[]Hook
+	// PrepushRepositories is `prepush_repositories`, nil while the file names no key.
+	PrepushRepositories []string
 	// Warnings are the lines the file's keys raise, in file order (warnedKeys, readProjects).
 	Warnings []string
 }
@@ -631,6 +705,16 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 	cfg, err := resolve(file, env, filepath.Dir(path))
 	if err != nil {
 		return Config{}, err
+	}
+	// The file's own path, recorded only where the file holds a secret the daemon reads: the
+	// database URL it wrote here rather than in LEGION_POSTGRES_DSN, or an App key written in
+	// the file rather than behind private_key_command, private_key_secret or token_command. The
+	// inline key is read here because resolve has put it in PrivateKey and nothing has yet run
+	// the other three sources into the same field (ResolveGitHubApps, below).
+	if file.PostgresDSN != nil || cfg.GitHubApps.Implement.PrivateKey != "" || cfg.GitHubApps.Review.PrivateKey != "" {
+		if cfg.ConfigFile, err = filepath.Abs(path); err != nil {
+			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
+		}
 	}
 	if purpose != loadLookup {
 		for _, role := range rolePromptFileRoles {
@@ -1129,6 +1213,20 @@ func websocketURL(raw string) bool {
 // key's shape is refused by the key alone (shapelessWord): url.Parse takes a scheme of letters,
 // digits, "+", "-" and ".", which a lower-case token pasted before a `://` is.
 func dispatchBase(value, key string) (string, error) {
+	base, err := httpBase(value, key)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasSuffix(base, "/mcp") {
+		return "", fmt.Errorf("%s must be the dispatch service base URL, not the /mcp endpoint", key)
+	}
+	return base, nil
+}
+
+// httpBase is a base URL an HTTP client appends paths to: an http or https scheme, a host, no
+// query or fragment, and its trailing slashes dropped (trimmedBase). A scheme of no key's shape is
+// refused by the key alone (shapelessWord), so a pasted token before a `://` is never printed.
+func httpBase(value, key string) (string, error) {
 	parsed, err := validURL(value, key)
 	if err != nil {
 		return "", err
@@ -1139,14 +1237,7 @@ func dispatchBase(value, key string) (string, error) {
 		}
 		return "", fmt.Errorf("%s must be http or https, not %q", key, parsed.Scheme)
 	}
-	base, err := trimmedBase(parsed, key)
-	if err != nil {
-		return "", err
-	}
-	if strings.HasSuffix(base, "/mcp") {
-		return "", fmt.Errorf("%s must be the dispatch service base URL, not the /mcp endpoint", key)
-	}
-	return base, nil
+	return trimmedBase(parsed, key)
 }
 
 // readStrings reads a sequence of non-empty strings, in order and with repeats — the shipped
@@ -1170,17 +1261,18 @@ func readStrings(value *yaml.Node, key string) ([]string, error) {
 	return read, nil
 }
 
-// readLaunchPrefix is `omp_launch_prefix`, argv, refused when it runs `secrets`. A pane's XDG home
-// is the daemon's isolated one: the secrets client finds no secretsd config there, and sops no age
-// identity — and handing a pane that identity would hand every pane every agent-tier secret on the
-// box. A provider key is named in provider_keys instead, and reaches OMP as a daemon-held file.
+// readLaunchPrefix is `omp_launch_prefix`, argv, refused when it runs `secrets`. A pane runs
+// `secrets` with no terminal and no session token: secretsd scopes a tokenless caller by its
+// terminal, so a pane's request belongs to no session and the client decrypts nothing, as
+// measured on a live deployment. A provider key is named in provider_keys instead, and reaches
+// OMP as a daemon-held file.
 func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
 	prefix, err := readStrings(value, key)
 	if err != nil || len(prefix) == 0 {
 		return prefix, err
 	}
 	if filepath.Base(prefix[0]) == "secrets" {
-		return nil, errors.New(`omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`)
+		return nil, errors.New(`omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`)
 	}
 	return prefix, nil
 }
@@ -1267,17 +1359,22 @@ const providerKeyFilePrefix = "file:"
 // providerKeysShape is the refusal for anything but the mapping.
 const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
 
-// paneGitHubEnv are the gh variables the daemon sets on every pane and pod (tmux's panePairs, the
+// PaneGitHubNames are the gh variables the daemon sets on every pane and pod (tmux's panePairs, the
 // sandbox runtime's ghAgentEnv): LEGION_GH_OWNERS_DIR, the role's gh bundle (one directory of gh
 // files per owner of the project), GH_CONFIG_DIR, its issue's owner's directory, LEGION_GH_PATH,
 // the real gh the `legion gh` wrapper runs, and GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the
 // empty string so nothing outranks the files. Each runtime's runtimeOwned holds the six and refuses
-// a provider key named for one — tmux at its construction, after boot has read every provider key
-// from secretsd, kubernetes in CheckPod — so the loader refuses it first, where `legion config
-// check` sees it: the shim refuses to start over a provider key its own environment
+// a provider key named for one — tmux in the one rule boot and `legion config check` run
+// (tmux.CheckOperatorNames), kubernetes in CheckPod — so the loader refuses it first, where
+// `legion config check` sees it: the shim refuses to start over a provider key its own environment
 // already names, an empty value included (shim.ReadProviderEnv, LEGION-186), so such a key would
 // stop every pane.
-var paneGitHubEnv = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
+//
+// The list is exported because `legion config check`'s inventory of the names the boot refuses
+// makes one row per name of each list that refuses one (cmd/legion's
+// TestConfigCheckRefusesWhatTheBootRefuses), and these six are the names the loader refuses in
+// its own words rather than the tmux runtime's.
+var PaneGitHubNames = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
 
 // readProviderKeys is `provider_keys`: a mapping of the variable OMP reads to the key that holds
 // it, both sides environment variable names, or to `file:` and the absolute path of the file that
@@ -1306,10 +1403,7 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		if strings.HasPrefix(env, "AGENT_SECRETS_") {
 			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
 		}
-		if env == ghconfig.SessionRESTBudgetVariable {
-			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod from github_session_rest_budget, so a provider key may not use that name", key, env)
-		}
-		if slices.Contains(paneGitHubEnv, env) {
+		if slices.Contains(PaneGitHubNames, env) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
 		if earlier, twice := seen[env]; twice {
@@ -1604,6 +1698,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if file.PrivateNameRulesFile != nil {
 		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
 	}
+	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
+		return Config{}, err
+	}
 
 	if file.Port != nil {
 		cfg.Port = *file.Port
@@ -1627,13 +1724,18 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveDispatchTokenBroker(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
+	if err := resolveControllerOnlyExchange(file, &cfg); err != nil {
+		return Config{}, err
+	}
 
 	if file.Kubernetes != nil {
 		if err := resolveKubernetes(file, configDir, &cfg); err != nil {
 			return Config{}, err
 		}
 	}
-	cfg.Runtime.Tmux = resolveTmux(file.Tmux, configDir)
+	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
+		return Config{}, err
+	}
 	if err := checkProviderKeyFiles(file); err != nil {
 		return Config{}, err
 	}
@@ -1700,7 +1802,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
-	cfg.RoleConfigFiles = file.RoleConfigFiles
+	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1728,10 +1830,14 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRepositoryRenames(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	cfg.PrepushRepositories = file.PrepushRepositories
 	if err := resolveLeakCheck(file, env, &cfg); err != nil {
 		return Config{}, err
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := resolveAnswers(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
@@ -1832,11 +1938,11 @@ func checkProviderKeyFiles(file fileConfig) error {
 // checkTmuxProviderKeyNames refuses, under runtime tmux, a `provider_keys` entry with a name
 // runtime.PaneVariableRefusal refuses with no value, naming the variable and that function's
 // reason. The shim exports a provider key into the agent's environment, where it acts as the pane
-// variable of that name, so the tmux runtime refuses the same name at its construction, at boot
-// (tmux's readProviderKeyNames, which also refuses names only the tmux runtime knows, such as one
-// every pane carries); refusing it here lets `legion config check` see it. Under runtime
-// kubernetes it refuses nothing: there sandbox.CheckPod holds each provider key to the variables a
-// pod sets (podVariables).
+// variable of that name, so the one rule the tmux boot and `legion config check` both run refuses
+// the same name again (tmux.CheckOperatorNames, which also refuses names only the tmux runtime
+// knows, such as one every pane already carries); refusing it here names it in the loader's own
+// words, before a runtime is built. Under runtime kubernetes it refuses nothing: there
+// sandbox.CheckPod holds each provider key to the variables a pod sets (podVariables).
 func checkTmuxProviderKeyNames(file fileConfig) error {
 	if file.Kubernetes != nil {
 		return nil
@@ -1991,6 +2097,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 
 	if file.OperatorTokenFile != nil {
 		cfg.OperatorTokenFile = underConfig(*file.OperatorTokenFile, configDir)
+	}
+	if file.StateTokenFile != nil {
+		cfg.StateTokenFile = underConfig(*file.StateTokenFile, configDir)
 	}
 	if file.EnvoyURL != nil {
 		if _, err := endpointURL(*file.EnvoyURL, "envoy_url"); err != nil {

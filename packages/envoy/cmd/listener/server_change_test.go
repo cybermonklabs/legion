@@ -13,11 +13,11 @@
 // lame-duck shutdown or a forced kill of the server it is on, holding it off the hub for the
 // window a plugin's reconnect wait leaves.
 //
-// Its own build tag, and its own CI job (listener-server-change), because one run sends for a
-// minute and then waits out each server's restart and the JetStream catch-up after it, time the
-// package's other CI runs should not carry: envoy-go-race runs cmd/listener's untagged tests under
-// -race and a 30-minute -timeout, and envoy-go runs only the package's natslive tests, its unit
-// step leaving the package to the race job.
+// Its own build tag, and its own Bazel target, listener_serverchange_test (BUILD.bazel), a plain
+// build with a 900 s deadline, because one run sends for a minute and then waits out each server's
+// restart and the JetStream catch-up after it, time the package's other targets should not carry:
+// listener_test and listener_group1_test run cmd/listener's untagged tests under -race and a
+// deadline of 1800 s, and listener_natslive_test runs only the package's natslive tests.
 
 package main
 
@@ -73,9 +73,10 @@ const (
 	serverChangeHeartbeat = 30 * time.Second
 
 	// serverChangeAttemptTimeout and serverChangeRetryDelay are envoy-client's publish attempt and
-	// the wait before its one retry (contracts.ListenerCallTimeout and
+	// the longest wait before its one retry (contracts.ListenerCallTimeout and
 	// contracts.ListenerCallRetryDelay, generated from LISTENER_CALL_TIMEOUT_MS and
-	// LISTENER_CALL_RETRY_DELAY_MS in packages/contracts).
+	// LISTENER_CALL_RETRY_DELAY_MS in packages/contracts). envoy-client draws that wait uniformly
+	// from half of it to all of it; this stand-in always waits all of it (publish).
 	serverChangeAttemptTimeout = contracts.ListenerCallTimeout
 	serverChangeRetryDelay     = contracts.ListenerCallRetryDelay
 
@@ -542,8 +543,9 @@ func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 
 // publish sends message through the senders' listener's POST /v1/messages/publish (via) as
 // envoy-client's publish does: a UUID idempotency key, a 5 s timeout per attempt, and one retry
-// after 250 ms with the same key on a 5xx or a transport error. Any other answer than 200 from the
-// last attempt is the sender's error.
+// with the same key on a 5xx or a transport error. envoy-client draws its wait before that retry
+// uniformly from 125 to 250 ms; this stand-in always waits the longest, serverChangeRetryDelay.
+// Any other answer than 200 from the last attempt is the sender's error.
 func (s *serverChangeSoak) publish(message *soakMessage) {
 	defer close(message.done)
 	kind := serverChangeKinds[message.kind]

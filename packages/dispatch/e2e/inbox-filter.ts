@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { control, openFilterPanel, rowControls } from "./filters";
 import { isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { clickWithRendererDiagnosis, expandedState, setExpanded, settledState } from "./settled";
 
 /**
  * The Inbox's `?assignee=` control (the Assignee field `features/inbox/Inbox.tsx` draws), one of
@@ -32,7 +32,7 @@ export function assigneeOptions(page: Page): Locator {
 export async function showPhoneOptions(page: Page): Promise<void> {
   if (!isPhone(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
-  if ((await expandedState("the Inbox's options", trigger)) === "shut") await trigger.click();
+  await setExpanded("the Inbox's options", trigger, "open");
   await expect(page.getByRole("dialog", { name: "Inbox options" })).toBeVisible();
 }
 
@@ -41,8 +41,43 @@ export async function showPhoneOptions(page: Page): Promise<void> {
 export async function hidePhoneOptions(page: Page): Promise<void> {
   if (!isPhone(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
-  if ((await expandedState("the Inbox's options", trigger)) === "open") await trigger.click();
+  await setExpanded("the Inbox's options", trigger, "shut");
   await expect(page.getByRole("dialog", { name: "Inbox options" })).toHaveCount(0);
+}
+
+/** The Done control (`DoneControl`, `web/src/features/inbox/DoneControls.tsx`) inside `within`:
+ *  the end of the Inbox page's header line from 768 px, the head of a phone's Inbox options
+ *  panel, or the drawer's header line, before its Close. */
+export function doneControl(within: Locator | Page): Locator {
+  return within.locator("[data-done-control]");
+}
+
+/** Presses the Done control inside `within` - the page, or the Inbox drawer - as a reader does:
+ *  into Done (`shows: "done"`) or back to the Inbox from it (`"inbox"`). The control has to stand
+ *  the other way first, so a press that would toggle the view a row did not expect fails here,
+ *  and the press is waited for: the control pressed or let go, and on a phone's page, where the
+ *  control leads the Inbox options panel this opens first and shuts after, the bar named for the
+ *  view (`PhoneInboxBar`). */
+export async function pressDone(
+  page: Page,
+  shows: "done" | "inbox",
+  within: Locator | Page = page
+): Promise<void> {
+  const phonePage = within === page && isPhone(page);
+  if (phonePage) await showPhoneOptions(page);
+  const control = doneControl(
+    phonePage ? page.getByRole("dialog", { name: "Inbox options" }) : within
+  );
+  await expect(control).toHaveAttribute("aria-pressed", shows === "done" ? "false" : "true");
+  await control.click();
+  if (!phonePage) {
+    await expect(control).toHaveAttribute("aria-pressed", shows === "done" ? "true" : "false");
+    return;
+  }
+  await expect(page.locator("[data-inbox-phone-bar] h1")).toHaveText(
+    shows === "done" ? /^Done$/ : /^Inbox\b/
+  );
+  await hidePhoneOptions(page);
 }
 
 /** Opens the page's five filter fields unless they are open already, and hands back the panel
@@ -67,7 +102,7 @@ export async function typeFilterCount(
 ): Promise<number> {
   const panel = await openFilterPanel(page, within);
   const trigger = page.getByRole("button", { name: "Filter by type" });
-  if ((await expandedState("the Type filter", trigger)) === "shut") await trigger.click();
+  await setExpanded("the Type filter", trigger, "open");
   const options = page.getByRole("listbox", { name: "Type options" });
   const label =
     (await options
@@ -84,9 +119,7 @@ export async function typeFilterCount(
 export async function openAssigneeFilter(page: Page): Promise<void> {
   await openFilterFields(page);
   const trigger = assigneeFilter(page);
-  if ((await expandedState("the assignee filter", trigger)) === "shut") {
-    await trigger.click();
-  }
+  await setExpanded("the assignee filter", trigger, "open");
   await expect(assigneeOptions(page)).toHaveCount(1);
 }
 
@@ -122,7 +155,7 @@ export async function searchInbox(page: Page, text: string): Promise<void> {
       ["open", inboxSearchBox(page)],
       ["shut", search],
     ]);
-    if (state === "shut") await search.click();
+    if (state === "shut") await clickWithRendererDiagnosis("the Inbox's search", search);
   }
   await inboxSearchBox(page).fill(text);
 }

@@ -15,9 +15,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -150,7 +152,7 @@ func TestMentionedCommentRecordsFailedOfflineSession(t *testing.T) {
 		t.Fatalf("offline delivery in the create response = %#v, want its pending attempt", created.Deliveries)
 	}
 	if settled := settledCommentDeliveriesOn(t, database, created.ID, clock, &calls); len(settled) != 1 || settled[0].State != "failed" ||
-		settled[0].SessionID != nil || settled[0].Error == nil || *settled[0].Error != "no live session gone" {
+		settled[0].SessionID != nil || settled[0].Error == nil || *settled[0].Error != contracts.NoLiveSession+" gone" {
 		t.Fatalf("offline delivery = %#v, want a failed delivery with no resolved session", settled)
 	}
 	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
@@ -833,7 +835,7 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin a route change: %v", err)
 		}
-		t.Cleanup(func() { _ = change.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = change.Rollback(context.Background()) })
 		return change
 	}
 	takeLock := func(change pgx.Tx) error {

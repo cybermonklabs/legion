@@ -496,6 +496,7 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 		}, func() string {
 			return fmt.Sprintf("the burst did not reach the intake while INFRA's cursor was held: %+v", rig.consumerInfo())
 		})
+		keyedThrough(t, rig, "BURSTFENCE")
 		if err := lock.Rollback(t.Context()); err != nil {
 			t.Fatalf("let INFRA's cursor go: %v", err)
 		}
