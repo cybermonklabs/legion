@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The retained graph-input checker: what the Bazel graph must hold so that a change to a file the
-surviving CI reads reaches a test, read from the graph and from ExecutedByCI, never from a catalog.
+surviving CI reads reaches a test, and that some CI unit runs each test target, read from the graph
+and from ExecutedByCI, never from a catalog.
 
 Usage: graph_inputs.py --execution FILE
 FILE is the JSON that `bazel run //tools/bazelci/cmd/ci-executed -- --workspace <root>` prints:
@@ -12,8 +13,7 @@ runs it under the graph-input audit's ceiling, beside the Go name lists.
 Each case prints one PASS or FAIL line, and one ::error:: line for each problem it found:
   every-step-file-declared       each tracked file ExecutedByCI names (Files and Data; a test file
                                  is its own test target's input, not a step's) is a source file a
-                                 test target reads: a harness, or a retained native job's
-                                 //.github/ci/jobs:<job>_steps, checks it.
+                                 test target reads: the harness that checks it.
   step-directories-declared      a step that reads a directory whole is a test now, whose inputs
                                  hold every tracked file there: STEP_DIRECTORIES names each test and
                                  its directories (files under a directory REPO.bazel ignores are
@@ -29,6 +29,8 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  answer for a change to go.work's go
                                  line (bazel/testdata/f1/go-work-go-line.txt) names the tests its
                                  expect lines list.
+  every-test-target-placed       some CI unit runs each test target: the full route as targets.py
+                                 selects it, or what that route leaves the test to instead.
 Every graph question is read from one query of every rule of the main repository
 (bazel_patterns.RuleGraph), asked once: none asks Bazel for the tests' dependencies, whose
 external repositories it would fetch and load first.
@@ -37,16 +39,22 @@ external repositories it would fetch and load first.
 import argparse
 import functools
 import json
+import os
 import re
 import subprocess
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path[:0] = ["bazel"]
+sys.path[:0] = ["bazel", ".github/scripts/ci-targets"]
+import targets  # noqa: E402
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 
 BUN_RUNNER = "//bazel/bun:runner.sh"
+# Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
+# runner, deadline.sh before it, or with-tools.sh.
+BUN_TAG = "bun-runner"
 F1 = Path("bazel/testdata/f1")
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$|(^|/)test_[^/]*\.py$")
 # The tests that read a directory whole, which steps of deleted jobs read before the cut, and the
@@ -58,6 +66,17 @@ STEP_DIRECTORIES = {
     "//packages/envoy/cmd/spec-check:guard_repository": [
         ".github/workflows/", ".github/actions/", ".github/scripts/", "scripts/"],
 }
+CI_LEG = Path(".github/scripts/ci-leg.sh")
+IMAGE_TARGET = re.compile(r"^([A-Z_]+_IMAGE_TARGET)=(//\S+)$", re.M)
+# ci-leg.sh prepare builds an image only for a test of its part that inherits the image's variable.
+BUILD_IMAGE = re.compile(r'^\s*build_image (\w+) (?:[^\n]*\\\n)*[^\n]*"\$(\w+_IMAGE_TARGET)"', re.M)
+GRAPH_CHECKS = Path(".github/scripts/graph-checks.sh")
+GRAPH_CHECK = re.compile(r'^check "[^"]*" [0-9]+ (.+)$', re.M)
+CHECK_PROGRAM = re.compile(r"(?:^|python3\s+|bash\s+)([\w./-]+)")
+# A harness_test's src is its runner's first argument (bazel/sh/defs.bzl).
+HARNESS_RUNNERS = ("bazel/sh/harness.sh", "bazel/sh/checkout.sh")
+INTERPRETERS = ("bash", "sh", "python3")
+HOLDING = ("data", "test", "service")
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -157,8 +176,7 @@ def every_step_file_declared(execution):
     for label in sorted(labels):
         if label not in read:
             problems.append(f"{labels[label]}: a run of ci.yaml executes or reads it (ExecutedByCI), and no test target "
-                            "reads it: put it in the data of the harness that checks it, or of the retained job's "
-                            "//.github/ci/jobs:<job>_steps")
+                            "reads it: put it in the data of the harness that checks it")
 
 
 def step_directories_declared():
@@ -220,11 +238,12 @@ def pin_inputs(execution):
     rules = graph()
     if rules is not None:
         tests = rules.tests()
-        bun = [name for name in tests if rules.listed(name, "srcs", re.escape(BUN_RUNNER))]
+        bun = [name for name in tests if rules.listed(name, "tags", rf"\b{BUN_TAG}\b")]
         if bun:
             held_by(rules, [".bun-version"], bun, "every Bun test target")
         else:
-            problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
+            problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
+                            f"{BUN_RUNNER}, so no Bun test target exists")
         held_by(rules, [".bazelversion"], tests, "every test target")
         pins = {label_of(pin): pin for pin in shell_pins_read(execution)}
         read = read_by_tests(rules)
@@ -234,6 +253,138 @@ def pin_inputs(execution):
                                 "holds it, so a change to it starts no test: put it in the data of the target that "
                                 "runs that step's work")
     f1("go-work-go-line.txt")
+
+
+@functools.cache
+def text_of(path):
+    try:
+        return path.read_text()
+    except OSError as error:
+        problems.append(f"{path}: cannot read it, so no test it would run is accounted for: {error}")
+        return ""
+
+
+class Instead:
+    """What runs each test that the full route leaves out; each *_unrun gives why nothing does, or None."""
+
+    def __init__(self, rules):
+        self.rules = rules
+
+    @functools.cached_property
+    def images(self):
+        text = text_of(CI_LEG)
+        labels = dict(IMAGE_TARGET.findall(text))
+        return {labels[target]: variable for variable, target in BUILD_IMAGE.findall(text)
+                if target in labels and labels[target] in self.rules.rules}
+
+    def built_images(self, placed):
+        """ci-leg.sh also builds an image that an image it builds holds in its data."""
+        built = {name for name, variable in self.images.items()
+                 if any(variable in self.rules.values(test, "env_inherit") for test in placed)}
+        while more := {label for name in built for label in self.rules.values(name, "data") if label in self.images} - built:
+            built |= more
+        return built
+
+    def image_unrun(self, name, built):
+        variable = self.images.get(name)
+        if variable is None:
+            return f"no build_image call of {CI_LEG} builds it"
+        if name in built:
+            return None
+        return (f"{CI_LEG} builds it only for a test that inherits {variable} or under an image it builds that "
+                "holds it, and the full route needs neither")
+
+    @functools.cached_property
+    def audit_programs(self):
+        return {word for command in GRAPH_CHECK.findall(text_of(GRAPH_CHECKS))
+                for word in CHECK_PROGRAM.findall(command) if word in tracked}
+
+    def audit_unrun(self, name):
+        """checkout.sh runs a `-- <interpreter> <script>` command from its --in directory."""
+        srcs = self.rules.values(name, "srcs")
+        program = path_of(srcs[0]) if srcs else None
+        if program in HARNESS_RUNNERS:
+            args = list(self.rules.values(name, "args"))
+            directory = "."
+            if args[:1] == ["--in"]:
+                directory, args = (args[1] if len(args) > 1 else "."), args[2:]
+            if args[:1] == ["--"]:
+                args = args[1:]
+                while args and args[0] in INTERPRETERS:
+                    args = args[1:]
+                program = os.path.normpath(os.path.join(directory, args[0])) if args else None
+            else:
+                program = args[0] if args else None
+        if program in self.audit_programs:
+            return None
+        return f"its program {program} is none that a check line there runs"
+
+
+LEFT_TO = {targets.SHARED_IMAGE_TAG: "the image leg's prepare", targets.AUDIT_TAG: str(GRAPH_CHECKS)}
+
+
+def every_test_target_placed():
+    rules = graph()
+    if rules is None:
+        return
+    tests = set(rules.tests())
+    if not tests:
+        problems.append("the graph holds no test target, so this checks nothing")
+        return
+    tags_held = {name: [tag for tag in targets.HELD_TAGS if rules.listed(name, "tags", rf"\b{re.escape(tag)}\b")]
+                 for name in tests}
+    held = {name for name, tags in tags_held.items() if tags}
+    collectors = defaultdict(set)
+    for name, rule in rules.rules.items():
+        if rule.kind == targets.RIG_RULE:
+            for label in rules.values(name, "binaries"):
+                if label in tests:
+                    collectors[label].add(name)
+    instead = Instead(rules)
+    # A graph check and an image build run no Bazel test, so no test they hold runs.
+    run, unrun, images = set(), {}, []
+    for name in tests - held - set(collectors):
+        reason = targets.left_out(rules.values(name, "tags"), "full", event="schedule")
+        if reason is None:
+            run.add(name)
+        elif reason == targets.SHARED_IMAGE_TAG:
+            images.append(name)
+        elif reason == targets.AUDIT_TAG:
+            why = instead.audit_unrun(name)
+            if why is not None:
+                unrun[name] = f"tagged {reason}, which every route leaves to {LEFT_TO[reason]}, and {why}"
+        else:
+            unrun[name] = f"the full route leaves it out ({reason}), and nothing here says what runs it instead"
+    built = instead.built_images(run)
+    for name in images:
+        why = instead.image_unrun(name, built)
+        if why is not None:
+            unrun[name] = (f"tagged {targets.SHARED_IMAGE_TAG}, which every route leaves to "
+                           f"{LEFT_TO[targets.SHARED_IMAGE_TAG]}, and {why}")
+    holders = defaultdict(set)
+    for name in tests:
+        for attribute in HOLDING:
+            for label in rules.values(name, attribute):
+                holders[label].add(name)
+    waiting = (held | set(collectors)) - run
+    while waiting:
+        reached = rules.deps(run) if waiting & set(collectors) else set()
+        found = {name for name in waiting if holders.get(name, set()) & run or collectors.get(name, set()) & reached}
+        if not found:
+            break
+        run |= found
+        waiting -= found
+    for name in waiting:
+        if name in collectors:
+            unrun[name] = (f"an executable of {', '.join(sorted(collectors[name]))}, which no route selects since the "
+                           "skill-scenario rig runs it, and no test Bazel runs in a CI leg holds that collector")
+            continue
+        by = sorted(holders.get(name, ()))
+        unrun[name] = (f"tagged {' and '.join(tags_held[name])}, so no route selects it and only a test that holds it "
+                       "runs it, and no test Bazel runs in a CI leg holds it in its data, test or service"
+                       + (f" (only {', '.join(by)} hold{'s' if len(by) == 1 else ''} it)" if by else ""))
+    for name in sorted(unrun):
+        problems.append(f"{name}: {unrun[name]}, so no CI unit runs it")
 
 
 def main(argv):
@@ -254,6 +405,7 @@ def main(argv):
         ("step-directories-declared", step_directories_declared),
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
+        ("every-test-target-placed", every_test_target_placed),
     ]
     failed = False
     for name, case in cases:

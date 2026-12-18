@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -151,7 +150,7 @@ func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	}
 	g := &fakeGitHub{t: t, zipped: zipOf(t, `{"version": 1}`), earlier: zipOf(t, `{"version": 1, "attempt": 1}`), readable: zipOf(t, string(readable))}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)

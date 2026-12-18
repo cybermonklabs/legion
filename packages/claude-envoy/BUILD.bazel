@@ -119,6 +119,9 @@ _ALONE = [
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
 # store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
 # daemon is outside the sandbox's mounts, so the target runs outside it.
+# Every Bun test target of this package fails a run that leaves anything in its TMPDIR
+# (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
+# removes it, fails where it is, rather than passing while the runner deletes what it left.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -136,6 +139,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tmpdir_left_empty = True,
 )
 
 # Job test-arm64: the test script's second command (`bun run test:alone`): the files of _ALONE one
@@ -146,10 +150,11 @@ bun_test(
 # trade (the six broker-route rows) or the 2 MB read (the large-summary row) inside it. It
 # executes hooks from source.
 # tests/answers-claude.test.ts, tests/legion-phase-hook-claude.test.ts and
-# tests/stop-open-asks-claude.test.ts drive the pinned Claude Code (LEGION_TEST_CLAUDE), and
-# tests/codex-real.test.ts the pinned Codex (LEGION_TEST_CODEX), each path the target inherits from
-# the run: codex-real.test.ts's real-references row hung beside other
-# files in bun_test in CI (job 150545040111) and passed in runs of the files one after another.
+# tests/stop-open-asks-claude.test.ts drive the pinned Claude Code, and tests/codex-real.test.ts
+# the pinned Codex: each a declared tool (tools, bazel/tools/defs.bzl), which sets
+# LEGION_TEST_CLAUDE and LEGION_TEST_CODEX to the binary .claude-code-pin and .codex-pin name, so
+# no leg installs either. codex-real.test.ts's real-references row hung beside other files in
+# bun_test in CI (job 150545040111) and passed in runs of the files one after another.
 # stop-open-asks-claude.test.ts runs Claude Code with this package as its plugin directory, whose
 # dist/ the build gives; the other three build the plugin they run themselves. The reference rows
 # of answers-claude.test.ts and codex-real.test.ts relay over the NATS server LEGION_TEST_NATS_URL
@@ -162,16 +167,17 @@ bun_test(
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA,
-    env_inherit = [
-        "LEGION_TEST_CLAUDE",
-        "LEGION_TEST_CODEX",
-        "LEGION_TEST_NATS_URL",
-    ],
+    env_inherit = ["LEGION_TEST_NATS_URL"],
     script = "test:alone",
     tags = [
         "cpu:4",
         "no-sandbox",
         "requires-network",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
     ],
 )
 
@@ -189,6 +195,7 @@ bun_test(
     data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
+    tmpdir_left_empty = True,
 )
 
 # Job test-arm64: the release's two packs, the Claude Code plugin and the Codex plugin
@@ -237,6 +244,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tmpdir_left_empty = True,
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -261,15 +269,29 @@ filegroup(
 )
 
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
-# src/claude-rows.ts, and scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts), for
+# src/claude-rows.ts, scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts, and the
+# live-conversation fixture plugin's hook, scripts/e2e/lib/live-conversation-claude/hooks/note.ts,
+# references hooks/claude-mod.d.ts, which declares the "claude-code" module it imports), for
 # //scripts/e2e/lib:typecheck.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
+        "hooks/claude-mod.d.ts",
         "hooks/mod-protocol.ts",
         "src/claude-rows.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts reads when its
+# module loads: the browser group that runs that spec takes them through the spec's entry in
+# packages/dispatch/e2e/browser-reads.bzl, and the harness lane's
+# e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads it
+# (//packages/dispatch:bun_test_harness).
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources

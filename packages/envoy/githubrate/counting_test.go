@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -108,8 +109,9 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 		Call{Installation: "101", Resource: Core, Caller: "api", StatusClass: "2xx"},
 	)
 	wantCounts(t, "the App's calls after them", counter.AppJWT(), map[string]int{"rate_reading": 2, "webhook_redelivery": 2, Other: 1})
-	_, _, appPoints := counter.OwnWithPoints("app-4242")
+	_, _, appPoints, appBound := counter.OwnWithPoints("app-4242")
 	wantCounts(t, "the App's GraphQL points", appPoints, map[string]int{})
+	wantCounts(t, "the App's GraphQL point bound", appBound, map[string]int{})
 	core, _ := counter.Own("101")
 	wantCounts(t, "installation 101's own core calls", core, map[string]int{"api": 1})
 
@@ -186,7 +188,7 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	}
 	// spent is the GraphQL points installation's own calls cost in its window.
 	spent := func(installation string) map[string]int {
-		_, _, cost := counter.OwnWithPoints(installation)
+		_, _, cost, _ := counter.OwnWithPoints(installation)
 		return cost
 	}
 
@@ -225,6 +227,59 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// A client that reads an answer's body between CountingTransport and ReceiptTransport, as
+// githubapp's classifier does, still records the call's Duration to the answer's headers, as Call
+// says, and not through that read.
+func TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer(t *testing.T) {
+	counter := NewCounter()
+	calls := recording(counter)
+	const bodyRead = 300 * time.Millisecond
+	network := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	receipts := counter.ReceiptTransport(network)
+	reading := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		response, err := receipts.RoundTrip(request)
+		time.Sleep(bodyRead)
+		return response, err
+	})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/acme/widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := counter.CountingTransport(reading).RoundTrip(request); err != nil {
+		t.Fatal(err)
+	}
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	if len(calls.calls) != 1 || calls.calls[0].Duration >= bodyRead {
+		t.Fatalf("recorded %+v, want one call timed to its headers, under the %v body read", calls.calls, bodyRead)
+	}
+}
+
+// A call a closed receipt stream refuses never reaches GitHub, so the counter counts nothing of it
+// and tells its recorder nothing, though the refusal reaches the counting layer as an error.
+func TestACallAClosedReceiptStreamRefusesIsNoCall(t *testing.T) {
+	counter := NewCounter()
+	calls := recording(counter)
+	stream := NewReceiptStream(ProcessIdentity{Program: "dispatch", Process: "test"}, slog.New(slog.DiscardHandler), time.Now)
+	counter.SetReceiptStream(stream)
+	stream.Close()
+	sent := false
+	network := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		sent = true
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/acme/widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := counter.Transport(network).RoundTrip(request); !errors.Is(err, errReceiptStreamClosed) || sent {
+		t.Fatalf("a call after the stream closed: err = %v, sent = %v, want errReceiptStreamClosed and nothing sent", err, sent)
+	}
+	calls.wantCalls(t, "a call the closed stream refused")
+}
 
 // Every call is counted under the budget GitHub's X-RateLimit-Resource names, search as much as
 // core, and under none where the answer names none; a call with no registered token under

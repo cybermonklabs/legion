@@ -290,9 +290,13 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // TestForcedOrderALameDuckReleasesTheHoldOnItsServer on a loaded machine with the meta leader
 // counting 2 of the 3 running members online, no member mute.
 //
-// A member that no other running member's meta group hears from within muteAfter is restarted, at
-// most muteRestarts times in one call. Each restart starts the listening over for every member,
-// since a restarted member has heard no one yet.
+// On a linked nats-server that can start a mute member (startsMute), a member that no other
+// running member's meta group hears from within muteAfter is restarted, at most muteRestarts times
+// in one call. Each restart starts the listening over for every member, since a restarted member
+// has heard no one yet. On any other server a member nobody has heard yet is slow, not mute, and
+// the wait waits for it on the state above alone: a restart there would be decided by a span and
+// not by a fact, so a loaded machine would restart a member that was only slow, which costs the
+// wait time and the clients on that member their connection.
 //
 // nats-server 2.10.29, which forced-order.sh still links with -server 2.10.29, can start a member
 // whose every Raft message is dropped: its setSystemAccount starts the Raft send queue's goroutine
@@ -336,16 +340,18 @@ func (c *Cluster) awaitReplyRoutes(t testing.TB) {
 // service, and the member it entered through gives it a reply subject under the system account's
 // reply wildcard, _R_.<prefix>.>, and the answer comes back on that subject through the member's
 // routes. nats-server makes the wildcard, and sends it to the member's routes, only at the first
-// such request through the member (newServiceReply, server/accounts.go:2504-2522, the same in
-// v2.15.3; the routes get it from updateRouteSubscriptionMap, server/route.go:2553-2723), while
-// the request goes on at once. A member that hears the request from the entry member hears the
-// wildcard before it on the same route, so its answer comes back: the meta leader's answer to an
-// account info (server/jetstream_api.go:1461-1475) did, for the first request through each member
-// of 1,000 fresh clusters. The answer to a consumer update comes from the consumer's leader once
-// it applies the meta leader's Raft commit (server/jetstream_cluster.go:7840-7856 and 9045-9145
-// for a one-copy consumer, 7891-7928 for a replicated one). When that leader is a third member,
-// the commit reaches it on another route than the wildcard, can arrive first, and the answer is
-// dropped.
+// such request through the member (newServiceReply, server/accounts.go:2504-2522 in v2.15.1; the
+// routes get it from updateRouteSubscriptionMap, server/route.go:2553-2723), while the request
+// goes on at once. v2.15.4 (server/accounts.go:2702-2711, nats-io/nats-server#8929) makes a
+// concurrent first request wait for the member's own subscription to the wildcard, not for its
+// routes, so what follows holds there too. A member that hears the request from the entry member
+// hears the wildcard before it on the same route, so its answer comes back: the meta leader's
+// answer to an account info (server/jetstream_api.go:1461-1475) did, for the first request through
+// each member of 1,000 fresh clusters. The answer to a consumer update comes from the consumer's
+// leader once it applies the meta leader's Raft commit (server/jetstream_cluster.go:7840-7856 and
+// 9045-9145 for a one-copy consumer, 7891-7928 for a replicated one). When that leader is a third
+// member, the commit reaches it on another route than the wildcard, can arrive first, and the
+// answer is dropped.
 // TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort lost that update so in 6 of 48,000
 // plain runs on two CPUs in the build cluster, and in envoy-go job 140166810178.
 func (c *Cluster) replyRoutesReady() error {
@@ -439,7 +445,8 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 }
 
 // awaitMeta is AwaitReady's wait for the meta group and the settled routes, until testDeadline
-// (until), read once as it begins, restarting a mute member as AwaitReady says.
+// (until), read once as it begins, restarting a mute member as AwaitReady says on a server that can
+// start one (startsMute).
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	// listening is when the wait began listening for the members: its call, or its last restart.
@@ -450,7 +457,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		if err == nil {
 			return nil, true
 		}
-		if restarts < muteRestarts {
+		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
 				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
 				c.Servers[i].stop()
@@ -712,6 +719,15 @@ const (
 	// metaGroupName is the Raft group JetStream's meta group runs as.
 	metaGroupName = "_meta_"
 )
+
+// startsMute are the linked nats-server versions that can start a member whose every Raft message
+// is dropped (AwaitReady says how): v2.10.29, whose newSendQ takes no account and whose queue's
+// goroutine registers its client with s.SystemAccount() (server/sendq.go:34, :47-48). v2.15.1 and
+// v2.15.3, the other versions the Go tests and forced-order.sh link, take the account the queue's
+// callers pass and make no start that leaves the queue's client without one (hooks.go's
+// sendQMadeWithAccount, which is why they have no SendQRegistered point). AwaitReady restarts a
+// member nobody has heard only on these.
+var startsMute = map[string]bool{"2.10.29": true}
 
 // mute is the index of a running member that no other running member's meta group has heard from
 // in the last listened, once that is muteAfter or longer, or -1 when there is none.

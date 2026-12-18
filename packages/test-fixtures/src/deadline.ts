@@ -138,6 +138,25 @@ export function useRowGuard(ms: number): void {
 }
 
 /**
+ * Counts a guard of `ms` for the row's waits from this call, as `useRowGuard` would from the row's
+ * mark: for a row whose subject starts only after a setup it does not test, such as a cold role
+ * pane's start. The setup runs under the guard the row set first; the subject's waits then end by
+ * this call plus `ms`, less the margin, so the subject's bound holds whatever the setup took. The
+ * row passes `test`/`it` both guards' sum as its third argument, which Bun's per-test kill reads.
+ * Without the row-deadline preload each wait counts from its own start anyway, so this sets the
+ * guard alone. It is forgotten at the next mark, as `useRowGuard`'s is.
+ */
+export function restartRowGuard(ms: number): void {
+  if (!Number.isInteger(ms) || ms <= 0) {
+    throw new Error(
+      `restartRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`
+    );
+  }
+  if (newestMark !== undefined) newestMark = performance.now();
+  useRowGuard(ms);
+}
+
+/**
  * A real-time alarm: `passed` turns true, and `reached` resolves, once its delay has gone by in
  * real time. Bun's fake clock (`jest.useFakeTimers()`) holds every clock a row could read,
  * `performance.now()`, `Date.now()`, `process.hrtime` and `Bun.nanoseconds()` alike, and every

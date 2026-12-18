@@ -314,6 +314,7 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		Session string          `json:"session"`
 		Topic   wakeReportTopic `json:"topic"`
 		At      int64           `json:"at"`
+		Kept    bool            `json:"kept"`
 	}
 	if err := json.Unmarshal([]byte(payload), &report); err != nil {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
@@ -340,7 +341,7 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if now := time.Now().UTC(); at.After(now) {
 		at = now
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Report: eventID}, nil
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
 }
 
 // maxWakeReportTopicBytes bounds the topic printed in a wake task to the NATS-recommended
@@ -904,11 +905,21 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Ask       string `json:"ask_id"`
 			State     string `json:"ask_state"`
 			WaitingOn string `json:"ask_waiting_on"`
+			Body      string `json:"body"`
 		}
 		if err := json.Unmarshal(event.Payload, &comment); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
 		}
 		if comment.Ask == "" {
+			return nil, nil
+		}
+		// The answer loop's own reply, posted in a stopped agent's name, is nobody's act on the
+		// ask: it is no fact at all (AnswerMarker). The agent did not write it, so it hands no
+		// question of its tree back to the person and moves no root's wait; the person it answers
+		// already had their reply read, as the reply that woke the loop. The loop posts in a
+		// session's name alone, so the marker is its own only in a session's comment: a person's
+		// reply that holds it, such as one quoting the loop's reply, is that person's reply.
+		if event.Actor.Kind == "session" && strings.Contains(comment.Body, AnswerMarker) {
 			return nil, nil
 		}
 		// A turn the daemon cannot read could be either, so the reply moves nothing.
@@ -1449,12 +1460,8 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
 			UpdatedAt: updatedAt, Draft: draft}, nil
 	case "closed":
-		merged, _ := rawString(raw, "merged")
-		if merged == "true" {
-			mergeSHA, _ := rawString(raw, "merge_commit_sha")
-			// A merged_at that is absent or does not parse is left zero (rawTimestamp).
-			mergedAt, _ := rawTimestamp(raw, "merged_at")
-			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}, nil
+		if merged, _ := rawString(raw, "merged"); merged == "true" {
+			return mergedFact(repo, number, sha, base, raw), nil
 		}
 		closedAt, _ := rawTimestamp(raw, "closed_at")
 		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt, ClosedAt: closedAt}, nil
@@ -1464,7 +1471,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		if sha == "" {
 			return nil, nil
 		}
-		return PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha}, nil
+		reason, _ := rawString(raw, "reason")
+		dequeued := PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha, Reason: reason}
+		if merged, _ := rawString(raw, "merged"); merged == "true" {
+			merge := mergedFact(repo, number, sha, base, raw)
+			dequeued.Merge = &merge
+		}
+		return dequeued, nil
 	case "review_requested", "review_request_removed":
 		// A review request opened or withdrawn moves what a `blocked` head's round waits on, and
 		// the read it asks for counts the requests; one with no head names none to read for.
@@ -1477,6 +1490,15 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 	default:
 		return nil, nil
 	}
+}
+
+// mergedFact is the merge a pull_request event that says `merged` reports: the merge commit, the
+// head and base the event names, and GitHub's merged_at.
+func mergedFact(repo string, number int, sha, base string, raw map[string]json.RawMessage) PullRequestMerged {
+	mergeSHA, _ := rawString(raw, "merge_commit_sha")
+	// A merged_at that is absent or does not parse is left zero (rawTimestamp).
+	mergedAt, _ := rawTimestamp(raw, "merged_at")
+	return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}
 }
 
 // linkName is the name a fact of pull request number of repository carries: the name the index
@@ -1566,20 +1588,20 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 		return nil, nil
 	}
 	named := repository.String()
+	before, _ := rawString(raw, "before")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		linked := false
 		if after != record.NoCommit {
 			named, linked = links.headLinked(named, branch)
 		}
 		if !linked {
-			return BasePush{Repo: repository.String(), Branch: branch, After: after}, nil
+			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
 	}
 	if after == record.NoCommit {
 		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")
-	before, _ := rawString(raw, "before")
 	sender, _ := rawString(raw, "sender")
 	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
 	if named != repository.String() {
@@ -1748,8 +1770,9 @@ func githubIdentity(raw map[string]json.RawMessage) (int, string, bool) {
 
 // rawCheckRuns reads a settlement's check runs, sorted by name: each entry's name and id, which
 // every run must carry, unique by name, or the list is not read at all and defect says why, and
-// the word GitHub gave the run (rawConclusionWord), which is optional and read apart from them, so
-// a word that is not one costs its run nothing but the word. unread names each word dropped.
+// the word GitHub gave the run (rawConclusionWord) and the App that posted it (rawAppID), each
+// optional and read apart from them, so a word or an App that is not one costs its run nothing but
+// that word or App. unread names each word and each App dropped.
 func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []string, defect string) {
 	if value == nil {
 		return nil, nil, "is absent"
@@ -1758,6 +1781,7 @@ func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []str
 		Name       string          `json:"name"`
 		ID         int64           `json:"id"`
 		Conclusion json.RawMessage `json:"conclusion"`
+		AppID      json.RawMessage `json:"app_id"`
 	}
 	if err := json.Unmarshal(value, &incoming); err != nil {
 		return nil, nil, "does not parse as a list of check runs, each a name and an id"
@@ -1782,10 +1806,32 @@ func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []str
 		if unreadable != "" {
 			unread = append(unread, "check_runs["+item.Name+"].conclusion "+unreadable+": the run is named by its conclusion")
 		}
-		runs = append(runs, record.AttemptRun{Name: item.Name, ID: item.ID, GitHubConclusion: word})
+		app, unreadable := rawAppID(item.AppID)
+		if unreadable != "" {
+			unread = append(unread, "check_runs["+item.Name+"].app_id "+unreadable+": the run is read with no App")
+		}
+		runs = append(runs, record.AttemptRun{Name: item.Name, ID: item.ID, GitHubConclusion: word, AppID: app})
 	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i].Name < runs[j].Name })
 	return runs, unread, ""
+}
+
+// rawAppID reads one check run's optional App id, a whole number above 0 as GitHub gives an App's
+// id. An absent or null App is no App and no defect. Anything else is dropped, and defect says
+// what it was without quoting it, since the run's App is read into the texts the roles read
+// (workflow's wakeOnSettlement) and only a number may reach them.
+func rawAppID(value json.RawMessage) (app int64, defect string) {
+	if value == nil || string(value) == "null" {
+		return 0, ""
+	}
+	app, ok := rawInt64Value(value)
+	if !ok {
+		return 0, fmt.Sprintf("is %d bytes that are no whole number", len(value))
+	}
+	if app <= 0 {
+		return 0, fmt.Sprintf("is %d, not above 0", app)
+	}
+	return app, ""
 }
 
 // conclusionWord is the form of a word the daemon keeps as the one GitHub gave a check run:

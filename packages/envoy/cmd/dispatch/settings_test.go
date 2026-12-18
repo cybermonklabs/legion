@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -466,7 +467,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.SigningKey = testSigningKey
 	}
 	if built.People == nil {
-		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
+		built.People = peoplestore.NewPgPeopleStore(nil, built.SigningKey, nil)
 	}
 	if built.Sessions == nil {
 		built.Sessions = currentSessions{}
@@ -493,7 +494,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 // test can date a confirmation back in SQL (ageConfirmation): the store dates every confirmation
 // by the database's clock.
 type testPeople struct {
-	*store.PgPeopleStore
+	*peoplestore.PgPeopleStore
 	pool *store.Pool
 }
 
@@ -502,7 +503,7 @@ type testPeople struct {
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
 	pool := storetest.Open(t).Pool
-	return testPeople{PgPeopleStore: store.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
+	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
 }
 
 // currentSessions is a session store holding every login's session at generation 0, as a fresh
@@ -911,19 +912,18 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's nine values, each duration and count of
+// (newDocumentService, through documentDeps): boot's seven values, each duration and count of
 // them distinct and each flag set, are each found on the dependencies the service is built from.
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
-		SettleDelay:             11 * time.Second,
-		MarkWait:                12 * time.Second,
-		UnrecordedMarkTTL:       13 * time.Second,
-		EditNoticeQuiet:         14 * time.Second,
-		MaxLiveRooms:            15,
-		MaxDocConnections:       16,
-		TestHooksEnabled:        true,
-		TaskProgressMaintenance: 17 * time.Second,
+		SettleDelay:       11 * time.Second,
+		MarkWait:          12 * time.Second,
+		UnrecordedMarkTTL: 13 * time.Second,
+		EditNoticeQuiet:   14 * time.Second,
+		MaxLiveRooms:      15,
+		MaxDocConnections: 16,
+		TestHooksEnabled:  true,
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -937,7 +937,6 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
 		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
-		{"TaskProgressMaintenance", got.TaskProgressMaintenance, boot.TaskProgressMaintenance},
 	} {
 		if field.got != field.want {
 			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)
