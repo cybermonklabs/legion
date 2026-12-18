@@ -81,6 +81,18 @@ func (g *connectionGate) wait(ctx context.Context) error {
 	}
 }
 
+// held reports whether a dial would wait at the gate now.
+func (g *connectionGate) held() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-g.open:
+		return false
+	default:
+		return true
+	}
+}
+
 // WithConnectionGate gives the pools Open creates a gate a test harness holds while it replaces
 // the database under the server (HoldConnectionsForTest, ReleaseConnectionsForTest). Every
 // connection opened from the shared pool's configuration dials through the gate: the shared
@@ -127,6 +139,18 @@ func (p *Pool) ReleaseConnectionsForTest() error {
 	p.resetConnections()
 	p.gate.release()
 	return nil
+}
+
+// DatabaseHeld reports whether HoldConnectionsForTest holds the database now: false on a pool with
+// no gate, which is production's. The server's listeners redial at once while it is true
+// (pglisten.RedialAtOnceWhile), rather than after a second or more of backoff: the harness ends
+// their backends during the hold, and a listener that dials at once waits at the gate and
+// connects as the hold is released, to the database the harness put in place.
+func (p *Pool) DatabaseHeld() bool {
+	if p.gate == nil {
+		return false
+	}
+	return p.gate.held()
 }
 
 // resetConnections resets the shared pool and every separate pool opened so far.

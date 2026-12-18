@@ -4,6 +4,8 @@ import (
 	"container/list"
 	"net/http"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // holdDatabase is POST /api/v1/database/_test/hold and POST /api/v2/_test/database/hold: this
@@ -40,6 +42,18 @@ func (s *server) releaseDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	s.forgetDatabaseReads()
 	WriteJSON(w, http.StatusOK, testHookOK{})
+}
+
+// listenerBackoff is the redial wait of this process's own listeners - the delivery hub's, the
+// event stream relay's and the test hooks' fan-out's: none while holdDatabase holds the database,
+// and pglisten.RedialBackoff's otherwise (pglisten.RedialAtOnceWhile, store.Pool.DatabaseHeld).
+// The harness ends their backends during the hold, and a listener back only a second or more into
+// the next row would keep that row's page and the harness's next quiesce waiting on it. A server
+// with no store, as some tests build, never holds.
+func (s *server) listenerBackoff() func(attempt int) time.Duration {
+	return pglisten.RedialAtOnceWhile(func() bool {
+		return s.deps.Store != nil && s.deps.Store.Pool != nil && s.deps.Store.Pool.DatabaseHeld()
+	})
 }
 
 // forgetDatabaseReads drops every answer this process keeps from what it read of the database

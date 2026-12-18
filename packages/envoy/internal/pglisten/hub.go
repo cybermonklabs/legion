@@ -54,6 +54,9 @@ type Hub struct {
 	// redial among them. Nil, as every serving process leaves it, is clock.Real(). It is set
 	// before Run.
 	Clock clock.Clock
+	// Backoff is the Listener's Backoff, the wait before the attempt-th redial in a row; nil is
+	// RedialBackoff. It is set before Run.
+	Backoff func(attempt int) time.Duration
 
 	mu           sync.Mutex
 	started      bool
@@ -66,10 +69,9 @@ type Hub struct {
 	// touches it.
 	established bool
 
-	// listenIdle, pingTimeout and backoff are the Listener's; zero or nil is its default. A test
-	// of this package sets them before Run.
+	// listenIdle and pingTimeout are the Listener's; zero is its default. A test of this package
+	// sets them before Run.
 	listenIdle, pingTimeout time.Duration
-	backoff                 func(attempt int) time.Duration
 }
 
 // Handle registers onNotify for channel: the hub LISTENs on channel and calls onNotify with the
@@ -172,8 +174,8 @@ func (h *Hub) Run(ctx context.Context) {
 		// an established connection is lost.
 		Backoff: func(attempt int) time.Duration {
 			h.lost()
-			if h.backoff != nil {
-				return h.backoff(attempt)
+			if h.Backoff != nil {
+				return h.Backoff(attempt)
 			}
 			return RedialBackoff(attempt)
 		},

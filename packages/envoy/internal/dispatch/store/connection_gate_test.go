@@ -51,3 +51,27 @@ func TestAPoolWithNoGateRefusesTheHold(t *testing.T) {
 		t.Fatalf("release: %v, want ErrNoConnectionGate", err)
 	}
 }
+
+// DatabaseHeld is true from the hold to the release, and never on a pool with no gate, which is
+// production's: the server's listeners redial at once only while it is true.
+func TestDatabaseHeldIsTrueFromTheHoldToTheRelease(t *testing.T) {
+	if (&Pool{}).DatabaseHeld() {
+		t.Fatal("a pool with no gate reads held")
+	}
+	pool := &Pool{gate: newConnectionGate()}
+	if pool.DatabaseHeld() {
+		t.Fatal("a pool whose gate was never held reads held")
+	}
+	if err := pool.HoldConnectionsForTest(); err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	if !pool.DatabaseHeld() {
+		t.Fatal("a held pool reads not held")
+	}
+	if err := pool.ReleaseConnectionsForTest(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if pool.DatabaseHeld() {
+		t.Fatal("a released pool reads held")
+	}
+}

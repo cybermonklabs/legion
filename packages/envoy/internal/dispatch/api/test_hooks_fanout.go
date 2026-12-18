@@ -153,6 +153,7 @@ func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
 		Dial:     fanout.dial,
 		Channels: []string{testHooksChannel, testHookAcksChannel},
 		OnNotify: fanout.onNotify,
+		Backoff:  s.listenerBackoff(),
 	}
 	fanout.running.Add(1)
 	go func() { defer fanout.running.Done(); listener.Run(lifetime) }()

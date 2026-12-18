@@ -484,6 +484,7 @@ func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *delive
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
 			return s.deps.Store.Pool.Listener(ctx)
 		},
+		backoff: s.listenerBackoff(),
 	}
 }
 

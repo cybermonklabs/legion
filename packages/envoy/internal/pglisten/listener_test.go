@@ -757,6 +757,23 @@ func TestTheListenerBacksOffFromOneSecondToThirtyWithJitter(t *testing.T) {
 	}
 }
 
+// RedialAtOnceWhile waits nothing before any redial while held reports true, and RedialBackoff's
+// wait, from 1 s to 1.5 s for the first redial, once it reports false.
+func TestRedialAtOnceWhileWaitsNothingWhileHeld(t *testing.T) {
+	t.Parallel()
+	held := true
+	backoff := RedialAtOnceWhile(func() bool { return held })
+	for attempt := 1; attempt <= 3; attempt++ {
+		if wait := backoff(attempt); wait != 0 {
+			t.Fatalf("redial %d while held waits %v, want none", attempt, wait)
+		}
+	}
+	held = false
+	if wait := backoff(1); wait < time.Second || wait > 1500*time.Millisecond {
+		t.Fatalf("the first redial once released waits %v, want RedialBackoff's [1s, 1.5s]", wait)
+	}
+}
+
 // A listener that names channels and leaves OnNotify nil drops what arrives on them and lives:
 // OnNotify is nil-checked where OnConnected is, so the caller loses its notifications and
 // nothing else - the connection it heard them on is still the one it waits and pings on.

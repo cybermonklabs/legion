@@ -282,6 +282,7 @@ func (o *Outbox) listen(ctx context.Context) {
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
 		Channels: []string{eventsChannel, duty.HoldReleasedChannel},
+		Backoff:  o.deps.ListenBackoff,
 		OnConnected: func() {
 			o.signal()
 			o.signalStandby()

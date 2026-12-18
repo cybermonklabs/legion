@@ -406,6 +406,7 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 		Dial:        dial,
 		Channels:    []string{EventsChannel},
 		Clock:       r.clock,
+		Backoff:     r.server.listenerBackoff(),
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}

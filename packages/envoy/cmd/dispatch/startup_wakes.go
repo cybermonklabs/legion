@@ -39,6 +39,7 @@ func (startup *startupState) configureWakes() {
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
 			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
 		},
+		Backoff: pglisten.RedialAtOnceWhile(database.Pool.DatabaseHeld),
 	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake <-chan struct{}

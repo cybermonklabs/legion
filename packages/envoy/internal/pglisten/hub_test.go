@@ -70,7 +70,7 @@ func (p *hubProbe) dialed() int {
 func onFake(hub *Hub) *clocktest.Fake {
 	fake := clocktest.New(fakeStart)
 	hub.Clock = fake
-	hub.backoff = func(int) time.Duration { return testBackoff }
+	hub.Backoff = func(int) time.Duration { return testBackoff }
 	return fake
 }
 
