@@ -240,8 +240,79 @@ def seed_bucket(row, text):
     return "ambiguous" if match in helpers["ambiguous"] else "seed"
 
 
-def read_log(path, row_of, shapes, shape_all):
-    """Two passes over one server log. row_of(app) gives the Row of an entry, or None."""
+class Own:
+    """A target's own server: every entry is its binary's."""
+
+    def __init__(self, row):
+        self.one = row
+
+    def note(self, app, db, text, stamp):
+        pass
+
+    def row(self, app, db, stamp):
+        return self.one
+
+
+class Shared:
+    """The Job's shared server. An entry is the binary its application_name names (PGAPPNAME, the
+    label's last 63 bytes); psql's are the Job's own. An entry under another name (a child process
+    a test starts with an environment of its own, or a helper that sets its own application_name)
+    is the binary that alone named the database it ran in, or created it, under its label. Dispatch's
+    storetest names its template hold connection 'storetest template <pid>' (storetest/server_template.go)
+    and opens it in TestMain, before the binary's first test: that connection is the binary whose
+    first labelled statement in a dispatch_ database comes first after the hold's first statement,
+    within ten minutes. Any other is unattributed."""
+
+    def __init__(self, rows, job):
+        self.by_tail = {label[-63:]: row for label, row in rows.items()}
+        self.job = job
+        self.owners = collections.defaultdict(set)
+        self.families = collections.defaultdict(set)
+        self.spans = {}
+        self.first_dispatch = {}
+        self.first_other = {}
+        self.holds = {}
+
+    def labelled(self, app):
+        return self.job if app == "psql" else self.by_tail.get(app)
+
+    def note(self, app, db, text, stamp):
+        row = self.labelled(app)
+        if row is None:
+            self.first_other.setdefault(app, parse_time(stamp))
+            return
+        if row is self.job:
+            return
+        if db.startswith("dispatch_"):
+            self.first_dispatch.setdefault(id(row), (parse_time(stamp), row))
+        self.owners[db].add(id(row))
+        self.families[db.split("_")[0]].add(id(row))
+        if CREATE.match(text):
+            m = CLONE_NAMES.match(text) or re.match(r'\s*create\s+database\s+"?([A-Za-z0-9_]+)', text, re.I)
+            if m:
+                self.owners[m.group(1)].add(id(row))
+        t = parse_time(stamp)
+        span = self.spans.get(id(row))
+        self.spans[id(row)] = (min(span[0], t), max(span[1], t), row) if span else (t, t, row)
+
+    def row(self, app, db, stamp):
+        row = self.labelled(app)
+        if row is not None:
+            return row
+        owners = self.owners.get(db, set())
+        if len(owners) == 1:
+            return self.spans[next(iter(owners))][2]
+        if app.startswith("storetest template ") and app in self.first_other:
+            if app not in self.holds:
+                t0 = self.first_other[app]
+                after = [(t, r) for t, r in self.first_dispatch.values() if t0 <= t <= t0 + timedelta(minutes=10)]
+                self.holds[app] = min(after, key=lambda x: x[0])[1] if after else None
+            return self.holds[app]
+        return None
+
+
+def read_log(path, resolver, shapes, shape_all):
+    """Two passes over one server log; resolver (Own or Shared) gives each entry's Row, or None."""
     per_db = collections.Counter()
     last_write = {}
     for e in durations(path):
@@ -250,6 +321,7 @@ def read_log(path, row_of, shapes, shape_all):
             per_db[db] += 1
             if TEMPLATE_DB.match(db) and VERSION_WRITE.search(text):
                 last_write[db] = (per_db[db], e[7])
+            resolver.note(e[3], db, text, e[1])
     per_db.clear()
     requesters = []  # (start, end, row)
     checkpoints = []
@@ -265,7 +337,7 @@ def read_log(path, row_of, shapes, shape_all):
             continue
         if e[0] == "failed":
             _, stamp, db, app, seconds, text, pid = e
-            row = row_of(app)
+            row = resolver.row(app, db, stamp)
             bucket = bucket_of(db, text, per_db[db], pid, last_write)
             if bucket == "test" and row is not None:
                 bucket = seed_bucket(row, text)
@@ -288,7 +360,7 @@ def read_log(path, row_of, shapes, shape_all):
         end = parse_time(stamp)
         start = end - timedelta(milliseconds=ms)
         bucket = bucket_of(db, text, per_db[db], pid, last_write)
-        row = row_of(app)
+        row = resolver.row(app, db, stamp)
         if bucket == "test" and row is not None and row.seed_helpers:
             bucket = seed_bucket(row, text)
         if row is None:
@@ -377,13 +449,12 @@ def main():
         own += [(row, log) for log in sorted(test_log.parent.glob("test.outputs/**/postgres-*.log"))]
     servers = []
     for row, log in own:
-        summary, _ = read_log(log, lambda app, row=row: row, shapes, True)
+        summary, _ = read_log(log, Own(row), shapes, True)
         summary["kind"], summary["target"] = "own", row.label
         servers.append(summary)
-    by_tail = {label[-63:]: row for label, row in rows.items()}
     job = rows[JOB] = Row(JOB)
     for log in sorted(out.glob("shared-server/*")):
-        summary, requested = read_log(log, lambda app: job if app == "psql" else by_tail.get(app), shapes, False)
+        summary, requested = read_log(log, Shared({k: v for k, v in rows.items() if k != JOB}, job), shapes, False)
         summary["kind"] = "shared"
         servers.append(summary)
         for row in rows.values():

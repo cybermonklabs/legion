@@ -30,6 +30,10 @@ export PATH="$bin:$PATH"
   echo "started $(date -u +%FT%TZ)"
 } | tee "$out/run.txt"
 
+# As each CI leg does before its tests: main's history and the release tags, without their files,
+# which the two-build targets read for the previous release.
+.github/scripts/fetch-main-history.sh 2>&1 | tee -a "$out/run.txt" || echo "history fetch failed" | tee -a "$out/run.txt"
+
 bazel=(bazel --output_user_root=/work/bazel-root)
 status=0
 "${bazel[@]}" test --config=ci --nocache_test_results --nozip_undeclared_test_outputs \
