@@ -407,13 +407,17 @@ func (l *listenerSender) deliverWorkflowJob(t testing.TB, publish telemetrytest.
 		t.Fatalf("%s: %v", publish.Path, err)
 	}
 	mark := l.postGitHub(t, publish.Path, contracts.GithubWorkflowJob, publish.Delivery, body)
-	line := testwait.Until(t, "the listener's CI lane to log its line for delivery "+publish.Delivery, func() ([]string, bool) {
-		for line := range strings.SplitSeq(l.listener.Output.String()[mark:], "\n") {
-			if match := ciLaneLine.FindStringSubmatch(line); match != nil && match[2] == publish.Delivery {
-				return match, true
+	// The route writes its line before it answers, so a minute is ample; a listener whose CI lane
+	// is off writes none, and the wait fails at the minute.
+	var line []string
+	testwait.Eventually(t, "the listener's CI lane to log its line for delivery "+publish.Delivery, func() bool {
+		for text := range strings.SplitSeq(l.listener.Output.String()[mark:], "\n") {
+			if match := ciLaneLine.FindStringSubmatch(text); match != nil && match[2] == publish.Delivery {
+				line = match
+				return true
 			}
 		}
-		return nil, false
+		return false
 	})
 	result := line[1]
 	sequence, err := strconv.ParseUint(line[4], 10, 64)
