@@ -4019,7 +4019,14 @@ function rpcRun(
     poll = 0.3,
     sessions,
     notice,
-  }: { thens?: string[]; check?: string; bound?: number; poll?: number; sessions?: string; notice?: string } = {}
+  }: {
+    thens?: string[];
+    check?: string;
+    bound?: number;
+    poll?: number;
+    sessions?: string;
+    notice?: string;
+  } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
@@ -4430,7 +4437,13 @@ describe("launch_rpc", () => {
   // waits its 30 s bound and ends exit=bound.
   test("a catch-up publisher that fails fails the run at once, naming its log", () => {
     const started = Date.now();
-    const run = rpcRun("rpc-notice-fails", {}, [], {}, { notice: "echo 'the listener answered HTTP 403'; exit 3" });
+    const run = rpcRun(
+      "rpc-notice-fails",
+      {},
+      [],
+      {},
+      { notice: "echo 'the listener answered HTTP 403'; exit 3" }
+    );
     const notice = path.join(run.evidence, "logs/notice.log");
     expect({ code: run.code, out: run.out, log: readFileSync(notice, "utf8") }).toEqual({
       code: 1,

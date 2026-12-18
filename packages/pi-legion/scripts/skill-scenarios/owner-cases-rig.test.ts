@@ -2118,7 +2118,12 @@ describe("owner_cases_publish_notice", () => {
     const answer = new RegExp(
       String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ the owner's catch-up publish to ${TOPIC.replaceAll(".", "\\.")} answered HTTP (\d+)$`
     );
-    expect(result.stdout.trim().split("\n").map((line) => answer.exec(line)?.[1])).toEqual(["404", "200"]);
+    expect(
+      result.stdout
+        .trim()
+        .split("\n")
+        .map((line) => answer.exec(line)?.[1])
+    ).toEqual(["404", "200"]);
     expect(auths).toEqual([
       `Authorization: Bearer ${ENVOY_TOKEN}`,
       `Authorization: Bearer ${ENVOY_TOKEN}`,
