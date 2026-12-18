@@ -3289,14 +3289,16 @@ A process that finds it held tries again
   A test process can replace the pass bound with `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE`, while the loop keeps its interval.
 
 - The GitHub rate reading (`runRateReading`, `cmd/dispatch/ratereading.go`) reads each live App installation at start, then every 10 minutes (`githubrate.Interval`).
-  It also reads in the last minute before a counter reset (`githubrate.LastMinute`).
-  The next pass is due at the earliest of the interval or 45 seconds before a known reset not yet tried in its last minute (`githubrate.BeforeReset`).
+  It also reads in the last minute before each counter reset (`githubrate.LastMinute`).
+  GitHub keeps several windows of one installation's counter at once, each with its own reset, and the endpoint chooses which window charges a call.
+  So the reading holds the reset of every live window of each counter in the process's `githubrate.Counter`, and the reset its own answer named, idle or not (`githubrate.Resets`), and takes a line in the last minute of each.
+  The next pass is due at the earliest of the interval or 45 seconds before a held reset not yet tried in its last minute (`githubrate.BeforeReset`).
   If such a reset is already inside its last minute, the next pass is due at once (`githubrate.Next`).
   So a pass that read an installation outside a counter's last minute and ended inside it is followed at once by a pass that reads that installation there.
-  A successful reading replaces a counter's previous reset, and a failed reading keeps it.
+  A successful reading replaces a counter's resets with the ones it reads, and a failed reading keeps the resets read before.
   The reading drops a reset when it passes or when the installation is suspended or no longer listed.
   A reset is tried once a line of its installation is written in its last minute, whether or not that line read the counter (a refused read, or a refused installation list, inside the minute counts too), and a tried reset asks for no more passes, even if GitHub's next answer names it a second later; a failure inside the last minute therefore leaves that hour with no last-minute reading of the counter, rather than asking GitHub again in a loop until the reset.
-  Each installation's `before_reset` is true only when its line was written in the last minute before one of that installation's own known resets (`githubrate.InLastMinute`): the resets this reading read, and for a counter it did not read, the reset read before.
+  Each installation's `before_reset` is true only when its line was written in the last minute before one of that installation's own resets (`githubrate.Resets`): those of every live window of either counter and of the reading's own answers, and for a counter it did not read, the resets read before.
   So a failed reading in a last minute, a refused mint or a read GitHub answered with no counter, is a `before_reset` line carrying its `error`, which says that minute was tried and read nothing; an installation with no known reset says false on a failed reading.
   A pass reads every live installation, starting with the installations that have an untried reset in its last minute.
   GitHub announces no counter, so nothing replaces the timer.
@@ -3307,7 +3309,7 @@ A process that finds it held tries again
     It reads that counter on the first repository `GET /installation/repositories?per_page=1` lists, and remembers the repository until GitHub answers it `404`.
     It reads the GraphQL counter from `resources.graphql` of `GET /rate_limit`.
     Those three reads are sent whatever `github_rate_limits` holds the installation to (`githubapp.Client.ReadPastHold`), since the installation it holds is one that spent its budget, and the reading before the reset is the one that must say so: about 6 + 2N core calls an hour of a held installation from each process, N being the App's installations.
-    A limit GitHub answers one of them with is still recorded there, so every other read of the installation stays held.
+    A limit GitHub answers one of them with is still recorded there, under the window that refused where the refusal names one, so every other call whose route last answered on that window stays held.
     A secondary limit is the one hold the reading obeys, since GitHub asks a client to send nothing while one holds and may ban an integration that goes on: once GitHub answers any call of the process with an installation's token with one, the process's `githubrate.Counter` notes it until the end GitHub asked for (`Retry-After`, else a minute, at most an hour), and the reading sends that installation nothing until then (`githubapp.Client.SecondaryUntil`).
     A primary limit holds no reading, since its refusal still names the spent counter.
     GitHub names the core counter in the headers of every answer, a refusal too, so a refused workflows read still gives it, and so does an answered listing that gives no repository to read it on: a refusal, no repository, a name that is no repository's, or a body that is no JSON.
