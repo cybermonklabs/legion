@@ -274,11 +274,11 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	if err != nil {
 		return nil, err
 	}
-	// Every trade of the account answers the same credential, an enrollment stays live up to a
-	// lease past that credential's expiry, and the broker refuses a new key for a runtime whose
-	// enrollment is live: so each key enrolls for a runtime of its own, this host and a random
-	// suffix, and neither a registration after the credential expired nor a restart waits out
-	// the old lease.
+	// Each registration trades with a new key, and the broker keys a machine's credential by its
+	// account and key, so the new session never meets the enrollment of the old. The broker refuses
+	// a second key for a runtime whose enrollment is live under one credential, so each key enrolls
+	// for a runtime of its own, this host and a random suffix, which keeps that true were a key
+	// ever used twice.
 	runtime := s.host + ":" + rand.Text()
 	body, err := json.Marshal(map[string]string{"kind": "session", "runtime_id": runtime, "thumbprint": thumbprint})
 	if err != nil {

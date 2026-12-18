@@ -279,14 +279,16 @@ func (r *Rig) EndSessions() {
 	}
 }
 
-// ExpireCredential ends the credential account's trades hold, now, as the expiry of the Google
-// identity token it was traded for ends it. Each session it enrolled stays live until its lease
-// lapses, but its renewal is refused ENROLLMENT_NOT_LIVE; the next trade makes it live again.
+// ExpireCredential ends every credential of account, now, as the expiry of the Google identity
+// token each was traded for ends it. Each session such a credential enrolled stays live until its
+// lease lapses, but its renewal is refused ENROLLMENT_NOT_LIVE.
 func (r *Rig) ExpireCredential(account string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c := r.credentials[r.credentialOf[account]]; c != nil {
-		c.expires = time.Now()
+	for subject, id := range r.credentialOf {
+		if strings.HasPrefix(subject, account+"#") {
+			r.credentials[id].expires = time.Now()
+		}
 	}
 }
 
@@ -409,8 +411,9 @@ func (r *Rig) serveBroker(w http.ResponseWriter, req *http.Request) {
 
 // serveTrade is the exchange of a machine's Google identity token: a DPoP proof of the key the
 // credential is bound to, a session name, and a token minted for Audience of a listed account.
-// Each account holds one credential, which every trade of it binds to the trade's key and makes
-// live for credentialLife again: every trade answers the same credential id.
+// A machine's credential is keyed by its account and the trade's key, as the broker's machine
+// subject is: a trade with a new key mints a new credential, and a trade with the same key makes
+// its credential live for credentialLife again.
 func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	stall, stalled := r.stall, r.stalled
@@ -453,10 +456,11 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	r.trades++
-	id, traded := r.credentialOf[account]
+	machine := account + "#" + thumbprint
+	id, traded := r.credentialOf[machine]
 	if !traded {
 		id = fmt.Sprintf("credential-%d", len(r.credentialOf)+1)
-		r.credentialOf[account] = id
+		r.credentialOf[machine] = id
 	}
 	r.credentials[id] = &credential{thumbprint: thumbprint, service: service, expires: time.Now().Add(credentialLife)}
 	r.mu.Unlock()

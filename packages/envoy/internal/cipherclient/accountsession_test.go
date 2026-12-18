@@ -104,10 +104,9 @@ func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) 
 }
 
 // The credential a trade mints ends with the Google identity token it was traded for, while the
-// session it enrolled stays live until its lease lapses: the broker refuses that session's renewal
-// ENROLLMENT_NOT_LIVE, and every trade of the account answers the same credential, under which
-// it refuses a new key ALREADY_ENROLLED for a runtime whose enrollment is still live. So the grant
-// after the credential ended registers a session under a runtime of its own, and is released.
+// session it enrolled stays live until its lease lapses, and the broker refuses that session's
+// renewal ENROLLMENT_NOT_LIVE. So the grant after the credential ended trades again with a new key,
+// which mints a new credential, registers a session under it, and is released.
 func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
 	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	const name = "PROFILE_A"
