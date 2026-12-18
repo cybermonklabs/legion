@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -73,9 +74,9 @@ type startupState struct {
 	giveWays indexupkeep.GiveWays
 
 	signIn          *oidc.CodeFlow
-	people          *store.PgPeopleStore
+	people          *peoplestore.PgPeopleStore
 	signingKey      auth.SigningKeys
-	sessions        *store.PgSessionStore
+	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
 	broker          *events.Broker
 	documentService *docs.Service
@@ -106,7 +107,7 @@ type startupState struct {
 	ciReconcileInterval time.Duration
 	ciInstance          *registeredInstance
 	reconciler          *cireconcile.Reconciler
-	windowRecords       *windowCIRecords
+	windowRecords       delivery.CIRecords
 	reconcile           *delivery.Reconcile
 
 	waitIntakes func()
