@@ -337,6 +337,27 @@ test("lines at a commit are drawn again an hour later while their authority rema
   expect(route).toHaveBeenCalledTimes(1);
 });
 
+test("a link at a 64-digit commit reads as a commit", async () => {
+  setGitHubSnippetReader("sha256-commit-lines-reader");
+  const start = Date.now();
+  setSystemTime(start);
+  // A SHA-256 repository's commit, which a link may write in either case, as one of SHA-1's.
+  const commit = "d3086fc13819f64ed130eb6e6faeecd99fa36010867d2a58eba7a848807af612";
+  const lines = { commit, lines: ["one", "two"], path: "notes.txt" };
+  const links = [commit, commit.toUpperCase()].map((ref) => {
+    const link = parseGitHubLineLink(`https://github.com/acme/widgets/blob/${ref}/notes.txt#L1-L2`);
+    if (link === undefined) throw new Error(`the link at ${ref} reads as no line link`);
+    return link;
+  });
+  const route = routeAnswering({ snippet: lines }, { snippet: lines });
+  for (const link of links) expect(await drawnFor(link), link.blob).toEqual(lines);
+  expect(route).toHaveBeenCalledTimes(2);
+  // An hour on, past a branch's time, the lines at a commit are drawn again with no read.
+  setSystemTime(start + AN_HOUR_MS);
+  for (const link of links) expect(await drawnFor(link), link.blob).toEqual(lines);
+  expect(route).toHaveBeenCalledTimes(2);
+});
+
 test("a link mounted after its repository was invalidated reads again rather than join the read begun before, which answers its own drawing null", async () => {
   setGitHubSnippetReader("invalidated-read-reader");
   const old = Promise.withResolvers<GitHubSnippetRead>();

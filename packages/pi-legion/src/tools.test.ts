@@ -703,12 +703,29 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "reviewAssign",
     { grantId: "grant-208", issue: "LEGION-209", repo: "acme/widgets", pullRequest: 42, head },
   ]);
+  // A SHA-256 repository's head has 64 digits.
+  const head64 = "2a1f4d794c305a3a49cfd5fbc149f8ffe89eafa3e1c00a447a2d90ac64fe0984";
+  await expect(run(architect, { ...assignment, head: head64 })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual([
+    "reviewAssign",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-209",
+      repo: "acme/widgets",
+      pullRequest: 42,
+      head: head64,
+    },
+  ]);
   const beforeRefusedAssignments = calls.length;
   for (const [refused, words] of [
     [{ pull_request: 0 }, "assign_review's pull_request is the pull request's number"],
     [{ pull_request: "42" }, "assign_review's pull_request is the pull request's number"],
-    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's full 40-character"],
-    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's full 40-character"],
+    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's full lower-case"],
+    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's full lower-case"],
+    [{ head: head64.slice(0, 63) }, "assign_review's head is the pull request's full lower-case"],
+    [{ head: head64.toUpperCase() }, "assign_review's head is the pull request's full lower-case"],
     [{ repo: " " }, "assign_review requires repo"],
   ] as const) {
     await expect(run(architect, { ...assignment, ...refused })).resolves.toMatchObject({
@@ -2430,12 +2447,12 @@ test("report_defect and withdraw_defect refuse each field they require by name, 
     [
       claimSession("implementer"),
       { ...DEFECT_REPORT, head: TIP.slice(0, 12) },
-      "report_defect's head is the 40-character lower-case commit",
+      "report_defect's head is the full lower-case commit id",
     ],
     [
       claimSession("architect"),
       { ...DEFECT_REPORT, head: TIP.toUpperCase() },
-      "report_defect's head is the 40-character lower-case commit",
+      "report_defect's head is the full lower-case commit id",
     ],
     [
       claimSession("architect"),
@@ -2639,7 +2656,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
     [
       paneJj(),
       paneDispatch([], async () => ({ ...RECORD, body: '{"schemaVersion":1}' })),
-      'the newest implement handoff of LEGION-208 (version 2) names no head: write the handoff again with `head` set to the 40-character lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded (`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`), then complete again',
+      'the newest implement handoff of LEGION-208 (version 2) names no head: write the handoff again with `head` set to the full lower-case commit id you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded (`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`), then complete again',
     ],
   ] as const;
   for (const [jj, latestHandoff, message] of reportRefusals) {

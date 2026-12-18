@@ -37,6 +37,7 @@ import { z } from "zod";
 import { EARLIER_PR, EARLIER_SESSION, OWNER_WALK_DIR, worldText } from "./owner-walk";
 import { Captured, OwnerWalkFixture } from "./owner-walk-contracts";
 import { type PlanTask, planTasks } from "./plan-tasks";
+import { commitId } from "./record-values";
 import { readRecordedPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
 import { blockAttributeText, OWNER_WALK_KINDS, type RecordedPlan } from "./scored-runs-contracts";
@@ -67,7 +68,7 @@ export async function ownerWalkIssues(
   }
   const recordFile = path.join(OWNER_WALK_DIR, "earlier-implement.json");
   const record = z
-    .looseObject({ head: z.string().regex(/^[0-9a-f]{40}$/) })
+    .looseObject({ head: commitId })
     .parse(JSON.parse(readFileSync(recordFile, "utf8")));
   const planned = worldText("issue.md");
   const texts = {
