@@ -1,5 +1,6 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
 # row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
@@ -18,13 +19,12 @@ bun_script_test(
     data = glob(["**"]),
 )
 
-# Job test-browser: the consumer page's browser rows (scripts/consumer-browser.sh): its production
-# build in Chromium and WebKit, from the checkout's install and the leg image's browsers. It keeps
-# the record ci-ok's browser row accounting owes the alone target e2e-project:design-consumer.
-step_test(
-    name = "consumer_browser",
-    timeout = "moderate",
-    command = ["scripts/consumer-browser.sh"],
+# The command consumer_browser runs from this directory of the checkout, after the tool wrapper:
+# scripts/consumer-browser.sh, the consumer page's production build in Chromium and WebKit.
+sh_binary(
+    name = "consumer_browser_command",
+    testonly = True,
+    srcs = ["//bazel/sh:checkout.sh"],
     data = glob([
         "consumer/**",
         "src/**",
@@ -32,10 +32,29 @@ step_test(
         "package.json",
         "playwright.config.ts",
         "scripts/consumer-browser.sh",
+        "scripts/row-lists.ts",
         "tsconfig.json",
-        "//:bun_install_inputs",
+        "//:bazel_pins",
     ],
-    directory = "packages/design",
+    tags = ["manual"],
+)
+
+# Job test-browser: the consumer page's browser rows, placed as packages/dispatch/BUILD.bazel places
+# its stub browser group: the declared Bun and install (bun_checkout), so Bazel may reuse the
+# result; browser, the browser image's container class, whose browsers PLAYWRIGHT_BROWSERS_PATH
+# names; exclusive, alone in its leg. e2e-lane and e2e-shard: the identity ci-ok's browser row
+# reader owes the records under, design-consumer-shard-1, a lane of this one target. It runs on
+# every route that selects it, pull requests and merge groups alike.
+with_tools_test(
+    name = "consumer_browser",
+    timeout = "moderate",
+    args = [
+        "--in",
+        "packages/design",
+        "--",
+        "scripts/consumer-browser.sh",
+    ],
+    cacheable = True,
     env_inherit = [
         "LANG",
         "LC_ALL",
@@ -43,13 +62,22 @@ step_test(
     ],
     tags = [
         "browser",
-        "e2e-project:design-consumer",
+        "cpu:4",
+        "e2e-lane:design-consumer",
+        "e2e-shard:1",
+        "exclusive",
         "no-sandbox",
+    ],
+    test = ":consumer_browser_command",
+    tools = [
+        "bun",
+        "bun_checkout",
     ],
 )
 
 # The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
-# whose exports map names them, and its tsconfig.json.
+# whose exports map names them, and its tsconfig.json. The proposed theme is the consumer page's
+# alone until Ask A, so a change to it reaches no importer's targets.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -60,6 +88,7 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "checks/fixtures/**",
+            "src/proposed-theme.css",
         ],
     ) + [
         "package.json",

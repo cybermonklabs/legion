@@ -40,7 +40,7 @@ export default defineConfig({
     { name: "webkit", use: { ...devices["Desktop Safari"] } },
   ],
   webServer: {
-    command: `bunx vite build --config consumer/vite.config.ts --emptyOutDir --outDir ${out} && bunx vite preview --config consumer/vite.config.ts --outDir ${out} --host 127.0.0.1 --port ${port}`,
+    command: `bun x vite build --config consumer/vite.config.ts --emptyOutDir --outDir ${out} && bun x vite preview --config consumer/vite.config.ts --outDir ${out} --host 127.0.0.1 --port ${port}`,
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
     timeout: 60_000,
