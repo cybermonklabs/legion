@@ -28,6 +28,7 @@ package api
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"maps"
 	"mime"
@@ -47,7 +48,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // tourStep is one call of one /api/v2 route the tour makes: the route, what the call needs made
@@ -274,6 +277,7 @@ func TestV2RouteTour(t *testing.T) {
 				var before map[string]string
 				if write {
 					awaitBackgroundWrites(t, tour.served)
+					awaitNoPendingIntent(t, tour.database)
 					before = databaseFingerprint(t, tour.database)
 				}
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
@@ -285,6 +289,7 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
+					awaitNoPendingIntent(t, tour.database)
 					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
 				}
 			})
@@ -389,7 +394,7 @@ func TestV2RouteTour(t *testing.T) {
 				if first.Code != step.Status {
 					t.Fatalf("the first send answered %d %s, want %d", first.Code, first.Body.String(), step.Status)
 				}
-				events := tour.eventCount(t, "", "")
+				events := tour.eventsBesideReceipts(t)
 				again := tour.send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
 				if route.Replay != nil || route.Reread != nil {
@@ -409,7 +414,7 @@ func TestV2RouteTour(t *testing.T) {
 					t.Fatalf("the repeat answered %d %s (replayed %v), want the first answer %d %s, replayed",
 						again.Code, again.Body.String(), replayed(again), first.Code, first.Body.String())
 				}
-				if after := tour.eventCount(t, "", ""); after != events {
+				if after := tour.eventsBesideReceipts(t); after != events {
 					t.Fatalf("the repeat appended %d events, want none", after-events)
 				}
 			})
@@ -886,4 +891,20 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 	}
 	contract.compiled[location] = schema
 	return schema
+}
+
+// awaitNoPendingIntent waits until the relay beside the tour's server has settled every delivery
+// intent of database: each settle writes its attempt, its intent, the receipt the attempt owes
+// and that receipt's graph rows on the relay's own goroutine (dispatch://INFRA-7343), so a
+// fingerprint taken while one is pending would read the settle as the write of the step between
+// two fingerprints. The tour's listener delivers every send, so each intent settles.
+func awaitNoPendingIntent(t *testing.T, database *store.Store) {
+	t.Helper()
+	testwait.Until(t, "every delivery intent of the tour settled (the pending ones)", func() (int, bool) {
+		var pending int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from delivery_intents where state = 'pending'`).Scan(&pending); err != nil {
+			t.Fatalf("count the pending delivery intents: %v", err)
+		}
+		return pending, pending == 0
+	})
 }

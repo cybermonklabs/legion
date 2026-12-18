@@ -23,7 +23,10 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 	for _, arm := range []string{"forms-drain", "block-index-drain"} {
 		t.Run(arm, func(t *testing.T) {
 			t.Parallel()
-			handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held(), documentClock: clocktest.Held()})
+			// No outbox beside the server (noRelay): the test holds the publication event's xmin to
+			// the transaction of the rows it wrote, and an outbox that records the event published
+			// rewrites that row in a transaction of its own (dispatch://INFRA-7343).
+			handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held(), documentClock: clocktest.Held(), noRelay: true})
 			service := deps.Docs.(*docs.Service)
 			createReferenceAPIProject(t, handler, "CORE")
 			createReferenceAPIProject(t, handler, "OPS")

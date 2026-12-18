@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -59,7 +57,9 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // retryMessageDelivery opens or resumes a delivery attempt of the targeted message the path's {id}
 // names, in mode delivery, for actor, once the route has read its body and resolved who acts: the
 // work of POST /api/v1/messages/{id}/deliveries and POST /api/v2/messages/{id}/deliveries. It
-// answers 201 the attempt as it settled, or the refusal.
+// answers 201 the attempt as the relay settled it within a second of the claim's commit, or
+// pending (R5, awaitRelayOutcome), or the refusal: the claim commits the attempt's delivery
+// intent, which the outbox relays, and nothing here calls the listener.
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
 	if !validDelivery(delivery) {
 		writeError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
@@ -76,17 +76,77 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
 		return
 	}
-	// The send outlives the request's connection, keeping its values and dropping its
-	// cancellation, as createStoredMessage's does: the attempt is committed before the listener
-	// call, a cut connection must not strand it, and one a process death strands the delivery
-	// sweep resumes. It carries the urgency of the attempt it resumes, and none on an attempt it
-	// opens: a Retry asks for none.
-	attempt, err := s.deliverMessage(context.WithoutCancel(r.Context()), message, delivery, actor, nil)
-	if err != nil {
+	var attempt model.MessageDelivery
+	var committed retriedIntent
+	if _, err := s.recordPendingMessageDelivery(r.Context(), message, actor, ResolvedMention{Delivery: delivery}, nil, 0,
+		func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error {
+			var err error
+			attempt, committed, err = s.commitMessageRetryIntent(ctx, tx, message, pending, superseded)
+			return err
+		},
+	); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The Retry waits for the relay's outcome of the attempt it took and answers that attempt as
+	// the relay settled it, or pending (R5, awaitRelayOutcome).
+	s.awaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
+		settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, message.ID, attempt.Attempt)
+		if err != nil {
+			return false, err
+		}
+		attempt = settled
+		return settled.State != model.DeliveryStatePending, nil
+	})
 	WriteJSON(w, http.StatusCreated, attempt)
+}
+
+// commitMessageRetryIntent is a message Retry's part of its claim transaction
+// (recordPendingMessageDelivery, unbound): it settles the intent of superseded, the attempt a
+// Retry in another mode failed, as that attempt's row now reads; reads the attempt pending took,
+// which the route answers; and commits that attempt's delivery intent under the message's first
+// event (commitRetryIntent), keyed as every send of the message in that mode is.
+func (s *server) commitMessageRetryIntent(
+	ctx context.Context, tx pgx.Tx, message model.Message, pending pendingMessageDelivery, superseded *model.MessageDelivery,
+) (model.MessageDelivery, retriedIntent, error) {
+	target := messageTarget(message.Target)
+	postKind, reason := model.IntentPostMessage, model.IntentReasonDirect
+	if message.BroadcastID != nil {
+		postKind, reason = model.IntentPostBroadcast, model.IntentReasonBroadcast
+	}
+	if superseded != nil {
+		if _, err := tx.Exec(ctx, `
+			update delivery_intents
+			set state = $5, last_error = $6, settled_at = now(), next_attempt_at = null
+			where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4 and state = 'pending'
+		`, postKind, message.ID, target, superseded.Attempt, superseded.State, superseded.Error); err != nil {
+			return model.MessageDelivery{}, retriedIntent{}, err
+		}
+	}
+	attempt, err := loadMessageDeliveryAttempt(ctx, tx, message.ID, pending.attempt)
+	if err != nil {
+		return model.MessageDelivery{}, retriedIntent{}, err
+	}
+	eventID, eventSeq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	if err != nil {
+		return model.MessageDelivery{}, retriedIntent{}, err
+	}
+	committed, err := s.commitRetryIntent(ctx, tx, deliveryIntentInsert{
+		postKind:      postKind,
+		postID:        message.ID,
+		target:        target,
+		attempt:       attempt.Attempt,
+		eventOwner:    messageEventOwnerKey(message, target),
+		addressee:     intentAddressee(target),
+		reason:        reason,
+		delivery:      attempt.Delivery,
+		connectedOnly: pending.connectedOnly,
+		dedupeID:      model.MessageIdempotencyKey(message.ID, attempt.Delivery),
+	}, eventID, eventSeq, pending.claimedAt)
+	if err != nil {
+		return model.MessageDelivery{}, retriedIntent{}, err
+	}
+	return attempt, committed, nil
 }
 
 // acceptedAsUserTurn is what an accepted attempt records it became: the session's own user turn.
@@ -282,7 +342,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	switch {
-	case sessionID != actor.ID:
+	case !attemptIsFor(sessionID, messageTarget(message.Target), actor.ID):
 		writeError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
 		return
 	case !direct:
@@ -372,7 +432,7 @@ type pendingMessageDelivery struct {
 	// which createStoredMessage writes from the request that stored the message, and attempt 1's
 	// again for every later one (insertMessageDeliveryAttempt). Every send of the attempt asks the
 	// listener for a session that is running now when it is set or the send is a model or thinking
-	// switch the session runs as its own turn (deliverMessageResuming, isSessionSwitch): a person's
+	// switch the session runs as its own turn (relayMessageIntent, isSessionSwitch): a person's
 	// own issue-less Send or Aside (not one an agent wrote for them), no broadcast's copy, whose
 	// body is one switch line. The listener then refuses a stopped target rather than storing the
 	// message for it, and no role is kept for its next holder either (publishForRole): attempt 1's
@@ -392,49 +452,6 @@ type pendingMessageDelivery struct {
 	message model.Message
 }
 
-// messageDeliveryRoute is what a targeted send resolves against the listener: the session a
-// resumable pending attempt is already pointed at, or the message's own target when there is no
-// such attempt or it was stranded before anything was resolved. A resumed attempt keeps its
-// recipient - it is the attempt the listener has already deduplicated under its idempotency key,
-// so re-pointing it at whoever holds the message's role now would deliver one attempt number to
-// two sessions and leave the first unable to answer the frame it was sent. The attempt read is
-// the one a bound sender (resumeAttempt > 0) owns, and otherwise the lowest pending one, which is
-// the one an unbound send resumes. This runs with nothing held, before the resolution;
-// recordPendingMessageDelivery re-reads the attempt under the message's lock and redoes the pair
-// when the row it locked names a different recipient.
-//
-// A send bound to resumeAttempt routes by that attempt alone, whoever holds it, as its claim
-// judges its recipient: routed by the oldest pending attempt instead - one a later retry overtook,
-// pinned to the session that held the message's role then - it would never match its own attempt,
-// and an owed attempt would be refused its send on every pass of the delivery sweep.
-func (s *server) messageDeliveryRoute(ctx context.Context, message model.Message, resumeAttempt int) (string, error) {
-	var pinned string
-	var lapsed bool
-	var err error
-	if resumeAttempt > 0 {
-		lapsed = true
-		err = s.deps.Store.Pool.QueryRow(ctx, `
-			select session_id from message_deliveries
-			where message_id = $1 and attempt = $2 and state = 'pending'
-		`, message.ID, resumeAttempt).Scan(&pinned)
-	} else {
-		err = s.deps.Store.Pool.QueryRow(ctx, `
-			select session_id, `+model.DeliveryClaimFreeSQL+`
-			from message_deliveries
-			where message_id = $1 and state = 'pending'
-			order by attempt
-			limit 1
-		`, message.ID).Scan(&pinned, &lapsed)
-	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
-	}
-	if err != nil || !lapsed || pinned == "" {
-		return messageTarget(message.Target), nil
-	}
-	return "session:" + pinned, nil
-}
-
 // recordPendingMessageDelivery is the claim transaction of a targeted delivery: it locks the
 // message, settles which attempt this send owns and commits it as pending, all before the
 // listener send, so the send holds no pooled connection. The locked rows re-verify the
@@ -447,6 +464,14 @@ func (s *server) messageDeliveryRoute(ctx context.Context, message model.Message
 // attempt rather than resuming it, and opens an attempt of its own pinned to the session that
 // attempt named - the recipient the resolution was taken for, whatever the message's target
 // says now.
+//
+// retry is the Retry route's (retryMessageDelivery) and nil for every other caller. An unbound
+// call given one resolves nothing before the lock, since the outbox's relay resolves the attempt's
+// recipient when it sends: its recipient is the one the locked rows name, as a resolution taken
+// for that recipient would name it, so no resolution of it can be stale. Once the call has taken
+// or opened its attempt it runs retry before the commit, so the route commits that attempt's
+// delivery intent beside it (commitMessageRetryIntent), with superseded the attempt a mode change
+// failed, and builds no frame: a Retry sends nothing. A bound call never runs it.
 func (s *server) recordPendingMessageDelivery(
 	ctx context.Context,
 	message model.Message,
@@ -454,6 +479,7 @@ func (s *server) recordPendingMessageDelivery(
 	resolved ResolvedMention,
 	replyThread *messageReplyThread,
 	resumeAttempt int,
+	retry func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error,
 ) (pendingMessageDelivery, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -585,6 +611,10 @@ func (s *server) recordPendingMessageDelivery(
 		if stranded.SessionID != "" {
 			recipient = "session:" + stranded.SessionID
 		}
+		if retry != nil {
+			resolved.Target, resolved.attemptSessionID = recipient, stranded.SessionID
+			pending.resolved = resolved
+		}
 		if recipient != resolved.Target {
 			return pendingMessageDelivery{}, errStaleResolution
 		}
@@ -639,6 +669,10 @@ func (s *server) recordPendingMessageDelivery(
 		// No attempt is pending, or a live sender holds the one that is, so this send opens an
 		// attempt of its own rather than two senders driving the same one. The message row is
 		// locked, so the highest attempt cannot move between reading it and inserting beside it.
+		if retry != nil {
+			resolved.Target = target
+			pending.resolved = resolved
+		}
 		if target != resolved.Target {
 			return pendingMessageDelivery{}, errStaleResolution
 		}
@@ -646,7 +680,18 @@ func (s *server) recordPendingMessageDelivery(
 			return pendingMessageDelivery{}, err
 		}
 	}
-	if err := finishPendingMessageDelivery(ctx, tx, s, message, replyThread, &pending); err != nil {
+	if retry != nil {
+		var failed *model.MessageDelivery
+		if superseded != nil {
+			failed = &stranded
+		}
+		if err := retry(ctx, tx, pending, failed); err != nil {
+			return pendingMessageDelivery{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return pendingMessageDelivery{}, err
+		}
+	} else if err := finishPendingMessageDelivery(ctx, tx, s, message, replyThread, &pending); err != nil {
 		return pendingMessageDelivery{}, err
 	}
 	if superseded != nil {
@@ -657,14 +702,13 @@ func (s *server) recordPendingMessageDelivery(
 
 // openFirstMessageDeliveryAttempt is a bound sender's claim when its attempt is not a pending row:
 // bound to the first attempt of a message that has none, it opens that attempt, and otherwise the
-// attempt was settled or superseded and it is errAttemptNotPending. Two senders bind to a message's
-// first attempt before it exists - a repeat of a keyed send that found the message committed with
-// no attempt (sendHeldMessageOn) and the delivery sweep's resume of that keyed send, both of them
-// recoveries for a message an earlier release stored - and the message's
-// lock, which tx holds, makes whichever claims first open the attempt; the other then finds it
-// taken and sends nothing. No request's connected_only was recorded for a message that reaches
+// attempt was settled or superseded and it is errAttemptNotPending. Two senders can bind to a
+// message's first attempt before it exists - the delivery sweeps of two processes, each resuming a
+// keyed send whose message an earlier release stored with no attempt - and the message's lock,
+// which tx holds, makes whichever claims first open the attempt; the other then finds it taken and
+// sends nothing. No request's connected_only was recorded for a message that reaches
 // here, so the attempt it opens records none, and its send asks for a session running now only
-// when it is a switch the session runs as its own turn (deliverMessageResuming, isSessionSwitch).
+// when it is a switch the session runs as its own turn (relayMessageIntent, isSessionSwitch).
 func (s *server) openFirstMessageDeliveryAttempt(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -758,7 +802,7 @@ const supersededByModeChangeText = "superseded by a retry in another mode; it ma
 // is the only one that says whether it asks for a session running now (createStoredMessage), so a
 // Retry or a mode change of a message that asked it asks it again, and the listener stores nothing
 // for a stopped session. The switch rule is no row's (pendingMessageDelivery.connectedOnly): each
-// send judges it in its own mode (deliverMessageResuming, isSessionSwitch), so a Retry or a Use
+// send judges it in its own mode (relayMessageIntent, isSessionSwitch), so a Retry or a Use
 // Aside instead of a switch whose request asked nothing is refused for a stopped session and a
 // Use BTW instead of it is queued, whether this release wrote its attempt 1, an earlier release
 // wrote it with no column to write, or it has none and this opens it
@@ -802,252 +846,12 @@ func messageDeliveryReceipt(
 		})
 }
 
-// completeMessageDelivery is the settle transaction of a targeted delivery: it records what the
-// send did and appends the message.delivery receipt, holding no listener call. The attempt's
-// session is written back with the outcome, which changes it only for a send the listener refused
-// to a redirected session and for a publish for a role's holder whose answer names the session it
-// reached (deliverMessageResuming). A send that reported the copy the listener kept for a role
-// queued settles failed instead when the outbox has read the listener's notice that the copy
-// ended before this settle (settleDeliveryAttempt, keptDeliveryExpired), so the attempt ends
-// settled whichever came first.
-func (s *server) completeMessageDelivery(
-	ctx context.Context,
-	message model.Message,
-	actor model.Actor,
-	pending pendingMessageDelivery,
-	outcome sendOutcome,
-) (model.MessageDelivery, error) {
-	state, failure := deliveryOutcome(outcome.failure, outcome.queued)
-	// The attempt as this send reported it, the row it is about to write.
-	reported := model.MessageDelivery{
-		MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
-		SessionID: pending.resolved.attemptSessionID, EnvelopeID: outcome.envelopeID, State: state,
-		Duplicate: outcome.duplicate, Error: failure,
-	}
-	return s.settleMessageDelivery(ctx, message, actor, pending, reported,
-		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
-			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}
-			written, writtenFailure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, messageTarget(message.Target),
-				reported.State, reported.Error, reported.EnvelopeID)
-			if err != nil {
-				return model.MessageDelivery{}, err
-			}
-			return scanMessageDelivery(tx.QueryRow(ctx, `
-				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7, session_id = $8
-				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-				returning `+messageDeliveryColumns,
-				message.ID, pending.attempt, pending.claimedAt, envelopeID, written, writtenFailure, reported.Duplicate,
-				reported.SessionID,
-			))
-		},
-		// The session this attempt reached, in the transaction that records that it did and
-		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
-		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
-		// from this moment, a pending or failed one reached nobody and writes nothing.
-		func(b *store.WriteBatch, settled model.MessageDelivery) error {
-			return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent)
-		},
-	)
-}
-
-// settleMessageDelivery reads the actual attempt if settle is nil or did not write the row.
-// It then appends only the receipt still owed for a reply under this sender's claim.
-func (s *server) settleMessageDelivery(
-	ctx context.Context, message model.Message, actor model.Actor, pending pendingMessageDelivery,
-	reported model.MessageDelivery,
-	settle func(context.Context, pgx.Tx) (model.MessageDelivery, error),
-	stated func(*store.WriteBatch, model.MessageDelivery) error,
-) (model.MessageDelivery, error) {
-	return settleDeliveryAttempt(ctx, s, reported, settle,
-		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, bool, *string, error) {
-			var mine bool
-			answered, err := scanMessageDelivery(tx.QueryRow(ctx, `
-				select `+messageDeliveryColumns+`, claimed_at is not distinct from $3
-				from message_deliveries where message_id = $1 and attempt = $2
-			`, message.ID, pending.attempt, pending.claimedAt), &mine)
-			return answered, mine, answered.ReplyID, err
-		},
-		func(settled model.MessageDelivery) model.Event {
-			return messageDeliveryReceipt(message, actor, settled, pending.resolved.title)
-		},
-		stated,
-	)
-}
-
-// deliverMessage records one delivery attempt of a targeted message and sends it to the
-// resolved session: the listener resolution first with nothing held, the attempt committed as
-// pending, the send, then the outcome. replyThread is what the delivery frame says about the
-// thread the message joins; a caller that has not derived it passes nil and it is read from
-// the stored parent.
-func (s *server) deliverMessage(
-	ctx context.Context,
-	message model.Message,
-	delivery string,
-	actor model.Actor,
-	replyThread *messageReplyThread,
-) (model.MessageDelivery, error) {
-	return s.deliverMessageResuming(ctx, message, delivery, actor, replyThread, 0)
-}
-
 // errAttemptNotPending reports that the attempt a bound sender owns is no longer its to send:
 // something else settled it, superseded it, or is sending it right now, or it is the first
 // attempt of a message deleted before it had one (recordPendingMessageDelivery). Only a bound
 // sender (resumeAttempt > 0) can see it, and its caller drops the send rather than opening
 // another attempt - a second attempt here is a second frame on the wire.
 var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
-
-// deliverMessageResuming is deliverMessage bound to one attempt. resumeAttempt > 0 sends that
-// attempt and nothing else: it never opens a second attempt beside it and never supersedes it,
-// answering errAttemptNotPending instead. Every sender whose attempt exists before it starts sends
-// that way: a direct message's own request (createStoredMessage opens attempt 1 in the
-// transaction that stores the message), a broadcast's workers, and the delivery sweep
-// (delivery_sweep.go). A human who changes the mode from the agent card in the meantime settles
-// the attempt and sends their own, and a bound sender that then opened an attempt of its own
-// would put a second frame on the session's subject. Bound to attempt 1 of a message that has no
-// attempt yet - only a message an earlier release stored before it opened one, since
-// createStoredMessage writes attempt 1 in the transaction that stores the message - it opens that
-// attempt (openFirstMessageDeliveryAttempt): a repeat of a keyed send that finds its message
-// committed with no attempt does, and only the first of the two to claim sends.
-//
-// Bound or not, a send that meets a listener take-over tries again under the attempt it claimed
-// (takeoverRetry.retry, renewMessageDeliveryClaim) and settles only with the last try's outcome.
-// A last try that found no live session for the session the attempt names - the registry read's
-// answer or the send's own 404, so neither the listener's registry nor its known-session store
-// holds that session - is queued by Dispatch itself on that session's own subject
-// (queueForUnknownSession) while this sender still holds the attempt, so every sender of a
-// targeted message queues it alike: the request, a keyed repeat, a broadcast's copy, a Retry and
-// the delivery sweep. The queued copy is a send too, so the sender re-checks its claim
-// immediately before it (holdMessageDeliveryClaim), as it does before every try. A publish cut
-// off by the exit deadline leaves the pinned attempt pending for the sweep. A last try the
-// listener refused for a role no session holds live, keeping nothing (sendOutcome.roleNotKept),
-// leaves the attempt pending and unclaimed for the delivery sweep to send again
-// (awaitRoleHolder) while it opened less than roleHolderWait ago, and is answered as it stands,
-// pending; past that wait it settles with the listener's reason as any refusal does.
-func (s *server) deliverMessageResuming(
-	ctx context.Context,
-	message model.Message,
-	delivery string,
-	actor model.Actor,
-	replyThread *messageReplyThread,
-	resumeAttempt int,
-) (model.MessageDelivery, error) {
-	pending, err := resolveThenLock(ctx,
-		func(ctx context.Context) (ResolvedMention, error) {
-			route, err := s.messageDeliveryRoute(ctx, message, resumeAttempt)
-			if err != nil {
-				return ResolvedMention{}, err
-			}
-			return s.resolveMentionTarget(ctx, route, delivery, 0), nil
-		},
-		func(ctx context.Context, resolved ResolvedMention) (pendingMessageDelivery, error) {
-			return s.recordPendingMessageDelivery(ctx, message, actor, resolved, replyThread, resumeAttempt)
-		},
-		errorf(apicode.MessageTargetChanged,
-			"the message's target changed while this delivery was being recorded"),
-	)
-	if err != nil {
-		return model.MessageDelivery{}, err
-	}
-	// The message as the claim read it under its lock, so the send, any queued copy and the
-	// settle carry the text the frame does.
-	message = pending.message
-	// The key is scoped to the message and the mode, stable across every attempt of that pair,
-	// so a retry of a send that already landed repeats its dedupe key and is recognised as the
-	// repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts says by what). The
-	// listener scopes it further by recipient, which is what lets a role's new holder still be
-	// reached.
-	key := message.ID + ":" + pending.resolved.Delivery
-	// A model or thinking switch the session runs as its own turn asks for a session running now
-	// on every send of it, whatever its row holds, judged in the mode this attempt is sent in
-	// (isSessionSwitch, pendingMessageDelivery.connectedOnly).
-	connectedOnly := pending.connectedOnly || isSessionSwitch(message, pending.resolved.Delivery)
-	// A direct message is written to the session it names and invites its answer; nothing about
-	// one says a reply is unwanted. A copy Dispatch queues for its session says the same.
-	wanted := contracts.ExpectsReplyOptional
-	takeover := s.newTakeoverRetry()
-	var outcome sendOutcome
-	// held is whether this sender still holds the attempt's claim when its tries end. A renew that
-	// found the attempt answered or taken meanwhile ends them holding nothing, and then nothing is
-	// queued: the settle below reads what the row holds now.
-	held := true
-	err = takeover.retry(ctx,
-		func() string {
-			outcome = s.sendResolvedDelivery(ctx, resolvedDelivery{
-				target: pending.resolved, route: messageTarget(message.Target),
-				post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID},
-				body: message.Body, idempotencyKey: key, urgency: pending.urgency, wanted: wanted, frame: pending.frame,
-				connectedOnly: connectedOnly,
-			})
-			return outcome.failure
-		},
-		func() (bool, error) {
-			renewed, stillHeld, err := s.renewMessageDeliveryClaim(ctx, message, pending)
-			if stillHeld {
-				pending = renewed
-			}
-			held = stillHeld
-			return stillHeld, err
-		},
-	)
-	if err != nil {
-		return model.MessageDelivery{}, err
-	}
-	if held && outcome.roleNotKept {
-		waiting, ok, err := s.awaitRoleHolder(ctx, message, pending)
-		if err != nil {
-			return model.MessageDelivery{}, err
-		}
-		if ok {
-			return waiting, nil
-		}
-	}
-	// The listener refused the redirected session, or only stored the send for it with no daemon
-	// taking it (state stopped), or this connected-only send met a role it would be kept for, which
-	// no such send is, so the attempt records the session and title the listener's own answer gave:
-	// none for a role, the requested id for a session. An attempt pinned to a session earlier is
-	// one whose message targets that session, which that answer names too.
-	if refused := outcome.refused; refused != nil {
-		pending.resolved.attemptSessionID, pending.resolved.title = refused.attemptSessionID, refused.title
-	}
-	// The publish for a role's holder reached the session the listener's answer names - the role's
-	// stopped agent whose daemon it handed the message to, or a live holder - so the attempt
-	// records that session, whose reply answers it, under the title Dispatch's own read gives it.
-	if outcome.reached != "" {
-		pending.resolved.attemptSessionID, pending.resolved.title = outcome.reached, s.storedSessionTitle(ctx, outcome.reached)
-	}
-	// The listener's own answer is then the attempt's, so a session neither of the listener's
-	// stores holds is queued by Dispatch itself all the same.
-	if held && s.mayQueueForUnknownSession(message, pending, connectedOnly, outcome.failure) {
-		// The last try was a listener call with nothing held, and a delete that committed during it
-		// settled the attempt and moved its claim (queueDeletedPostSettlement); a copy published
-		// now would store the deleted body for the session to read when it registers again. So the
-		// claim is re-checked first, in a statement scoped to it, as every try's renew is, and a
-		// claim no longer this sender's publishes nothing: the settle below reads the row as it
-		// stands and appends whatever receipt that row still owes.
-		pending, held, err = s.holdMessageDeliveryClaim(ctx, message, pending, pending)
-		if err != nil {
-			return model.MessageDelivery{}, err
-		}
-		if held {
-			var cutoff error
-			outcome, cutoff = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
-			if cutoff != nil {
-				waiting, released, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
-				if err != nil || released {
-					return waiting, err
-				}
-				// The row changed while the publish was in flight. Read it under the receipt's
-				// owner lock, without attempting to settle it using the publish result.
-				reported := model.MessageDelivery{
-					MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
-					SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
-				}
-				return s.settleMessageDelivery(ctx, message, actor, pending, reported, nil, nil)
-			}
-		}
-	}
-	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)
-}
 
 // storedSessionTitle is what Dispatch's own session-title read names sessionID by
 // (delivery.ResolveSessionTitles): the newest title the session stamped, "" where it stamped
@@ -1065,114 +869,9 @@ func (s *server) storedSessionTitle(ctx context.Context, sessionID string) strin
 	return titles[sessionID]
 }
 
-// renewMessageDeliveryClaim prepares one more try of an attempt this sender holds, after a try a
-// listener take-over failed: it resolves again only the recipient the attempt names - the session
-// its row is pinned to, or, for a row still unpinned, the message's own target, which is written
-// once - and renews the claim on that resolution (holdMessageDeliveryClaim). It answers the
-// attempt as the next try sends and settles it, and held = false, with pending unchanged, when
-// the claim is no longer this sender's.
-func (s *server) renewMessageDeliveryClaim(
-	ctx context.Context, message model.Message, pending pendingMessageDelivery,
-) (pendingMessageDelivery, bool, error) {
-	route := messageTarget(message.Target)
-	if pending.resolved.attemptSessionID != "" {
-		route = "session:" + pending.resolved.attemptSessionID
-	}
-	renewed := pending
-	// Unbounded, as the message's own resolution above is: only a comment's creation bounds its
-	// lookups at mentionLookupTimeout, because it answers without them. A read cut short here
-	// would leave the attempt unanswered with no resolve error, and this sender settles it.
-	renewed.resolved = s.resolveMentionTarget(ctx, route, pending.resolved.Delivery, 0)
-	return s.holdMessageDeliveryClaim(ctx, message, pending, renewed)
-}
-
-// holdMessageDeliveryClaim renews the claim pending holds on its attempt, pinning a row still
-// unpinned to the session next resolved to, in one statement scoped to the claim held, as every
-// settle statement is, in a transaction of its own, as every write a keyed request makes is
-// (markRequestKeyCommitted). It answers next with the claim it renewed and the session the row is
-// pinned to, and held = false, with pending unchanged, when the claim is no longer this sender's:
-// the attempt was answered, taken or settled by its post's delete meanwhile, and the settle that
-// follows reads which. A sender about to queue its message passes pending as next: the row is
-// pinned already, and the statement only re-checks and renews the claim.
-func (s *server) holdMessageDeliveryClaim(
-	ctx context.Context, message model.Message, pending, next pendingMessageDelivery,
-) (pendingMessageDelivery, bool, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return pending, false, err
-	}
-	defer tx.Rollback(ctx)
-	err = tx.QueryRow(ctx, `
-		update message_deliveries
-		set claimed_at = now(), session_id = coalesce(nullif(session_id, ''), $4)
-		where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-		returning claimed_at, session_id
-	`, message.ID, pending.attempt, pending.claimedAt, next.resolved.attemptSessionID,
-	).Scan(&next.claimedAt, &next.resolved.attemptSessionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return pending, false, nil
-	}
-	if err != nil {
-		return pending, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return pending, false, err
-	}
-	return next, true, nil
-}
-
 // roleHolderWait bounds retries after a refused send to a role with no live holder. It uses
 // the same hour as a kept role copy, from the attempt's creation rather than a stream write.
 const roleHolderWait = roleholder.KeptRoleWindow
-
-// awaitRoleHolder keeps an attempt pending whose last try the listener refused because the role
-// the message is for has no live holder and no Legion daemon took it, and the send named no source
-// session, so nothing was kept (dispatchenvoy.ErrRoleNotKept, sendOutcome.roleNotKept). The
-// listener raised the role's wake report with that answer, and a released pod that the wake brings
-// back claims the role again; the delivery sweep then sends the attempt again
-// (owedMessageAttempt), about once a minute, the maintenance loop's interval
-// (MaintenanceSweepInterval), and its send reaches the new holder through the listener's kept lane
-// as any send whose role moved does. One statement, scoped to the claim this sender holds, gives
-// that claim up, so the sweep and a person's Retry both find the attempt free to send at once, and
-// does so only while the attempt opened less than roleHolderWait ago, by Postgres's clock as every
-// delivery predicate reads it. It answers the attempt as it now stands and ok; and ok = false when
-// the wait has passed or the claim is no longer this sender's, so the caller settles the attempt
-// with the listener's reason, or reads what settled it.
-func (s *server) awaitRoleHolder(
-	ctx context.Context, message model.Message, pending pendingMessageDelivery,
-) (model.MessageDelivery, bool, error) {
-	return s.releaseMessageDeliveryClaim(ctx, message, pending, roleHolderWait)
-}
-
-// releaseMessageDeliveryClaim gives up only the claim this sender holds on a pending attempt.
-// maxAge bounds the role-holder wait; zero leaves age to the sweep's own predicate. If the
-// claim or age no longer matches, it returns released=false and no error.
-func (s *server) releaseMessageDeliveryClaim(
-	ctx context.Context, message model.Message, pending pendingMessageDelivery, maxAge time.Duration,
-) (model.MessageDelivery, bool, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return model.MessageDelivery{}, false, err
-	}
-	defer tx.Rollback(ctx)
-	waiting, err := scanMessageDelivery(tx.QueryRow(ctx, `
-		update message_deliveries set claimed_at = null
-		where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-		  and ($4::float8 = 0 or created_at > now() - make_interval(secs => $4))
-		returning `+messageDeliveryColumns,
-		message.ID, pending.attempt, pending.claimedAt, maxAge.Seconds(),
-	))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.MessageDelivery{}, false, nil
-	}
-	if err != nil {
-		return model.MessageDelivery{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.MessageDelivery{}, false, err
-	}
-	return waiting, true, nil
-}
 
 // messageReplyInput is the body of POST /api/v1/messages/{id}/reply and of POST
 // /api/v2/messages/{id}/replies.
@@ -1437,11 +1136,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			attempt = pinned
 		}
 	}
-	// The session the attempt names answers it, and so does the session that holds the role the
-	// message went to now, while it is live, and a session that replaced the one the attempt
+	// The session the attempt is for answers it - the one it names, or, while it names none, the
+	// one the message's target names (attemptIsFor) - and so does the session that holds the role
+	// the message went to now, while it is live, and a session that replaced the one the attempt
 	// names: a different session that took the role, or that replaced the session, is handed what
 	// that session had not read (lookUpRoleHolderReply).
-	if attempt.SessionID != actor.ID && !roleReply.allows(messageTarget(message.Target)) {
+	if !attemptIsFor(attempt.SessionID, messageTarget(message.Target), actor.ID) && !roleReply.allows(messageTarget(message.Target)) {
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
@@ -1773,6 +1473,15 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 		}
 	}
 	return delivery, nil
+}
+
+// loadMessageDeliveryAttempt is one attempt row of a message, as the delivery tables hold it
+// now: the read a Retry's claim answers from and the read a request waiting for the relay's
+// outcome makes of its own attempt (awaitRelayOutcome).
+func loadMessageDeliveryAttempt(ctx context.Context, q queryer, messageID string, attempt int) (model.MessageDelivery, error) {
+	return scanMessageDelivery(q.QueryRow(ctx, `
+		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
+	`, messageID, attempt))
 }
 
 // loadMessageDeliveries reads every delivery attempt of the given messages in one query, keyed
