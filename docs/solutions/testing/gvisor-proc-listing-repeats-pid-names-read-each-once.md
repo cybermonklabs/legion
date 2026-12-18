@@ -39,8 +39,10 @@ It never leaves a name out. The caller's read buffer sets where it starts. Measu
 
 - Go `os.ReadDir` and Bun `readdirSync`: each name once up to about 300 processes; repeats from
   about 400 (Go gave 1,396 names for 407 processes).
-- Node 22 `readdirSync`, coreutils `ls -f`, a shell glob and procps (`pgrep`, `pkill`, `ps`), which
-  read through glibc: each name once at 1,215 processes; repeats at about 1,400.
+- Node 22 `readdirSync` and coreutils `ls -f`: each name once at 1,215 processes; repeats at about
+  1,400. A shell glob and procps (`pgrep`, `pkill`, `ps`) read through glibc's `readdir` as `ls -f`
+  does: at 2,131 processes `pgrep -f` printed 2,796 lines for 1,605 processes, so `pkill` signals
+  a repeated process again.
 - Python `os.listdir`: each name once at 1,215 processes; repeats at 1,615.
 
 `/proc/<pid>/task` and `/proc/<pid>/fd` continue by index or by number, and do not repeat.
@@ -52,8 +54,10 @@ Read each name of the listing once, and leave a reader that stops at its first m
 - Go daemon code: `fault.ProcEntries(entries)` after `os.ReadDir`, or `fault.ProcNames(names)`
   after `Readdirnames`. Elsewhere in Go, `slices.CompactFunc` on `os.ReadDir`'s sorted listing.
 - TypeScript: `new Set(readdirSync("/proc"))`. Python: `dict.fromkeys(os.listdir("/proc"))`.
-- Shell: a glob sorts, so skip a name equal to the one before it, or pipe `grep -l` over the glob
-  through `uniq`.
+- Shell: a glob sorts, so skip a name equal to the one before it, pipe `grep -l` over the glob
+  through `uniq`, and pipe a glob's names handed to `find -files0-from -` through `uniq -z`.
+- procps: pipe a `pgrep` listing that is counted or walked through `sort -un`, and send one
+  SIGTERM per distinct pid in place of `pkill -TERM`.
 
 A test that wants to show a reader reads each name once takes a real `os.ReadDir` listing and
 repeats its entries, as gVisor does: no directory on a normal file system lists a name twice.
