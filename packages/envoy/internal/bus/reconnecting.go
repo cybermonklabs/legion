@@ -160,6 +160,8 @@ func withoutOperations(js nats.JetStreamContext) (nats.JetStreamContext, *JetStr
 		return wrapped, bank
 	}
 	return js, nil
+}
+
 // unwatchedJetStream leaves the stream ensure's own context and hang guard in charge of its
 // requests. The marker belongs to the context, since some ensure calls pass no nats.Context.
 func unwatchedJetStream(js nats.JetStreamContext) nats.JetStreamContext {

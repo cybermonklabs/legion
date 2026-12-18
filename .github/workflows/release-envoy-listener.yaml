@@ -59,9 +59,6 @@ concurrency:
   group: release-envoy-listener-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: false
 
-# Every job declares its own permissions. The build jobs hold no write scope and no secret, and end
-# in a tripwire; the push, index and attestation jobs and release_publish hold the credentials and
-# run no dependency code.
 # why: .github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty-and-the-three-kinds-of-job
 permissions: {}
 
@@ -238,8 +235,6 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      # go-envoy, as in build, for the smoke test's build: go-envoy-test holds more of it, and
-      # restored slower than the build it saved.
       # why: .github/ci-notes/release-envoy-listener.md#why-build-docker-and-dispatch_grant-restore-go-envoy-and-save-nothing
       - *setup_go_envoy
       - *restore_go_envoy
@@ -248,8 +243,6 @@ jobs:
       - name: Generate Go contracts
         run: bun run gen:go
         working-directory: packages/contracts
-      # A step of its own, so a slow build fails nothing TestSmoke asserts; the publish step reuses
-      # its layers.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own
       - name: Build the listener image the smoke test runs against
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -266,8 +259,6 @@ jobs:
           build-args: |
             LEGION_COMMIT=${{ github.sha }}
           tags: ${{ env.ENVOY_SMOKE_IMAGE }}
-      # 5m bounds the containers' start, the asserts and an unretried NATS pull; it is no build
-      # budget.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-smoke-tests-5-minute-bound-covers
       - name: Container smoke test (testcontainers)
         run: go test -tags smoke -v -timeout 5m ./internal/smoke/
@@ -275,8 +266,6 @@ jobs:
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
-          # mode=min attaches the SLSA provenance the deployment reads to map a digest to its
-          # commit.
           # why: .github/ci-notes/release-envoy-listener.md#what-modemin-provenance-attaches-and-what-the-two-env-settings-drop
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
@@ -309,8 +298,6 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${digest#sha256:}"
-      # Neither artifact is named legion-envoy-*, which release_publish downloads into the release's
-      # assets.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-digest-artifact-is-not-named-legion-envoy
       - &upload_archive_digest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -328,9 +315,6 @@ jobs:
         name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # Pushes each leg's archive by its digest, with no tag, on main alone: the legs that built it ran
-  # dependency code and hold no write scope, and this job runs none. A branch's image is pushed by
-  # image-candidate.yaml once its run has ended.
   # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
   docker_push:
     name: docker push (${{ matrix.arch }})
@@ -688,8 +672,6 @@ jobs:
       digest: ${{ steps.index.outputs.digest }}
     steps: *index_steps
 
-  # GitHub's attestation of the index. A consumer accepts only a certificate naming this file on
-  # main, so the job stays here: in a called workflow, every consumer's check would refuse it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-image-attestation-proves-and-why-attest-stays-in-this-file
   attest:
     # targets as well as image_index: this job holds id-token and attestations: write, so it runs no
@@ -770,9 +752,6 @@ jobs:
       skip: ${{ steps.version.outputs.skip }}
       notes: ${{ steps.notes.outputs.notes }}
     steps:
-      # The run's commit at depth 1, then its whole history without old file versions and the
-      # legion-envoy-v* tags, which are all the version step and fold-notes read; release_publish
-      # runs the same two steps. No other branch or tag is fetched.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-release-jobs-fetch-only-the-runs-history-and-the-release-tags
       - &release_checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
