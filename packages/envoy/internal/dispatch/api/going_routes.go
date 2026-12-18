@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/poolguard"
@@ -225,7 +226,11 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 // a run reaching its deadline is stored at the moment the deadline passes and a context that
 // ended with the run could not store it. origin is the run's searches' (goingSearch): the
 // answerer, for the request that asked the question, and caller that request's live caller,
-// whose credential the searches read access by.
+// whose credential the searches read access by. Once the answerer returns, the run logs its one
+// run record (modelrun.Log), aid bar-card, beside Rewrite's and Define's: answered where its end
+// frame was stored, else failed, with when its first words and its end frame were stored on the
+// server's clock and the tokens its model calls used (going.Outcome.Usage). A server with no
+// model configured runs no model, so its runs log none.
 func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
@@ -237,19 +242,33 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 	}
 	answering, endAnswering := s.clock().WithDeadline(storing, request.EndsAt)
 	defer endAnswering()
+	record := modelrun.Record{Aid: "bar-card", Run: request.ID, Outcome: "failed", Build: s.deps.BuildCommit, Started: s.clock().Now()}
 	emit := func(event going.Event) error {
 		if event.Terminal() {
 			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event)
+			if err == nil && event.Name == contracts.GoingEventEnd {
+				record.Outcome, record.Whole = "answered", s.clock().Now().Sub(record.Started)
+			}
 			return err
 		}
 		_, err := appendGoingEvent(storing, s.deps.Store.Pool, request.ID, event)
+		if err == nil && event.Name == contracts.GoingEventText && record.FirstText == 0 {
+			record.FirstText = s.clock().Now().Sub(record.Started)
+		}
 		return err
 	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Search: s.goingSearch(origin, request.Project, request.Author, caller),
 		Bodies: s.goingBodies(request.ID),
+		OnOutcome: func(outcome going.Outcome) error {
+			used := outcome.Usage
+			record.InputTokens, record.OutputTokens = used.Input, used.Output
+			record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
+			return nil
+		},
 	}, emit)
+	modelrun.Log(s.log(), record)
 	switch {
 	case err == nil:
 	case errors.Is(err, pgx.ErrNoRows):

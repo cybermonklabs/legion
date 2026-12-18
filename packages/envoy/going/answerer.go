@@ -111,6 +111,9 @@ type Outcome struct {
 	// Final is the structured reply, set exactly when StructuredOutput is accepted. The
 	// stream carries its answer; its block is the caller's to draw.
 	Final *Final
+	// Usage is what the run's model calls used, summed, as their provider reported it; a call
+	// still out as its attempt ended, which left no step, reported none.
+	Usage agentloop.Usage
 }
 
 // Answerer answers one question from what Dispatch holds. It is built once at boot from the
@@ -686,13 +689,15 @@ type answerRun struct {
 	// lies past the wait's end (its waitable), so the window never ends a run there, and only a
 	// writer that refuses the wait frame does (waiting).
 	callOut atomic.Bool
-	// pace guards reservations and drawn: what the pacer served the HTTP attempts of the model
-	// call in flight (Answerer.paced), oldest first, which that call settles as it ends (settle),
-	// and the tokens they were charged; both stay empty where the answerer was configured with no
-	// pacer.
+	// pace guards reservations, drawn and used. reservations are what the pacer served the HTTP
+	// attempts of the model call in flight (Answerer.paced), oldest first, which that call settles
+	// as it ends (settle), and drawn the tokens they were charged; both stay empty where the
+	// answerer was configured with no pacer. used is what the run's model calls used, as their
+	// provider reported it, which Outcome.Usage tells.
 	pace         sync.Mutex
 	reservations []*modelpace.Reservation
 	drawn        int
+	used         agentloop.Usage
 
 	// readErr is the first store read that failed, which ends the run: Run sends its code as
 	// the run's one ending, and stop has already kept the run from making another call. The
@@ -863,8 +868,8 @@ func (r *answerRun) reserved(reservation *modelpace.Reservation, drawn int) {
 // what it used past that reservation is debt the calls after it wait out. An attempt before it,
 // which the service answered with no reply, keeps its charge, and so does every attempt of a call
 // whose provider reported no usage, since what it used is then unknown. settle keeps what the call
-// drew and spent for the run's log line (answerSteps.settled), and starts the count of the next
-// call's draws.
+// drew and spent for the run's log line (answerSteps.settled), adds its usage to the run's
+// (Outcome.Usage), and starts the count of the next call's draws.
 func (r *answerRun) settle(usage agentloop.Usage) {
 	r.pace.Lock()
 	charged := callCharge{drawn: r.drawn, spent: SpentTokens(usage)}
@@ -872,6 +877,7 @@ func (r *answerRun) settle(usage agentloop.Usage) {
 		r.reservations[n-1].Settle(charged.spent)
 	}
 	r.reservations, r.drawn = r.reservations[:0], 0
+	r.used = agentloop.SumUsage(r.used, usage)
 	r.pace.Unlock()
 	r.steps.settled(charged)
 }
@@ -977,9 +983,13 @@ func (r *answerRun) restart(filter *answerFilter) {
 	}
 }
 
-// end tells the caller what the answer came to, then writes the run's terminal frame.
+// end tells the caller what the answer came to, with what the run's model calls used, then writes
+// the run's terminal frame.
 func (r *answerRun) end(outcome Outcome, terminal func() error) error {
 	if r.request.OnOutcome != nil {
+		r.pace.Lock()
+		outcome.Usage = r.used
+		r.pace.Unlock()
 		if err := r.request.OnOutcome(outcome); err != nil {
 			return err
 		}
