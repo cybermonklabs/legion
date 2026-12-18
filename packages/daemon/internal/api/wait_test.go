@@ -58,6 +58,7 @@ func storedWorkerRun(t *testing.T, c liveClaim) record.Run {
 }
 
 func TestADeclaredWaitBelongsToItsStoredRunAndSurvivesASameSessionRestart(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	before := storedWorkerRun(t, worker)
 	wait := declareWorkerWait(t, worker, "  the check result  ")
@@ -78,6 +79,7 @@ func TestADeclaredWaitBelongsToItsStoredRunAndSurvivesASameSessionRestart(t *tes
 }
 
 func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, text, wake, session, code, message string
 		status                                   int
@@ -117,6 +119,7 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 }
 
 func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
+	t.Parallel()
 	h, engine, worker := newWaitWorker(t)
 	first := declareWorkerWait(t, worker, "the first result")
 	second := declareWorkerWait(t, worker, "the second result")
@@ -181,6 +184,7 @@ func TestWaitNewsOfAWaitIDThatHoldsASlashIsRefusedAndEndsNoWait(t *testing.T) {
 // another claim, the role's second agent on the issue, is no update ask of this claim: the report
 // takes the ordinary news path, which ends the wait and answers no update ask.
 func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	wait := declareWorkerWait(t, worker, "the remote check")
 	other, err := claim.AgentToken(testProject, worker.issue, "implementer-2")
@@ -226,6 +230,7 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 }
 
 func TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference(t *testing.T) {
+	t.Parallel()
 	h, engine, worker := newWaitWorker(t)
 	wait := declareWorkerWait(t, worker, "the result")
 	run := storedWorkerRun(t, worker)
@@ -249,6 +254,7 @@ func TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference(t *testing.T
 }
 
 func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	response := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
 		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitingOn: "the check",
@@ -263,6 +269,7 @@ func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
 }
 
 func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{
 		Project: testProject, Repositories: testRepositories,
@@ -302,6 +309,7 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 // the task it took. So the level resume a relaunch queues for that entry, and that task sent again,
 // hand the worker no new work, and neither ends the wait.
 func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
@@ -356,6 +364,7 @@ func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
 // served entry, so the send of the queued task is new work, which ends the wait rather than being
 // held by it as a repeat of the work the declaration took.
 func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
@@ -407,6 +416,7 @@ func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *t
 // the claim, and the refusal's code or sentence, and never the secret. The workflow logs each
 // refusal of a declaration it judges itself.
 func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	idle := newLiveClaim(t, h, worker.issue, claim.RoleTester)
 	// A daemon that runs no workflow (no Options.Handlers) records no wait.
@@ -483,6 +493,7 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *WaitView, id strin
 // owes its merge before and after the declaration: the hold is the wait's text, not a hold the
 // daemon records.
 func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
 	recordPullRequest(t, h, record.PullRequestOpen)

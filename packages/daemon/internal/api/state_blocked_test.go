@@ -12,6 +12,7 @@ import (
 // which since dispatch://INFRA-980 carries children as well as roots; `trees` stands between the
 // two, so the three are checked together as the wire orders them.
 func TestTheStateCarriesBlockedRootsAndChildrenInOneArray(t *testing.T) {
+	t.Parallel()
 	encoded, err := json.Marshal(Admission{
 		Cap:     2,
 		Active:  []string{"LEGION-208"},
@@ -35,6 +36,7 @@ func TestTheStateCarriesBlockedRootsAndChildrenInOneArray(t *testing.T) {
 // Both the list and each row's keys are arrays on the wire, empty rather than null: the plugin's
 // reader refuses a null, and an admission with nothing blocked is the common case.
 func TestTheStatesBlockedIsNeverNull(t *testing.T) {
+	t.Parallel()
 	encoded, err := json.Marshal(Admission{Cap: 2})
 	if err != nil {
 		t.Fatalf("marshal the admission: %v", err)

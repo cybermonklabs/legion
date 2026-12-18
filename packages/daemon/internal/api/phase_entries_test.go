@@ -88,6 +88,7 @@ func phaseEntriesServed(t *testing.T, body []byte) map[string]struct {
 // worker role: the absence is how a reader tells an issue the daemon reaches from one no sweep
 // of the entries passes over.
 func TestTheStateRouteServesThePhaseEntryNumbers(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, phaseEntriesState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	served := phaseEntriesServed(t, body)
 
@@ -121,6 +122,7 @@ func TestTheStateRouteServesThePhaseEntryNumbers(t *testing.T) {
 // below this one is served neither number, and a caller whose pod records this contract is served
 // both.
 func TestThePhaseEntryNumbersAreStrippedBelowTheirContract(t *testing.T) {
+	t.Parallel()
 	state := phaseEntriesState()
 	behind := stateFrom(t, state, statePodAddr+":4100", podClaims(phaseEntriesContract-1))
 	for key, issue := range phaseEntriesServed(t, behind) {
@@ -141,6 +143,7 @@ func TestThePhaseEntryNumbersAreStrippedBelowTheirContract(t *testing.T) {
 // phaseEntriesContract is the contract whose entry in version.go added the two numbers, and this
 // daemon's own contract is never below it: a caller at this contract is served them.
 func TestPhaseEntryContractIsTheContractThatAddedTheNumbers(t *testing.T) {
+	t.Parallel()
 	const addedPhaseEntries = 94
 	if phaseEntriesContract != addedPhaseEntries {
 		t.Fatalf("phaseEntriesContract = %d, want %d, the contract whose entry in version.go added the issues' phase entry and given entry",

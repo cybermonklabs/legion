@@ -36,6 +36,7 @@ func roundReportServed(t *testing.T, body []byte) (carried map[string]int, views
 // them. A caller at this daemon's own contract, a pod whose claims record no contract, and a
 // caller the daemon cannot place in a pod are served both.
 func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
+	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
 	wantCarried, wantViews := roundReportServed(t, full)
 	if _, carried := lowestServed(t, full); !carried {
@@ -93,6 +94,7 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 // this contract, is served the state as the source answered it, the round report and the fleet's
 // lowest contract and all.
 func TestTheStateServedBelowThisContractLeavesTheNextCallersStateWhole(t *testing.T) {
+	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(shapedAnswersContract-1))
 
 	behind := stateAsked(t, handler, statePodAddr+":41000")
@@ -121,6 +123,7 @@ func TestTheStateServedBelowThisContractLeavesTheNextCallersStateWhole(t *testin
 // answers and version.go's own entry, each of them the constant itself, so nothing here pins it
 // to a literal: a renumber moves one constant.
 func TestTheShapedAnswersContractIsAContractThisDaemonServes(t *testing.T) {
+	t.Parallel()
 	if shapedAnswersContract > DaemonAPIVersion() {
 		t.Fatalf("shapedAnswersContract = %d, above DaemonAPIVersion %d: no caller could be served the keys",
 			shapedAnswersContract, DaemonAPIVersion())

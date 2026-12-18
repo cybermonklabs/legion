@@ -57,6 +57,7 @@ func seedProberStep(t *testing.T, h *harness) {
 // VERDICT_ROLE_FORBIDDEN and its completion with no verdict is taken; with the VERDICT_ROLE_FORBIDDEN
 // check taken out the implementer's verdict is taken.
 func TestARoleOfThePlanReportsItsStepWithAVerdict(t *testing.T) {
+	t.Parallel()
 	t.Run("the prober's pass with its commit", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		seedProberStep(t, h)

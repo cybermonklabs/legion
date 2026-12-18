@@ -16,6 +16,7 @@ import (
 // A withheld model inherited from a deployment role is identified by its real configuration key.
 // Printing must not expose the value or change whether a plan may use that configured model.
 func TestRegisterPlanNamesTheSourceOfAWithheldRolesModel(t *testing.T) {
+	t.Parallel()
 	pasted := "ghp" + "_" + strings.Repeat("A", 36)
 	cfg := config.Config{
 		Models: []string{"m-one", "m-two"},

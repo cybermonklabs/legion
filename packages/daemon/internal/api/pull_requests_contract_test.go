@@ -201,6 +201,7 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 // own served with the decision of a linked pull request's round (the issue in reviewing); and a body below the
 // entry that carries `pullRequests`, which that reader refuses whole.
 func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
+	t.Parallel()
 	entry := pullRequestsEntry(t)
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_api_test")

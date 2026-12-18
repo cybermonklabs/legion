@@ -99,6 +99,7 @@ func podReleaseRecordsState() State {
 // state. A caller at the entry's contract, and one stating nothing from no pod, reads it as the
 // source holds it, and the source is left as it was.
 func TestAnOlderContractSeesNoPodReleaseRecords(t *testing.T) {
+	t.Parallel()
 	state := podReleaseRecordsState()
 	const operator = "192.0.2.1:41000"
 	for _, tc := range []struct {

@@ -45,6 +45,7 @@ var controllerGrantMints = []struct {
 // reaches Dispatch, by the rule the Dispatch consumer reads an event's key with (intake's
 // projectIssueKey).
 func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testing.T) {
+	t.Parallel()
 	const foreign = foreignProject + "-12"
 	for _, grant := range controllerGrantMints {
 		t.Run(grant.name, func(t *testing.T) {
@@ -90,6 +91,7 @@ func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testi
 // foreign child stands in the wave and whether Dispatch shows it backlog or already todo, which a
 // release records in the tree (enterTodoChild).
 func TestReleaseChildrenRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T) {
+	t.Parallel()
 	const own, foreign = "LEGION-301", foreignProject + "-31"
 	for _, foreignStatus := range []string{"backlog", "todo"} {
 		for _, wave := range [][]string{{own, foreign}, {foreign, own}} {
@@ -124,6 +126,7 @@ func TestReleaseChildrenRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T
 // recorded in the tree from Dispatch's todo, and the rerun neither reads it from Dispatch nor
 // writes it, and leaves its record as it was.
 func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
+	t.Parallel()
 	const foreign = foreignProject + "-40"
 	h, _, statuses := statusHarness(t)
 	root := statusRoot
@@ -154,6 +157,7 @@ func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
 // takes the write in the same request: the running child is parked at the write's own sequence
 // before the route answers.
 func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
 		"grantId": h.controllerSession(), "issue": statusChild, "status": "backlog", "expectedSequence": 4,
@@ -176,6 +180,7 @@ func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) 
 // the refusal it drives, so a check of the status made earlier answers instead. No row writes
 // Dispatch.
 func TestSetStatusAnswersItsRefusalsInOrder(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	h, _, statuses := newArchitectHarness(t, credential.New(func() time.Time { return now }), nil)
 	const foreign = foreignProject + "-12"

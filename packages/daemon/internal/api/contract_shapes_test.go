@@ -1453,6 +1453,7 @@ func recordsByKey(records []contractShape) map[shapeKey]contractShape {
 // TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes holds each record to what the daemon
 // serves.
 func TestContractShapesFixture(t *testing.T) {
+	t.Parallel()
 	onFile, written := readContractShapes(t)
 	if !written {
 		t.Fatal(frozenRecordsMissing())
@@ -1471,6 +1472,7 @@ func TestContractShapesFixture(t *testing.T) {
 // served this daemon's own body, and a serving-down there that only the header kind gets is red
 // here.
 func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -1577,6 +1579,7 @@ func shapeGate(t *testing.T, dir string) {
 // contract in the header, so podContracts leaves its claims out, and the pod reading of such a
 // contract answers DaemonAPIVersion(), which equals the contract only while it is the daemon's own.
 func TestTheTwoCallersAreServedTheSameContracts(t *testing.T) {
+	t.Parallel()
 	for _, contract := range SupportedContracts() {
 		statedRestore, statedStrip := callerKinds[0].contracts(t, contract, callerKinds[0].claims(contract))
 		if statedRestore != contract || statedStrip != contract {
@@ -1721,6 +1724,7 @@ func allShapeProblems(records map[shapeKey]contractShape, served map[shapeKey]an
 // the records of older contracts stay as they are when an entry adds a field. A domain of a field
 // the table dropped or renamed is red here rather than left standing.
 func TestTheRecordSetIsOneRecordPerAnswerPerContract(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -1759,6 +1763,8 @@ const censusAnswer AnswerID = "census-answer"
 // own entries (ownThenPairFixtures), since the census reads this daemon's request types as they
 // are, so the pair's records are the last two the build composes.
 func TestTheCensusHoldsAnEntryThatRevertsAnEarlierOne(t *testing.T) {
+	// Not parallel: ownThenPairFixtures calls installContractRegistry, which replaces the package's
+	// registry (currentRegistry) that every route and accessor reads.
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -1974,6 +1980,7 @@ func recordSetProblems(t *testing.T, dir string) []string {
 // a contract change. The declaration's rows are held to the contracts this daemon describes, an
 // open end being written as no Until rather than as this daemon's own number, which moves.
 func TestEveryStateRecordHoldsTheSettingsKeysItsReaderTypesAndNoOther(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -2030,6 +2037,7 @@ func TestEveryStateRecordHoldsTheSettingsKeysItsReaderTypesAndNoOther(t *testing
 // them, and that answer's own records begin at the contract its route arrived at, which says
 // nothing of when its fields did.
 func TestEveryEnumeratedFieldsEarliestValueArrivedWithItsKey(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -2076,6 +2084,8 @@ func TestEveryEnumeratedFieldsEarliestValueArrivedWithItsKey(t *testing.T) {
 // of this daemon's own contract, composed over that record as every entry's is
 // (withScratchEntry).
 func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
+	// Not parallel: a subtest calls installContractRegistry, which replaces the package's registry
+	// (currentRegistry) that every route and accessor reads.
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -2522,6 +2532,7 @@ const deploysNeverFilled = "the daemon holds no deploy since contract 54, so `se
 // `check.role` out of the records below 54, and PhaseView.passHidden takes each worker's `pass`
 // out of the records below 86.
 func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
+	t.Parallel()
 	fixtures := answerFixtures(t)
 	// paths is one key path of each field, for the message a gap reads as.
 	paths := map[answerField]string{}
@@ -2587,6 +2598,7 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 // A value at the floor is not asked for. Every contract the records hold admits it, so no
 // comparison can find it unadmitted.
 func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
+	t.Parallel()
 	fixtures := answerFixtures(t)
 	carriedPaths := map[AnswerID]map[string]bool{}
 	carriedValues := map[AnswerID]map[string]map[string]bool{}

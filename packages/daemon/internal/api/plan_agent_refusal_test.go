@@ -24,6 +24,7 @@ import (
 // implementer to a fresh step 1 beside key a, which is stored as implementer-2 while key a, now at
 // step 2, stays implementer.
 func TestARegisteredVersionThatWouldRenameAKeyNumbersTheFreshStep(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)

@@ -40,6 +40,7 @@ func readActivity(t *testing.T, h *harness, token claim.Token) storedActivity {
 // INFRA-945: the four values the idle rule reads of a live session reach the claim's row and come
 // back from it. The route decides nothing about the claim, so nothing but those four moves.
 func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, bootToken := h.launch("LEGION-208", "implementer")
 	registered := h.registered(bootToken, "ses_implementer")
@@ -92,6 +93,7 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 
 // A turn can end after its retro's completion has closed the issue's claim.
 func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -128,6 +130,7 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 // A failed retirement write can leave the machine retired while the row still holds its live
 // state (TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored). Recreate those two readings.
 func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -159,6 +162,7 @@ func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
 // A report nobody can prove they own tells the daemon nothing: a wrong secret, a claim the daemon
 // does not hold, and a body naming no claim are all refused, and the claim keeps what it had.
 func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, bootToken := h.launch("LEGION-208", "implementer")
 	registered := h.registered(bootToken, "ses_implementer")

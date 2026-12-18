@@ -40,6 +40,7 @@ func leakCheckCausesServed(t *testing.T, body []byte) (causes []string, views in
 // body for it. A pod at that contract, a pod whose claims record no contract at all, and a caller
 // the daemon cannot place in a pod — the operator's `legion state` — are served it.
 func TestTheStateRouteServesAPodItsPluginContractsLeakCheckCause(t *testing.T) {
+	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(leakCheckCauseContract))
 	wantCauses, wantViews := leakCheckCausesServed(t, full)
 	if len(wantCauses) == 0 || wantViews == 0 {
@@ -87,6 +88,7 @@ func TestTheStateRouteServesAPodItsPluginContractsLeakCheckCause(t *testing.T) {
 // The body a pod before the contract is served is a copy: the next caller of the same daemon, at
 // that contract, is served the state as the source answered it, its cause and all.
 func TestTheStateServedToAPodBeforeTheLeakCheckCauseContractLeavesTheNextCallersStateWhole(t *testing.T) {
+	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(leakCheckCauseContract-1))
 
 	behind := stateAsked(t, handler, statePodAddr+":41000")
@@ -103,6 +105,7 @@ func TestTheStateServedToAPodBeforeTheLeakCheckCauseContractLeavesTheNextCallers
 // leakCheckCauseContract is the contract whose entry in version.go added the key, and this
 // daemon's own contract is never below it: a caller at this contract is served it.
 func TestTheLeakCheckCauseContractIsTheContractThatAddedTheKey(t *testing.T) {
+	t.Parallel()
 	const addedLeakCheckCause = 87
 	if leakCheckCauseContract != addedLeakCheckCause {
 		t.Fatalf("leakCheckCauseContract = %d, want %d, the contract whose entry in version.go adds the claim views' `leakCheckCause`",
@@ -119,6 +122,7 @@ func TestTheLeakCheckCauseContractIsTheContractThatAddedTheKey(t *testing.T) {
 // `legion claims list` reads, are where its cause is read; every other claim carries it on its
 // claim view as well.
 func TestBothClaimShapesCarryTheLeakCheckCause(t *testing.T) {
+	t.Parallel()
 	const sentence = "the shared public leak check could not be installed: the pod's launcher could not unpack the check the daemon served: unexpected EOF"
 	controller := supervise.Claim{
 		Token: claim.ControllerToken("legion"), Role: claim.RoleController,
@@ -151,6 +155,7 @@ func TestBothClaimShapesCarryTheLeakCheckCause(t *testing.T) {
 // rather than an empty string, which is what the schemas on the other side of this wire read it
 // as and what they refuse.
 func TestAClaimTheLeakCheckDidNotRefuseCarriesNoCause(t *testing.T) {
+	t.Parallel()
 	c := supervise.Claim{Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer, State: supervise.StateReady}
 	for name, value := range map[string]any{
 		"the claim view":     ClaimViewOf(c),

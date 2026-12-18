@@ -16,6 +16,7 @@ import (
 // refusal names what the report lacks and the agent can add: the rating of the plan
 // (PLAN_RATING_REQUIRED, INFRA-5602's plan, state row s3), and nothing is recorded.
 func TestARetroReportWithNoRatingIsRefusedForTheRatingWhateverThePluginAttached(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		attach func(req *HandoffCompleteRequest)

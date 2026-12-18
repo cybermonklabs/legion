@@ -20,6 +20,7 @@ import (
 // no compaction, and the claim stays ready on its session. The control is the same request with
 // nothing moving: the session is compacted once and the claim is ready on it again.
 func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		moves bool

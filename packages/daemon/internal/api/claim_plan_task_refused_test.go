@@ -51,6 +51,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 // selection. The first implementer run is impl-a's, so an unclaimed invalid request reaches it
 // instead of being refused, and a named request is judged against that wrong selection.
 func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-209"
 	for _, tc := range []struct {
 		name     string

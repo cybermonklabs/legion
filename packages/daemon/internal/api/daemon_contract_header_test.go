@@ -47,6 +47,7 @@ func registeredPatterns(t *testing.T) []string {
 // The patterns come from the server's routes() table, so a route held to them is held to a route
 // this daemon answers.
 func TestEveryRouteOfTheAnswerTableIsARegisteredRoute(t *testing.T) {
+	t.Parallel()
 	patterns := registeredPatterns(t)
 	registered := make(map[string]bool, len(patterns))
 	for _, pattern := range patterns {
@@ -155,6 +156,7 @@ func askedPattern(pattern string) (method, target string) {
 // whatever the answer: the wrapper sets the header before the mux chooses a route, so a success,
 // a refusal, the catch-all's 404 and a known path asked with the wrong method all carry it.
 func TestEveryAnswerStatesTheDaemonsContract(t *testing.T) {
+	t.Parallel()
 	want := strconv.Itoa(DaemonAPIVersion())
 	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}})
 
@@ -190,6 +192,7 @@ func TestEveryAnswerStatesTheDaemonsContract(t *testing.T) {
 // header on them; the wrapper does. This drives one of the four to a real 204 over the whole
 // server, rather than holding the shape of the handler.
 func TestAnAnswerWithNoBodyStatesTheDaemonsContract(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"

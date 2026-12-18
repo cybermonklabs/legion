@@ -25,6 +25,7 @@ import (
 // CLAIM_TOKEN_FAILED, so the architect's 403 comes from the order of the checks, not from a lookup
 // that happened to succeed.
 func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	grants := credential.New(nil)
 	server := func(withRecord bool) http.Handler {
@@ -60,6 +61,7 @@ func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
 }
 
 func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const issue = "LEGION-208"
 	role := claim.RoleImplementer

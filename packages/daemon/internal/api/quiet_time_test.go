@@ -72,6 +72,7 @@ func quietTimesServed(t *testing.T, body []byte) map[string][2]json.RawMessage {
 // served to that second caller today, so what the first is served short of is this change's two
 // and nothing else.
 func TestAPodBelowTheQuietTimeContractIsServedNeitherKey(t *testing.T) {
+	t.Parallel()
 	state := quietTimeState()
 
 	behind := stateFrom(t, state, statePodAddr+":4100", podClaims(quietTimeContract-1))
@@ -101,6 +102,7 @@ func TestAPodBelowTheQuietTimeContractIsServedNeitherKey(t *testing.T) {
 // quietTimeContract is the contract whose entry in version.go added the two fields, and this
 // daemon's own contract is never below it: a caller at this contract is served the measure.
 func TestQuietTimeContractIsTheContractThatAddedTheFields(t *testing.T) {
+	t.Parallel()
 	const addedQuietTime = 111
 	if quietTimeContract != addedQuietTime {
 		t.Fatalf("quietTimeContract = %d, want %d, the contract whose entry in version.go added each issue's measure of its tree's quiet time",
@@ -156,6 +158,7 @@ func TestQuietTimeContractIsTheContractThatAddedTheFields(t *testing.T) {
 // Changing the number is never the answer: the number is the daemon's own, and the test above is
 // what holds it.
 func TestTheShippedTextsNameTheQuietTimesOwnContract(t *testing.T) {
+	t.Parallel()
 	scan := contractScan{
 		fields:   []string{TreeMovedAtField, QuietHoursField},
 		without:  []string{WaitingLineField, "memoryGroup", "gatedSteps", "assignments", "experiment"},

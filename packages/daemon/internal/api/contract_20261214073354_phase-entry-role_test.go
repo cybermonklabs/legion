@@ -15,6 +15,7 @@ import (
 // knows no task entry the three keys of each task, or a band that writes its strip through to the
 // tasks the source holds.
 func TestACallerBelowThePhaseEntryRoleEntryIsServedNoTaskEntries(t *testing.T) {
+	t.Parallel()
 	const dropped = "the issue's phaseEntryRole and each task's phaseEntry, givenEntry and phaseEntryRole"
 	at := entryNumber(phaseEntryRoleContract)
 	state := taskStateFixture(t)

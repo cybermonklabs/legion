@@ -14,6 +14,7 @@ import (
 // each placed at its own; every other issue the workflow records has none; and an issue it does
 // not record carries no priority at any contract.
 func TestTheStateServedBelowThePriorityContractCarriesNoPriority(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	own := map[string]any{"LEGION-212": float64(0), "LEGION-211": float64(1)}
 	for _, tc := range []struct {
@@ -57,6 +58,7 @@ func TestTheStateServedBelowThePriorityContractCarriesNoPriority(t *testing.T) {
 // priorityContract is the contract whose entry in version.go added the two keys, and this
 // daemon's own contract is never below it.
 func TestThePriorityContractIsTheContractThatAddedTheKeys(t *testing.T) {
+	t.Parallel()
 	const addedPriority = 250
 	if priorityContract != addedPriority {
 		t.Fatalf("priorityContract = %d, want %d, the contract whose entry in version.go added each issue's priority", priorityContract, addedPriority)
