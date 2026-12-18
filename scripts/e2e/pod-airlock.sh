@@ -507,15 +507,15 @@ start_role() {
 }
 
 # keep <role> [keep flags...]: one tick of the role's keeper, `legion gh-airlock keep --once` as the
-# role's shim starts it; its status in kept, its output in the role's keeper log.
+# role's shim starts it; its status in keep_status, its output in the role's keeper log.
 keep() {
   local role=$1
   shift
   echo "--- $(date -u +%FT%TZ) keep --once $*" >>"$evidence/keeper-$role.log"
   if as_role "$role" legion gh-airlock keep --once --agent-secrets-bin "$agent_secrets_bin" "$@" >>"$evidence/keeper-$role.log" 2>&1; then
-    kept=0
+    keep_status=0
   else
-    kept=$?
+    keep_status=$?
   fi
 }
 
@@ -714,10 +714,10 @@ begin p1
 keep a
 p1_why=$(released_as_self a "$OWNER")
 observe p1 "role a's gh files: $rendered"
-observe p1 "a's keeper exited $kept; its attempt: $(attempt_of a "$OWNER")"
+observe p1 "a's keeper exited $keep_status; its attempt: $(attempt_of a "$OWNER")"
 observe p1 "a's mirror: grant $(release_field a "$OWNER" .grant_id), end $(release_field a "$OWNER" .expires_at), targets $(release_field a "$OWNER" '.targets | join(" ")'), enrollment $(release_field a "$OWNER" .enrollment)"
-if [ "$kept" != 0 ]; then
-  fail p1 "a's keeper exited $kept"
+if [ "$keep_status" != 0 ]; then
+  fail p1 "a's keeper exited $keep_status"
 elif [ -n "$p1_why" ]; then
   fail p1 "$p1_why"
 else
@@ -787,7 +787,7 @@ done
 p3b_end=$(calls_count)
 p3b_end_marks=$(broker_marks)
 keep b
-p3c_kept=$kept
+p3c_kept=$keep_status
 p3d_stand=$(calls_count)
 p3d_marks=$(broker_marks)
 p3d_exits=""
@@ -844,7 +844,7 @@ observe p3d "the brokers' call lines: $(lines_brief "$p3d_lines")"
 # another scope, and the same two reads.
 render b LEGION-302 "$OWNER/$REPOSITORY $OWNER/other"
 keep b
-control_kept=$kept
+control_kept=$keep_status
 control_stand=$(calls_count)
 control_marks=$(broker_marks)
 control_exits=""
@@ -899,7 +899,7 @@ begin p5
 render a LEGION-301 "$OWNER/$REPOSITORY" 1
 p5_rendered=$rendered
 keep a
-p5_kept=$kept
+p5_kept=$keep_status
 p5_stand=$(calls_count)
 p5_marks=$(broker_marks)
 gh_as a p5 api "repos/$OWNER/$REPOSITORY"
@@ -975,7 +975,7 @@ drill() {
 }
 drill stop
 keep c
-p7b_down_kept=$kept
+p7b_down_kept=$keep_status
 p7b_down_attempt=$(attempt_of c "$OWNER")
 p7_stand=$(calls_count)
 gh_as b p7-down api "repos/$OWNER/$REPOSITORY"
@@ -994,7 +994,7 @@ p7_up="$gh_status $(said)"
 p7_up_route=$(route_of)
 p7_up_why=$(carried_why "$(reads_between "$p7_stand")" "$(broker_calls_between "$p7_marks" "" "/repos/$OWNER/$REPOSITORY")" b)
 keep c
-p7b_up_kept=$kept
+p7b_up_kept=$keep_status
 p7b_up_attempt=$(attempt_of c "$OWNER")
 p7b_stand=$(calls_count)
 p7b_marks=$(broker_marks)
@@ -1042,7 +1042,7 @@ observe p8 "a's gh files for three owners: $rendered"
 p8_kept=""
 p8_tick() { # <what>: one keeper tick of a's under the forced renewal, and each owner's release after it
   keep a --ttl 70m --renew-before 69m
-  p8_kept+="$kept "
+  p8_kept+="$keep_status "
   local owner
   for owner in "$OWNER" globex initech; do
     observe p8 "$1: $owner's release $(release_field a "$owner" '"\(.grant_id) until \(.expires_at), targets \(.targets | join(" "))"'), attempt $(attempt_of a "$owner")"

@@ -2300,6 +2300,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "pod-airlock.sh's as_role (:465-470) shifts off its role, reads the role's launch environment into vars with mapfile from the NUL-separated file TestPodAirlockProjection writes (packages/daemon/internal/runtime/sandbox/pod_airlock_live_test.go:185-193: the plain entries of the daemon's start command, launcher.go:1080, less the boot token's file name; no value a Secret supplies is among them), and runs env -i over vars, HOME and the command (:469). gh_as (:547) gives it bash worker-shim, the stand-in shim the script writes at :527-532 and runs by bash so that its argv[1] is worker-shim, as legion gh's ghContainerLog requires; keep (:515) gives it legion, and released_as_self (:696) and p8 agent-secrets. Since as_role shifts, the reader reads $role as every argument of every call, bash among them, so the file vars comes from and HOME may name a shell too; past the run-time array it reads no option of env, and it does not read the shim's text. The role's credentials stay in its gh files and key directory, which these words name only by path.",
+        refused: [
+          'scripts/e2e/pod-airlock.sh:469: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/pod-airlock.sh:469: ""${vars[@]}"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/pod-airlock.sh:469: "HOME="$roles/$role/home"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
         why: "The command strings run readiness checks (a container log, a port, an issue and its claim), record a process's pid, enter a role's namespaces, mount an NFS server, compare package versions, or remove a scratch path. share-volumes-kind.sh:263's token is a written-by-pod timestamp, not a credential. github-apps.sh:489 runs the operator's token command, whose output is the credential, not its command text. The claim token used at claude-backend-tmux.sh:1440 is not a NAME= setting; this rule does not cover credentials in other argument forms.",
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:1310: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
