@@ -1081,18 +1081,32 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
  * 8 MiB's comparison, with no fault: F's answer, over 8 MiB, comes with the store up. It reaches
  * Claude Code whole and F runs once; where the live view draws it, after a reload and in earlier
  * history, is kept as a fact beside the two 8 MiB rows', so a draw they miss is told apart from
- * one no answer over 8 MiB gets.
+ * one no answer over 8 MiB gets. The bytes the stand-in answered with are kept too, since a run on
+ * main's stack and one on the head's are compared only where those bytes agree, and so are the
+ * page's live socket frames, which say whether Dispatch sent the page an answer it did not draw.
  */
 export async function bound8MiBPlain(ctx: RowContext): Promise<void> {
-  const { session, view } = await ctx.anchored();
+  const { session, view } = await ctx.anchored({}, { socketFrames: true });
   const f = token("F");
   ctx.provider.plan(f, { kind: "large", bytes: NINE_MIB });
   const sentF = await view.send(`8 MiB plain row F: reply with ${f}.`);
   await waitFor("F's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
   const draws = await drawsOf(view, f);
+  const answered = ctx.provider.carrying(f).find((r) => !r.toolResult);
+  // By the page's socket since F's send: the first is the open page's, each later one a reload's.
+  const socketIn: Record<number, { frames: number; chars: number }> = {};
+  for (const kept of view.socketFrames()) {
+    if (kept.way !== "in" || kept.at < sentF.clickedAt) continue;
+    const into = socketIn[kept.socket] ?? { frames: 0, chars: 0 };
+    into.frames++;
+    into.chars += JSON.stringify(kept.frame).length;
+    socketIn[kept.socket] = into;
+  }
   ctx.facts.plain = {
     sent: sentF,
     draws,
+    answer: { bytes: answered?.textBytes, sha256: answered?.textSha256 },
+    socketIn,
     answerChars: assistantChars(session.transcript(), f),
     userRows: session.userRows(f).length,
     requests: ctx.provider.carrying(f).filter((r) => !r.toolResult).length,

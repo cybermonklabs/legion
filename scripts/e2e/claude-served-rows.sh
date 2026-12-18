@@ -12,7 +12,7 @@
 # sessions, the Messages stand-in, the TCP proxy in front of the session store and the browser.
 #
 #   bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>…]] [--pins <pin>[,<pin>]]
-#       [--control <name>] [--no-dispatch-proxy]
+#       [--control <name>] [--no-dispatch-proxy] [--main-stack] [--token-seed <seed>]
 #
 # --rows takes the driver's row names (`bun scripts/e2e/claude-served-rows.ts --list-rows`), every
 # row by default; --pins takes 2.1.310 and 2.1.311, both by default. --control <name> applies
@@ -25,6 +25,14 @@
 # A run that selects handoff-main-dispatch also starts main's Dispatch, on a database of its own,
 # for that row's session: the build SERVED_ROWS_MAIN_DISPATCH names, else one this script makes of
 # packages/envoy's ./cmd/dispatch at the merge base of main and HEAD, which it reads from origin.
+#
+# --main-stack builds every part of the stack (legion, the listener, Dispatch and its web app,
+# natsd, fixturebuckets, claude-envoy and the launch builder's helper) from the merge base of main
+# and HEAD, which it reads from origin, and runs this checkout's driver against it. It runs only
+# the rows the driver names for main's stack (`--main-stack-rows`), builds no seam bridge, and takes
+# no control. --token-seed <seed> makes the run's tokens from <seed>, so two runs given one seed
+# that run the same rows on the same pins are sent the same answer bytes, as a row compared on
+# main's stack and on HEAD's needs.
 #
 # Needs Linux on x86-64, go, bun, git, jq, curl, psql, python3, tar, sha256sum and od, HTTPS to
 # registry.npmjs.org, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), where the run makes
@@ -48,18 +56,27 @@ for variable in $(compgen -e); do
   esac
 done
 
-usage() { printf 'usage: bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>...]] [--pins <pin>[,<pin>]] [--control <name>] [--no-dispatch-proxy]\n'; }
+usage() { printf 'usage: bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>...]] [--pins <pin>[,<pin>]] [--control <name>] [--no-dispatch-proxy] [--main-stack] [--token-seed <seed>]\n'; }
 refuse() {
   printf 'claude-served-rows: %s\n' "$1" >&2
   exit 2
 }
-out='' rows='' pins='2.1.310,2.1.311' control='' proxy_args=()
+out='' rows='' pins='2.1.310,2.1.311' control='' proxy_args=() main_stack='' token_seed=''
 while [[ $# -gt 0 ]]; do
   case $1 in
     --help) usage && exit 0 ;;
     --no-dispatch-proxy)
       proxy_args=(--no-dispatch-proxy)
       shift
+      ;;
+    --main-stack)
+      main_stack=1
+      shift
+      ;;
+    --token-seed)
+      [[ $# -ge 2 && -n $2 ]] || { usage >&2 && exit 2; }
+      token_seed=$2
+      shift 2
       ;;
     --out | --rows | --pins | --control)
       [[ $# -ge 2 && -n $2 ]] || { usage >&2 && exit 2; }
@@ -70,6 +87,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -n $out ]] || { usage >&2 && exit 2; }
+[[ -z $main_stack || -z $control ]] || refuse "--main-stack takes no control: a control patches this checkout, and main's stack is built from none of it"
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 driver=$root/scripts/e2e/claude-served-rows.ts
@@ -112,7 +130,7 @@ export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 
 applied='' databases=() driver_status=''
-launch_helper=$root/packages/daemon/internal/runtime/sandbox/servedrowslaunch_test.go launch_copied=''
+launch_helper='' launch_copied=''
 seam_helper=$root/packages/daemon/internal/claudebridge/servedrowsseams_test.go seam_copied=''
 cleanup() {
   local status=$? name pid
@@ -139,7 +157,7 @@ cleanup() {
 trap cleanup EXIT
 
 head_commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)
-note "head $head_commit; pins $pins; control ${control:-none}; work $work; evidence $evidence"
+note "head $head_commit; pins $pins; control ${control:-none}; token seed ${token_seed:-none}; work $work; evidence $evidence"
 
 # ---- the rows and the control -------------------------------------------------------------------
 # The driver reads its rows only once the workspace's packages are installed, since it loads the
@@ -153,6 +171,14 @@ if [[ -n $control ]]; then
   [[ -f $patch ]] || refuse "no control $control: $patch does not exist"
   control_rows=$(bun "$driver" --control-rows "$control") || refuse "the driver names no rows for the control $control"
   row_args=(--rows "${rows:-$control_rows}")
+fi
+if [[ -n $main_stack ]]; then
+  main_stack_rows=$(bun "$driver" --main-stack-rows) || refuse "the driver names no rows for main's stack"
+  IFS=, read -r -a wanted_rows <<<"$rows"
+  for row in "${wanted_rows[@]}"; do
+    [[ ,$main_stack_rows, == *,"$row",* ]] || refuse "--main-stack runs only $main_stack_rows, not $row"
+  done
+  row_args=(--rows "${rows:-$main_stack_rows}")
 fi
 bun "$driver" --check-rows "${row_args[@]}" >/dev/null || refuse 'the rows given are not the driver'\''s'
 # Every row is selected where row_args names none.
@@ -168,48 +194,64 @@ if [[ -n $control ]]; then
 fi
 
 # ---- builds -------------------------------------------------------------------------------------
-begin build
-mkdir -p "$work/bin" "$work/plugin" "$work/claude"
-{
-  go -C "$root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion &&
-    go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener &&
-    go -C "$root/packages/envoy" build -ldflags "-X main.buildCommit=$head_commit" -o "$work/bin/dispatch" ./cmd/dispatch &&
-    go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
-    go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
-} >"$evidence/logs/go.log" 2>&1 || fail "the Go builds failed; see logs/go.log"
-{
-  (cd "$root/packages/contracts" && bun run build) &&
-    (cd "$root/packages/dispatch" && NODE_OPTIONS=--max-old-space-size=2048 DISPATCH_BUILD="$head_commit" bun run build:web)
-} >"$evidence/logs/web.log" 2>&1 || fail "Dispatch's web app did not build; see logs/web.log"
-web_dist=$root/packages/dispatch/web/dist
-[[ -s $web_dist/index.html ]] || fail "the web build wrote no $web_dist/index.html"
-bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/plugin" >"$evidence/logs/plugin.log" 2>&1 ||
-  fail "the checkout's claude-envoy did not build; see logs/plugin.log"
-for role_plugin in legion superpowers compound-engineering; do
-  [[ -d $work/plugin/legion/roles/implementer/$role_plugin ]] || fail "the claude-envoy build wrote no role plugin legion/roles/implementer/$role_plugin"
-done
-if [[ -n $want_main_dispatch && -z $main_dispatch_bin ]]; then
+# take_main_tree puts the tree of the merge base of main and HEAD, which it reads from origin, in
+# $main_tree, once.
+main_base='' main_tree=$work/main-tree
+take_main_tree() {
+  [[ -z $main_base ]] || return 0
   # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh disable=SC1091 # followed under shellcheck -x
   . "$root/scripts/e2e/lib/merge-base.sh"
   main_base=$(merge_base_with_main "$root" "$head_commit" "$work") ||
     fail "git could not read the merge base of main and $head_commit from origin"
   fetch_base_commit "$root" "$main_base" || fail "could not fetch $main_base from origin"
-  mkdir -p "$work/main-tree"
-  git -C "$root" archive "$main_base" | tar -x -C "$work/main-tree" || fail "could not take the tree of $main_base"
-  go -C "$work/main-tree/packages/envoy" build -ldflags "-X main.buildCommit=$main_base" -o "$work/bin/main-dispatch" ./cmd/dispatch \
+  mkdir -p "$main_tree"
+  git -C "$root" archive "$main_base" | tar -x -C "$main_tree" || fail "could not take the tree of $main_base"
+}
+begin build
+mkdir -p "$work/bin" "$work/plugin" "$work/claude"
+stack_root=$root stack_commit=$head_commit
+if [[ -n $main_stack ]]; then
+  take_main_tree
+  stack_root=$main_tree stack_commit=$main_base
+  (cd "$stack_root" && bun install --frozen-lockfile) >"$evidence/logs/main-bun-install.log" 2>&1 ||
+    fail "bun install at the merge base $main_base failed; see logs/main-bun-install.log"
+  note "every part of the stack is built at the merge base $main_base; the driver is $head_commit's"
+fi
+{
+  go -C "$stack_root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion &&
+    go -C "$stack_root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener &&
+    go -C "$stack_root/packages/envoy" build -ldflags "-X main.buildCommit=$stack_commit" -o "$work/bin/dispatch" ./cmd/dispatch &&
+    go -C "$stack_root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
+    go -C "$stack_root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+} >"$evidence/logs/go.log" 2>&1 || fail "the Go builds failed; see logs/go.log"
+{
+  (cd "$stack_root/packages/contracts" && bun run build) &&
+    (cd "$stack_root/packages/dispatch" && NODE_OPTIONS=--max-old-space-size=2048 DISPATCH_BUILD="$stack_commit" bun run build:web)
+} >"$evidence/logs/web.log" 2>&1 || fail "Dispatch's web app did not build; see logs/web.log"
+web_dist=$stack_root/packages/dispatch/web/dist
+[[ -s $web_dist/index.html ]] || fail "the web build wrote no $web_dist/index.html"
+bun "$stack_root/packages/claude-envoy/scripts/build.ts" --out "$work/plugin" >"$evidence/logs/plugin.log" 2>&1 ||
+  fail "the claude-envoy of $stack_commit did not build; see logs/plugin.log"
+for role_plugin in legion superpowers compound-engineering; do
+  [[ -d $work/plugin/legion/roles/implementer/$role_plugin ]] || fail "the claude-envoy build wrote no role plugin legion/roles/implementer/$role_plugin"
+done
+if [[ -n $want_main_dispatch && -z $main_dispatch_bin ]]; then
+  take_main_tree
+  go -C "$main_tree/packages/envoy" build -ldflags "-X main.buildCommit=$main_base" -o "$work/bin/main-dispatch" ./cmd/dispatch \
     >"$evidence/logs/main-dispatch-build.log" 2>&1 || fail "main's ./cmd/dispatch at $main_base did not build; see logs/main-dispatch-build.log"
   main_dispatch_bin=$work/bin/main-dispatch
   note "main's Dispatch built at the merge base $main_base"
 fi
 [[ -z $want_main_dispatch || -x $main_dispatch_bin ]] || refuse "SERVED_ROWS_MAIN_DISPATCH names no executable: $main_dispatch_bin"
-# The bridge's command line and environment are the ones the head's daemon builds for a Claude Code
-# implementer's pod launch: TestServedRowsLaunch, copied into internal/runtime/sandbox for this run
-# alone, writes what that runtime and internal/claudelaunch build, and each session takes them from
-# there (lib/served-rows-session.ts, launchPlan).
+# The bridge's command line and environment are the ones the stack's daemon builds for a Claude
+# Code implementer's pod launch: TestServedRowsLaunch, copied into internal/runtime/sandbox for this
+# run alone, writes what that runtime and internal/claudelaunch build, and each session takes them
+# from there (lib/served-rows-session.ts, launchPlan).
+launch_helper=$stack_root/packages/daemon/internal/runtime/sandbox/servedrowslaunch_test.go
 [[ ! -e $launch_helper ]] || fail "$launch_helper exists; this script copies its helper there and removes it, and overwrites nothing"
 cp -- "$root/scripts/e2e/claude-served-rows/launch_test.go.txt" "$launch_helper"
 launch_copied=1
-(cd "$root/packages/daemon" && SERVED_ROWS_LAUNCH_OUT="$work/launch.json" SERVED_ROWS_LEGION="$work/bin/legion" \
+(cd "$stack_root/packages/daemon" && SERVED_ROWS_LAUNCH_OUT="$work/launch.json" SERVED_ROWS_LEGION="$work/bin/legion" \
   SERVED_ROWS_PLUGIN="$work/plugin" go test -count=1 -run '^TestServedRowsLaunch$' ./internal/runtime/sandbox) \
   >"$evidence/logs/launch.log" 2>&1 || fail "the launch builder's helper failed; see logs/launch.log"
 rm -f -- "$launch_helper"
@@ -219,14 +261,19 @@ jq '{role, configDir, generationDir, fresh, resumed, mcp, env: [.env[] | sub("=.
 # The seam bridge, for the rows whose fault is local to the bridge's own files (a failed or held
 # sync of the journal, of a rewrite of it, or of the transcript), which no outside act gives the
 # release bridge: the internal/claudebridge test binary with TestServedRowsSeamBridge copied in for
-# the build alone. Each row that runs on it names the seam in its record.
-[[ ! -e $seam_helper ]] || fail "$seam_helper exists; this script copies its helper there and removes it, and overwrites nothing"
-cp -- "$root/scripts/e2e/claude-served-rows/seams_test.go.txt" "$seam_helper"
-seam_copied=1
-(cd "$root/packages/daemon" && go test -c -vet=off -o "$work/bin/seam-bridge.test" ./internal/claudebridge) \
-  >"$evidence/logs/seam-bridge.log" 2>&1 || fail "the seam bridge did not build; see logs/seam-bridge.log"
-rm -f -- "$seam_helper"
-seam_copied=''
+# the build alone. Each row that runs on it names the seam in its record. Main's stack runs no seam
+# row, and its bridge has none of the seams.
+seam_bridge=''
+if [[ -z $main_stack ]]; then
+  [[ ! -e $seam_helper ]] || fail "$seam_helper exists; this script copies its helper there and removes it, and overwrites nothing"
+  cp -- "$root/scripts/e2e/claude-served-rows/seams_test.go.txt" "$seam_helper"
+  seam_copied=1
+  (cd "$root/packages/daemon" && go test -c -vet=off -o "$work/bin/seam-bridge.test" ./internal/claudebridge) \
+    >"$evidence/logs/seam-bridge.log" 2>&1 || fail "the seam bridge did not build; see logs/seam-bridge.log"
+  rm -f -- "$seam_helper"
+  seam_copied=''
+  seam_bridge=$work/bin/seam-bridge.test
+fi
 bun "$root/scripts/e2e/claude-crash-recovery/fetch-claude.ts" "$work/claude" "${wanted_pins[@]}" \
   >"$evidence/logs/claude-fetch.log" 2>&1 || fail "Claude Code was not fetched; see logs/claude-fetch.log"
 claude_pins='{}'
@@ -310,13 +357,15 @@ fi
 # ---- the rows -----------------------------------------------------------------------------------
 begin rows
 jq -n --arg root "$root" --arg work "$work" --arg evidence "$evidence" --arg head "$head_commit" \
+  --arg stackCommit "$stack_commit" --argjson mainStack "$([[ -n $main_stack ]] && echo true || echo false)" --arg tokenSeed "$token_seed" \
   --arg legion "$work/bin/legion" --argjson claude "$claude_pins" \
   --arg plugin "$work/plugin" --argjson pluginManifest "$plugin_manifest" --arg bun "$(command -v bun)" \
   --arg nats "$nats_url" --arg envoy "$envoy_url" --arg envoyToken "$work/envoy-token" \
   --arg dispatch "$dispatch_url" --arg mainDispatch "$main_dispatch_url" --arg agentToken "$work/dispatch-token" --arg storeDsn "$store_dsn" \
   --argjson heartbeatMs "$heartbeat_ms" --arg liveWindow "$live_window" --arg goneHorizon "$gone_horizon" \
-  --arg control "$control" --arg chromium "$chromium" --arg launch "$work/launch.json" --arg seamBridge "$work/bin/seam-bridge.test" \
-  '{root: $root, work: $work, evidence: $evidence, head: $head, legion: $legion, claude: $claude,
+  --arg control "$control" --arg chromium "$chromium" --arg launch "$work/launch.json" --arg seamBridge "$seam_bridge" \
+  '{root: $root, work: $work, evidence: $evidence, head: $head, stackCommit: $stackCommit, mainStack: $mainStack,
+    tokenSeed: $tokenSeed, legion: $legion, claude: $claude,
     plugin: $plugin, pluginManifest: $pluginManifest, bun: $bun, nats: $nats, envoy: $envoy,
     envoyTokenFile: $envoyToken, dispatch: $dispatch, mainDispatch: $mainDispatch, agentTokenFile: $agentToken, storeDsn: $storeDsn,
     heartbeatMs: $heartbeatMs, liveWindow: $liveWindow, goneHorizon: $goneHorizon, control: $control,

@@ -84,7 +84,8 @@ export class RowContext {
   }
 
   /** A fresh session and its live view, with an anchor Send answered, drawn and written, so its
-   *  transcript exists and its turn is over. */
+   *  transcript exists and its turn is over. Main's Dispatch keeps no write receipts, so on main's
+   *  stack the anchor's draw and its turn's end say so alone. */
   async anchored(
     options: Omit<SessionOptions, "pin"> = {},
     viewOptions: ViewOptions = {}
@@ -94,12 +95,13 @@ export class RowContext {
     const anchor = token("anchor");
     const sent = await view.send(`Served rows anchor: reply with ${anchor}.`);
     await this.answeredAndDrawn(view, anchor);
-    await waitFor(
-      "the anchor to read written",
-      async () => (await this.dispatch.latest(sent.id))?.write_receipt === "written",
-      60_000,
-      250
-    );
+    if (!this.stack.mainStack)
+      await waitFor(
+        "the anchor to read written",
+        async () => (await this.dispatch.latest(sent.id))?.write_receipt === "written",
+        60_000,
+        250
+      );
     // Claude Code ends a turn only after its Stop hooks, seconds after the answer is written; a
     // row that freezes it before then holds the bridge in that turn, and nothing is handed over.
     await waitFor("the anchor's turn to end", () => session.turnsEnded() >= 1, 60_000, 100);

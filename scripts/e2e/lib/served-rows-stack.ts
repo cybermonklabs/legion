@@ -10,6 +10,13 @@ export interface Stack {
   work: string;
   evidence: string;
   head: string;
+  // The commit every part of the stack was built from: `head`, or with --main-stack the merge base
+  // of main and `head`, while the driver stays `head`'s.
+  stackCommit: string;
+  // Main's whole stack (--main-stack), whose Dispatch keeps no write receipts.
+  mainStack: boolean;
+  // The seed of the run's tokens (--token-seed), empty where they are fresh.
+  tokenSeed: string;
   legion: string;
   claude: Record<string, { path: string; version: string; sha256: string }>;
   plugin: string;
@@ -29,9 +36,10 @@ export interface Stack {
   goneHorizon: string;
   control: string;
   chromium: string;
-  // What TestServedRowsLaunch wrote: the head's launch builder's command line and environment.
+  // What TestServedRowsLaunch wrote: the stack's launch builder's command line and environment.
   launch: string;
-  // The internal/claudebridge test binary with TestServedRowsSeamBridge, for the seam rows.
+  // The internal/claudebridge test binary with TestServedRowsSeamBridge, for the seam rows; empty
+  // on main's stack, which runs none.
   seamBridge: string;
 }
 
@@ -155,11 +163,28 @@ export function percentile(values: readonly number[], p: number): number | undef
   return sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
 }
 
+let seed: string | undefined;
+let made = 0;
+
+/** Makes each later token of the run from `value` and the count of tokens made before it, so two
+ *  runs given one seed that run the same rows on the same pins put the same tokens in their Sends,
+ *  and the Messages stand-in answers both with the same bytes. */
+export function seedTokens(value: string): void {
+  seed = value;
+  made = 0;
+}
+
 /** A token unique to the run, which a row puts in a Send's text to find it in every surface. */
 export function token(label: string): string {
-  const hex = [...crypto.getRandomValues(new Uint8Array(5))]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  const hex =
+    seed === undefined
+      ? [...crypto.getRandomValues(new Uint8Array(5))]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join("")
+      : new Bun.CryptoHasher("sha256")
+          .update(`${seed}\0${++made}\0${label}`)
+          .digest("hex")
+          .slice(0, 10);
   return `SR${label.toUpperCase().replace(/[^A-Z0-9]/g, "")}-${hex}`;
 }
 

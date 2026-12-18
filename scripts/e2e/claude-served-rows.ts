@@ -8,6 +8,7 @@
 //   bun scripts/e2e/claude-served-rows.ts --list-rows
 //   bun scripts/e2e/claude-served-rows.ts --check-rows [--rows <row>[,<row>…]]
 //   bun scripts/e2e/claude-served-rows.ts --control-rows <control>
+//   bun scripts/e2e/claude-served-rows.ts --main-stack-rows
 //   bun scripts/e2e/claude-served-rows.ts --stack <stack.json> --pins <pin>[,<pin>] [--rows <row>[,<row>…]]
 //       [--no-dispatch-proxy]
 import { writeFileSync } from "node:fs";
@@ -109,6 +110,7 @@ import {
   RunRecord,
   readStack,
   rowDirectory,
+  seedTokens,
 } from "./lib/served-rows-stack";
 import {
   stopBoundDurable,
@@ -882,6 +884,10 @@ const CONTROLS: Record<string, string[]> = {
   "drain-clears-holds": ["held-drain-keeps"],
 };
 
+// The rows a run on main's whole stack runs (claude-served-rows.sh --main-stack): past its anchor,
+// each drives and reads only what main's stack serves too.
+const MAIN_STACK_ROWS = ["bound-8mib-plain"];
+
 function flag(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -913,6 +919,10 @@ if (controlName !== undefined) {
   console.log(rows.join(","));
   process.exit(0);
 }
+if (args.includes("--main-stack-rows")) {
+  console.log(MAIN_STACK_ROWS.join(","));
+  process.exit(0);
+}
 
 const stackPath = flag(args, "--stack");
 const pins = flag(args, "--pins")?.split(",");
@@ -920,6 +930,7 @@ if (!stackPath || !pins) throw new Error("--stack and --pins are required");
 const rows = selected(args);
 const viaDispatchProxy = !args.includes("--no-dispatch-proxy");
 const stack = readStack(stackPath);
+if (stack.tokenSeed) seedTokens(stack.tokenSeed);
 const record = new RunRecord(join(stack.evidence, "proof.jsonl"));
 const provider = new Provider(join(stack.evidence, "provider.jsonl"));
 const storeUrl = pgUrl(stack.storeDsn);
@@ -958,6 +969,9 @@ const context = await browser.newContext({
 record.emit({
   kind: "run-start",
   head: stack.head,
+  stack: stack.stackCommit,
+  mainStack: stack.mainStack,
+  tokenSeed: stack.tokenSeed || null,
   control: stack.control,
   pins,
   rows: rows.map((row) => ({ name: row.name, hooks: row.hooks })),
@@ -966,6 +980,11 @@ record.emit({
     viaDispatchProxy
       ? "each session's bridge and claude-envoy server reach Dispatch through a Dispatch proxy of the session's own (served-rows-dispatch-proxy.ts), which DISPATCH_URL names"
       : "--no-dispatch-proxy: each session reaches Dispatch directly",
+    ...(stack.mainStack
+      ? [
+          `main's stack: every part of it is built at ${stack.stackCommit}, the driver at ${stack.head}; an anchor waits for no write receipt, since main's Dispatch keeps none`,
+        ]
+      : []),
   ],
   dispatchProxy: viaDispatchProxy,
   provider: provider.url,
@@ -1037,10 +1056,10 @@ try {
 
 writeFileSync(
   join(stack.evidence, "report.json"),
-  `${JSON.stringify({ head: stack.head, control: stack.control, dispatchProxy: viaDispatchProxy, verdicts }, null, 2)}\n`
+  `${JSON.stringify({ head: stack.head, stack: stack.stackCommit, mainStack: stack.mainStack, tokenSeed: stack.tokenSeed || null, control: stack.control, dispatchProxy: viaDispatchProxy, verdicts }, null, 2)}\n`
 );
 const lines = [
-  `# Served rows at ${stack.head}${stack.control ? `, control ${stack.control}` : ""}${viaDispatchProxy ? "" : ", no Dispatch proxy"}`,
+  `# Served rows at ${stack.head}${stack.mainStack ? `, on main's stack at ${stack.stackCommit}` : ""}${stack.control ? `, control ${stack.control}` : ""}${viaDispatchProxy ? "" : ", no Dispatch proxy"}`,
   "",
   "| row | check | procedure | pin | verdict | failed on | seconds | hook timing matters |",
   "| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :--- |",

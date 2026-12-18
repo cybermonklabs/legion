@@ -468,7 +468,7 @@ export class Session {
     this.providerUrl = providerUrl;
   }
 
-  /** What the head's daemon builds for a Claude Code implementer's pod launch (the shell's
+  /** What the stack's daemon builds for a Claude Code implementer's pod launch (the shell's
    *  TestServedRowsLaunch, over internal/runtime/sandbox and internal/claudelaunch). */
   private get launchSpec(): LaunchSpec {
     this.built ??= JSON.parse(readFileSync(this.stack.launch, "utf8")) as LaunchSpec;

@@ -4,7 +4,7 @@ The served stack's rows of the Claude Code bridge: real Claude Code under the re
 Manual, never CI: it builds the whole stack, fetches Claude Code and drives Chromium, so it runs in a build Job.
 
 ```sh
-bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>…]] [--pins 2.1.310,2.1.311] [--control <name>] [--no-dispatch-proxy]
+bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>…]] [--pins 2.1.310,2.1.311] [--control <name>] [--no-dispatch-proxy] [--main-stack] [--token-seed <seed>]
 ```
 
 ## The stack
@@ -15,13 +15,19 @@ A run that selects `handoff-main-dispatch` also starts main's Dispatch, on a dat
 That row's session reaches main's Dispatch through its Dispatch proxy, and the session copies its claude-envoy server's stderr to `plugin-stderr-<session>.log` beside its other evidence, as the MCP document runs bun under a tee of it.
 Every session beats every second, reads live for 10 s after its last beat and gone 30 s after it, and Dispatch's gone deadline of an accepted Send, one hour in production, is that horizon.
 
+`--main-stack` builds every part of the stack from the merge base of main and `HEAD`, which it reads from origin as it does for main's Dispatch: `legion`, the Envoy listener, Dispatch and its web app, natsd, fixturebuckets, claude-envoy, and the launch builder's helper over that commit's `internal/runtime/sandbox` and `internal/claudelaunch`.
+The driver, the Messages stand-in, the store proxy, the Dispatch proxies, dev-oidc-issuer and Claude Code stay this checkout's.
+Such a run runs only the rows the driver names for main's stack (`bun scripts/e2e/claude-served-rows.ts --main-stack-rows`), each of which, past its anchor, drives and reads only what main's stack serves too; it builds no seam bridge and takes no control.
+Main's Dispatch keeps no write receipts, so on main's stack an anchor waits for its answer's draw and its turn's end alone.
+`--token-seed <seed>` makes each of the run's tokens from the seed and the count of tokens made before it, so two runs given one seed that run the same rows on the same pins put the same words in each Send, and the stand-in answers both with the same bytes.
+
 `claude-served-rows.ts` runs the rows.
 It serves a Messages stand-in as every session's `ANTHROPIC_BASE_URL`, which answers from the plan a row sets for a token in a request's newest user text (at once, held until released, a tool call, a background tool call, a subagent through Claude Code's Agent tool, or an answer of many megabytes; a tool call or a subagent may be followed by another, one result at a time, or by an answer held until the row releases the turn's token) and records when each answer's bytes enter the response stream, and which requests are of a turn Claude Code started by itself for a background task that ended (`taskNotice`: the newest user text holds `<task-notification>`).
 It puts a TCP proxy in front of the session store, which forwards, closes every connection (the store stopped), or forwards nothing either way (the store blocked).
 It opens Chromium (Playwright's own, or `SERVED_ROWS_CHROMIUM`) as the person on each session's live view; a script on the page records when it first drew each run token.
 
 Each row starts sessions of its own.
-A session's command line, environment and MCP document are what the head's daemon builds for a Claude Code implementer's pod launch: the shell copies [`claude-served-rows/launch_test.go.txt`](../claude-served-rows/launch_test.go.txt) into `packages/daemon/internal/runtime/sandbox` for one run, and its `TestServedRowsLaunch` writes the start command's environment (`launcherCommand`) and the agent command and MCP document `internal/claudelaunch` builds (`Layouts`, `MCPConfig`).
+A session's command line, environment and MCP document are what the stack's daemon builds for a Claude Code implementer's pod launch: the shell copies [`claude-served-rows/launch_test.go.txt`](../claude-served-rows/launch_test.go.txt) into `packages/daemon/internal/runtime/sandbox` for one run, and its `TestServedRowsLaunch` writes the start command's environment (`launcherCommand`) and the agent command and MCP document `internal/claudelaunch` builds (`Layouts`, `MCPConfig`).
 The pod is one that keeps its volume, since the stack runs no launcher whose committed save a default pod's bridge waits for.
 Each launch keeps every variable as built but those that name a pod path or a cluster address, which name the session's own directory or the stack's service, and leaves out the daemon's turn reports, the launcher's session save and the installed leak check (`LEGION_DAEMON_URL`, `LEGION_BOOT_TOKEN_FILE`, `LEGION_CLAUDE_SESSION_ID`, `LEGION_GH_PATH`, `PUBLIC_LEAK_CHECK`, `LEGION_LEAK_CHECKER_MANIFEST_SHA256`); `rows/<row>-<pin>/launch-<session>-<generation>.json` lists, per launch, each variable it changed, added or kept.
 The journal is in the session store as well as its local file (`OMP_SESSION_STORAGE=sql`), through the store proxy.
@@ -162,9 +168,20 @@ legion-remote-test.sh --ref <commit> --namespace builds-linux --browser --cpus 4
 The builds take about seven minutes; the busiest minute of a Send-to-handoff run on both pins used 4.9 cores and its memory peaked at 2.5 GiB of the gVisor sandbox.
 A run that selects `handoff-main-dispatch` builds main's Dispatch as well, from the merge base it reads from the checkout's origin ([`lib/merge-base.sh`](../lib/merge-base.sh)), unless `SERVED_ROWS_MAIN_DISPATCH` names a build of it.
 
+`bound-8mib-plain` on main's stack and on the head's, in one Job, each run given the same seed so that the stand-in sends both the same answer bytes:
+
+```sh
+legion-remote-test.sh --ref <commit> --namespace builds-linux --browser --cpus 4 --mem 8Gi --work-disk 32Gi --deadline 7200 \
+  --artifacts /work/sr-out --sh 'bash scripts/e2e/claude-served-rows.sh --out /work/sr-out/main --main-stack --token-seed 8mib;
+    bash scripts/e2e/claude-served-rows.sh --out /work/sr-out/head --rows bound-8mib-plain --token-seed 8mib'
+```
+
+Each run's `report.json` names the commit its stack was built from (`stack`), and for each pin keeps the row's facts: `plain.draws`, when the live view drew F's answer on the open page, after a reload and in earlier history; `plain.answer`, the length and sha256 of the text the stand-in answered with, which must agree between the two runs; `plain.socketIn`, the frames and characters each of the page's live sockets received after F's send; and whether F's answer reached Claude Code whole and F ran once.
+
 ## Evidence
 
 `--out` holds `report.md` and `report.json`, each row's verdict on each pin with the assertion a failed row failed and the values it was judged on; `proof.jsonl`, the run's record; `provider.jsonl`, every model request and when its answer went out; `store.jsonl`, each change of the store proxy; `stack.json` and `launch-builder.json`; `logs/`; and `rows/<row>-<pin>/`, with `facts.json`, the screenshots, each bridge's stderr and frames, each launch's record, and per session its journal (file and store row), transcript and plugin data.
 `answer-resume-overlap` and `answer-resume-overlap-open` also keep the claude-envoy server's stderr (`plugin-stderr-<session>.log`) and every frame of the page's live socket (`socket-<session>.jsonl`), and a failure's facts end with both, so a live answer the page never drew shows where it stopped.
+`bound-8mib-plain` keeps the page's live socket frames as well.
 
 Exit status: 0 every selected row passed; 1 a row or a step failed (`FAIL <step>: …`); 2 refused.

@@ -50,6 +50,10 @@ export interface ProviderRequest {
   // The answer's body as the stand-in sent it: its length and sha256.
   bodyBytes?: number;
   bodySha256?: string;
+  // The answer's text, where it is one, as the stand-in sent it: its length in bytes and its
+  // sha256, apart from the envelope, whose message id counts the run's requests.
+  textBytes?: number;
+  textSha256?: string;
 }
 
 function textsOf(content: unknown): string[] {
@@ -247,6 +251,7 @@ export class Provider {
     const named = (record.tokens.length > 0 ? record.tokens : planned).join(" ") || "ok";
     const blocks: { start: object; deltas: object[] }[] = [];
     let stopReason = "end_turn";
+    let text: string | undefined;
     if (plan.kind === "tool") {
       stopReason = "tool_use";
       const input = JSON.stringify({
@@ -275,7 +280,7 @@ export class Provider {
         deltas: [{ type: "input_json_delta", partial_json: input }],
       });
     } else {
-      const text =
+      text =
         plan.kind === "large"
           ? `OK ${named} ${"x".repeat(Math.max(0, plan.bytes - named.length - 4))}`
           : plan.kind === "text" && plan.text !== undefined
@@ -286,6 +291,12 @@ export class Provider {
         deltas.push({ type: "text_delta", text: text.slice(at, at + 65536) });
       blocks.push({ start: { type: "text", text: "" }, deltas });
     }
+    // Hashed once the answer's bytes are out, so the hash holds back none of them.
+    const recordText = () => {
+      if (text === undefined) return;
+      record.textBytes = Buffer.byteLength(text);
+      record.textSha256 = new Bun.CryptoHasher("sha256").update(text).digest("hex");
+    };
     const usage = { input_tokens: 10, output_tokens: 5 };
     if (!record.stream) {
       record.answeredAt = record.endedAt = Date.now();
@@ -307,6 +318,7 @@ export class Provider {
       });
       record.bodyBytes = Buffer.byteLength(body);
       record.bodySha256 = new Bun.CryptoHasher("sha256").update(body).digest("hex");
+      recordText();
       return new Response(body, { headers: { "content-type": "application/json" } });
     }
     const encoder = new TextEncoder();
@@ -355,6 +367,7 @@ export class Provider {
         record.bodySha256 = hasher.digest("hex");
         write({ kind: "ended", seq: record.seq, endedAt: record.endedAt, bytes: bodyBytes });
         controller.close();
+        recordText();
       },
     });
     return new Response(stream, { headers: { "content-type": "text/event-stream" } });
