@@ -12,6 +12,7 @@ go_library(
         "key.go",
         "leftover.go",
         "lines.go",
+        "naming.go",
         "option.go",
         "outcome.go",
         "progress.go",
