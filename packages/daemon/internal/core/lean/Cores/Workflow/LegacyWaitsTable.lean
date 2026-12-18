@@ -1,20 +1,21 @@
 import Cores.Workflow.LegacyWaits
 
 /-!
-# The boot's adoption of the legacy waits: table cases
+# Legacy waits for an agent, migrated at the deploy of #10082: table cases
 
-Kernel-checked runs of the copy's `step` from states the release before #10082 left: running tasks that wait for their
-agent with no held start (`Wait = agent`, no waiter, as the loader gives them). Each case boots
-(`NewAdoptLegacyAgentWaits`), then feeds the facts that free the agent.
+Kernel-checked runs of the copy's `step` from loaded states after the migration (`LegacyWaits.Migrated`): each legacy
+wait of the release before #10082 arrives as a held start of the migrated shape (`migratedWait`), and the facts that
+free the agent release it. Beside each is the unconverted state the release left (`Wait = agent`, no waiter), which the
+contract excludes.
 
-- `free`: one legacy wait, its agent free: the boot holds its start; the agent-available fact releases it.
-- `busy`: one legacy wait, its agent busy with task `x`: the boot holds its start; a fact while `x` runs releases
-  nothing; `x`'s pass ends its run, and the next fact releases it.
-- `two`: two legacy waits on one agent: the boot holds both in task order; the first fact releases the first; a second
-  fact releases nothing while the first holds the agent.
-- `held`: a task already with its held start (the state the boot left): a second boot changes nothing.
-- `retro`: a retro's legacy wait the loader reads at place 0, at no step of its line: the boot clears its wait and holds
-  nothing, so the task stands unstarted.
+- `free_case`: one migrated wait, its agent free: the agent-available fact releases it.
+- `busy_case`: one migrated wait, its agent busy with task `x`: a fact while `x` runs releases nothing; `x`'s pass ends
+  its run, and the next fact releases it.
+- `two_case`: two migrated waits on one agent, in task order: the first fact releases the first; a second fact
+  releases nothing while the first holds the agent.
+- `kept_case`: no loop: the reconciling pass of an agent-available fact keeps the migrated start as it is.
+- `retro_case`: a retro's wait at no step of its line, which the migration clears: the task stands unstarted, and the
+  state meets the contract; held at place 0 instead, it does not.
 -/
 
 namespace Workflow.LegacyWaitsTable
@@ -46,12 +47,23 @@ def base (tasks : List Task) (occ : List AgentOccupant) : State :=
     issue := "LEG-7", tree := "LEG-7", generation := 3, owner := "LEG-7/architect", tasks, runs := [xRun],
     runningAgentsKnown := true, runningAgents := occ, lastEffect := 40 }
 
+/-- The migration's write: the held starts `ws`, the subject's minted ids raised to `L`. -/
+def migrate (s : State) (ws : List AgentWaiter) (L : Core.EffectID) : State := { s with agentWaiters := ws, lastEffect := L }
+
+/-- The unconverted states the release before #10082 left. -/
 def free : State := base [{ x with state := TaskDone }, y] []
 def busy : State := base [x, y] [xOcc]
 def two : State := base [{ x with state := TaskDone }, w, y] []
 def retro : State := base [{ x with state := TaskDone }, r] []
 
-def boot : Event := NewAdoptLegacyAgentWaits 500
+/-- The same states as the loader gives them after the migration. -/
+def freeM : State := migrate free [migratedWait free y 41 100] 41
+def busyM : State := migrate busy [migratedWait busy y 41 100] 41
+def twoM : State := migrate two [migratedWait two w 41 100, migratedWait two y 42 100] 42
+def retroM : State := base [{ x with state := TaskDone }, { r with wait := "" }] []
+/-- The retro's wait held at place 0 instead of cleared. -/
+def retroHeld : State := migrate retro [migratedWait retro r 41 100] 41
+
 def avail : Event := NewAgentAvailable 600 3
 
 /-- `x`'s tester passes, which ends its run and frees `k`. -/
@@ -72,50 +84,43 @@ def waits (s : State) : List (String × Int64 × Core.EffectID) := s.agentWaiter
 /-- Each task's id, state and wait. -/
 def taskWaits (s : State) : List (String × String × String) := s.tasks.map fun t => (t.id, t.state, t.wait)
 
-def held : List (String × String × String) :=
-  [("await_agent", "y", ""), ("open", "LEG-7/y/1/tester/agent-wait", "")]
 def released : List (String × String × String) :=
   [("close", "LEG-7/y/1/tester/agent-wait", "started"), ("owe_task", "y", ""), ("open", "LEG-7/y/1/tester/2", "")]
 
-/-- One legacy wait, its agent free: held at the boot, released by the agent-available fact. -/
+/-- One migrated wait, its agent free: the contract holds, and the agent-available fact releases it; unconverted, the
+state is excluded and not backed. -/
 theorem free_case :
-    ¬ Backed free ∧ kinds (step free boot) = held ∧ waits (step free boot).1 = [("y", 1, 41)] ∧
-      Backed (step free boot).1 ∧ kinds (step (step free boot).1 avail) = released := by
+    ¬ Migrated free ∧ ¬ Backed free ∧ Migrated freeM ∧ Backed freeM ∧ kinds (step freeM avail) = released := by
   decide +kernel
 
-/-- One legacy wait, its agent busy with `x`: held at the boot, not released while `x` runs, released after `x`'s
-pass ends its run. -/
+/-- One migrated wait, its agent busy with `x`: not released while `x` runs, released after `x`'s pass ends its run. -/
 theorem busy_case :
-    kinds (step busy boot) = held ∧ Backed (step busy boot).1 ∧ kinds (step (step busy boot).1 avail) = [] ∧
-      kinds (step (step busy boot).1 (NewReport 550 xPass)) = [("notice", "", ""), ("end_step", "", "")] ∧
-      waits (step (step busy boot).1 (NewReport 550 xPass)).1 = [("y", 1, 41)] ∧
-      kinds (step (step (step busy boot).1 (NewReport 550 xPass)).1 avail) = released := by
+    ¬ Migrated busy ∧ Migrated busyM ∧ Backed busyM ∧ kinds (step busyM avail) = [] ∧
+      kinds (step busyM (NewReport 550 xPass)) = [("notice", "", ""), ("end_step", "", "")] ∧
+      waits (step busyM (NewReport 550 xPass)).1 = [("y", 1, 41)] ∧
+      kinds (step (step busyM (NewReport 550 xPass)).1 avail) = released := by
   decide +kernel
 
-/-- Two legacy waits on one agent: held in task order, released one at a time. -/
+/-- Two migrated waits on one agent, in task order: released one at a time. -/
 theorem two_case :
-    kinds (step two boot) =
-        [("await_agent", "w", ""), ("open", "LEG-7/w/1/tester/agent-wait", ""), ("await_agent", "y", ""),
-          ("open", "LEG-7/y/1/tester/agent-wait", "")] ∧
-      waits (step two boot).1 = [("w", 1, 41), ("y", 1, 43)] ∧ Backed (step two boot).1 ∧
-      kinds (step (step two boot).1 avail) =
+    ¬ Migrated two ∧ Migrated twoM ∧ Backed twoM ∧
+      kinds (step twoM avail) =
         [("close", "LEG-7/w/1/tester/agent-wait", "started"), ("owe_task", "w", ""),
           ("open", "LEG-7/w/1/tester/2", "")] ∧
-      waits (step (step two boot).1 avail).1 = [("y", 1, 43)] ∧
-      kinds (step (step (step two boot).1 avail).1 (NewAgentAvailable 610 3)) = [] := by
+      waits (step twoM avail).1 = [("y", 1, 42)] ∧
+      kinds (step (step twoM avail).1 (NewAgentAvailable 610 3)) = [] := by
   decide +kernel
 
-/-- A task already with its held start: a second boot changes nothing. -/
-theorem held_case :
-    (step (step free boot).1 (NewAdoptLegacyAgentWaits 700)).2 = [] ∧
-      waits (step (step free boot).1 (NewAdoptLegacyAgentWaits 700)).1 = waits (step free boot).1 ∧
-      taskWaits (step (step free boot).1 (NewAdoptLegacyAgentWaits 700)).1 = taskWaits (step free boot).1 := by
+/-- No loop: the reconciling pass keeps the migrated start as it is, and moots nothing. -/
+theorem kept_case :
+    (reconciled freeM 600).s.agentWaiters = freeM.agentWaiters ∧ (reconciled freeM 600).effects = [] := by
   decide +kernel
 
-/-- A retro's legacy wait at place 0: the boot clears its wait and holds nothing; the state is backed. -/
+/-- A retro's wait at no step of its line: cleared, the task stands unstarted and the state meets the contract; held at
+place 0, the state meets neither the contract nor `backed`. -/
 theorem retro_case :
-    ¬ Backed retro ∧ (step retro boot).2 = [] ∧ waits (step retro boot).1 = [] ∧
-      taskWaits (step retro boot).1 = [("x", "done", ""), ("r", "running", "")] ∧ Backed (step retro boot).1 := by
+    ¬ Migrated retro ∧ Migrated retroM ∧ Backed retroM ∧
+      taskWaits retroM = [("x", "done", ""), ("r", "running", "")] ∧ ¬ Migrated retroHeld ∧ ¬ Backed retroHeld := by
   decide +kernel
 
 /-- info: 'Workflow.LegacyWaitsTable.free_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -124,9 +129,9 @@ theorem retro_case :
 #guard_msgs in #print axioms busy_case
 /-- info: 'Workflow.LegacyWaitsTable.two_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms two_case
-/-- info: 'Workflow.LegacyWaitsTable.held_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_case
-/-- info: 'Workflow.LegacyWaitsTable.retro_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.LegacyWaitsTable.kept_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms kept_case
+/-- info: 'Workflow.LegacyWaitsTable.retro_case' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms retro_case
 
 end Workflow.LegacyWaitsTable

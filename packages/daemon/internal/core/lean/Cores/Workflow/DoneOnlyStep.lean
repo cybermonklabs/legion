@@ -347,23 +347,6 @@ theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
 
-/-- The boot's adoption of the legacy waits holds starts and makes no task done: each start it holds is a busy entry's
-hold (`holdForAgent`) of the task the stepping holds at the index of its id, and a wait it clears keeps the task's
-shape and state. -/
-theorem doneOut_adopt (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    DoneOut s (adoptLegacyAgentWaits s t) := by
-  rw [adopt_foldl]
-  refine doneOut_keeps (NoNew.refl hN [] t) (adopt_inv (KeepsDone { s, effects := [], «at» := t }) s.tasks _
-    (KeepsDone.refl _ hN) fun x y _ hx => ?_)
-  unfold adoptOne
-  dsimp only
-  split
-  · split
-    · unfold holdForAgent
-      exact KeepsDone.waitAgent (KeepsDone.mootOwed hx) (KeepsDone.fresh_id hx y.id)
-    · exact KeepsDone.putId hx (KeepsDone.fresh_id hx y.id) rfl rfl rfl rfl (Or.inl rfl)
-  · exact hx
-
 /-- Every step of the copy, from a state with distinct task ids, writes what `DoneSince` reads. -/
 theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (step s e) := by
   unfold step
@@ -395,11 +378,7 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_agentAvailable _ _ _ _ hN
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
-    by_cases h10 : (e.kind == EventAdoptLegacyAgentWaits) = true
-    · simp only [h10, ↓reduceIte]
-      exact doneOut_adopt _ _ hN
-    · simp only [h10, Bool.false_eq_true, ↓reduceIte]
-      exact doneOut_same hN []
+    exact doneOut_same hN []
 
 /-! ## The statement -/
 

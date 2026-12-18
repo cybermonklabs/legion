@@ -720,7 +720,7 @@ theorem KeepsStarts.enterReady {a x : Stepping} {t : Task} {step : LineStep} {cl
 
 theorem KeepsStarts.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsStarts a x) : KeepsStarts a (enter x t movedBack carried reason ended) := by
-  ok_unfold [Workflow.enter, Workflow.holdForAgent]
+  ok_unfold [Workflow.enter]
   repeat' keeps_step
 
 theorem KeepsStarts.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
@@ -1070,22 +1070,6 @@ theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (
     | (refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
        repeat' keeps_step)
 
-/-- The boot's adoption of the legacy waits holds each start as a busy entry holds it (`holdForAgent`): it ends a held
-start of the task it holds only by its `Moot`, and keeps every other held start; clearing the wait of a task that
-waits at no step of its line writes no held start. -/
-theorem keptBy_adopt (s : State) (t : Core.Time) : KeptBy s (adoptLegacyAgentWaits s t) := by
-  rw [adopt_foldl]
-  refine keptBy_of (adopt_inv (KeepsStarts { s, effects := [], «at» := t }) s.tasks _ (KeepsStarts.refl _)
-    fun x y _ hx => ?_) rfl
-  unfold adoptOne
-  dsimp only
-  split
-  · split
-    · unfold holdForAgent
-      exact KeepsStarts.waitAgent (KeepsStarts.mootOwed hx)
-    · exact KeepsStarts.mk hx rfl rfl rfl
-  · exact hx
-
 /-- Every step of the copy keeps its input's held starts, or ends them. -/
 theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   unfold step
@@ -1117,11 +1101,7 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
-    by_cases h10 : (e.kind == EventAdoptLegacyAgentWaits) = true
-    · simp only [h10, ↓reduceIte]
-      exact keptBy_adopt _ _
-    · simp only [h10, Bool.false_eq_true, ↓reduceIte]
-      exact keptBy_same rfl
+    exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
 theorem held_starts_kept : HeldStartsKept step := fun s e => (step_keptBy s e).1

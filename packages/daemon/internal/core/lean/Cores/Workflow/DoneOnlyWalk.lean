@@ -625,7 +625,7 @@ theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
 
 theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (enter x t movedBack carried reason ended) := by
-  ok_unfold [Workflow.enter, Workflow.holdForAgent]
+  ok_unfold [Workflow.enter]
   repeat' kd_step
   all_goals first
     | (guard_target =ₛ EnterOK a t; exact ht)

@@ -393,7 +393,7 @@ theorem Kept.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reas
 
 theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Kept a st) : Kept a (enter st t mb c reason n) := by
-  kept_unfold [Workflow.enter, Workflow.holdForAgent]
+  kept_unfold [Workflow.enter]
   repeat' kept_step
 
 theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Kept a st) :

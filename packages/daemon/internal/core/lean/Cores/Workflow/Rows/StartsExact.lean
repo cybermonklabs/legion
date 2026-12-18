@@ -121,7 +121,7 @@ theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c :
   rw [forgetRunningAgent_tasks] at hf
   have hs := holdsStart_le i (forgetRunningAgent st t.id) t mb c ended hr hm
   rw [show starts i (forgetRunningAgent st t.id) = starts i st from count_forget _ _ _] at hs
-  unfold enter holdForAgent
+  unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at hf hs ⊢
   obtain ⟨holds, st2⟩ := p
@@ -370,7 +370,7 @@ theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
   rw [count_forget] at hs
   have hrun := holdsStart_runs (forgetRunningAgent st t.id) t true c ended
   rw [(forget_runs st t.id).1, (forget_runs st t.id).2] at hrun
-  unfold enter holdForAgent
+  unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize holdsStart (forgetRunningAgent st t.id) t true c ended = p at hf hs hrun ⊢
   obtain ⟨holds, st2⟩ := p
@@ -648,7 +648,7 @@ obligation. -/
 theorem opensAfter_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (h : OpensAfter st.effects) : OpensAfter (enter st t mb c reason ended).effects := by
   have h1 := opensAfter_holdsStart (forgetRunningAgent st t.id) t mb c ended (opensAfter_forget _ _ h)
-  unfold enter holdForAgent
+  unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p

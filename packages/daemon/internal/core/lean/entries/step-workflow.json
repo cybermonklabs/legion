@@ -5383,39 +5383,24 @@
       "test": "TestLean_Faults_OnMainOutside_facts"
     },
     {
-      "name": "Workflow.adopt_foldl",
-      "module": "Cores.Workflow.AdoptLoop",
-      "test": "TestLean_adopt_foldl"
-    },
-    {
-      "name": "Workflow.adopt_frame",
-      "module": "Cores.Workflow.AdoptLoop",
-      "test": "TestLean_adopt_frame"
-    },
-    {
-      "name": "Workflow.LegacyWaits.adopt_backs",
+      "name": "Workflow.LegacyWaits.migratedWait_hold",
       "module": "Cores.Workflow.LegacyWaits",
-      "test": "TestLean_LegacyWaits_adopt_backs"
+      "test": "TestLean_LegacyWaits_migratedWait_hold"
     },
     {
-      "name": "Workflow.LegacyWaits.adopt_clears",
+      "name": "Workflow.LegacyWaits.migrated_backed",
       "module": "Cores.Workflow.LegacyWaits",
-      "test": "TestLean_LegacyWaits_adopt_clears"
+      "test": "TestLean_LegacyWaits_migrated_backed"
     },
     {
-      "name": "Workflow.LegacyWaits.adopt_frame_rules",
+      "name": "Workflow.LegacyWaits.migrated_no_loop",
       "module": "Cores.Workflow.LegacyWaits",
-      "test": "TestLean_LegacyWaits_adopt_frame_rules"
+      "test": "TestLean_LegacyWaits_migrated_no_loop"
     },
     {
-      "name": "Workflow.LegacyWaits.adopt_again_changes_nothing",
+      "name": "Workflow.LegacyWaits.migrated_released",
       "module": "Cores.Workflow.LegacyWaits",
-      "test": "TestLean_LegacyWaits_adopt_again_changes_nothing"
-    },
-    {
-      "name": "Workflow.LegacyWaits.adopt_released",
-      "module": "Cores.Workflow.LegacyWaits",
-      "test": "TestLean_LegacyWaits_adopt_released"
+      "test": "TestLean_LegacyWaits_migrated_released"
     },
     {
       "name": "Workflow.LegacyWaitsTable.free_case",
@@ -5433,9 +5418,9 @@
       "test": "TestLean_LegacyWaitsTable_two_case"
     },
     {
-      "name": "Workflow.LegacyWaitsTable.held_case",
+      "name": "Workflow.LegacyWaitsTable.kept_case",
       "module": "Cores.Workflow.LegacyWaitsTable",
-      "test": "TestLean_LegacyWaitsTable_held_case"
+      "test": "TestLean_LegacyWaitsTable_kept_case"
     },
     {
       "name": "Workflow.LegacyWaitsTable.retro_case",
@@ -5443,19 +5428,19 @@
       "test": "TestLean_LegacyWaitsTable_retro_case"
     },
     {
-      "name": "Workflow.Faults.LegacyWaitSkipped.copy_backs",
-      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
-      "test": "TestLean_Faults_LegacyWaitSkipped_copy_backs"
+      "name": "Workflow.Faults.LegacyWaitUnconverted.copy_backs",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_copy_backs"
     },
     {
-      "name": "Workflow.Faults.LegacyWaitSkipped.skip_never_releases",
-      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
-      "test": "TestLean_Faults_LegacyWaitSkipped_skip_never_releases"
+      "name": "Workflow.Faults.LegacyWaitUnconverted.never_released",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_never_released"
     },
     {
-      "name": "Workflow.Faults.LegacyWaitSkipped.facts",
-      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
-      "test": "TestLean_Faults_LegacyWaitSkipped_facts"
+      "name": "Workflow.Faults.LegacyWaitUnconverted.facts",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_facts"
     }
   ],
   "faults": [
@@ -7157,24 +7142,24 @@
       "valid_test": "TestLean_Faults_OnMainOutside_controls"
     },
     {
-      "id": "legacy-agent-wait-skipped",
+      "id": "legacy-agent-wait-unconverted",
       "kind": "lean",
-      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
-      "refutes": "Workflow.Faults.LegacyWaitSkipped.copy_backs",
-      "witness": "Workflow.Faults.LegacyWaitSkipped.refutes_skip",
-      "test": "TestLean_Faults_LegacyWaitSkipped_refutes_skip",
-      "valid": "Workflow.Faults.LegacyWaitSkipped.controls",
-      "valid_test": "TestLean_Faults_LegacyWaitSkipped_controls"
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "refutes": "Workflow.Faults.LegacyWaitUnconverted.copy_backs",
+      "witness": "Workflow.Faults.LegacyWaitUnconverted.refutes_unconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_unconverted",
+      "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
     },
     {
       "id": "legacy-agent-wait-held-at-no-step",
       "kind": "lean",
-      "module": "Cores.Workflow.Faults.LegacyWaitSkipped",
-      "refutes": "Workflow.Faults.LegacyWaitSkipped.copy_backs",
-      "witness": "Workflow.Faults.LegacyWaitSkipped.refutes_hold_all",
-      "test": "TestLean_Faults_LegacyWaitSkipped_refutes_hold_all",
-      "valid": "Workflow.Faults.LegacyWaitSkipped.controls",
-      "valid_test": "TestLean_Faults_LegacyWaitSkipped_controls"
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "refutes": "Workflow.Faults.LegacyWaitUnconverted.copy_backs",
+      "witness": "Workflow.Faults.LegacyWaitUnconverted.refutes_held_no_step",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_held_no_step",
+      "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
     }
   ]
 }

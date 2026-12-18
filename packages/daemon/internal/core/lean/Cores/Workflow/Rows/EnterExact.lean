@@ -1430,7 +1430,7 @@ theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
       default = t := by rw [hidx, forgetRunningAgent_tasks, hget]
   have ha' : ((stepAt t t.«at»).1.phase == Accepting) = false := by simpa using ha
   have hcl := fun s => claimOf_working s t t.«at» hr
-  unfold enter holdForAgent
+  unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   rw [holdsStart_working _ t true c ended hr hm, hidx]
   split

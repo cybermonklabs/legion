@@ -1899,46 +1899,33 @@ func TestLean_Faults_OnMainOutside_refutes(t *testing.T) {
 	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.refutes")
 }
 
-var adoptLoop = leanlink.NewTheorems("../../lean", "Cores.Workflow.AdoptLoop",
-	"Workflow.adopt_foldl",
-	"Workflow.adopt_frame")
-
-func TestLean_adopt_foldl(t *testing.T) { adoptLoop.Check(t, "Workflow.adopt_foldl") }
-
-func TestLean_adopt_frame(t *testing.T) { adoptLoop.Check(t, "Workflow.adopt_frame") }
-
 var legacyWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.LegacyWaits",
-	"Workflow.LegacyWaits.adopt_backs",
-	"Workflow.LegacyWaits.adopt_clears",
-	"Workflow.LegacyWaits.adopt_frame_rules",
-	"Workflow.LegacyWaits.adopt_again_changes_nothing",
-	"Workflow.LegacyWaits.adopt_released")
+	"Workflow.LegacyWaits.migratedWait_hold",
+	"Workflow.LegacyWaits.migrated_backed",
+	"Workflow.LegacyWaits.migrated_no_loop",
+	"Workflow.LegacyWaits.migrated_released")
 
-func TestLean_LegacyWaits_adopt_backs(t *testing.T) {
-	legacyWaits.Check(t, "Workflow.LegacyWaits.adopt_backs")
+func TestLean_LegacyWaits_migratedWait_hold(t *testing.T) {
+	legacyWaits.Check(t, "Workflow.LegacyWaits.migratedWait_hold")
 }
 
-func TestLean_LegacyWaits_adopt_clears(t *testing.T) {
-	legacyWaits.Check(t, "Workflow.LegacyWaits.adopt_clears")
+func TestLean_LegacyWaits_migrated_backed(t *testing.T) {
+	legacyWaits.Check(t, "Workflow.LegacyWaits.migrated_backed")
 }
 
-func TestLean_LegacyWaits_adopt_frame_rules(t *testing.T) {
-	legacyWaits.Check(t, "Workflow.LegacyWaits.adopt_frame_rules")
+func TestLean_LegacyWaits_migrated_no_loop(t *testing.T) {
+	legacyWaits.Check(t, "Workflow.LegacyWaits.migrated_no_loop")
 }
 
-func TestLean_LegacyWaits_adopt_again_changes_nothing(t *testing.T) {
-	legacyWaits.Check(t, "Workflow.LegacyWaits.adopt_again_changes_nothing")
-}
-
-func TestLean_LegacyWaits_adopt_released(t *testing.T) {
-	legacyWaits.Check(t, "Workflow.LegacyWaits.adopt_released")
+func TestLean_LegacyWaits_migrated_released(t *testing.T) {
+	legacyWaits.Check(t, "Workflow.LegacyWaits.migrated_released")
 }
 
 var legacyWaitsTable = leanlink.NewTheorems("../../lean", "Cores.Workflow.LegacyWaitsTable",
 	"Workflow.LegacyWaitsTable.free_case",
 	"Workflow.LegacyWaitsTable.busy_case",
 	"Workflow.LegacyWaitsTable.two_case",
-	"Workflow.LegacyWaitsTable.held_case",
+	"Workflow.LegacyWaitsTable.kept_case",
 	"Workflow.LegacyWaitsTable.retro_case")
 
 func TestLean_LegacyWaitsTable_free_case(t *testing.T) {
@@ -1953,42 +1940,42 @@ func TestLean_LegacyWaitsTable_two_case(t *testing.T) {
 	legacyWaitsTable.Check(t, "Workflow.LegacyWaitsTable.two_case")
 }
 
-func TestLean_LegacyWaitsTable_held_case(t *testing.T) {
-	legacyWaitsTable.Check(t, "Workflow.LegacyWaitsTable.held_case")
+func TestLean_LegacyWaitsTable_kept_case(t *testing.T) {
+	legacyWaitsTable.Check(t, "Workflow.LegacyWaitsTable.kept_case")
 }
 
 func TestLean_LegacyWaitsTable_retro_case(t *testing.T) {
 	legacyWaitsTable.Check(t, "Workflow.LegacyWaitsTable.retro_case")
 }
 
-var faultsLegacyWaitSkipped = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LegacyWaitSkipped",
-	"Workflow.Faults.LegacyWaitSkipped.copy_backs",
-	"Workflow.Faults.LegacyWaitSkipped.skip_never_releases",
-	"Workflow.Faults.LegacyWaitSkipped.facts",
-	"Workflow.Faults.LegacyWaitSkipped.controls",
-	"Workflow.Faults.LegacyWaitSkipped.refutes_skip",
-	"Workflow.Faults.LegacyWaitSkipped.refutes_hold_all")
+var faultsLegacyWaitUnconverted = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LegacyWaitUnconverted",
+	"Workflow.Faults.LegacyWaitUnconverted.copy_backs",
+	"Workflow.Faults.LegacyWaitUnconverted.never_released",
+	"Workflow.Faults.LegacyWaitUnconverted.facts",
+	"Workflow.Faults.LegacyWaitUnconverted.controls",
+	"Workflow.Faults.LegacyWaitUnconverted.refutes_unconverted",
+	"Workflow.Faults.LegacyWaitUnconverted.refutes_held_no_step")
 
-func TestLean_Faults_LegacyWaitSkipped_copy_backs(t *testing.T) {
-	faultsLegacyWaitSkipped.Check(t, "Workflow.Faults.LegacyWaitSkipped.copy_backs")
+func TestLean_Faults_LegacyWaitUnconverted_copy_backs(t *testing.T) {
+	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.copy_backs")
 }
 
-func TestLean_Faults_LegacyWaitSkipped_skip_never_releases(t *testing.T) {
-	faultsLegacyWaitSkipped.Check(t, "Workflow.Faults.LegacyWaitSkipped.skip_never_releases")
+func TestLean_Faults_LegacyWaitUnconverted_never_released(t *testing.T) {
+	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.never_released")
 }
 
-func TestLean_Faults_LegacyWaitSkipped_facts(t *testing.T) {
-	faultsLegacyWaitSkipped.Check(t, "Workflow.Faults.LegacyWaitSkipped.facts")
+func TestLean_Faults_LegacyWaitUnconverted_facts(t *testing.T) {
+	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.facts")
 }
 
-func TestLean_Faults_LegacyWaitSkipped_controls(t *testing.T) {
-	faultsLegacyWaitSkipped.Check(t, "Workflow.Faults.LegacyWaitSkipped.controls")
+func TestLean_Faults_LegacyWaitUnconverted_controls(t *testing.T) {
+	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.controls")
 }
 
-func TestLean_Faults_LegacyWaitSkipped_refutes_skip(t *testing.T) {
-	faultsLegacyWaitSkipped.Check(t, "Workflow.Faults.LegacyWaitSkipped.refutes_skip")
+func TestLean_Faults_LegacyWaitUnconverted_refutes_unconverted(t *testing.T) {
+	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.refutes_unconverted")
 }
 
-func TestLean_Faults_LegacyWaitSkipped_refutes_hold_all(t *testing.T) {
-	faultsLegacyWaitSkipped.Check(t, "Workflow.Faults.LegacyWaitSkipped.refutes_hold_all")
+func TestLean_Faults_LegacyWaitUnconverted_refutes_held_no_step(t *testing.T) {
+	faultsLegacyWaitUnconverted.Check(t, "Workflow.Faults.LegacyWaitUnconverted.refutes_held_no_step")
 }

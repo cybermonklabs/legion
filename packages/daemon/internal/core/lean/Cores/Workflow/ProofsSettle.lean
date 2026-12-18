@@ -743,7 +743,7 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c n (by rw [forgetRunningAgent_tasks]; exact hf)
     rw [forgetRunningAgent_tasks] at h
     exact ((same_forgetRunningAgent st t.id).whole.frame _).trans h
-  unfold enter holdForAgent
+  unfold enter
   dsimp only [Id.run, pure, bind]
   generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hH ⊢
   obtain ⟨b, st'⟩ := p

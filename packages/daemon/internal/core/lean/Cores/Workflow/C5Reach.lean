@@ -486,7 +486,7 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
     (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (enter x t mb c reason n).s.tasks := by
   have h1 : Waits s r (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
     waits_holdsStart (by rw [forget_tasks]; exact h) ht
-  unfold enter holdForAgent
+  unfold enter
   simp only []
   generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
   obtain ⟨b, st'⟩ := q

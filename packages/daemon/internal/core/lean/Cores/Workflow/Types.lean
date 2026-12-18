@@ -554,15 +554,6 @@ def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) 
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place, entry, role } }
 
-/-- `workflow.EventAdoptLegacyAgentWaits`: the boot's one-time conversion of the waits for an agent that the release
-before #10082 wrote on its rows, which no held start of the core's backs (LEGION's decision of 2026-12-18 03:49Z). -/
-def EventAdoptLegacyAgentWaits : EventKind := "adopt_legacy_agent_waits"
-
-/-- `workflow.NewAdoptLegacyAgentWaits`. -/
-def NewAdoptLegacyAgentWaits (at_ : Core.Time) : Event :=
-  { kind := EventAdoptLegacyAgentWaits, «at» := at_, report := default, effect := 0, point := default,
-    pullRequest := default }
-
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
 

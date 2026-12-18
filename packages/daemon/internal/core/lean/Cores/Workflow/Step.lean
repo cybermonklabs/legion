@@ -255,14 +255,6 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
       merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
   return st
 
-/-- Go's `holdForAgent` (`step.go`), the hold of a busy entry (`enter`): the tasks owed at `t`'s place and role
-withdrawn as entry superseded, then `t`'s start held for its agent from the event's time (`waitAgent`, which withdraws
-`t`'s earlier held starts first). The boot's adoption of a legacy wait (`adoptLegacyAgentWaits`) holds a start by it
-too. -/
-def holdForAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) : Stepping :=
-  let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-  waitAgent st t step start st.«at»
-
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
   let st := forgetRunningAgent st t.id
@@ -278,7 +270,8 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
   if agentBusy st.s t step claim then
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
-    st := holdForAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason }
+    st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default
 
@@ -786,36 +779,6 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
   st := waitAgent st t step start since
   return (st.s, st.effects)
 
-/-- Go's `legacyAgentWait` (`agent_wait.go`): `t` runs and waits for its agent, and no held start of its own backs
-the wait: no waiter of its id at its place that is the core's own (an episode), of the state's generation and not
-stale (`invalidAgentWait`). A wait the release before #10082 wrote on its row is one: the loader gives it as
-`Wait = agent` and no waiter, since no open start obligation names it (`agent_wait_effect` 0). -/
-def legacyAgentWait (s : State) (t : Task) : Bool :=
-  t.state == TaskRunning && t.wait == WaitAgent &&
-    !s.agentWaiters.any (fun w => w.task == t.id && w.place == t.«at» && w.episode != 0 &&
-      w.generation == s.generation && invalidAgentWait s w == "")
-
-/-- Go's `adoptLegacyAgentWaits` (`agent_wait.go`), the boot's one-time conversion of the legacy waits for an agent
-(LEGION's decision of 2026-12-18 03:49Z, into #10082): each task of the state, read as the stepping holds it, that
-waits for its agent with no held start of its own (`legacyAgentWait`) has its start held as a busy entry holds it
-(`holdForAgent`): the tasks owed at its place and role withdrawn, its own earlier held starts withdrawn, and the
-`await_agent` with its `start` obligation, from the event's time, under the claim of its place. The hand-on, an
-agent-available fact or the start's work point (`agentAvailable`), releases the start when the agent is free. A task
-whose wait stands at a place its line does not hold (the release before #10082 wrote the wait of a retro at
-`PlaceRetro`, which the loader reads as place 0 on a line that walks its retro beside the merge,
-`corerun/workflowcore/line.go:76-90`) has no step to hold a start of: its wait is cleared and it stands unstarted, so
-the engine's start takes it (Main's decision of 2026-12-18). It changes nothing else. -/
-def adoptLegacyAgentWaits (s : State) (at_ : Core.Time) : State × List Effect := Id.run do
-  let mut st : Stepping := { s, effects := [], «at» := at_ }
-  for t in s.tasks do
-    let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
-    if legacyAgentWait st.s u then
-      if (stepAt u u.«at»).2 then
-        st := holdForAgent st u (stepAt u u.«at»).1 { (default : Owe) with claim := claimOf st.s u u.«at» }
-      else
-        st := { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks u.id).1 { u with wait := "" } }
-  return (st.s, st.effects)
-
 /-- Go's `stepStanding` (`settle.go`). -/
 def stepStanding (t : Task) : Int64 × Bool :=
   if (t.state != TaskRunning && t.state != TaskHeld) || t.wait != "" then (0, false)
@@ -992,7 +955,6 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
-  else if e.kind == EventAdoptLegacyAgentWaits then adoptLegacyAgentWaits s e.«at»
   else (s, [])
 
 /-- Go's `Recorded`. -/
