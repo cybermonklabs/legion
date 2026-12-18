@@ -8,19 +8,20 @@ import Cores.Workflow.Rows.EnterExact
 /-!
 # The close of a fact: its settle's last pass, and the state that pass reads (INFRA-6532)
 
-`closeFact step s at` is `Settle` then `AgentAvailable` (`Progress.closeFact`). The settle is
+`closeFact step s at mid` is `Settle`, the engine's acts `mid`, then `AgentAvailable` at the generation the settle
+leaves (`Fact.closeFact`). The settle is
 `returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))` (`Step.lean:926-929`).
 This file reads:
 
 * `closeFact_eq`: the close as the last pass of the settle (`returnLacking`) of the state the passes before it leave,
-  then `agentAvailable` at that state's generation;
+  then the acts `mid`, then `agentAvailable` at the settled state's generation;
 * `settleInput_contract`: the state `returnLacking` reads keeps the rows' contract (`Rows.Contract`: distinct ids, steps
   of the type implementation at step places, bounded lines), the plan's attests and the tree's lingers of the input;
 * `returnLacking_tasks`: what `returnLacking` leaves of each task: one it returns (`returnsLacking`) stands at its last
   implementation step, running, waiting for nothing or its agent, its count of returns raised, every other field kept
   (`Rows.returnInput_exact`); one it rejoins (`rejoinsUnread`) stands rejoined where its first attesting place is a
-  step (`RejoinedBy`); every other task is as it was. It is `LackingRules.returnLacking_spec` (which does not build at
-  this head) with the exact form of the return.
+  step (`RejoinedBy`); every other task is as it was. It is `LackingRules.returnLacking_spec` with the exact form of
+  the return.
 -/
 
 namespace Workflow
@@ -47,10 +48,11 @@ theorem step_agentAvailable (s : State) («at» : Core.Time) (g : Int64) :
     step s (NewAgentAvailable «at» g) = agentAvailable s «at» g none := by
   simp [step, NewAgentAvailable, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable]
 
-/-- **The close** is the release of the agents (`agentAvailable`, no work point) at the generation of the state the
-settle leaves. -/
-theorem closeFact_eq (s : State) («at» : Core.Time) :
-    closeFact step s «at» = (agentAvailable (settleOutput s «at») «at» (settleOutput s «at»).generation none).1 := by
+/-- **The close** is the engine's acts `mid` on the state the settle leaves, then the release of the agents
+(`agentAvailable`, no work point) at the generation of the state the settle leaves. -/
+theorem closeFact_eq (s : State) («at» : Core.Time) (mid : List Act) :
+    closeFact step s «at» mid =
+      (agentAvailable (runActs step (settleOutput s «at») mid) «at» (settleOutput s «at»).generation none).1 := by
   unfold closeFact
   simp only [step_settle, step_agentAvailable]
 

@@ -6,9 +6,10 @@ import Cores.Workflow.ProgressWhole
 
 `CloseProgress step` (`ProgressWhole.lean`) is false over today's copy. `ProgressClose.lean` names each configuration of
 the close's result that has no next move (`Excluded`). This file builds a counterexample for five of them. Each has the
-shape: the state `s` keeps the invariant (`Inv`), the close (`closeFact step s 5`: `Settle`, then `AgentAvailable`) keeps
-it and mints ids above 0, the named configuration holds of the close's result, and the issue, which wants agents, does
-not progress there.
+shape: the state `s` keeps the invariant (`Inv`), the close with no engine acts between its events (`closeFact step s 5
+[]`, `mid = []`: `Settle`, then `AgentAvailable`) keeps it and meets its contract (`CloseOK step 5 [] s`: both events
+mint ids above 0), the named configuration holds of the close's result, and the issue, which wants agents, does not
+progress there.
 
 Three of them come from the order of the passes in the settle (`settle`, `Step.lean:926-929`). `settleAttestations`
 finishes first (`finishAttested`, `Step.lean:454`), takes the snapshot `settled` (`Step.lean:455`), and reads each task's
@@ -73,6 +74,13 @@ instance (s : State) : Decidable (AttestationReleasable s) := by unfold Attestat
 macro "inv_dec " r:term : tactic =>
   `(tactic| (unfold Inv; exact ⟨by unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;> decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel⟩))
+
+/-- The close with no engine acts between its events (`mid = []`) meets its contract where its `Settle` and its
+`AgentAvailable` each mint ids above 0. -/
+theorem closeOK_nil {s : State} {tm : Core.Time} (h1 : IdsPositive (step s (NewSettle tm)).2)
+    (h2 : IdsPositive (step (step s (NewSettle tm)).1 (NewAgentAvailable tm (step s (NewSettle tm)).1.generation)).2) :
+    CloseOK step tm [] s :=
+  ⟨h1, rfl, h2⟩
 
 /-! ## Reading progress -/
 
@@ -201,27 +209,29 @@ So `t` passed and meets every condition of the finish, and nothing finishes it u
 are finished, so `t` waits for no task (M6), its own head's read stands (no M4), and it has no next move.
 `fact_finishOwed` gives the fact that reaches `sA`. -/
 theorem cx_finishOwed :
-    Inv sA ∧ Inv (closeFact step sA 5) ∧ IdsPositive (step sA (NewSettle 5)).2 ∧
-      IdsPositive (step (step sA (NewSettle 5)).1 (NewAgentAvailable 5 (step sA (NewSettle 5)).1.generation)).2 ∧
-      FinishOwed (closeFact step sA 5) ∧ ¬ Progressing (fun _ => True) (closeFact step sA 5) := by
-  refine ⟨by inv_dec rank3, by inv_dec rank3, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
-  exact not_progressing_at (t := (closeFact step sA 5).tasks.getD 2 default) (by decide +kernel) (by decide +kernel)
+    Inv sA ∧ Inv (closeFact step sA 5 []) ∧ CloseOK step 5 [] sA ∧
+      FinishOwed (closeFact step sA 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sA 5 []) := by
+  refine ⟨by inv_dec rank3, by inv_dec rank3, closeOK_nil (by decide +kernel) (by decide +kernel), by decide +kernel,
+    ?_⟩
+  exact not_progressing_at (t := (closeFact step sA 5 []).tasks.getD 2 default) (by decide +kernel)
+    (by decide +kernel)
     (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- **The fact that reaches `FinishOwed`.** `sA0` keeps the invariant and progresses (`pre_progressing`), and the close
-leaves its tasks as they are, because `w` has not passed. The fact, the pull request's event at `hw` (`passes`), meets
-the contract on a fact's acts (`FactActs`). After it, the issue does not progress. -/
+with no engine acts leaves its tasks as they are, because `w` has not passed. The fact, the pull request's event at
+`hw` (`passes`), with that close meets the contract on a fact's acts (`FactActs`). After it, the issue does not
+progress. -/
 theorem fact_finishOwed :
-    Inv sA0 ∧ Progressing (fun _ => True) sA0 ∧ (closeFact step sA0 5).tasks = sA0.tasks ∧
-      FactActs step 5 sA0 [] [.event passes] ∧
-      FinishOwed (factOf step sA0 [.event passes] 5) ∧
-      ¬ Progressing (fun _ => True) (factOf step sA0 [.event passes] 5) := by
-  refine ⟨by inv_dec rank3, ?_, by decide +kernel, ?_, cx_finishOwed.2.2.2.2.1, cx_finishOwed.2.2.2.2.2⟩
+    Inv sA0 ∧ Progressing (fun _ => True) sA0 ∧ (closeFact step sA0 5 []).tasks = sA0.tasks ∧
+      FactActs step 5 [] sA0 [] [.event passes] ∧
+      FinishOwed (factOf step sA0 [.event passes] 5 []) ∧
+      ¬ Progressing (fun _ => True) (factOf step sA0 [.event passes] 5 []) := by
+  refine ⟨by inv_dec rank3, ?_, by decide +kernel, ?_, cx_finishOwed.2.2.2.1, cx_finishOwed.2.2.2.2⟩
   · exact pre_progressing (w := w0) (u := u0 "hu") (t := tA) rfl (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel)
       (WaitsFor.input (by decide +kernel) (by decide +kernel) (Or.inl (by decide +kernel)) (by decide +kernel))
       (by decide +kernel) (WaitsFor.need (by decide +kernel) (by decide +kernel) (by decide +kernel))
-  · simp only [FactActs]
+  · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
 
 /-! ### `StaleJoinUnrejoined` -/
@@ -251,26 +261,27 @@ join is stale. `returnLacking` rejoins only a task that cannot be read (`rejoins
 stands. So `t` stays passed and nothing rejoins it until another fact settles. `u` and `w` are finished, so `t` has no
 next move. `fact_staleJoinUnrejoined` gives the fact that reaches `sB`. -/
 theorem cx_staleJoinUnrejoined :
-    Inv sB ∧ Inv (closeFact step sB 5) ∧ IdsPositive (step sB (NewSettle 5)).2 ∧
-      IdsPositive (step (step sB (NewSettle 5)).1 (NewAgentAvailable 5 (step sB (NewSettle 5)).1.generation)).2 ∧
-      StaleJoinUnrejoined (closeFact step sB 5) ∧ ¬ Progressing (fun _ => True) (closeFact step sB 5) := by
-  refine ⟨by inv_dec rank3, by inv_dec rank3, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
-  exact not_progressing_at (t := (closeFact step sB 5).tasks.getD 2 default) (by decide +kernel) (by decide +kernel)
+    Inv sB ∧ Inv (closeFact step sB 5 []) ∧ CloseOK step 5 [] sB ∧
+      StaleJoinUnrejoined (closeFact step sB 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sB 5 []) := by
+  refine ⟨by inv_dec rank3, by inv_dec rank3, closeOK_nil (by decide +kernel) (by decide +kernel), by decide +kernel,
+    ?_⟩
+  exact not_progressing_at (t := (closeFact step sB 5 []).tasks.getD 2 default) (by decide +kernel)
+    (by decide +kernel)
     (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- **The fact that reaches `StaleJoinUnrejoined`**: as `fact_finishOwed`, from `sB0`. -/
 theorem fact_staleJoinUnrejoined :
-    Inv sB0 ∧ Progressing (fun _ => True) sB0 ∧ (closeFact step sB0 5).tasks = sB0.tasks ∧
-      FactActs step 5 sB0 [] [.event passes] ∧
-      StaleJoinUnrejoined (factOf step sB0 [.event passes] 5) ∧
-      ¬ Progressing (fun _ => True) (factOf step sB0 [.event passes] 5) := by
-  refine ⟨by inv_dec rank3, ?_, by decide +kernel, ?_, cx_staleJoinUnrejoined.2.2.2.2.1,
-    cx_staleJoinUnrejoined.2.2.2.2.2⟩
+    Inv sB0 ∧ Progressing (fun _ => True) sB0 ∧ (closeFact step sB0 5 []).tasks = sB0.tasks ∧
+      FactActs step 5 [] sB0 [] [.event passes] ∧
+      StaleJoinUnrejoined (factOf step sB0 [.event passes] 5 []) ∧
+      ¬ Progressing (fun _ => True) (factOf step sB0 [.event passes] 5 []) := by
+  refine ⟨by inv_dec rank3, ?_, by decide +kernel, ?_, cx_staleJoinUnrejoined.2.2.2.1,
+    cx_staleJoinUnrejoined.2.2.2.2⟩
   · exact pre_progressing (w := w0) (u := u0 "hj") (t := tB) rfl (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel)
       (WaitsFor.input (by decide +kernel) (by decide +kernel) (Or.inl (by decide +kernel)) (by decide +kernel))
       (by decide +kernel) (WaitsFor.need (by decide +kernel) (by decide +kernel) (by decide +kernel))
-  · simp only [FactActs]
+  · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
 
 /-! ### `AttestationReleasable` -/
@@ -304,26 +315,27 @@ a task that passed or that waits at the merge's gate (`returnsLacking`, `Step.le
 one. So `t` waits until another fact settles. `u` and `w` are finished, `t` does not merge (no gate), and its own head's
 read stands, so `t` has no next move. `fact_attestationReleasable` gives the fact that reaches `sC`. -/
 theorem cx_attestationReleasable :
-    Inv sC ∧ Inv (closeFact step sC 5) ∧ IdsPositive (step sC (NewSettle 5)).2 ∧
-      IdsPositive (step (step sC (NewSettle 5)).1 (NewAgentAvailable 5 (step sC (NewSettle 5)).1.generation)).2 ∧
-      AttestationReleasable (closeFact step sC 5) ∧ ¬ Progressing (fun _ => True) (closeFact step sC 5) := by
-  refine ⟨by inv_dec rank3, by inv_dec rank3, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
-  exact not_progressing_at (t := (closeFact step sC 5).tasks.getD 2 default) (by decide +kernel) (by decide +kernel)
+    Inv sC ∧ Inv (closeFact step sC 5 []) ∧ CloseOK step 5 [] sC ∧
+      AttestationReleasable (closeFact step sC 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sC 5 []) := by
+  refine ⟨by inv_dec rank3, by inv_dec rank3, closeOK_nil (by decide +kernel) (by decide +kernel), by decide +kernel,
+    ?_⟩
+  exact not_progressing_at (t := (closeFact step sC 5 []).tasks.getD 2 default) (by decide +kernel)
+    (by decide +kernel)
     (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- **The fact that reaches `AttestationReleasable`**: as `fact_finishOwed`, from `sC0`. -/
 theorem fact_attestationReleasable :
-    Inv sC0 ∧ Progressing (fun _ => True) sC0 ∧ (closeFact step sC0 5).tasks = sC0.tasks ∧
-      FactActs step 5 sC0 [] [.event passes] ∧
-      AttestationReleasable (factOf step sC0 [.event passes] 5) ∧
-      ¬ Progressing (fun _ => True) (factOf step sC0 [.event passes] 5) := by
-  refine ⟨by inv_dec rank3, ?_, by decide +kernel, ?_, cx_attestationReleasable.2.2.2.2.1,
-    cx_attestationReleasable.2.2.2.2.2⟩
+    Inv sC0 ∧ Progressing (fun _ => True) sC0 ∧ (closeFact step sC0 5 []).tasks = sC0.tasks ∧
+      FactActs step 5 [] sC0 [] [.event passes] ∧
+      AttestationReleasable (factOf step sC0 [.event passes] 5 []) ∧
+      ¬ Progressing (fun _ => True) (factOf step sC0 [.event passes] 5 []) := by
+  refine ⟨by inv_dec rank3, ?_, by decide +kernel, ?_, cx_attestationReleasable.2.2.2.1,
+    cx_attestationReleasable.2.2.2.2⟩
   · exact pre_progressing (w := w0) (u := u0 "hu") (t := tC) rfl (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel)
       (WaitsFor.input (by decide +kernel) (by decide +kernel) (Or.inl (by decide +kernel)) (by decide +kernel))
       (by decide +kernel) (WaitsFor.need (by decide +kernel) (by decide +kernel) (by decide +kernel))
-  · simp only [FactActs]
+  · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
 
 /-! ## `MissingAttestationHead` -/
@@ -366,12 +378,12 @@ cannot be read (`rejoinsUnread`), and the settle rejoins only a stale join (`Ste
 current. The close changes no task (`close_static`). `w` and `v` are done, and `v`'s attestation covers `w`, so `t`
 waits for no task. Its own head's read stands, so it has no next move. -/
 theorem cx_missingAttestationHead :
-    Inv sD ∧ Inv (closeFact step sD 5) ∧ IdsPositive (step sD (NewSettle 5)).2 ∧
-      IdsPositive (step (step sD (NewSettle 5)).1 (NewAgentAvailable 5 (step sD (NewSettle 5)).1.generation)).2 ∧
-      MissingAttestationHead (closeFact step sD 5) ∧ ¬ Progressing (fun _ => True) (closeFact step sD 5) := by
-  refine ⟨by inv_dec rankD, by inv_dec rankD, by decide +kernel, by decide +kernel,
-    ⟨(closeFact step sD 5).tasks.getD 2 default, by decide +kernel⟩, ?_⟩
-  exact not_progressing_at (t := (closeFact step sD 5).tasks.getD 2 default) (by decide +kernel) (by decide +kernel)
+    Inv sD ∧ Inv (closeFact step sD 5 []) ∧ CloseOK step 5 [] sD ∧
+      MissingAttestationHead (closeFact step sD 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sD 5 []) := by
+  refine ⟨by inv_dec rankD, by inv_dec rankD, closeOK_nil (by decide +kernel) (by decide +kernel),
+    ⟨(closeFact step sD 5 []).tasks.getD 2 default, by decide +kernel⟩, ?_⟩
+  exact not_progressing_at (t := (closeFact step sD 5 []).tasks.getD 2 default) (by decide +kernel)
+    (by decide +kernel)
     (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## `HeadsRecorded` -/
@@ -401,44 +413,45 @@ ProgressProof classes this as a finding. `u` is done with an empty passed head. 
 join is ready or its head cannot be read. The close changes no task (`close_static`). `u` is done, so `t` waits for no
 task (M6 needs `u` open). Its own head's read stands, so it has no next move. -/
 theorem cx_headsRecorded :
-    Inv sE ∧ Inv (closeFact step sE 5) ∧ IdsPositive (step sE (NewSettle 5)).2 ∧
-      IdsPositive (step (step sE (NewSettle 5)).1 (NewAgentAvailable 5 (step sE (NewSettle 5)).1.generation)).2 ∧
-      ¬ HeadsRecorded (closeFact step sE 5) ∧ ¬ Progressing (fun _ => True) (closeFact step sE 5) := by
-  refine ⟨by inv_dec rankE, by inv_dec rankE, by decide +kernel, by decide +kernel, fun h => ?_, ?_⟩
-  · exact h ((closeFact step sE 5).tasks.getD 1 default) (by decide +kernel)
-      ((closeFact step sE 5).tasks.getD 0 default) (by decide +kernel) (Or.inl (by decide +kernel))
+    Inv sE ∧ Inv (closeFact step sE 5 []) ∧ CloseOK step 5 [] sE ∧
+      ¬ HeadsRecorded (closeFact step sE 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sE 5 []) := by
+  refine ⟨by inv_dec rankE, by inv_dec rankE, closeOK_nil (by decide +kernel) (by decide +kernel), fun h => ?_, ?_⟩
+  · exact h ((closeFact step sE 5 []).tasks.getD 1 default) (by decide +kernel)
+      ((closeFact step sE 5 []).tasks.getD 0 default) (by decide +kernel) (Or.inl (by decide +kernel))
       (by decide +kernel)
-  · exact not_progressing_at (t := (closeFact step sE 5).tasks.getD 1 default) (by decide +kernel) (by decide +kernel)
+  · exact not_progressing_at (t := (closeFact step sE 5 []).tasks.getD 1 default) (by decide +kernel)
+      (by decide +kernel)
       (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
         (by decide +kernel))
 
 /-! ## Controls: an ordering or a static configuration -/
 
-/-- **The three orderings need only one more settle.** A second close, with no act between, finishes `t` in `sA`'s
-result and rejoins it (a join asked, M5) in `sB`'s and `sC`'s. -/
+/-- **The three orderings need only one more settle.** A second close, with no act between and no engine acts inside,
+finishes `t` in `sA`'s result and rejoins it (a join asked, M5) in `sB`'s and `sC`'s. -/
 theorem settle_again :
-    ((closeFact step (closeFact step sA 5) 6).tasks.getD 2 default).state = TaskDone ∧
-      ((closeFact step (closeFact step sB 5) 6).tasks.getD 2 default).wait = WaitJoin ∧
-      ((closeFact step (closeFact step sC 5) 6).tasks.getD 2 default).wait = WaitJoin := by
+    ((closeFact step (closeFact step sA 5 []) 6 []).tasks.getD 2 default).state = TaskDone ∧
+      ((closeFact step (closeFact step sB 5 []) 6 []).tasks.getD 2 default).wait = WaitJoin ∧
+      ((closeFact step (closeFact step sC 5 []) 6 []).tasks.getD 2 default).wait = WaitJoin := by
   decide +kernel
 
 /-- **The two static configurations: the close changes no task.** -/
-theorem close_static : (closeFact step sD 5).tasks = sD.tasks ∧ (closeFact step sE 5).tasks = sE.tasks := by
+theorem close_static : (closeFact step sD 5 []).tasks = sD.tasks ∧ (closeFact step sE 5 []).tasks = sE.tasks := by
   decide +kernel
 
 /-! ## The part and the whole are false -/
 
-/-- **`CloseProgress step` is false**, by `cx_finishOwed`. -/
+/-- **`CloseProgress step` is false**, by `cx_finishOwed`, at the close with no engine acts (`mid = []`). -/
 theorem closeProgress_false_ordering : ¬ CloseProgress step := by
   intro h
-  obtain ⟨h0, h1, h2, h3, -, hn⟩ := cx_finishOwed
-  exact hn (h (fun _ => True) sA 5 h0 h1 h2 h3 (fun _ _ _ => trivial))
+  obtain ⟨h0, h1, hC, -, hn⟩ := cx_finishOwed
+  exact hn (h (fun _ => True) sA 5 [] h0 h1 hC (fun _ _ _ => trivial))
 
-/-- **`FactKeepsProgress step` is false** at a fact from a state that progresses, by `fact_finishOwed`. -/
+/-- **`FactKeepsProgress step` is false** at a fact from a state that progresses, by `fact_finishOwed`, its close with
+no engine acts (`mid = []`). -/
 theorem factKeepsProgress_false_ordering : ¬ FactKeepsProgress step := by
   intro h
   obtain ⟨h0, -, -, hF, -, hn⟩ := fact_finishOwed
-  exact hn (h (fun _ => True) sA0 [.event passes] 5 h0 hF (fun _ _ _ => trivial)).2
+  exact hn (h (fun _ => True) sA0 [.event passes] 5 [] h0 hF (fun _ _ _ => trivial)).2
 
 /--
 info: 'Workflow.Progress.Close.CxOrdering.cx_finishOwed' depends on axioms: [propext, Classical.choice, Quot.sound]
