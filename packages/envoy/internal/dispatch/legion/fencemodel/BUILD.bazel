@@ -1,17 +1,15 @@
-load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl", "go_inner_test")
 
-# The model-based test of the dispatch-fence model: it generates traces of fence.qnt with the
-# declared Quint (bazel/tools/defs.bzl's quint tool, which with-tools.sh puts first on PATH with
-# QUINT_HOME at its pinned evaluator) and replays each against the fence's code on the Postgres
-# server its services start (DISPATCH_TEST_DATABASE_URL). Its services run it in the sandbox under
-# block-network, so a Quint that would fetch an evaluator fails here rather than passes.
-go_test(
+# gazelle:map_kind go_test go_inner_test //packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl
+
+# The trace driver of the dispatch-fence model (replay_test.go), the inner test of
+# formal_model_dispatch_fence below, which alone runs it: the models command builds and runs it
+# with the leg's Postgres and the pinned Quint. Its deps are how the fence's Go code and migrations
+# reach that target.
+go_inner_test(
     name = "fencemodel_test",
     srcs = ["replay_test.go"],
-    data = ["fence.qnt"],  # keep
-    services = ["postgres"],  # keep
-    tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/store",
@@ -29,9 +27,9 @@ go_test(
 # postgres leg keeps), and each fault patch, which must break its property, in a copy of the tree.
 # It carries no tag that a route leaves out, so the daily scheduled run is the model's daily full
 # check. Its data are what the models command reads for the model beyond its tool: the model and
-# its faults (this package), the replay and through it the fence's Go code and migrations
-# (fencemodel_test's deps), the fence's API files, which the replay does not import, the manifest
-# and the other models it validates (//tests/models:tree), and the model tools' installer.
+# its faults (this package), the trace driver and through its deps the fence's Go code and
+# migrations, the fence's API files, which the driver does not import, the manifest and the other
+# models it validates (//tests/models:tree), and the model tools' installer.
 # keep
 step_test(
     name = "formal_model_dispatch_fence",
