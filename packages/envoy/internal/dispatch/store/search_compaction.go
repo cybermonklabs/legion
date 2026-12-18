@@ -119,7 +119,7 @@ var BM25StepBounds = BM25Bounds{Statement: 4500 * time.Millisecond, Lock: 100 * 
 // setting is the `set local` statements that bound the rest of a transaction to b, each in whole
 // milliseconds and never under one (StatementTimeout).
 func (b BM25Bounds) setting() string {
-	return StatementTimeoutSetting(b.Statement) + "; set local lock_timeout = " + strconv.FormatInt(StatementTimeout(b.Lock).Milliseconds(), 10)
+	return StatementTimeoutSetting(b.Statement) + "; set local lock_timeout = " + strconv.FormatInt(15*StatementTimeout(b.Lock).Milliseconds(), 10)
 }
 
 // ReadBM25Index reads index's levels, pg_textsearch.segments_per_level and the index's size in a
