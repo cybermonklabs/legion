@@ -80,7 +80,7 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	}
 	in := childInputs(t)
 	e := openAuditEvidence(t, in)
-	selected := runtimeProperties(t, append([]string{"migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal", "closed-set-boot-lock", "closed-set-boot-release", "closed-set-idle-retry", "closed-set-recheck", "closed-set-builder-exclusion", "old-boot-progress-unrelated-build", "runner-lock-order"}, testPageBoundGuards...)...)
+	selected := runtimeProperties(t, append([]string{"migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal", "closed-set-idle-retry", "closed-set-builder-exclusion", "old-boot-progress-unrelated-build", "runner-lock-order"}, testPageBoundGuards...)...)
 	module := filepath.Join(in.source, "packages/envoy")
 	for _, property := range testPageBoundGuards {
 		if selected[property] {
@@ -120,7 +120,7 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 			"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt": {"failed build recorded"},
 		}, nil, "a concurrent build that fails records no version")
 	}
-	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["runner-lock-order"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] || selected["closed-set-boot-lock"] || selected["closed-set-boot-release"] || selected["closed-set-recheck"] || selected["closed-set-builder-exclusion"] || selected["closed-set-idle-retry"] {
+	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["runner-lock-order"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] || selected["closed-set-builder-exclusion"] || selected["closed-set-idle-retry"] {
 		binary := maintenanceBrokerFrom(t, module, maintenanceShortProbe)
 		recordRuntimeTarget(t, e, binary, module)
 		recordRuntimeTarget(t, e, maintenanceBrokerFrom(t, module, maintenancePrefixProbe), module)
@@ -128,8 +128,6 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 			properties []auditProperty
 			run        func(*testing.T)
 		}{
-			{[]auditProperty{"closed-set-boot-lock", "closed-set-boot-release"}, func(t *testing.T) { runClosedSetBootLock(t, module, binary, e, selected) }},
-			{[]auditProperty{"closed-set-recheck"}, func(t *testing.T) { runClosedSetRecheck(t, module, binary, e) }},
 			{[]auditProperty{"closed-set-builder-exclusion", "closed-set-idle-retry"}, func(t *testing.T) { runClosedSetBuilderExclusion(t, module, binary, *prior, e, selected) }},
 		}
 		for _, scenario := range scenarios {

@@ -2,8 +2,7 @@
 # must fail: serve-runs-no-ddl
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -362,7 +362,11 @@
- 	// connections sign in with RDS IAM tokens minted from it.
+@@ -373,6 +373,10 @@
  	st, err := openStore(ctx, cfg)
  	fatal(err)
  	fatal(st.CheckServingAuthority(ctx))

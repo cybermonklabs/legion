@@ -3,9 +3,9 @@
 # Ignore the real process signals while its actual database query remains held.
 --- a/packages/envoy/cmd/cipherd/audit_facts.go
 +++ b/packages/envoy/cmd/cipherd/audit_facts.go
-@@ -49,7 +49,8 @@
- // openStore retains password/IAM authentication and Store.WorkPool retains its connection hooks.
- // No listener, migration, role switch or serving configuration is involved.
+@@ -47,7 +47,8 @@
+ // migration authority before any write, and selects the migration role, the only role that may
+ // insert into audit_facts_backfill. No listener, migration or serving configuration is involved.
  func auditFactsBackfill(ctx context.Context, stdout, stderr io.Writer) int {
 -	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 +	signal.Ignore(os.Interrupt, syscall.SIGTERM)
