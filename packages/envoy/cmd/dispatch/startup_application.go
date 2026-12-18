@@ -23,8 +23,8 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	broker, boot, built := startup.broker, startup.boot, startup.built
 	appCfg, natsClient, gitHubCalls := startup.appCfg, startup.natsClient, startup.gitHubCalls
 	parentStatusFixLeases := startup.leases.parentStatusFix
-	// The boot repair, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
-	// process reopens each done ancestor of an open issue and moves each not-started ancestor of an
+	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
+	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
 	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
 	// A process that finds the lease held waits for that record. The fix runs here, before the
 	// outbox, every loop and the listen, so the server takes no write and no loop writes until it is
