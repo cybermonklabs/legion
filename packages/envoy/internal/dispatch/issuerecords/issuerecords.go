@@ -52,10 +52,11 @@ type Project struct {
 // answers it with: its actor as the event log stores it, and its payload as stored but for the
 // marks every read of the log puts on an event of an edited or a deleted comment or issue message
 // (refs.MarkEventPayload), so a deleted post's own events carry none of its words and an edited
-// post's carry its last edit. An ask's events are printed as stored, without the fields the events
-// route derives at read time (the API's attachAskEventFields): opened_event_id,
-// referenced_by_count, revision, the part id of each option and of the answer, anchor_artifact and
-// approval_artifact, and the [] it answers for an ask.answered's null selected.
+// post's carry its last edit. An ask's events are printed with their stored payload, which may or
+// may not hold opened_event_id, referenced_by_count, revision, the part id of each option and of
+// the answer, anchor_artifact and approval_artifact, as the write stored them; the events route
+// derives these at read time from the ask as it stands (the API's attachAskEventFields), and
+// answers an ask.answered's null selected as [], which this line keeps as stored.
 type Event struct {
 	Record     string          `json:"record"`
 	ID         int64           `json:"id"`

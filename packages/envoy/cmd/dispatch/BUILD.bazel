@@ -297,6 +297,9 @@ go_test(
         ":dispatch_test_merge_group_cancel",  # keep
         ":dispatch_test_nats_down",  # keep
         ":dispatch_test_plain",  # keep
+        # settings_database_url_test.go reads which subcommands read DATABASE_URL out of this
+        # package's own non-test Go files.
+        ":go_files",  # keep
         # The merge bot runtime's GitHub stand-in admits the dispatch inputs it declares
         # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
         # (merge_bot_runtime_control_anchors_test.go).
