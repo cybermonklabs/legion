@@ -711,6 +711,13 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     · exact keeps_emit _ hR
     · exact hR
 
+/-- A merge's end of a hold keeps the invariant: the task entered again at its place (`endHold`). -/
+theorem endHold_keeps (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord)
+    (hti : ti < st.s.tasks.length) (h : AgentInv st.s) : AgentInv (endHold st ti reason worked).s := by
+  unfold endHold
+  dsimp only [Id.run, pure, bind]
+  exact keeps_emit _ (move_entry_inv st ti _ hti (by rfl) (h.but _) true default reason default)
+
 /-! ## The review round -/
 
 theorem fixed_evidence {st p : Stepping} (h : EvidenceOnly st p) : Fixed st.s p.s := by

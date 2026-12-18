@@ -13,6 +13,11 @@ doc.go:667-674:
 > and MovedAt is t; at another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner.
 > Anything else changes nothing more.
 
+LEGION's rulings of 2026-12-18, which doc.go does not hold yet, add two cases: at row's Commit a pull request merged
+into any branch applies the completion too (15:40Z, `Applies`); where PullRequest is closed without merging, or merged
+at another head (`SettledAt`), and the tree does not linger, the event ends the hold as the refusal the completion
+would have had (16:29Z and 17:48Z, `refused`).
+
 `PullRequestEventRule stepFn` states this rule over a step function, at every state and every pull request event,
 with the whole output of each case, the state and every effect (`PullRequestRules.outcome`).
 `pull_request_event_rule` proves that the copy's `step` meets it, and `rule_determines` proves that two step
@@ -103,6 +108,29 @@ def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
     notice := { (default : Notice) with
       to := s.owner, kind := NoticePullRequestMissing, task := T.id, place := T.«at»,
       why := pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer } }
+
+/-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570), which doc.go:667-674 does not hold yet: the pull
+request `pr` can change no more and does not hold the commit `commit`: it is closed without merging (a reopen is a new
+pull request), or merged, into any branch, at another head. -/
+def SettledAt (pr : PullRequest) (commit : String) : Prop :=
+  pr.state = PullRequestClosed ∨ pr.state = PullRequestMerged ∧ pr.head ≠ commit
+
+instance (pr : PullRequest) (commit : String) : Decidable (SettledAt pr commit) := by
+  unfold SettledAt; infer_instance
+
+/-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570), which doc.go:667-674 does not hold yet: where
+PullRequest is settled against row's Commit (`SettledAt`) and the tree does not linger, the event ends the hold as the
+refusal the completion would have had at its own time (`settledPullRequestWords`: closed without merging, or naming
+the merged head). From the state where PullRequest is p's, T, its wait cleared and its pass count raised, enters its
+place again moved back, carrying no report, since the refusal is of the one row holds, with those words as the reason
+of the start it owes (To enter a place, the copy's `enter`), and row's run ends failed, returned to T's place
+(`endHold`). -/
+def refused (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
+    State × List Effect :=
+  let st := endHold { s := recorded s p, effects := [], «at» := t } ti
+    (settledPullRequestWords T.id row.commit p.pullRequest) (rowRun s T row)
+  (st.s, st.effects)
+
 /-- LEGION's rule of 2026-12-17 22:52Z (INFRA-3570), which doc.go:667-674 does not hold yet: no step changes a task
 whose own pull request merged to main except to close it, so a task whose steps passed and whose own pull request
 merged to main (`onMain`, a merge into another issue's branch is none) stands as on main, and its own
@@ -112,7 +140,8 @@ def StandsOnMain (T : Task) : Prop := onMain T = true ∧ stepsPassed T = true
 instance (T : Task) : Decidable (StandsOnMain T) := by unfold StandsOnMain; infer_instance
 
 /-- The whole output doc.go:667-674 gives a pull request event `p` at time `t` in the state `s`, with LEGION's case
-of a task that stands as on main (`StandsOnMain`). -/
+of a task that stands as on main (`StandsOnMain`) and its rulings of 2026-12-18 15:40Z, 16:29Z and 17:48Z on a pull
+request that can change no more. -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
   -- "changes nothing where p is not Own"
   if p.own = false then (s, [])
@@ -125,7 +154,10 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
       -- LEGION 2026-12-17 22:52Z: a task that stands as on main is not moved
       if StandsOnMain T then (recorded s p, [])
       else if Judged T row then
-        if row.commit = p.pullRequest.head then
+        -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request closed, or merged at another head, ends the hold
+        if SettledAt p.pullRequest row.commit then
+          if s.lingers = false then refused s t p ti T row else (recorded s p, [])
+        else if row.commit = p.pullRequest.head then
           -- "where the tree does not linger and PullRequest lets an implementation move", or is merged (LEGION 15:40Z)
           if s.lingers = false ∧ Applies p.pullRequest then moved s t p ti T row
           else (recorded s p, [])
@@ -211,6 +243,12 @@ theorem moveOn_passed (st : Stepping) (ti : Nat) (c : Handoff) (e : Notice) (w :
   unfold moveOn
   simp [hw, ResultPassed]
 
+/-- `endHold` ends the held run failed whatever result it was handed. -/
+theorem endHold_result (st : Stepping) (ti : Nat) (reason : String) (w : StepRecord) (x : String) :
+    endHold st ti reason { w with result := x } = endHold st ti reason w := by
+  unfold endHold
+  rfl
+
 theorem endingOf_implementing (s : State) (T : Task) (row : Row) (entry : Run) :
     endingOf s T Implementing row entry =
       (phaseFinished s T row,
@@ -228,6 +266,20 @@ theorem applies_iff (pr : PullRequest) : Applies pr ↔ appliesImplementation pr
   unfold Applies appliesImplementation
   rw [letsMove_iff]
   simp
+
+/-- The copy's test of a pull request that ends a hold is `SettledAt`. -/
+theorem settled_iff (pr : PullRequest) (commit : String) :
+    (pr.state == PullRequestClosed || pr.state == PullRequestMerged && commit != pr.head) = true ↔
+      SettledAt pr commit := by
+  unfold SettledAt
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq]
+  constructor
+  · rintro (h | ⟨h1, h2⟩)
+    · exact Or.inl h
+    · exact Or.inr ⟨h1, fun h => h2 h.symm⟩
+  · rintro (h | ⟨h1, h2⟩)
+    · exact Or.inl h
+    · exact Or.inr ⟨h1, fun h => h2 h.symm⟩
 
 theorem default_commit : (default : Row).commit = "" := rfl
 theorem default_record : (default : Row).record = "" := rfl
@@ -287,6 +339,32 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
               · simp [h1]
             rw [ite_eq_left_of_eq_true _ _ (eq_true hJ)]
             simp only [hs, hc', bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+            by_cases hS : SettledAt p.pullRequest w.commit
+            · have hS' := (settled_iff p.pullRequest w.commit).mpr hS
+              rw [ite_eq_left_of_eq_true _ _ (eq_true hS)]
+              simp only [hS', ↓reduceIte]
+              by_cases hl : s.lingers = false
+              · have hl' : (!s.lingers) = true := by rw [hl]; rfl
+                rw [ite_eq_left_of_eq_true _ _ (eq_true hl)]
+                simp only [hl', ↓reduceIte]
+                unfold refused
+                rw [show rowRun s T w = { (endingOf s T Implementing w
+                    ((CaseRules.runThere s.runs T.id (CaseRules.rolePlaceOf T Implementer) Implementer).getD
+                      default)).2 with result := ResultPassed } from by
+                  rw [endingOf_implementing]; rfl, endHold_result, endingOf_implementing]
+                rfl
+              · have hl' : (!s.lingers) = false := by
+                  cases h : s.lingers
+                  · exact absurd h hl
+                  · rfl
+                rw [ite_eq_right_of_eq_false _ _ (eq_false hl)]
+                simp only [hl', Bool.false_eq_true, ↓reduceIte]
+                rfl
+            have hS' : (p.pullRequest.state == PullRequestClosed ||
+                p.pullRequest.state == PullRequestMerged && w.commit != p.pullRequest.head) = false :=
+              Bool.eq_false_iff.mpr fun h => hS ((settled_iff p.pullRequest w.commit).mp h)
+            rw [ite_eq_right_of_eq_false _ _ (eq_false hS)]
+            simp only [hS', Bool.false_eq_true, ↓reduceIte]
             by_cases hh : w.commit = p.pullRequest.head
             · have hh' : (w.commit == p.pullRequest.head) = true := by simp [hh]
               rw [ite_eq_left_of_eq_true _ _ (eq_true hh)]
@@ -395,6 +473,21 @@ def prEvent (task head : String) (own tells : Bool) : Event :=
 def heldTask : Task := held.tasks.getD 0 default
 def heldRow : Row := implementerRow held heldTask
 
+/-- `held`'s pull request merged at `head`, into another issue's branch where `intoIssue`. -/
+def mergedPr (head : String) (intoIssue : Bool) : PullRequest :=
+  { held.pullRequest with state := PullRequestMerged, head := head, mergedIntoIssueBase := intoIssue }
+
+/-- Task `a`'s own pull request event, of `mergedPr`. -/
+def mergedEvent (head : String) (intoIssue : Bool) : Event :=
+  NewPullRequest 300 { task := "a", own := true, tells := true, pullRequest := mergedPr head intoIssue }
+
+/-- `held`'s pull request closed without merging at `head`. -/
+def closedPr (head : String) : PullRequest := { held.pullRequest with state := PullRequestClosed, head := head }
+
+/-- Task `a`'s own pull request event, of `closedPr`. -/
+def closedEvent (head : String) : Event :=
+  NewPullRequest 300 { task := "a", own := true, tells := true, pullRequest := closedPr head }
+
 /-- The held pass: task `a` stays in implementing at place 2, its row holds the completion at `h9`, and Owner is
 told that the pull request is missing. -/
 theorem covers_held_pass :
@@ -454,6 +547,37 @@ theorem covers_no_task :
     step held (prEvent "z" "h9" true true) = (recorded held (prEvent "z" "h9" true true).pullRequest, []) := by
   decide +kernel
 
+/-- Own, at another head, the pull request merged (LEGION 2026-12-18 16:29Z): the hold ends as the completion's refusal.
+Task `a` stays at implementing (2), its pass count raised; the implementer is owed again with the words that name the
+merged head `h7`, its start opened; the held run ends failed, returned to place 2; and the row no longer holds the
+completion. Merged into another issue's branch, the same. -/
+theorem covers_merged_other_head :
+    step held (mergedEvent "h7" false) = refused held 300 (mergedEvent "h7" false).pullRequest 0 heldTask heldRow ∧
+    (step held (mergedEvent "h7" false)).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    ((step held (mergedEvent "h7" false)).2.getD 0 default).owe.reason =
+      mergedAtAnotherHeadWords "a" "h9" (mergedEvent "h7" false).pullRequest.pullRequest ∧
+    ((step held (mergedEvent "h7" false)).2.getD 0 default).owe.role = Implementer ∧
+    ((step held (mergedEvent "h7" false)).2.getD 2 default).step.result = ResultFailed ∧
+    ((step held (mergedEvent "h7" false)).2.getD 2 default).step.returnedTo = 2 ∧
+    (step held (mergedEvent "h7" false)).1.tasks.map (fun u => (u.«at», u.pass)) = [(2, heldTask.pass + 1)] ∧
+    (implementerRow (step held (mergedEvent "h7" false)).1 heldTask).commit = "" ∧
+    (step held (mergedEvent "h7" true)).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    (step { held with lingers := true } (mergedEvent "h7" false)) =
+      (recorded { held with lingers := true } (mergedEvent "h7" false).pullRequest, []) := by
+  decide +kernel
+
+/-- Own, the pull request closed without merging (LEGION 2026-12-18 17:48Z): at another head, or at row's Commit, the
+hold ends as the completion's refusal, closed without merging: the implementer is owed again with those words, its
+start opened, and the held run ends; while the tree lingers, PullRequest becomes p's and nothing more changes. -/
+theorem covers_closed_after_hold :
+    step held (closedEvent "h7") = refused held 300 (closedEvent "h7").pullRequest 0 heldTask heldRow ∧
+    (step held (closedEvent "h9")).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    ((step held (closedEvent "h9")).2.getD 0 default).owe.reason = closedPullRequestWords "a" (closedPr "h9") ∧
+    ((step held (closedEvent "h9")).2.getD 2 default).step.result = ResultFailed ∧
+    step { held with lingers := true } (closedEvent "h9") =
+      (recorded { held with lingers := true } (closedEvent "h9").pullRequest, []) := by
+  decide +kernel
+
 end PullRequestRules
 
 /-- info: 'Workflow.pull_request_event_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -496,5 +620,13 @@ end PullRequestRules
 #guard_msgs in #print axioms PullRequestRules.covers_unjudged
 /-- info: 'Workflow.PullRequestRules.covers_no_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms PullRequestRules.covers_no_task
+/-- info: 'Workflow.PullRequestRules.endHold_result' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PullRequestRules.endHold_result
+/-- info: 'Workflow.PullRequestRules.covers_merged_other_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PullRequestRules.covers_merged_other_head
+/-- info: 'Workflow.PullRequestRules.covers_closed_after_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PullRequestRules.covers_closed_after_hold
+/-- info: 'Workflow.PullRequestRules.settled_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms PullRequestRules.settled_iff
 
 end Workflow

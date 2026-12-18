@@ -824,6 +824,12 @@ theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   repeat' kd_step
   all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl
 
+theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsDone a x)
+    (hti : ti < x.s.tasks.length) : KeepsDone a (endHold x ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' kd_step
+  all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl
+
 theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
   repeat' kd_step

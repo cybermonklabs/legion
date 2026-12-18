@@ -496,6 +496,7 @@ MODULES = {
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
         "Cores.Workflow.Faults.HandOffOpensRun",
+        "Cores.Workflow.Faults.HeldForever",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReviewAnyTask",
@@ -751,6 +752,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.HandOffOpensRun": [
         "Cores.Workflow.StartRunOnce",
+    ],
+    "Cores.Workflow.Faults.HeldForever": [
+        "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",

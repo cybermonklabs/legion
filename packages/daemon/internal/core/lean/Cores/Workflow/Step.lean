@@ -497,6 +497,20 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
+/-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
+more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold
+of the task at `ti` as the refusal the completion would have had then (`reason`, the words of that refusal). The
+task, its wait cleared and its pass count raised, enters its place again moved back, carrying no report, since the
+refusal is of the one it held, so the implementer's start is owed again with `reason`, and the held run `worked` ends
+failed, returned to that place. -/
+def endHold (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let t := { t with wait := "", pass := t.pass + 1 }
+  let mut st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := enter st t true default reason default
+  return (emit st { (default : Effect) with
+    kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := t.«at» } }).2
+
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
     return (s, [])
@@ -514,7 +528,13 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
-  if row.commit == pr.head then
+  -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
+  -- merging, or merged at another head, ends the hold as the refusal the completion would have had then.
+  if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
+    if !s.lingers then
+      st := endHold st ti (settledPullRequestWords t.id row.commit pr)
+        (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+  else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }

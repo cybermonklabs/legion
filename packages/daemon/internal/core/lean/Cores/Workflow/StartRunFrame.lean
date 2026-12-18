@@ -518,6 +518,11 @@ theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
   ok_unfold [Workflow.returnWork]
   repeat' rf_step
 
+theorem Rf.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Rf X G st) :
+    Rf X G (endHold st ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' rf_step
+
 theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (settleRound st ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
@@ -625,6 +630,7 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     rw [hout]
     exact runsKept_of (Rf.settleAttestations hR.rf)
 
+set_option maxHeartbeats 2000000 in
 theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     RunsKept s (pullRequestEvent s t p) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
@@ -632,6 +638,11 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
   simp only [id_pure, id_run]
   repeat' split
   all_goals first
+    | (refine runsKept_of ?_
+       first
+         | ((with_reducible apply Rf.endHold); exact h0)
+         | ((with_reducible apply Rf.moveOn); exact h0)
+         | ((with_reducible apply Rf.tellPullRequestAtAnotherHead); exact h0))
     | exact runsKept_same s
     | exact ⟨List.Sublist.refl _, rfl⟩
     | exact runsKept_of (Rf.moveOn h0)

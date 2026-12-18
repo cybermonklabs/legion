@@ -921,6 +921,11 @@ theorem KeepsStarts.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Han
   ok_unfold [Workflow.returnWork]
   repeat' keeps_step
 
+theorem KeepsStarts.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsStarts a x) :
+    KeepsStarts a (endHold x ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' keeps_step
+
 theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
     KeepsStarts a (settleRound x ti row before at' c n w) := by
