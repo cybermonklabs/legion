@@ -46,13 +46,8 @@ body: |-
   broker revoked, or that expired, still closes its socket once the answer Dispatch reuses runs
   out.
 
-  `DELETE /api/v1/comments/{id}` and `DELETE /api/v2/comments/{id}` declare the
-  `409 EDIT_LOST_TO_CONCURRENT_CHANGE` they answer when the delete's reject of a pending insert
-  suggestion rewrote kept text and a concurrent change removed that text before version capture.
-  A reject that joins two blocks, or rewrites text between separate marked runs, is now checked
-  for that loss as an accept is, and the 409's message names the text that rejecting the
-  suggestion wrote again, not an accepted suggestion's text. That 409's `participants` can now
-  name a broker token's session connected to the document.
+  A `409 EDIT_LOST_TO_CONCURRENT_CHANGE`'s `participants` can now name a broker token's session
+  connected to the document.
 time: 2026-11-25T22:56:01Z
 custom:
   Issue: INFRA-5567

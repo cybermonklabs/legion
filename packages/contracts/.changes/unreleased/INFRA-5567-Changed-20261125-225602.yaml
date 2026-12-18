@@ -7,10 +7,8 @@ body: |-
   `DISPATCH_AS_OF_TOKEN_NOT_SERVED` names the document socket beside `GET /ws/live`. No value
   changes.
 
-  The OpenAPI documents declare `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, with the `EditLostError`
-  body, on `DELETE /api/v1/comments/{id}` and `DELETE /api/v2/comments/{id}`, and the
-  description of `GET /api/v1/whoami` names `GET /ws/doc/{room}` among the routes that refuse a
-  read-only token that carries a cut.
+  The description of `GET /api/v1/whoami` names `GET /ws/doc/{room}` among the routes that refuse
+  a read-only token that carries a cut.
 time: 2026-11-25T22:56:02Z
 custom:
   Issue: INFRA-5567
