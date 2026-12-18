@@ -1,7 +1,7 @@
 # Dispatch intake model
 
 This model states how a status change a person makes in Dispatch reaches the Legion daemon.
-It covers Dispatch's event log and its publisher, the notification stream, the daemon's durable Dispatch consumer and the position it stores, the give-up of a message whose handling keeps failing, the failure sweep, and the issue reconcile that reads an issue again from Dispatch where the intake knows it lost an event.
+It covers Dispatch's event log and its publisher, the notification stream, the daemon's durable Dispatch consumer and the position it stores, the give-up of a message whose handling keeps failing, the failure sweep, an operator's replay of a give-up, the issue reconcile that reads an issue again from Dispatch where the intake knows it lost an event, and admission's hold of a read while the consumer catches up.
 
 ## Files
 
@@ -9,7 +9,7 @@ It covers Dispatch's event log and its publisher, the notification stream, the d
 | --- | --- |
 | `dispatch_intake.qnt` | The model, with its environment budget as the constant `BUDGET`. |
 | `dispatch_intake_checks.qnt` | The instances the checks run: `dispatch_intake_ci` and `dispatch_intake_deep`. |
-| `faults/` | The planted faults and today's defect, each a patch of `dispatch_intake.qnt` that breaks the one property the manifest names. |
+| `faults/` | The planted faults and the three defects this model found in today's Go, each a patch of `dispatch_intake.qnt` that breaks the one property the manifest names. |
 
 ## The bounds each depth checks
 
@@ -21,7 +21,7 @@ how many give-ups an operator replays.
 | Depth | Bounds | What it takes |
 | --- | --- | --- |
 | `ci` | 3 writes, 1 failed handling, 1 consumer loss, 1 replay; no second copy, retention deletion or restart | 39 s wall (TLC over 106,054 states) |
-| `deep` | the same, with a second copy of one event, one retention deletion and one restart | the `deep` profile's own bounds |
+| `deep` | the same, with a second copy of one event, one retention deletion and one restart | 1410 s wall (TLC over 30,573,130 states) |
 
 The `ci` bounds hold each planted fault's counterexample: the give-up and the gap each need one
 failed handling or one consumer loss, the reopen needs three writes, the level re-read needs two
