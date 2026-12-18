@@ -50,8 +50,8 @@ func TestMergeBotLandMergesAUnitThatChangesAWorkflowWithTheWorkflowsProfile(t *t
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 			t.Fatalf("merges = %v, want %v; staging=%+v logs=%s", got, want, r.first(t), r.logs.String())
 		}
-		if !slices.Equal(g.workflows, []bool{false, true, false, false}) {
-			t.Fatalf("merges asked for workflows %v; want only #2's", g.workflows)
+		if !slices.Equal(g.workflows, []bool{false, true, false, false}) || !slices.Equal(g.prepared, g.workflows) {
+			t.Fatalf("merges asked for workflows %v and their grants for %v; want only #2's", g.workflows, g.prepared)
 		}
 	})
 	t.Run("a stack whose lower layer changes a workflow", func(t *testing.T) {
@@ -64,8 +64,8 @@ func TestMergeBotLandMergesAUnitThatChangesAWorkflowWithTheWorkflowsProfile(t *t
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 			t.Fatalf("merges = %v, want %v; staging=%+v logs=%s", got, want, r.first(t), r.logs.String())
 		}
-		if !slices.Equal(g.workflows, []bool{false, true, false}) {
-			t.Fatalf("merges asked for workflows %v; want only the stack's", g.workflows)
+		if !slices.Equal(g.workflows, []bool{false, true, false}) || !slices.Equal(g.prepared, g.workflows) {
+			t.Fatalf("merges asked for workflows %v and their grants for %v; want only the stack's", g.workflows, g.prepared)
 		}
 	})
 }
@@ -75,30 +75,87 @@ func TestMergeBotLandMergesAUnitThatChangesNoWorkflowWithThePlainProfile(t *test
 	r, g := newLandingRig(t)
 	restartReading(r, landingChanges{landingGitHub: g})
 	r.step(t)
-	if !landed(t, r) || !slices.Equal(g.workflows, []bool{false, false, false, false}) {
-		t.Fatalf("merges %v asked for workflows %v; want four plain merges", g.merges(), g.workflows)
+	if !landed(t, r) || !slices.Equal(g.workflows, []bool{false, false, false, false}) || !slices.Equal(g.prepared, g.workflows) {
+		t.Fatalf("merges %v asked for workflows %v and their grants for %v; want four plain merges", g.merges(), g.workflows, g.prepared)
 	}
 }
 
-// A unit whose change list cannot be read writes nothing, neither merge-bot nor a merge, and
-// merges at a later step that reads it.
-func TestMergeBotLandWaitsForAnUnreadChangeList(t *testing.T) {
-	r, g := newLandingRig(t)
-	unread := true
-	restartReading(r, landingChanges{landingGitHub: g, workflow: map[int]bool{1: true}, unread: &unread})
-	r.step(t)
-	for _, call := range g.calls {
-		if call != "read main" {
-			t.Fatalf("an unread change list let the landing write %v", g.calls)
+// A unit whose change lists cannot be read takes no merge grant, journals nothing, posts nothing
+// and merges nothing, and the landing stays in flight. The next step reads the lists again and then
+// passes every guard a first attempt passes: where main moved or a member's head changed after the
+// failed read, it merges nothing, posts no success, takes no grant and fails the landing, so the
+// staging is discarded and the group is tested again; where nothing changed, the group lands.
+func TestMergeBotLandRetriesAnUnreadChangeListThroughEveryGuard(t *testing.T) {
+	journalRows := func(t *testing.T, r *stagingRig) int {
+		t.Helper()
+		var rows int
+		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1`, stagingRepo).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	failed := func(reason string) func(*testing.T, *stagingRig, *landingGitHub) {
+		return func(t *testing.T, r *stagingRig, g *landingGitHub) {
+			t.Helper()
+			if got, rows := g.merges(), journalRows(t, r); len(got) != 0 || len(g.prepares) != 0 || rows != 0 {
+				t.Fatalf("the retry merged %v, took %d merge grants and journalled %d units; calls=%v", got, len(g.prepares), rows, g.calls)
+			}
+			for _, m := range r.group.Members {
+				if g.check(m.Head) == "success" {
+					t.Fatalf("head %s holds merge-bot success after the retry: calls=%v", m.Head, g.calls)
+				}
+			}
+			if failure := landingFailure(t, r); !strings.Contains(failure, reason) || landed(t, r) || !discarded(t, r) {
+				t.Fatalf("the retry's landing failure = %q, want one saying %q and the staging discarded: staging=%+v logs=%s", failure, reason, r.first(t), r.logs.String())
+			}
 		}
 	}
-	if landed(t, r) || landingFailure(t, r) != "" {
-		t.Fatalf("an unread change list ended the landing: staging=%+v failure=%q", r.first(t), landingFailure(t, r))
-	}
-	unread = false
-	r.step(t)
-	if !landed(t, r) || !slices.Equal(g.workflows, []bool{true, false, false, false}) {
-		t.Fatalf("after the read, merges %v asked for workflows %v; want #1's workflows and three plain", g.merges(), g.workflows)
+	for _, row := range []struct {
+		name   string
+		change func(*landingGitHub)
+		want   func(*testing.T, *stagingRig, *landingGitHub)
+	}{
+		{"main moved", (*landingGitHub).pushMain, failed("main moved")},
+		{"member head changed", func(g *landingGitHub) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.pulls[1].head = "head-1-pushed"
+		}, failed("member head, state or base changed")},
+		{"control: nothing changed", func(*landingGitHub) {}, func(t *testing.T, r *stagingRig, g *landingGitHub) {
+			t.Helper()
+			if !landed(t, r) || !slices.Equal(g.workflows, []bool{true, false, false, false}) || !slices.Equal(g.prepared, g.workflows) {
+				t.Fatalf("after the read, merges %v asked for workflows %v and their grants for %v; want #1's workflows and three plain: staging=%+v logs=%s", g.merges(), g.workflows, g.prepared, r.first(t), r.logs.String())
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			unread, reads := true, 0
+			restartReading(r, landingChanges{landingGitHub: g, workflow: map[int]bool{1: true}, unread: &unread, read: func() { reads++ }})
+			r.step(t)
+			if reads == 0 {
+				t.Fatal("the landing read no change list")
+			}
+			for _, call := range g.calls {
+				if call != "read main" {
+					t.Fatalf("an unread change list let the landing write %v", g.calls)
+				}
+			}
+			if rows := journalRows(t, r); rows != 0 || len(g.prepares) != 0 {
+				t.Fatalf("an unread change list let the landing journal %d units and take %d merge grants", rows, len(g.prepares))
+			}
+			if landed(t, r) || landingFailure(t, r) != "" {
+				t.Fatalf("an unread change list ended the landing: staging=%+v failure=%q", r.first(t), landingFailure(t, r))
+			}
+			unread = false
+			before := reads
+			row.change(g)
+			r.step(t)
+			if reads == before {
+				t.Fatal("the next step read no change list again")
+			}
+			row.want(t, r, g)
+		})
 	}
 }
 

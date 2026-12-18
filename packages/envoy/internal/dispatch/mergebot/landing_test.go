@@ -65,20 +65,23 @@ type landingGitHub struct {
 	checkReadFail map[string]bool
 	checkReads    []string
 	// prepares holds, for each merge credential the App minted (PrepareMerge), how many calls were
-	// recorded before it; failPrepare answers the mint with an error.
+	// recorded before it, and prepared whether it asked for the workflows profile; failPrepare
+	// answers the mint with an error.
 	prepares    []int
+	prepared    []bool
 	failPrepare bool
 	// texts is the title and summary of the App's last merge-bot check run on each head.
 	texts map[string]string
 }
 
-func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, _ bool) (context.Context, error) {
+func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, workflows bool) (context.Context, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.failPrepare {
 		return ctx, errors.New("the Contents: write token was not minted")
 	}
 	g.prepares = append(g.prepares, len(g.calls))
+	g.prepared = append(g.prepared, workflows)
 	return ctx, nil
 }
 
