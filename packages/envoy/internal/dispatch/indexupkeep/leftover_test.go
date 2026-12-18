@@ -367,10 +367,12 @@ func TestABuildOnATableTheLoginCannotSeeRefusesARebuildAndKeepsEveryLeftover(t *
 		t.Fatalf("control: the cancelled rebuild left the invalid leftovers %q, want hidden_a_ccnew", left)
 	}
 	defer h.otherBuild("hidden_elsewhere")()
+	// The paused pass above logged the pause's refusal; the reader's pass logs what follows it.
+	before := len(h.linesWhere(LineRefused, "table", "public.hidden"))
 	h.passOf(h.readerUpkeep(config, "hidden"))
-	refused := h.linesWhere(LineRefused, "table", "public.hidden")
+	refused := h.linesWhere(LineRefused, "table", "public.hidden")[before:]
 	if len(refused) != 1 || h.field(refused[0], "guard") != string(GuardOtherBuilds) || h.field(refused[0], "other_builds") != "1" {
-		t.Errorf("the pass logged the refusals %q of public.hidden and the pass errors %q, want one on the other-builds guard counting one build",
+		t.Errorf("the reader's pass logged the refusals %q of public.hidden and the pass errors %q, want one on the other-builds guard counting one build",
 			refused, h.lines(LinePass))
 	}
 	if dropped := h.linesWhere(LineLeftoverDropped, "table", "public.hidden"); len(dropped) != 0 {

@@ -11,11 +11,14 @@ import (
 
 // caseQ: a roll that names a table. A server whose setting names q_kept passes alone; a second
 // server whose setting also names q_new, whose option is already off, starts beside it, as a roll
-// starts a pod of the new setting beside one of the old. A failing gauge refuses every rebuild, so
-// only the option changes and the record move. While both servers pass, q_new keeps its option off,
-// the first server writes no option line for it, and the record keeps it, first seen with its option
-// off. Once the second server has stopped and the record dates the last time a server named q_new an
-// hour back, past the settle, the first server's passes reset q_new's option and forget it.
+// starts a pod of the new setting beside one of the old. The second passes every 2 s, the first
+// every second: a server serves each period of its own interval that no pass has served, so both
+// make passes, as pods whose ticks fall at different moments take turns. A failing gauge refuses
+// every rebuild, so only the option changes and the record move. While both servers pass, q_new
+// keeps its option off, the first server writes no option line for it, and the record keeps it,
+// first seen with its option off. Once the second server has stopped and the record dates the last
+// time a server named q_new an hour back, past the settle, the first server's passes reset q_new's
+// option and forget it.
 func (h Harness) caseQ(ctx context.Context) (err error) {
 	kept := table{name: "q_kept", hnsw: 1, rows: 200}
 	added := table{name: "q_new", hnsw: 2, rows: 200, optionOff: true}
@@ -38,12 +41,14 @@ func (h Harness) caseQ(ctx context.Context) (err error) {
 	if err = h.waitPasses(ctx, old, 0, 2); err != nil {
 		return err
 	}
-	next, err := h.start("q-new", qualified(kept.name)+","+name, nil)
+	next, err := h.start("q-new", qualified(kept.name)+","+name, map[string]string{"DISPATCH_TEST_INDEX_UPKEEP_INTERVAL": "2s"})
 	if err != nil {
 		return err
 	}
 	defer stopped(&err, next)
-	if err = h.wait(ctx, "the record of "+name, func() (bool, error) {
+	recordCtx, cancelRecord := bounded(ctx, 2*time.Minute)
+	defer cancelRecord()
+	if err = h.wait(recordCtx, "the record of "+name, func() (bool, error) {
 		record, err := h.tableRecord(ctx, name)
 		return record != nil, err
 	}); err != nil {
