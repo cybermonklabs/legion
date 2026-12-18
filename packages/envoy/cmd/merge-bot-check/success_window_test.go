@@ -139,6 +139,11 @@ func TestSuccessWindowStandIn(t *testing.T) {
 		if !strings.Contains(out, "after the bot's success") || !strings.Contains(out, "merge-async on #4 read merged") {
 			t.Errorf("the output does not give each post-to-merge time and GitHub's outcome: %s", out)
 		}
+		for _, async := range s.asyncs {
+			if async.reads != 3 {
+				t.Errorf("the run read the merge request %d times, want 3: once before the agent's merge, then until it resolved", async.reads)
+			}
+		}
 	})
 
 	t.Run("merge-async reads failed, and the bot posts failure on the upper layer alone", func(t *testing.T) {
@@ -281,6 +286,12 @@ func TestSuccessWindowStandIn(t *testing.T) {
 		{name: "a check-run read fails", set: func(s *windowStandIn) { s.failChecksRead = true }, says: "check-runs: HTTP 502"},
 		{name: "merge-async never resolves", set: func(s *windowStandIn) { s.asyncPending = true }, says: `stack: merge-async on #4 reads "pending"`, asyncBound: 50 * time.Millisecond},
 		{name: "a merge answers 502", set: func(s *windowStandIn) { s.failMergeOf = windowPlainLimitPull }, says: "merge: HTTP 502"},
+		{name: "the read of merge-async before the lower merge fails", set: func(s *windowStandIn) { s.failAsyncRead = 1 }, says: "pulls/4/merge-async/", check: func(t *testing.T, s *windowStandIn) {
+			if logIndex(s.log, "merge #3 ") >= 0 {
+				t.Errorf("the agent merged the lower layer after the bot could not read merge-async: %v", s.log)
+			}
+		}},
+		{name: "a read of merge-async's result fails", set: func(s *windowStandIn) { s.failAsyncRead = 2 }, says: "pulls/4/merge-async/"},
 		{name: "a merged pull request names no merge commit", set: func(s *windowStandIn) { s.noMergeCommit = true }, says: "reads merged with no merge commit"},
 		{name: "a writer outside the run moves main before the bot's post", set: func(s *windowStandIn) { s.outsideMoveAfterOpen = windowPlainLimitPull }, says: "the commit the run's own merges left", check: func(t *testing.T, s *windowStandIn) {
 			if logIndex(s.log, "post merge-bot") >= 0 {

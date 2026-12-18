@@ -444,18 +444,22 @@ type windowMerge struct {
 }
 
 // windowAsync is the bot's PUT .../pulls/<n>/merge-async, squash with sha pinned: GitHub's answer,
-// and each read of the request's result.
+// its read of the request just before the agent's merge of the lower layer, and each read of the
+// request's result.
 type windowAsync struct {
-	Number      int               `json:"number"`
-	SHA         string            `json:"sha"`
-	MergeMethod string            `json:"merge_method"`
-	CalledAt    time.Time         `json:"called_at"`
-	AnsweredAt  time.Time         `json:"answered_at"`
-	HTTPStatus  int               `json:"http_status"`
-	Status      string            `json:"status"`
-	UUID        string            `json:"uuid,omitempty"`
-	Message     string            `json:"message,omitempty"`
-	Reads       []windowAsyncRead `json:"reads"`
+	Number      int       `json:"number"`
+	SHA         string    `json:"sha"`
+	MergeMethod string    `json:"merge_method"`
+	CalledAt    time.Time `json:"called_at"`
+	AnsweredAt  time.Time `json:"answered_at"`
+	HTTPStatus  int       `json:"http_status"`
+	Status      string    `json:"status"`
+	UUID        string    `json:"uuid,omitempty"`
+	Message     string    `json:"message,omitempty"`
+	// BeforeLowerMerge is the bot's read of the request just before the agent's merge of the lower
+	// layer; nil means unread.
+	BeforeLowerMerge *windowAsyncRead  `json:"before_lower_merge"`
+	Reads            []windowAsyncRead `json:"reads"`
 }
 
 type windowAsyncRead struct {

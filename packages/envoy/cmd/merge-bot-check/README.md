@@ -266,10 +266,12 @@ and pushes:
   `main` before its post, so the bot counts it found done and goes on.
 - `stack`: after the bot's success on both layers of a two-layer GitHub stack and its
   `merge-async` call on the upper layer (`merge_method` squash, `sha` pinned), the agent merges the
-  lower layer before the call resolves, and the bot counts it found done. If the call then reads
-  `merged`, the upper layer must land on the lower layer's commit; if it reads `failed`, the bot
-  posts failure on the upper layer alone, and the lower layer keeps its success. The output names
-  the outcome GitHub gave.
+  lower layer before the call resolves, and the bot counts it found done. The record shows the call
+  in flight: the bot reads it `pending` just before the agent's merge (at or before the merge's
+  call time), and reads its result only after GitHub answers that merge; anything else is UNKNOWN.
+  If the call then reads `merged`, the upper layer must land on the lower layer's commit; if it
+  reads `failed`, the bot posts failure on the upper layer alone, and the lower layer keeps its
+  success. The output names the outcome GitHub gave.
 - `after-stop`: after the bot's success and then its stop with a failure, the agent's merge is
   refused.
 - `new-head`: after the bot's success the author pushes a new head, and the bot posts failure on

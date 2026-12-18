@@ -237,6 +237,28 @@ func TestSuccessWindowChecksEachRule(t *testing.T) {
 		}, fail: true, says: "stack: merge-async read merged, and the bot still posted 1 more checks"},
 		{name: "merge-async still pending", plant: func(r *successWindowRecord) { r.Stack.MergeAsync.Reads = r.Stack.MergeAsync.Reads[:1] }, says: `stack: merge-async on #4 reads "pending"`},
 		{name: "merge-async never read", plant: func(r *successWindowRecord) { r.Stack.MergeAsync.Reads = nil }, says: `stack: merge-async on #4 reads ""`},
+		// The agent's merge of the lower layer comes while merge-async is in flight: the bot read the
+		// call pending at or before the merge was called, and read its result only once GitHub had
+		// answered the merge.
+		{name: "merge-async not read before the lower merge", plant: func(r *successWindowRecord) { r.Stack.MergeAsync.BeforeLowerMerge = nil }, says: "stack: merge-async on #4 was not read before the agent's merge of #3"},
+		{name: "merge-async read merged before the lower merge", plant: func(r *successWindowRecord) { r.Stack.MergeAsync.BeforeLowerMerge.Status = "merged" }, says: `stack: merge-async on #4 read "merged" before the agent's merge of #3`},
+		{name: "merge-async read pending only after the lower merge was called", plant: func(r *successWindowRecord) {
+			m := r.Stack.LowerMerge
+			r.Stack.MergeAsync.BeforeLowerMerge.At = m.CalledAt.Add(m.AnsweredAt.Sub(m.CalledAt) / 2)
+		}, says: "stack: merge-async on #4 was read pending at"},
+		{name: "merge-async read pending as the lower merge was called", plant: func(r *successWindowRecord) {
+			r.Stack.MergeAsync.BeforeLowerMerge.At = r.Stack.LowerMerge.CalledAt
+		}},
+		{name: "the reviewer's plant: a failed result read before the lower merge", fixture: "stack-failed", plant: func(r *successWindowRecord) {
+			r.Stack.MergeAsync.Reads = []windowAsyncRead{{At: time.Date(2026, 12, 18, 9, 11, 23, 810700000, time.UTC), Status: "failed", Message: "The merge request failed."}}
+		}, says: "stack: merge-async on #4 was read before GitHub answered the agent's merge of #3"},
+		{name: "a result read before GitHub answered the lower merge", plant: func(r *successWindowRecord) {
+			m := r.Stack.LowerMerge
+			r.Stack.MergeAsync.Reads[0].At = m.CalledAt.Add(m.AnsweredAt.Sub(m.CalledAt) / 2)
+		}, says: "stack: merge-async on #4 was read before GitHub answered the agent's merge of #3"},
+		{name: "a result read as GitHub answered the lower merge", plant: func(r *successWindowRecord) {
+			r.Stack.MergeAsync.Reads[0].At = r.Stack.LowerMerge.AnsweredAt
+		}},
 
 		// stack, where merge-async read failed.
 		{name: "failed, and the upper unread", fixture: "stack-failed", plant: func(r *successWindowRecord) { r.Stack.UpperAfter = nil }, says: "stack: merge-async read failed, but the upper layer #4"},
