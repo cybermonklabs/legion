@@ -18,12 +18,14 @@ import (
 
 // M merges and waits at its merge's gate for X; X's report moves M into its merge and the outbox
 // runs its merger's start. M's own pull request then merges, but into LEGION-209's branch, which is
-// no merge of the issue (record.PullRequest.MergedIntoIssueBase): M stays at its merge. A new pull
-// request of M's branch onto main opens and takes the place of M's own (pullrequest.go's merged
-// and pickOwnRow). The merger is started on that pull request: after the open, a merger start of M
-// is queued or a run of it begun that was not open before the open. The fault it catches is a task
-// left idle at its merge with an open pull request of its own and no merger working it
-// (pullRequestOpened answers nothing outside implementing).
+// no merge of the issue (record.PullRequest.MergedIntoIssueBase): M stays at its merge, and its
+// merger's run stays open, since nothing ends it there (the merged handler only tells the
+// architect, and a merger's report in merging ends no run). A new pull request of M's branch onto
+// main opens and takes the place of M's own (pullrequest.go's merged and pickOwnRow). The open
+// merger run is told of that pull request: the open queues a row that names #60, or starts the
+// merger again. The fault it catches is a merger left working a pull request that merged elsewhere
+// while its task's own pull request is #60 (pullRequestOpened answers nothing outside
+// implementing).
 func TestANewPullRequestOfATaskAtItsMergeStartsItsMerger(t *testing.T) {
 	t.Parallel()
 	f := mergeTaskAtItsMerge(t)
@@ -73,13 +75,63 @@ func TestANewPullRequestOfATaskAtItsMergeStartsItsMerger(t *testing.T) {
 			run.Ref, run.Entry.Entry, run.StartedAt.Format(time.RFC3339), run.PullRequest, run.Wait,
 			strings.Contains(run.Entry.Task, "#45"), strings.Contains(run.Entry.Task, "#60"))
 	}
+	told := false
 	for _, row := range newPullOutboxSince(t, f.pool, f.issue.Key, outboxBefore) {
-		t.Logf("outbox row queued by the open: %s, names #60 %t", row.kind, strings.Contains(row.payload, "#60") || strings.Contains(row.payload, `"number":60`))
+		names := strings.Contains(row.payload, "#60") || strings.Contains(row.payload, `"number":60`)
+		told = told || names
+		t.Logf("outbox row queued by the open: %s, names #60 %t", row.kind, names)
 	}
 	begun := slices.ContainsFunc(after, func(entry int64) bool { return !slices.Contains(before, entry) })
-	if queuedAfter <= queuedBefore && !begun {
-		t.Fatalf("the new pull request #60 of M at its merge started no merger: merger runs open %v before and %v after, starts queued %d before and %d after",
-			before, after, queuedBefore, queuedAfter)
+	if !told && queuedAfter <= queuedBefore && !begun {
+		t.Fatalf("the open merger run of M at its merge is not told of the new pull request #60: no row names #60, and no merger start "+
+			"(merger runs open %v before and %v after, starts queued %d before and %d after)", before, after, queuedBefore, queuedAfter)
+	}
+}
+
+// The same task at its merge as TestANewPullRequestOfATaskAtItsMergeStartsItsMerger, but its
+// merger's run has ended before #60 opens. No path of the engine ends that run while M stands at
+// its merge (the merged handler and the merger's report end none), so the test ends it with the
+// record's own end of a run (record.Store.EndRun), the state a run that ended there leaves. With no
+// merger run open, the open of #60 starts the merger on #60: one merger start of M queued, which
+// names #60, and at most one open merger run.
+func TestANewPullRequestOfATaskAtItsMergeWithNoMergerRunStartsItsMergerOnIt(t *testing.T) {
+	t.Parallel()
+	f := mergeTaskAtItsMerge(t)
+	deliverStart(t, f.pool, f.issue.Key, "m", claim.RoleMerger)
+	own := f.pulls["m"]
+	parent := f.issue.Key
+	seedIssue(t, f.pool, record.Issue{Key: "LEGION-209", Repo: own.Repo, DefaultBranch: "main", GitHubRepo: own.Repo, Tree: f.issue.Tree, Project: "LEGION",
+		Title: "another issue", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+	seedPR(t, f.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: own.Repo, Number: 50,
+		Branch: claim.IssueBranch("LEGION-209"), Base: "main", HeadSHA: "head-209", Failing: []string{}})
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	mustTake(t, "M's pull request merged into LEGION-209's branch", apply("merged-into-209", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
+		HeadSHA: own.HeadSHA, MergeSHA: "merge-m", Base: claim.IssueBranch("LEGION-209"), MergedAt: stepClock.Add(time.Hour)}))
+	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleMerger)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		_, _, err := record.NewStore().EndRun(t.Context(), tx, run.Ref, own.HeadSHA)
+		return err
+	})
+	if runs := newPullMergerRuns(t, f.pool, f.issue.Key); len(runs) != 0 {
+		t.Fatalf("M's merger runs still open after the end: %v", runs)
+	}
+	queuedBefore := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m"))
+	mustTake(t, "a new pull request of M's branch onto main", apply("opened-new", intake.PullRequestOpened{Repo: own.Repo, Number: 60, Branch: own.Branch,
+		Base: "main", HeadSHA: "head-m2", UpdatedAt: stepClock.Add(2 * time.Hour)}))
+	starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")
+	runs := newPullMergerRuns(t, f.pool, f.issue.Key)
+	m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
+	onSixty := 0
+	for _, start := range starts {
+		if strings.Contains(start.Task, "#60") {
+			onSixty++
+		}
+	}
+	t.Logf("after the new pull request: issue in %s; M = state %s, place %+v, wait %q; merger starts queued %d (before %d), naming #60 %d; merger runs open %v",
+		issueAt(t, f.pool, f.issue.Key), m.State, m.Place, m.StepWait, len(starts), queuedBefore, onSixty, runs)
+	if len(starts)-queuedBefore != 1 || onSixty != 1 || len(runs) > 1 {
+		t.Fatalf("with no merger run open, the new pull request #60 queued %d merger starts of M, %d naming #60, with merger runs open %v; "+
+			"want one start on #60 and at most one open run", len(starts)-queuedBefore, onSixty, runs)
 	}
 }
 
