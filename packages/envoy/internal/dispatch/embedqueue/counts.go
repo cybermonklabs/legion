@@ -31,10 +31,10 @@ import (
 // nothing yet and records that it ended; and the loop that runs them (RunCounts).
 //
 // The fold, the recount and the fill each take one advisory lock inside their own transaction
-// (advisorystore.LockSearchCoverageCounts), as api/issue_rank.go's lockProjectRankAllocation takes
-// its lock. It ends with the transaction. So no fold and no recount
-// run at once, in this process or in another one during a roll, and a fold never adds to a base
-// row that a recount is replacing.
+// (advisorystore.LockSearchCoverageCounts), as boardrank.Lock takes a project's board rank lock,
+// never a session lock on a pooled connection, so the lock ends with the transaction. So no fold
+// and no recount run at once, in this process or in another one during a roll, and a fold never
+// adds to a base row that a recount is replacing.
 
 // The counts loop's periods and bounds (RunCounts): a fold every 10 s, plus a jitter of up to 1 s;
 // and after a failed fill, or a failed recount, a wait whose first bound is 10 s, each later bound

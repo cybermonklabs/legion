@@ -54,6 +54,12 @@ const (
 	// TypeGitHubApp mints one installation token for every installation of the stored GitHub App
 	// on an account its TagGitHubOwners lists.
 	TypeGitHubApp = "github-app"
+	// TypeGitHubAppKMS mints as TypeGitHubApp does, for a GitHub App whose private key exists only
+	// as a Cloud KMS key version: its value names the App and that key version, and no key
+	// (secrets.ParseValue), and the broker has Cloud KMS sign each App JSON Web Token
+	// (secrets.GitHubApp.MintKMS). It serves no profile whose github.value is app, since no App
+	// JSON Web Token leaves the broker (blockTypeMismatch).
+	TypeGitHubAppKMS = "github-app-kms"
 	// TypeGitHubInstallations hands over installation tokens a minter outside the broker minted
 	// ahead of any request, from an App key the broker never holds, and stores as one value:
 	// {"installations": {"<account login>": {"installation_id", "token", "expires_at",
@@ -98,10 +104,10 @@ const (
 	TagDefaultGrant = "default-grant"
 	// DefaultGrantSession is the one value TagDefaultGrant takes.
 	DefaultGrantSession = "session"
-	// TagGitHubOwners lists the GitHub accounts a github-app secret mints installation tokens for,
-	// or a github-installations secret hands stored ones over for (ParseGitHubOwners). Such a
-	// secret without it is refused, since a public App can be installed by any account, and an
-	// installation on an account it does not list gets no token.
+	// TagGitHubOwners lists the GitHub accounts a github-app or github-app-kms secret mints
+	// installation tokens for, or a github-installations secret hands stored ones over for
+	// (ParseGitHubOwners). Such a secret without it is refused, since a public App can be
+	// installed by any account, and an installation on an account it does not list gets no token.
 	TagGitHubOwners = "github-owners"
 	// TagRequesters lists who may ask for the secret at all: people by lowercase email, Google
 	// groups as group:<lowercase email>, whose members' sessions it admits, and registered
@@ -111,18 +117,22 @@ const (
 	// is the business of TagAdmin and of the google-service-account and anthropic-federation
 	// types, each of which demands one (TagRules).
 	TagRequesters = "requesters"
-	// TagScopes lists the OAuth scope names of the token a google-service-account secret mints,
-	// separated by white space, each the part of a Google scope that follows
-	// https://www.googleapis.com/auth/ (ParseScopes, Secret.ScopeURLs puts the prefix back). A
-	// google-service-account secret without it mints the cloud-platform scope alone, which is
-	// what every such secret minted before the tag existed. The names are short because the
-	// broker's AWS store keeps its annotations as AWS tags, an AWS tag value holds at most 256
-	// characters, and five full scope URLs are longer than that. The tag on a secret of any
-	// other type is refused (ReasonScopesType), since no other minter reads it. It is in the
-	// fingerprint of every name that mints at it (Secret.ProfileDigest): the secret by its own name
-	// and each profile of it with no google block of its own; so a change of it, the tag added or
-	// taken off among them, ends each grant decided under the old one, which would otherwise mint at
-	// the new scopes at its next release.
+	// TagScopes lists OAuth scope names, separated by white space, each the part of a Google scope
+	// that follows https://www.googleapis.com/auth/ (ParseScopes, Secret.ScopeURLs puts the prefix
+	// back). On a google-service-account secret they are the scopes its token is minted with; one
+	// without the tag mints the cloud-platform scope alone, which is what every such secret minted
+	// before the tag existed. On a google-login secret a person owns they are the scopes that
+	// person's login was consented for: the minter reads the scopes and the account of each token
+	// it mints and refuses one whose scopes are not exactly these or whose account is not the
+	// owner (secrets.GoogleLogin.Mint), since a refresh token can carry more than its consent
+	// screen showed. The names are short because the broker's AWS store keeps its annotations as
+	// AWS tags, an AWS tag value holds at most 256 characters, and five full scope URLs are longer
+	// than that. The tag on a secret of any other type, or on a google-login secret no person owns,
+	// is refused (ReasonScopesType), since no minter would read it there. It is in the fingerprint
+	// of every name that mints at it (Secret.ProfileDigest): the secret by its own name and each
+	// profile of it with no google block of its own; so a change of it, the tag added or taken off
+	// among them, ends each grant decided under the old one, which would otherwise mint at the new
+	// scopes at its next release.
 	TagScopes = "scopes"
 	// TagAdmin marks a secret whose grant is an administrator's: "true" is the only value the
 	// loader accepts, and anything else is refused (ReasonAdminMalformed). The broker cannot tell
@@ -255,7 +265,7 @@ const (
 )
 
 // Types is every value a secret's type tag may name. The broker holds a minter for each.
-var Types = []string{TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation}
+var Types = []string{TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation}
 
 // ValidType reports whether type is one of Types.
 func ValidType(secretType string) bool {
@@ -458,13 +468,14 @@ var googleScopeName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 const googleScopePrefix = "https://www.googleapis.com/auth/"
 
 // ParseScopes reads a scopes tag: the names of the OAuth scopes a google-service-account secret's
-// token carries, separated by white space, each the part of a Google scope that follows
-// googleScopePrefix. It refuses a comma anywhere (ErrScopesComma), a list that names no scope
-// (ErrScopesMissing), an entry that is not a scope name (ErrScopesEntry, which a whole scope URL
-// and an upper-case name each land on), and a name given twice (ErrScopesDuplicate). It answers
-// them sorted and joined by single spaces, so a Secret holding them stays comparable, two
-// spellings of one list are one policy, and the value is one that both stores hold: an AWS tag
-// value and a Secret Manager annotation both take a space, which a scope name never holds.
+// token carries, or that a person's google-login secret was consented for (TagScopes), separated
+// by white space, each the part of a Google scope that follows googleScopePrefix. It refuses a
+// comma anywhere (ErrScopesComma), a list that names no scope (ErrScopesMissing), an entry that
+// is not a scope name (ErrScopesEntry, which a whole scope URL and an upper-case name each land
+// on), and a name given twice (ErrScopesDuplicate). It answers them sorted and joined by single
+// spaces, so a Secret holding them stays comparable, two spellings of one list are one policy,
+// and the value is one that both stores hold: an AWS tag value and a Secret Manager annotation
+// both take a space, which a scope name never holds.
 func ParseScopes(raw string) (string, error) {
 	if strings.Contains(raw, ",") {
 		return "", ErrScopesComma
@@ -520,8 +531,9 @@ type TagSet struct {
 // account — which no caller could pass in order without mistaking one for another. It answers
 // "" for a secret the rules allow, and otherwise the load reason that refuses it:
 //
-//   - ReasonScopesType: a secret that is not a google-service-account one carries a scopes tag.
-//     No other minter reads it, so the tag would narrow nothing and say that it had.
+//   - ReasonScopesType: a secret carries a scopes tag and is neither a google-service-account one
+//     nor a google-login one a person owns. No minter reads the tag there, so it would narrow
+//     nothing and say that it had.
 //   - ReasonAdminTier: an admin secret is not human tier. An administrator's credential is
 //     released only by a person's approval, which agent tier does not ask for.
 //   - ReasonAdminRequesters: an admin secret carries no requesters tag. Who may ask for an
@@ -545,7 +557,7 @@ type TagSet struct {
 // The rules above are weighed in the order they are written, so a secret several of them refuse
 // is refused by the first.
 func TagRules(t TagSet) string {
-	if t.Scopes != "" && t.Type != TypeGoogleServiceAccount {
+	if t.Scopes != "" && t.Type != TypeGoogleServiceAccount && (t.Type != TypeGoogleLogin || !ValidPersonOwner(t.Owner)) {
 		return ReasonScopesType
 	}
 	if t.Admin && t.Tier != TierHuman {
@@ -570,21 +582,28 @@ func TagRules(t TagSet) string {
 }
 
 // ServesGitHubTokens reports whether a secret of type is released as GitHub installation tokens:
-// a github-app secret, whose tokens the broker mints from the App's key, and a
-// github-installations one, whose tokens a minter outside the broker stored. Both are served only
-// through profiles with a github block on the accounts their github-owners tag lists, in the one
-// release form, and both are taken apart alike behind the airlock.
+// a github-app or github-app-kms secret, whose tokens the broker mints as the App (ActsAsGitHubApp),
+// and a github-installations one, whose tokens a minter outside the broker stored. Each is served
+// only through profiles with a github block on the accounts its github-owners tag lists, in the one
+// release form, and each is taken apart alike behind the airlock.
 func ServesGitHubTokens(secretType string) bool {
-	return secretType == TypeGitHubApp || secretType == TypeGitHubInstallations
+	return ActsAsGitHubApp(secretType) || secretType == TypeGitHubInstallations
+}
+
+// ActsAsGitHubApp reports whether the broker's minter of a secret of type acts as the GitHub App
+// the secret's value names, signing the App's JSON Web Token: with the key the value holds
+// (TypeGitHubApp), or through the Cloud KMS key version it names (TypeGitHubAppKMS).
+func ActsAsGitHubApp(secretType string) bool {
+	return secretType == TypeGitHubApp || secretType == TypeGitHubAppKMS
 }
 
 // WayOf is the way a credential of a secret of secretType goes into a call under kind, and whether
 // kind's ways hold it. A secret of no type, a stored value, is swapped in (proxyrules.WaySwap), or,
 // under a kind whose ways hold sign and not swap, signed with again (proxyrules.WaySign): that is a
 // stored AWS key pair under the aws kind, whose credential goes into no header as it is. A
-// github-app, github-installations, google-login, google-service-account or anthropic-federation
-// secret's token is minted, or taken from its stored tokens, and swapped in (proxyrules.WayMint),
-// and an azure-login secret's is exchanged at Microsoft's token endpoint
+// github-app, github-app-kms, github-installations, google-login, google-service-account or
+// anthropic-federation secret's token is minted, or taken from its stored tokens, and swapped in
+// (proxyrules.WayMint), and an azure-login secret's is exchanged at Microsoft's token endpoint
 // (proxyrules.WayExchange). A type it does not know takes no way. The policy load refuses a secret
 // whose way its kind's ways do not hold (ReasonProxyWay): its credential would go into no call.
 func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
@@ -595,7 +614,7 @@ func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 		if !slices.Contains(kind.Ways, proxyrules.WaySwap) && slices.Contains(kind.Ways, proxyrules.WaySign) {
 			way = proxyrules.WaySign
 		}
-	case TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation:
+	case TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation:
 		way = proxyrules.WayMint
 	case TypeAzureLogin:
 		way = proxyrules.WayExchange
@@ -715,9 +734,11 @@ type Secret struct {
 	// that carries none, which every session and pod may ask for. A string, not a slice, for the
 	// same reason as MaxGrant.
 	Requesters string
-	// Scopes is a google-service-account secret's scopes tag as ParseScopes answers it, and "" for
-	// a secret that carries none, whose token the minter asks for with the cloud-platform scope
-	// alone (TagScopes, Secret.ScopeURLs). A string, not a slice, for the same reason as MaxGrant.
+	// Scopes is the secret's scopes tag as ParseScopes answers it, and "" for a secret that
+	// carries none: a google-service-account secret's token scopes, for which "" mints the
+	// cloud-platform scope alone, and a person's google-login secret's consented scopes, for which
+	// "" checks no minted token (TagScopes, Secret.ScopeURLs). A string, not a slice, for the same
+	// reason as MaxGrant.
 	Scopes string
 	// Project is the secret's dispatch-project tag as ParseProject answers it, and "" for a
 	// secret carrying none, which belongs to no project and is decided by owner and tier alone.

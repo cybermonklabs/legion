@@ -527,20 +527,28 @@
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
 //     (lockSettlementFence).
 //   - In api: a conversation's artifacts, a project's and the deployment's issue dependencies, a
-//     project's rank allocation, a root's spec terms, a person's marks, the row of the message a
-//     delivery is accepted on (lockDeliveredMessage), the rows of the messages a stop withdraws
-//     (lockWithdrawnMessages), the row of the parent a reply names a block of
-//     (queueReplyParentMessageLock) and the root of the Agent thread a person's own reply marks
-//     read (queueOwnAgentReplyRootLock). Also the Inbox's rows, under its own 10 s: the Agent
-//     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
-//     and the caller's threads (lockInboxThreads).
+//     root's spec terms, a person's marks, the row of the message a delivery is accepted on
+//     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
+//     the row of the parent a reply names a block of (queueReplyParentMessageLock) and the root of
+//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock). Also the
+//     Inbox's rows, under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the
+//     caller's dismissals of them (lockInboxAgentThreads) and the caller's threads
+//     (lockInboxThreads).
+//   - In boardrank: a project's board rank (Lock), which a move that met a contended rank key also
+//     waits for alone, by the least project name that gives that key (WaitKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
 //     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
-//     locks of store.RecordReachedProjects.
-//   - In delivery: a program's deploys, the session groups and the change log's lock. In
-//     prioritystore: the priority order's rank allocation.
-//   - In store: the search items lock of the worker and the fill (lockSearchItems); and the lock
-//     that the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers).
+//     locks of accessrule.RecordReachedProjects.
+//   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
+//     kept CI runs (lockMergedHeadCI), the link reads of the stored pull requests a pass writes
+//     (lockStoredPullRequests), and a pull request's facts row, which a settlement holding its
+//     approval check ask holds to its commit (lockWindowFacts). In mergebotstore: a repository's
+//     staging start (Store.StartStaging) and the link reads of a staging half's pull requests
+//     (Store.RetireStagingHalf). In prioritystore: the priority order's rank allocation.
+//   - In store: the search items lock of the worker and the fill (lockSearchItems); the lock that
+//     the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers); the
+//     snippet cache's publication (GitHubSnippets.Publish); and a pending GitHub link's row,
+//     which a completion holds to its commit (lockPendingLink).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
@@ -568,9 +576,11 @@
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
 // skip locked) waits for nothing, and a migration's lock waits run under pgmigrate.LockTimeout. The
 // shutdown settlement's room lock is a waiting registry take: it lifts the role's default
-// statement_timeout, while its own 100 ms lock_timeout remains effective. The write phase's owner
-// lock (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at
-// once where the read phase holds it.
+// statement_timeout, while its own 100 ms lock_timeout remains effective. The meaning vectors
+// partition attach's table lock waits through store.ExecLockWait, and its own 500 ms lock_timeout
+// ends that wait (attachMeaningVectorPartitionInTx). The write phase's owner lock
+// (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at once
+// where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault, the

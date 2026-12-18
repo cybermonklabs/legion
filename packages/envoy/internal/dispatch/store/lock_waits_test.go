@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,18 +29,19 @@ const (
 )
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
-// (WriteBatch.QueueLockWait), the search items lock and the priority_members lock wait for their
-// holder past the role's default statement_timeout and give their transaction back the bound in
-// force before (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large
-// document among them - holds its lock through its whole transaction, as a search items batch
-// and a priority_members recompute or fill batch hold theirs. The role's default is
-// lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs
-// the wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend
-// queued behind it. The wait answers nil, and its transaction reads the role's default again. A
-// shared wait waits behind an exclusive hold. The last row registers a process of an earlier
-// build, so the owner lock takes the owner's row too, and the holder holds the row alone, as that
-// build's writer does (lockOwnerRows); the mark that registration leaves keeps the fleet beside an
-// earlier build for the rest of the test, so the row comes last.
+// (WriteBatch.QueueLockWait), the search items lock, the priority_members lock and a pending
+// GitHub link's row lock wait for their holder past the role's default statement_timeout and give
+// their transaction back the bound in force before (lockOwnersAt, ExecLockWait): the owner's
+// writer - a block-index pass over a large document among them - holds its lock through its whole
+// transaction, as a search items batch, a priority_members recompute or fill batch and a link
+// completion hold theirs. The role's default is lockWaitRoleDefault on the test's database; each
+// row holds the lock in one transaction, runs the wait in another and lets the lock go
+// lockWaitPastTheDefault after the waiter's backend queued behind it. The wait answers nil, and
+// its transaction reads the role's default again. A shared wait waits behind an exclusive hold.
+// The last row registers a process of an earlier build, so the owner lock takes the owner's row
+// too, and the holder holds the row alone, as that build's writer does (lockOwnerRows); the mark
+// that registration leaves keeps the fleet beside an earlier build for the rest of the test, so
+// the row comes last.
 func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	// Not parallel: every statement of each row runs under the role's default of 200 ms, a
 	// wall-clock bound the parallel tests' load could push a statement around the wait past.
@@ -71,6 +73,12 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 			return nil
 		})
 	}
+	claim := GitHubLinkClaim{Nonce: "lock-wait-nonce", Principal: auth.Principal{Issuer: "https://issuer.example.test", Subject: "lock-wait-subject"}}
+	if _, err := s.Pool.Exec(ctx, `insert into github_pending_links (nonce, person, issuer, subject, connection_generation)
+		values ($1, 'waiter@example.test', $2, $3, 0)`, claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject); err != nil {
+		t.Fatalf("record the pending GitHub link whose row the lock waits on: %v", err)
+	}
+	pendingLink := func(ctx context.Context, tx pgx.Tx) error { return lockPendingLink(ctx, tx, claim) }
 	for _, row := range []struct {
 		name       string
 		hold, wait func(context.Context, pgx.Tx) error
@@ -92,6 +100,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "a write phase's lock (WriteBatch.QueueLockWait)", hold: writePhase, wait: writePhase},
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
 		{name: "the priority_members lock (lockPriorityMembers)", hold: lockPriorityMembers, wait: lockPriorityMembers},
+		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
 		{
 			name: "an owner's row beside an earlier build (LockOwner, lockOwnerRows)",
 			hold: func(ctx context.Context, tx pgx.Tx) error {

@@ -46,6 +46,11 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 	if t.embedded {
 		panic("advisorystore: an embedded take of " + t.row.Name + " goes out alone, never in a batch")
 	}
+	// A batched take answers its grant's clock in each row it answers, and this try answers no
+	// row where it took every key, so a batch could not time or hold what it took.
+	if t.firstRefused {
+		panic("advisorystore: a try of several " + t.row.Name + " keys goes out alone, never in a batch")
+	}
 	if b.takes == nil {
 		b.takes = make(map[*pgx.QueuedQuery]*attempt)
 	}

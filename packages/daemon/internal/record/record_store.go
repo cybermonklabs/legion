@@ -27,6 +27,9 @@ type Store interface {
 	// every per-fact read take, so a fact's cost does not grow with the done records a project
 	// keeps; a done record is read only by key (Issue, IssuesOf) or by tree (TreeIssues).
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
+	// PublicationIssues is every issue of project that Dispatch does not show as done, with each
+	// done root an unfinished issue of its tree still names, by key.
+	PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	// IssuesOf is the record of each of keys that is an issue of project, by key, leaving out a key
 	// with no record; no keys read nothing.
 	IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
@@ -889,7 +892,8 @@ type Store interface {
 	// Dispatch event log shows that the write never landed (intake's SettleOwnWrites), an
 	// acceptance's set-back cannot be queued so its request is never sent, or a real event of the
 	// issue past the reading takes it. A row another transaction commits while the insert waits on
-	// it is answered as the zero row, which is no write's own (OwnWriteAsker.SameWrite).
+	// it holds the reading as well, and is answered as it stands. tx runs at read committed
+	// (intake.WriteOwnStatus names it): at repeatable read that insert fails to serialize instead.
 	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)
 	// DropOwnWriteAsker deletes asker's row, by its issue, reading and operation, where it stands,
 	// once its write is known never to land, so no event of it comes: Dispatch refused that very
@@ -1373,7 +1377,7 @@ type Store interface {
 	// wrote. Each is written once: an experiment issue already holds a row for keeps that row
 	// whatever is passed for it now, so a later pass under another mode leaves a unit on the arm
 	// it has been running under, and nothing ever updates a row. Writing nothing is no error, and
-	// an issue the daemon holds no record of — an operator's spawn — takes no row at all.
+	// an issue the daemon holds no record of takes no row at all.
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error)
 	// CarryAssignments settles the assignments of key, a child handed over as a tree of its own,
 	// from the tree it left: every tree-unit assignment of from's root copied verbatim — its arm,

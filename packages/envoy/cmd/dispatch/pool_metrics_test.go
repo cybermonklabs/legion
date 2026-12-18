@@ -21,10 +21,11 @@ import (
 // every pool of the store opened and a process registered, scraping /metrics carries the three
 // connection gauges for exactly the eleven pools (ten of store.Pool.Stats plus registry), reports
 // a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"}, and
-// sums every pool's max_conns but listen's, plus store.ListenerConnections, to
-// store.ConnectionsPerProcess. listen is left out of that sum because its one-connection pool
-// bounds dials in flight; the connections it hands off are hijacked out of it and counted by
-// store.ListenerConnections.
+// sums every pool's max_conns but listen's, plus store.ListenerConnections and
+// store.HNSWFreezeConnections, to store.ConnectionsPerProcess. listen is left out of that sum
+// because its one-connection pool bounds dials in flight; the connections it hands off are
+// hijacked out of it and counted by store.ListenerConnections. The HNSW freeze's one direct
+// connection belongs to no pool, so no gauge carries it.
 func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -162,9 +163,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		}
 		maxSum += maxConns
 	}
-	if total := maxSum + store.ListenerConnections; total != store.ConnectionsPerProcess {
-		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + store.ListenerConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
-			maxSum, store.ListenerConnections, total, store.ConnectionsPerProcess)
+	if total := maxSum + store.ListenerConnections + store.HNSWFreezeConnections; total != store.ConnectionsPerProcess {
+		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + store.ListenerConnections (%d) + store.HNSWFreezeConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
+			maxSum, store.ListenerConnections, store.HNSWFreezeConnections, total, store.ConnectionsPerProcess)
 	}
 
 	// Releasing the shared connection is reflected on the next scrape.

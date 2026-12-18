@@ -45,6 +45,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/api/message_delivery.go":             {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/own_dismiss.go":                  {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
 	"internal/dispatch/api/reply_blocks.go":                 {"queueReplyParentMessageLock"},
+	"internal/dispatch/delivery/window_reconcile.go":        {"lockWindowFacts", "windowFactsLock"},
 	"internal/dispatch/docs/settlement.go":                  {"lockSettlementFence"},
 	"internal/dispatch/graphcensus/backfill_asks.go":        {"askRowsLock", "lockOwedAsks"},
 	"internal/dispatch/graphcensus/backfill_fence.go":       {"lockBlockIndexRow"},
@@ -55,6 +56,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/legionfacts/feeds.go":                {"lockCursors"},
 	"internal/dispatch/refs/excerpts.go":                    {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                 {"queueStateLock"},
+	"internal/dispatch/store/github_link_flow.go":           {"lockPendingLink"},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx"},
 	"internal/dispatch/store/ownerlock.go":                  {"ownerLockExclusive", "ownerLockShared"},
 	"internal/dispatch/textversions/restore.go":             {"lockCursorRow"},
@@ -114,7 +116,7 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads where number = $1 and repo in ($2, $3)", rowLockReadsItsAnswer}},
 		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/store.go": {
-		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
+		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id, run_attempt from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/stored_attribution.go": {
 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
@@ -123,9 +125,11 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/delivery/window_mergeable.go": {
 		"writeMergeableTarget": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_reconcile.go": {
-		"markUnread":    {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}},
-		"parkLinkReads": {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
-		"writePull":     {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
+		"keepChecksFailure":       {{"select version is not distinct from $4::bigint from pull_request_window_checks", rowLockReadsItsAnswer}},
+		"markUnread":              {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}},
+		"parkLinkReads":           {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
+		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_window_checks", rowLockReadsItsAnswer}},
+		"writePull":               {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/block_index_roll.go": {
 		"markVersionedDocuments": {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}},
 		"readEventsAfterCursor":  {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}}},
@@ -156,6 +160,12 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"resetCursor": {{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/legion/store.go": {
 		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/mergebot/mergebotstore/discard.go": {
+		"DiscardStaging": {{"select discarded_at is not null,ended_at is not null from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/mergebot/mergebotstore/landing.go": {
+		"FailLanding": {{"select landing_failure from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for update", rowLockReadsItsAnswer}},
+		"IntendMerge": {{"with authority as ( select s.repo,s.id from merge_bot_stagings s", lockInsideALargerStatement}},
+		"updateMerge": {{"from merge_bot_merges where id=$1 and staging is not null for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergebot/mergebotstore/staging.go": {
 		"StartStaging": {{"select id from merge_bot_stagings where repo=$1 and ended_at is null for update", rowLockReadsItsAnswer}},
 		"transition":   {{"select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},
@@ -174,8 +184,6 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"lockPublisherHold": {{"from duty_holds where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/browser_principals.go": {
-		"bindPrincipalRun": {{"select issuer, subject, run::text, signin_epoch from browser_principals where email = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/cursor_fill.go": {
 		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/document_search_fill.go": {
@@ -187,30 +195,25 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/store/github_connection_refresh.go": {
 		"refreshStands": {{"select state = 'connected' and access_token is not distinct from $3 from github_connections", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/github_connections.go": {
-		"Unlink": {{"select access_token, github_user_id from github_connections where issuer = $1 and subject = $2 and state <> 'unlinked' for update", rowLockReadsItsAnswer}}},
+		"Unlink": {{"and state <> 'unlinked' for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/github_link_flow.go": {
-		"CompleteLink":     {{"select access_token, github_user_id from github_connections where issuer = $1 and subject = $2 and state = 'connected'", rowLockReadsItsAnswer}},
-		"completionStands": {{"select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update", rowLockReadsWhetherARowAnswered}}},
+		"CompleteLink": {{"and state = 'connected' and connection_generation = $3 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/github_snippets.go": {
 		"Publish": {
 			{"select generation from github_repository_generations where repository = $1 for update", rowLockReadsItsAnswer},
 			{"select lease_until > clock_timestamp() from github_read_claims", rowLockReadsItsAnswer},
-			{"select true from github_connections where issuer = $1 and subject = $2 and github_user_id = $3", rowLockReadsWhetherARowAnswered}}},
+			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
 	"internal/dispatch/store/ownerlock.go": {
 		"QueueOwnerRow": {
 			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},
 			{"from artifacts where id = $1 and issue_key is null for no key update", rowLockReadsItsAnswer},
 			{"from issues where key = $1 for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/people.go": {
+	"internal/dispatch/store/peoplestore/browser_principals.go": {
+		"bindPrincipalRun": {{"select issuer, subject, run::text, signin_epoch from browser_principals", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/peoplestore/people.go": {
 		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
-		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people where email = $1 for update", rowLockReadsItsAnswer}}},
+		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
-		"bm25CountsFillClearQuery": {{"delete from search_items_bm25_counts c using", lockInsideALargerStatement}},
-		"bm25CountsFillWriteQuery": {{"insert into search_items_bm25_counts", lockInsideALargerStatement}},
-		"fillBM25CountsBatch": {
-			{"delete from search_items_bm25_counts c using", lockInsideALargerStatement},
-			{"insert into search_items_bm25_counts", lockInsideALargerStatement},
-			{"select kind, id, done, force from search_items_bm25_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsCursorQuery": {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/session_titles_fill.go": {

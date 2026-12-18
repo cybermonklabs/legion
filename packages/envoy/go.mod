@@ -7,6 +7,7 @@ require (
 	cloud.google.com/go/auth v0.24.4
 	cloud.google.com/go/auth/oauth2adapt v0.3.1
 	cloud.google.com/go/iam v1.15.1
+	cloud.google.com/go/kms v1.33.0
 	cloud.google.com/go/secretmanager v1.22.0
 	github.com/1password/onepassword-sdk-go v0.4.1
 	github.com/anthropics/anthropic-sdk-go v1.84.0
@@ -43,7 +44,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/nats-io/jwt/v2 v2.9.1
 	github.com/nats-io/nats-server/v2 v2.15.4
-	github.com/nats-io/nats.go v1.55.0
+	github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
 	github.com/nats-io/nkeys v0.5.1
 	github.com/nats-io/nuid v1.0.1
 	github.com/openai/openai-go/v3 v3.96.0
@@ -77,7 +78,9 @@ require (
 )
 
 require (
+	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
+	cloud.google.com/go/longrunning v1.5.0 // indirect
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
@@ -211,7 +214,7 @@ require (
 //
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.18
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.20
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
@@ -219,3 +222,13 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.18
 // (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
 // builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+// The nats-server built at this module's pin, here, with `GOWORK=off go build
+// github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
+// scripts and the load test's stack), the natslive tests of infra/gcp and the command
+// packages/claude-envoy/scripts/smoke-session-title.sh prints. The build reads the version the
+// require above names and the checksums of go.sum, and no list of versions from the module proxy
+// (`go install <package>@<version>` loads the newest release's go.mod, and fails while a release is
+// on the proxy and not yet in the checksum database). This directive keeps go mod tidy from
+// dropping a checksum the command's own imports need beyond the server package's.
+tool github.com/nats-io/nats-server/v2

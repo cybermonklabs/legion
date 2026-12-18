@@ -108,6 +108,7 @@ type attempt struct {
 	traced                   bool
 	done                     bool
 	granted                  bool
+	refused                  bool // a try of several keys answered the key it was refused
 	ownerGrant               string
 	ownerGrants              map[string]struct{}
 	site                     string // the take's call site, while the recorder runs
@@ -312,6 +313,9 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 func (a *attempt) hasGrant(key string) bool {
 	if a.take.statement.Mode != Tried {
 		return true
+	}
+	if a.take.firstRefused {
+		return !a.refused
 	}
 	if !a.take.owners {
 		return a.granted
