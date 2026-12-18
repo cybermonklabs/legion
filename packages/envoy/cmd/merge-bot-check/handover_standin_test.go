@@ -91,6 +91,7 @@ type handoverStandIn struct {
 type standInPull struct {
 	number   int
 	head     string
+	base     string
 	merged   *time.Time
 	mergedBy string
 }
@@ -440,12 +441,17 @@ func (s *handoverStandIn) handler() http.HandlerFunc {
 			answer(http.StatusOK, open)
 		case path == "/pulls":
 			n := len(s.pulls) + 1
-			s.pulls[n] = &standInPull{number: n, head: s.refs[body["head"].(string)]}
+			s.pulls[n] = &standInPull{number: n, head: s.refs[body["head"].(string)], base: body["base"].(string)}
 			answer(http.StatusCreated, map[string]any{"number": n})
 		case path == "/stacks":
 			var stack []int
-			for _, n := range body["pull_requests"].([]any) {
+			for i, n := range body["pull_requests"].([]any) {
 				stack = append(stack, int(n.(float64)))
+				// GitHub stacks only pull requests each based on the branch of the one below.
+				if pr := s.pulls[stack[i]]; i == 0 && pr.base != "main" || i > 0 && s.refs[pr.base] != s.pulls[stack[i-1]].head {
+					answer(http.StatusUnprocessableEntity, map[string]any{"message": fmt.Sprintf("#%d is not based on the layer below", pr.number)})
+					return
+				}
 			}
 			s.stacks = append(s.stacks, stack)
 			answer(http.StatusCreated, map[string]any{"number": len(s.stacks)})

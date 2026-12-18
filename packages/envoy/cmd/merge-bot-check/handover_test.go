@@ -655,3 +655,19 @@ func TestHandoverEachConditionFailsItsPlantedFault(t *testing.T) {
 		})
 	}
 }
+
+// Required checks compare as a set: GitHub may answer them in another order, and only another check
+// is a change.
+func TestRuleChangesReadsRequiredChecksAsASet(t *testing.T) {
+	t.Parallel()
+	rules := func(checks string) []rulesetRule {
+		return []rulesetRule{{Type: ruleRequiredChecks, Parameters: map[string]json.RawMessage{ruleRequiredChecks: json.RawMessage(checks)}}}
+	}
+	ordered := rules(`[{"context":"ci-ok","integration_id":15368},{"context":"pr-title","integration_id":15368}]`)
+	if changes := ruleChanges(ordered, rules(`[{"context":"pr-title","integration_id":15368},{"context":"ci-ok","integration_id":15368}]`)); len(changes) != 0 {
+		t.Errorf("checks in another order read as changes: %+v", changes)
+	}
+	if changes := ruleChanges(ordered, rules(`[{"context":"pr-title","integration_id":15368},{"context":"ci-ok","integration_id":1}]`)); len(changes) != 1 {
+		t.Errorf("a check from another App reads as %d changes, want 1", len(changes))
+	}
+}
