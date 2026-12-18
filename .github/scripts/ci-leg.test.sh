@@ -2248,8 +2248,11 @@ check "queries the failed label's inputs" \
 check "queries no label that passed" "$(is "$([[ $calls == *'"//a:a_test"'* ]] && echo yes || echo no)" no)"
 check "queries the tools ci.yaml executes" "$(is "$([[ $calls == *'let t = set("//tools/x:x") in'* ]] && echo yes)" yes)"
 check "the query file names its label first" "$(is "$(head -n 1 "$temp/leg-failed-work/inputs/1.txt")" "//b:b_test")"
+check "queries the failed targets' own tags and local attribute" \
+  "$(is "$([[ $calls == *'query set("//b:b_test")'* && $calls == *'--output=streamed_jsonproto '*'--proto:output_rule_attrs=tags,local'* ]] && echo yes)" yes)"
 check "runs merge-bot-check failed-targets on the verdict, under the frozen rc" \
   "$(is "$([[ $calls == *"--bazelrc=$temp/runtime.bazelrc run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets --verdict $temp/leg/ordinary/verdict.json"* ]] && echo yes)" yes)"
+check "with the rules it read" "$(is "$([[ $calls == *"--rules $temp/leg-failed-work/rules.jsonl"* ]] && echo yes)" yes)"
 check "into the file the step uploads" "$(is "$(test -s "$temp/leg-failed/failed-targets.json" && echo yes)" yes)"
 rm "$temp/leg/ordinary/verdict.json"
 leg failed-targets test-arm64 3

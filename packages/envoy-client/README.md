@@ -2648,8 +2648,9 @@ a move that makes the issue or a descendant inherit P0 follows the same scope ru
 `route`,
 and `external_links`: a non-empty list merges into the issue's existing links by URL rather than
 replacing them, and an explicit empty list (`--clear-external-links`) clears every link instead;
-`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue on its project's board —
-above that issue, below it, or between the two — and go as the server's `rank` field on the same
+`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue in the one board order
+across every project — directly above that issue, below it, or between the two, each an issue of
+any project the caller may see — and go as the server's `rank` field on the same
 PATCH only when a neighbour is named, since a `rank` with neither neighbour ranks the issue last
 in its project. Closing an issue (`status: "done"`) requires `reason`, which it posts as an issue
 message before the PATCH, so the close carries its note; an issue already closed when it is read
@@ -2753,6 +2754,8 @@ Neither command takes `--clear-blocked-by`, since `--blocked-by` must name a key
 `dispatch issues --json` prints `{issues, total, offset, limit}`, each issue with its status, its
 own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch older
 than that walk), parent and labels, as one JSON object and nothing else.
+With no `--project`, `dispatch issues` reads every project's issues in that one board order
+(`order=rank`), a page at a time with `--limit` and `--offset`, and each line names its project.
 `dispatch request-approval` refuses, before it sends anything, while the version the request would
 name (the document's latest, `approval.latest_version`) holds an ask block open. It reads the
 live document's `ask` blocks (`GET /api/v1/artifacts/{id}/blocks`), then that version's markdown

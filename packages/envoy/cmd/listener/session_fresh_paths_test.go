@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,12 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// freshSessionRecord reads sessionID's selection record through admin, with its revision.
+// freshSessionRecord reads sessionID's selection record through admin, with its revision. The read
+// runs under the test's context (testwait.Context): with no deadline, the store bounds it by 5 s on
+// the machine's clock (consumernames.KVStore), which a loaded machine can pass.
 func freshSessionRecord(t *testing.T, admin *natsgo.Conn, sessionID string) (consumernames.Record, uint64) {
 	t.Helper()
-	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(context.Background(), sessionID)
+	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -116,6 +121,157 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	defer pull.Stop()
 	if msg, err := pull.Next(pullCtx); err != nil || msg.StreamSeq != seqs[1] {
 		t.Fatalf("the fresh current's first delivery = seq %d, %v; want %d, the first message the session had not acknowledged", msg.StreamSeq, err, seqs[1])
+	}
+}
+
+// A relay in the fresh mode writes the session's last floor once its restart has kept the
+// session's current, and a write whose answer it lost with the session-consumer connection is made
+// again once that connection is back (sessionRelays.relayNATS, recordLastFloor), so the session's
+// record does not keep the older start a removed current would be created again at. The session
+// acknowledges its first message, a second waits, and the relay runs on a clock nothing moves
+// (newRelayBounds), so no budget of its own ends a wait the row holds. The hold the
+// session-consumer connection reaches the server through withholds the reply to the relay's first
+// write to the selection bucket; the restart that keeps the current writes nothing there, so that
+// write is the last floor's. The row then cuts that connection and refuses every reconnect, waits
+// until the relay says it waits for its connection, and lets the connection back. The withheld
+// write may have landed, so the record alone cannot tell a write made again from none: the row
+// reads the relay's next read of the selection bucket, which the write made again begins with
+// (consumernames.Names.RecordLastFloor), before the relay's frame of the second message, which the
+// relay sends only once the last floor's write has returned; then it reads the record's last floor.
+// Every wait is the test's deadline's alone.
+//
+// The controls: relayNATS without its call of recordLastFloor writes nothing and goes on to relay
+// the second message, and the row fails at its first wait, which reads that frame;
+// recordLastFloor logging a failed write and returning without waiting for the connection says the
+// record's start stands, and the row fails at its wait for the relay's line; recordLastFloor
+// waiting for the connection and then returning instead of writing again sends the frame with no
+// read of the bucket before it, and the row fails at its wait for that read.
+func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsBack(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_fresh_relay_floor_lost"
+	subject := contracts.LegacyAgentSubject(sessionID)
+	url := testnats.URL(t)
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))...)
+	if err != nil {
+		t.Fatalf("connect the listener in the fresh mode: %v", err)
+	}
+	t.Cleanup(client.Close)
+	hold := testnats.StartReplyHold(t, url)
+	fresh := []bus.ConnectOption{bus.WithConsumerNames(consumernames.ModeFresh)}
+	rig := newSessionConsumerRigWithConnections(t, client, url, hold.URL(), fresh, fresh)
+	if !rig.deps.consumers.consumers.Fresh() {
+		t.Fatal("control: the session-consumer connection did not take the fresh mode")
+	}
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	if err != nil {
+		t.Fatalf("start the session relays: %v", err)
+	}
+	relays.clock = newRelayBounds()
+	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	ctx := testwait.Context(t)
+	first := rig.store(t, subject)
+	current, _ := freshSessionRecord(t, admin, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, current.Current)
+	if err != nil {
+		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
+	}
+	msg, err := pull.Next(ctx)
+	if err != nil || msg.StreamSeq != first {
+		t.Fatalf("the first delivery = seq %d, %v; want %d", msg.StreamSeq, err, first)
+	}
+	if err := msg.Ack(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pull.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the server to apply the first message's ack before the relay runs", func() (string, bool) {
+		info, err := rig.consumers.Info(ctx, sessionID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("ack floor %d", info.AckFloor.Stream), info.AckFloor.Stream == first
+	})
+	second := rig.store(t, subject)
+	frames, err := admin.SubscribeSync(bus.DeliverSubject(sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := hold.Hold("$KV." + consumernames.SessionBucket + ".")
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		relays.relayNATS(relayCtx, &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)})
+	}()
+	defer func() {
+		stopRelay()
+		testwait.Receive(t, "the relay to return once its context ended", returned)
+	}()
+	reached := testwait.Until(t, "the relay's first write to the selection bucket to be withheld, or its first frame", func() (string, bool) {
+		select {
+		case <-held.Withheld():
+			return "write", true
+		default:
+		}
+		if frame, err := frames.NextMsg(time.Millisecond); err == nil {
+			return "frame of seq " + frame.Header.Get(relayHeaderStreamSeq), true
+		}
+		return "", false
+	})
+	if reached != "write" {
+		t.Fatalf("the relay sent a %s before it wrote the session's last floor, want the last floor written first:\n%s", reached, rig.harness.logs.String())
+	}
+	hold.Cut()
+	t.Cleanup(hold.Restore)
+	const waits, gaveUp = "session relay waits for its NATS connection to record the consumer's last floor", "session relay could not record the consumer's last floor; its record's start stands"
+	line := testwait.Until(t, "the relay to say it waits for its connection to record the last floor, or that it gave the floor up", func() (string, bool) {
+		switch text := rig.harness.logs.String(); {
+		case strings.Contains(text, gaveUp):
+			return gaveUp, true
+		case strings.Contains(text, waits):
+			return waits, true
+		}
+		return "", false
+	})
+	if line != waits {
+		t.Fatalf("the relay's last floor write that lost its connection ended with %q, want it to wait for the connection:\n%s", line, rig.harness.logs.String())
+	}
+	reads := make(chan *natsgo.Msg, 16)
+	if _, err := admin.ChanSubscribe("$JS.API.STREAM.MSG.GET.KV_"+consumernames.SessionBucket, reads); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hold.Restore()
+	again := testwait.Until(t, "the relay's read of the selection bucket that its write made again begins with, or its frame of the second message", func() (string, bool) {
+		select {
+		case <-reads:
+			return "read", true
+		default:
+		}
+		if frame, err := frames.NextMsg(time.Millisecond); err == nil {
+			return "frame of seq " + frame.Header.Get(relayHeaderStreamSeq), true
+		}
+		return "", false
+	})
+	if again != "read" {
+		t.Fatalf("once the connection was back the relay sent a %s with no read of the selection bucket before it, want the last floor's write made again first:\n%s", again, rig.harness.logs.String())
+	}
+	var record consumernames.Record
+	testwait.Until(t, "the session's record to hold the relay's last floor once the connection was back", func() (string, bool) {
+		record, _ = freshSessionRecord(t, admin, sessionID)
+		return fmt.Sprintf("last floor %+v", record.LastFloor), record.LastFloor != nil
+	})
+	if lf := record.LastFloor; lf.Floor != second-1 || lf.Name != record.Current {
+		t.Fatalf("the record's last floor once the connection was back is %+v, want %d of %s", lf, second-1, record.Current)
 	}
 }
 
