@@ -88,12 +88,12 @@ func takenProblem(taken model.DeliveryTake) string {
 	}
 	switch taken.ToolRecord {
 	case model.TakenToolsNamed:
-		if len(taken.Tools) == 0 || len(taken.Tools) > model.TakenToolNamesMax {
-			return fmt.Sprintf("taken.tools must name 1 to %d tools where tool_record is named", model.TakenToolNamesMax)
+		if len(taken.Tools) == 0 || len(taken.Tools) > contracts.TakenToolNamesMax {
+			return fmt.Sprintf("taken.tools must name 1 to %d tools where tool_record is named", contracts.TakenToolNamesMax)
 		}
 		for _, name := range taken.Tools {
-			if strings.TrimSpace(name) == "" || len(name) > model.TakenToolNameMaxSize {
-				return fmt.Sprintf("each of taken.tools must be a name of 1 to %d bytes", model.TakenToolNameMaxSize)
+			if strings.TrimSpace(name) == "" || len(name) > contracts.TakenToolNameMaxBytes {
+				return fmt.Sprintf("each of taken.tools must be a name of 1 to %d bytes", contracts.TakenToolNameMaxBytes)
 			}
 		}
 	case model.TakenToolsNone, model.TakenToolsUnknown:

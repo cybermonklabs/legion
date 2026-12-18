@@ -1470,6 +1470,7 @@ func (b *bridge) refuseSuperseded(d delivery, reason string) {
 // attempt's number, every other bit kept, so every native UUID of one message, its legacy UUID's
 // and each attempt's, has one family. Two messages share one only by chance: a UUIDv4 message id
 // keeps 91 random bits outside the low 31, so a match is evidence of the same message, never proof.
+// packages/contracts/fixtures/inbox-row-ids.json holds the family to claude-envoy's row ids.
 type uuidFamily [16]byte
 
 // familyOf is id's family, and false where id is not a UUID in its 36-character text form, with

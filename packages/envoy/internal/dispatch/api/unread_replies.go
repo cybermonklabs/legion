@@ -1,6 +1,9 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import (
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 // unreadDirectRepliesCTE is the one definition of "a reply this login has not read in this
 // session": a session's own reply, anywhere under a root this viewer targeted at this session
@@ -91,7 +94,7 @@ const unreadDirectRepliesCTE = `
 		  -- (shownReplies, packages/dispatch/web/src/features/conversation/delivery.ts), so it is
 		  -- counted unread nowhere either, or the badge would count a reply no page shows.
 		  and not (
-			direct_thread.body = '` + movedAcceptedSendReply + `'
+			direct_thread.body = '` + contracts.MovedAcceptedSendReply + `'
 			and not exists (
 				select 1 from message_deliveries naming
 				where naming.message_id = direct_thread.in_reply_to and naming.reply_id = direct_thread.id

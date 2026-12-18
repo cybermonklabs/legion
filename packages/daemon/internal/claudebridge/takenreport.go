@@ -1,6 +1,9 @@
 package claudebridge
 
-import "slices"
+import (
+	"slices"
+	"unicode/utf8"
+)
 
 // takenReport is what the bridge tells a client of a take whose transcript record is missing, on
 // the take's cannot-tell answer (InboxAnswer.Taken) and on its transcript_unread receipts line
@@ -30,16 +33,22 @@ const (
 	takenToolsNamed     = "named"
 	takenToolsNone      = "none"
 	takenToolsUnknown   = "unknown"
-	// takenToolNamesMax is the most tool names a report carries, Dispatch's bound.
-	takenToolNamesMax = 64
 )
 
 // reportIncomplete keeps r, what this start's recovery found of the take of a, a take with its
-// turn incomplete, for the take's cannot-tell answer and line (takenOf). Tools is deduplicated in
-// its order and cut to takenToolNamesMax.
+// turn incomplete, for the take's cannot-tell answer and line (takenOf). Each name of Tools is cut
+// to takenToolNameMaxBytes at a character's start, and Tools is deduplicated in its order and cut
+// to takenToolNamesMax.
 func (b *bridge) reportIncomplete(a JournalAttempt, r takenReport) {
 	var tools []string
 	for _, name := range r.Tools {
+		if len(name) > takenToolNameMaxBytes {
+			cut := takenToolNameMaxBytes
+			for cut > 0 && !utf8.RuneStart(name[cut]) {
+				cut--
+			}
+			name = name[:cut]
+		}
 		if name != "" && !slices.Contains(tools, name) && len(tools) < takenToolNamesMax {
 			tools = append(tools, name)
 		}

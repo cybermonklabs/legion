@@ -96,10 +96,11 @@ const acceptedAsUserTurn = "user_turn"
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
 // acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
-// wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute. It reads
-// created_at, not claimed_at, because a resume moves claimed_at. So only an attempt a person has
-// just asked for can be taken, and one that reached its session as a card - an older plugin, a
-// card fallback of the last minute's accept - can never be taken as a turn later.
+// wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute
+// (contracts.DeliveryAcceptWindow). It reads created_at, not claimed_at, because a resume moves
+// claimed_at. So only an attempt a person has just asked for can be taken, and one that reached
+// its session as a card - an older plugin, a card fallback of the last minute's accept - can never
+// be taken as a turn later.
 // Inside that minute the session itself keeps a carded attempt a card, since only it knows that
 // frame already reached it (the handled attempts of `@legion/pi-shared/dispatch-user-turn`, kept
 // in an Oh My Pi session's transcript and in claude-envoy's `turns/<session id>.json`).
@@ -110,7 +111,7 @@ var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 // Postgres, while a recovery finds no acceptance, the accept that follows it is refused as stale
 // and the host retires its reservation of the attempt. Judged at its transaction's start, that
 // accept would then commit, leaving the Send accepted though no session took it as a turn.
-const acceptFresh = `created_at >= statement_timestamp() - interval '1 minute'`
+var acceptFresh = fmt.Sprintf("created_at >= statement_timestamp() - interval '%d milliseconds'", contracts.DeliveryAcceptWindow.Milliseconds())
 
 // acceptUnanswered is the check that nothing has answered the attempt: no withdrawal, no stored
 // reply and no error reply's reason. A failed attempt is refused before it (AcceptFailed). With
@@ -1385,22 +1386,18 @@ func validReplyReason(reason *string) bool {
 	return reason != nil && *reason == replyReasonTranscriptUnread
 }
 
-// movedAcceptedSendReply is the reply a session's closing relay posts on a Send it accepted and
-// never handed to its host (MOVED_ACCEPTED_SEND_REPLY, packages/contracts/src/agent-stream.ts),
-// held to it by packages/contracts/fixtures/handled-send-replies.json.
-const movedAcceptedSendReply = "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
-
 // replacesMovedReply is whether input, actor's error reply on attempt, which answer already
 // answers, replaces that answer: a transcript_unread reply of the session that accepted the
-// attempt, which no Stop withdrew, where answer is that same session's moved-Send reply. That
-// reply says only that the relay closed before the host had the Send, while the cannot-tell reply
-// says what the session learned of it since, so the attempt keeps the reason in its place and
-// names no reply. Every other reply after an answer is a retry of that answer (replyAfterAnswer).
+// attempt, which no Stop withdrew, where answer is that same session's moved-Send reply
+// (contracts.MovedAcceptedSendReply). That reply says only that the relay closed before the host
+// had the Send, while the cannot-tell reply says what the session learned of it since, so the
+// attempt keeps the reason in its place and names no reply. Every other reply after an answer is a
+// retry of that answer (replyAfterAnswer).
 func replacesMovedReply(attempt model.MessageDelivery, answer model.Message, actor model.Actor, input messageReplyInput) bool {
 	return validReplyReason(input.Reason) && input.Error != nil &&
 		attempt.SessionID == actor.ID && attempt.AcceptedAt != nil && attempt.WithdrawnAt == nil &&
 		answer.Author.Kind == "session" && answer.Author.ID == actor.ID && answer.DeletedAt == nil &&
-		answer.Body == movedAcceptedSendReply
+		answer.Body == contracts.MovedAcceptedSendReply
 }
 
 // messageReplyPlan is everything a session's reply to a message delivery is decided on, read

@@ -40,6 +40,12 @@ export type DeliveryReplyReason = z.output<typeof DeliveryReplyReasonSchema>;
 export const DeliveryHandoffSchema = z.enum(["pending", "recorded"]);
 export type DeliveryHandoff = z.output<typeof DeliveryHandoffSchema>;
 
+/** Why a session reports a take whose transcript record is missing (`DeliveryTakeSchema`). */
+export const DeliveryTakeReasonSchema = z.enum(["row_unsaved", "turn_incomplete"]);
+
+/** What a take's turn records of its tool requests (`DeliveryTakeSchema`). */
+export const DeliveryTakeToolRecordSchema = z.enum(["named", "none", "unknown"]);
+
 /** A session's report of a take whose transcript record is missing: Claude Code took the Send,
  *  proved by evidence other than its row. `row_unsaved` is a take whose row is not saved yet;
  *  `turn_incomplete` a take a restart found with its turn incomplete, with the tool requests its
@@ -49,9 +55,9 @@ export type DeliveryHandoff = z.output<typeof DeliveryHandoffSchema>;
  *  interrupt aborting it, and `history_lost` one whose rows the restarted session's history
  *  lacks. A reason or tool record the reader does not know reads as `UNKNOWN_REASON`. */
 export const DeliveryTakeSchema = z.object({
-  reason: readReason(z.enum(["row_unsaved", "turn_incomplete"])),
+  reason: readReason(DeliveryTakeReasonSchema),
   tools: z.array(z.string()).optional(),
-  tool_record: readReason(z.enum(["named", "none", "unknown"])).optional(),
+  tool_record: readReason(DeliveryTakeToolRecordSchema).optional(),
   turn_ended: z.boolean().optional(),
   history_lost: z.boolean().optional(),
 });

@@ -4,6 +4,7 @@ import {
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts/agent-stream";
+import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import {
   type DeliveryReplyTarget,
@@ -1108,10 +1109,6 @@ async function frameAccept(
   return accepted;
 }
 
-/** Dispatch's minute for a first accept of an attempt (`acceptFresh`,
- *  `packages/envoy/internal/dispatch/api/message_delivery.go`). */
-const ACCEPT_WINDOW_MS = 60_000;
-
 /**
  * Whether the frame's first accept, at `now` on the host's clock, comes after a wait behind the
  * hold of the host's bridge, which held this session's lines unanswered, as the host's record of
@@ -1130,7 +1127,7 @@ function waitedBehindBridge(options: UserTurnAcceptOptions, now: number): boolea
   if (frame === undefined || bridgeHeld === undefined) return false;
   const received = now - (performance.now() - frame.receivedAtMonotonicMs);
   if (frame.delivered === 1 && bridgeHeld(frame.storedAtMs, received)) return true;
-  return received - frame.storedAtMs <= ACCEPT_WINDOW_MS && bridgeHeld(received, now);
+  return received - frame.storedAtMs <= DELIVERY_ACCEPT_WINDOW_MS && bridgeHeld(received, now);
 }
 
 /**
@@ -1399,6 +1396,24 @@ async function unacceptedHandledTurn(
 }
 
 /**
+ * Whether `reply`, the answer Dispatch's record names on an attempt, is the moved-Send reply
+ * (`MOVED_ACCEPTED_SEND_REPLY`) the session `actorId` posted itself: the one answer that says only
+ * that the session's relay closed before its host had the Send. `attemptRecord` reads an attempt so
+ * answered as one that never reached the host, and claude-envoy's router lets the session's
+ * cannot-tell reply replace it (`answeredByOwnMovedReply`, `packages/claude-envoy/src/user-turn-router.ts`).
+ */
+export function isOwnMovedReply(
+  reply: Pick<MessageRead["message"], "author" | "body">,
+  actorId: string
+): boolean {
+  return (
+    reply.author.kind === "session" &&
+    reply.author.id === actorId &&
+    reply.body === MOVED_ACCEPTED_SEND_REPLY
+  );
+}
+
+/**
  * What Dispatch's `thread` of the Send `delivery` names shows of its attempt, before the host's
  * record of its words is read: the message's time where Dispatch's record leaves the attempt one
  * that never reached the host, "cannot-tell" where Dispatch holds it answered with the cannot-tell
@@ -1425,12 +1440,7 @@ function attemptRecord(
   if (attempt.reply_id != null) {
     const reply = thread.replies?.find((each) => each.id === attempt.reply_id);
     if (reply === undefined) return undefined;
-    if (
-      reply.author.kind !== "session" ||
-      reply.author.id !== actorId ||
-      reply.body !== MOVED_ACCEPTED_SEND_REPLY
-    )
-      return "settled";
+    if (!isOwnMovedReply(reply, actorId)) return "settled";
   }
   const createdAt = Date.parse(message.created_at);
   return Number.isFinite(createdAt) ? { createdAt } : undefined;

@@ -16,12 +16,7 @@
 // bus holds that token, so a frame saying a person wrote it proves nothing: what makes a turn
 // is Dispatch recording that this session accepted that very attempt, and what it injects is
 // the body Dispatch answers with, never the frame's own text.
-import {
-  comparableLines,
-  type MessageDelivery,
-  type MessageRead,
-  MOVED_ACCEPTED_SEND_REPLY,
-} from "@legion/contracts"
+import { comparableLines, type MessageDelivery, type MessageRead } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import {
   type DeliveryReplyAnswer,
@@ -49,6 +44,7 @@ import {
   actOnAttempt,
   confirmWrite,
   type HandledSendWords,
+  isOwnMovedReply,
   isUserTurnCandidate,
   type QueuedRecovery,
   recoverOnAttempt,
@@ -455,11 +451,10 @@ async function threadAttempt(
 }
 
 /** Whether Dispatch's `thread` shows `delivery`, an attempt the session `actorId` accepted and no
- *  Stop withdrew, answered by nothing but that session's own moved-Send reply
- *  (`MOVED_ACCEPTED_SEND_REPLY`). That reply says only that the session's relay closed before its
- *  host had the Send, so the session's cannot-tell reply takes its place: Dispatch stores the
- *  reason and names the reply no more (`replacesMovedReply`,
- *  `packages/envoy/internal/dispatch/api/message_delivery.go`). */
+ *  Stop withdrew, answered by nothing but that session's own moved-Send reply (`isOwnMovedReply`).
+ *  That reply says only that the session's relay closed before its host had the Send, so the
+ *  session's cannot-tell reply takes its place: Dispatch stores the reason and names the reply no
+ *  more (`replacesMovedReply`, `packages/envoy/internal/dispatch/api/message_delivery.go`). */
 function answeredByOwnMovedReply(
   thread: MessageRead,
   delivery: MessageDelivery,
@@ -474,11 +469,7 @@ function answeredByOwnMovedReply(
     return false
   }
   const reply = threadMessage(thread, delivery.reply_id)
-  return (
-    reply?.author.kind === "session" &&
-    reply.author.id === actorId &&
-    reply.body === MOVED_ACCEPTED_SEND_REPLY
-  )
+  return reply !== undefined && isOwnMovedReply(reply, actorId)
 }
 
 /** Whether Dispatch holds the outcome of the attempt `delivery`: it is withdrawn (`withdrawn_at`),

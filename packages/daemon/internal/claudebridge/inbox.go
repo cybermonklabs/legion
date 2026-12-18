@@ -152,6 +152,26 @@ type InboxAnswer struct {
 	Taken *takenReport `json:"taken,omitempty"`
 }
 
+// inboxLine is one line a client writes to the inbox: a delivery, or by its kind a turns, stop,
+// receipts or waiting line.
+type inboxLine struct {
+	InboxDelivery
+	Kind   string   `json:"kind"`
+	Turn   string   `json:"turn"`
+	WaitMS *int64   `json:"wait_ms"`
+	Reads  []string `json:"reads"`
+	// WaitingCode is a waiting line's reason: its client's code for why the frame waits, such as
+	// undecided_input (waitingUndecided).
+	WaitingCode string `json:"reason"`
+}
+
+// turnState is one update a turns watch writes: whether a turn runs, and the bridge's id of it.
+type turnState struct {
+	ID      string `json:"id"`
+	Running bool   `json:"running"`
+	Turn    string `json:"turn,omitempty"`
+}
+
 const (
 	// droppedByHook names a UserPromptSubmit hook's drop of the line from Claude Code's queue
 	// (dropByHook) or block of it at its turn's start (dropBlockedByHook).
@@ -190,6 +210,9 @@ const (
 	// rule holds (refusedByWords), and each later line of its UUID or of its legacy UUID: whether
 	// Claude Code took it cannot be told, and it is never written.
 	codeTranscriptUnread = "transcript_unread"
+	// codeWithdrawn answers a line a stop withdrew, with the stop's words as its error: Claude Code
+	// never runs it.
+	codeWithdrawn = "withdrawn"
 )
 
 // inbox is the bridge's listener: a unix socket in a directory of its own, 0700, so only this user
@@ -354,16 +377,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			if err != nil {
 				return
 			}
-			var d struct {
-				InboxDelivery
-				Kind   string   `json:"kind"`
-				Turn   string   `json:"turn"`
-				WaitMS *int64   `json:"wait_ms"`
-				Reads  []string `json:"reads"`
-				// WaitingCode is a waiting line's reason: its client's code for why the frame waits,
-				// such as undecided_input (waitingUndecided).
-				WaitingCode string `json:"reason"`
-			}
+			var d inboxLine
 			answer := make(chan InboxAnswer, 1)
 			var request event
 			var watch *turnWatch
@@ -520,11 +534,7 @@ func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(ev
 	for {
 		select {
 		case turn := <-w.updates:
-			state := struct {
-				ID      string `json:"id"`
-				Running bool   `json:"running"`
-				Turn    string `json:"turn,omitempty"`
-			}{ID: w.id, Running: turn != "", Turn: turn}
+			state := turnState{ID: w.id, Running: turn != "", Turn: turn}
 			if err := encoder.Encode(state); err != nil {
 				return
 			}
@@ -682,9 +692,11 @@ func toonString(value string) (string, bool) {
 }
 
 // noticeHeader opens the notice an Envoy relay writes once it gives a frame up, after the frame's
-// third failed delivery: claude-envoy 7.3.0 to 10.0.6 and the current plugin alike lay it out in
+// last failed delivery: claude-envoy 7.3.0 to 10.0.6 and the current plugin alike lay it out in
 // TOON with its notice and the frame's event id first (failureNoticeFields, encode5 in
 // dist/envoy-channel.js; packages/envoy-client/src/delivery-ledger.ts).
+// packages/contracts/fixtures/envoy-failure-notices.json holds it, noticeEvent and noticeSend to
+// the current plugin's notices; the notices of those frozen releases cannot change.
 const noticeHeader = "envoy:\n  notice: message not shown\n  event_id: "
 
 // noticeEvent is the Envoy event id that d, a relay's notice that a frame was not shown, names,

@@ -37,6 +37,15 @@ const (
 	maxStopWait = 60 * time.Second
 )
 
+// The outcomes of a stop's answer (InboxAnswer.Outcome), as claude-envoy's stopTurn reads them
+// (packages/claude-envoy/src/legion-inbox.ts): the stop withdrew the lines it names, the turn it
+// names does not run, or the stop was not taken.
+const (
+	stopStopped  = "stopped"
+	stopNothing  = "nothing"
+	stopNotTaken = "not_taken"
+)
+
 // stopRequest is a stop line: wait is how long its plugin waits for the answer (wait_ms), and 0
 // where the line states none.
 type stopRequest struct {
@@ -182,7 +191,7 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 		req.answer <- InboxAnswer{ID: req.id, Error: errClaudeExited.Error()}
 		b.log.Printf("stop %s of turn %s: %s", req.id, req.turn, errClaudeExited)
 	case b.turn == "" || req.turn != b.turn:
-		req.answer <- InboxAnswer{ID: req.id, OK: true, Outcome: "nothing"}
+		req.answer <- InboxAnswer{ID: req.id, OK: true, Outcome: stopNothing}
 		b.log.Printf("stop %s of turn %s: nothing in 0 ms, withdrew []", req.id, req.turn)
 	case b.pendingStop != nil && b.pendingStop.answer != nil:
 		answer := *b.pendingStop.answer
@@ -896,7 +905,7 @@ func (b *bridge) expireStop() {
 		}
 		b.releaseStop(p)
 	}
-	b.dropStop("not_taken", nil)
+	b.dropStop(stopNotTaken, nil)
 }
 
 // settleStoppedAnotherTurn settles p, which stopped a turn ahead of its step's frame while that
@@ -1163,7 +1172,7 @@ func (b *bridge) settleOrWait(p *turnStop) {
 // acted on them, or at its margin.
 func (b *bridge) settleStop(p *turnStop) {
 	b.stopResulted(p)
-	stopped := p.answer != nil && p.answer.Outcome == "stopped" || b.stopsTurn(p)
+	stopped := p.answer != nil && p.answer.Outcome == stopStopped || b.stopsTurn(p)
 	if stopped {
 		if p.deferred {
 			b.recordUnpressed(p)
@@ -1175,12 +1184,12 @@ func (b *bridge) settleStop(p *turnStop) {
 	switch {
 	case !stopped:
 		b.releaseStop(p)
-		b.answerStop(p, "nothing", nil, nil)
+		b.answerStop(p, stopNothing, nil, nil)
 	case b.awaitsWithdrawal(p):
-		p.outcome = "stopped"
+		p.outcome = stopStopped
 		b.log.Printf("stop %s answers once the journal holds what it withdraws durable", p.requests[0].id)
 	default:
-		p.outcome = "stopped"
+		p.outcome = stopStopped
 		b.answerSettled(p)
 	}
 }
@@ -1330,7 +1339,7 @@ func (b *bridge) abandonStop(p *turnStop, outcome string, err error) {
 		b.forget(p.taking)
 	}
 	if len(p.withdrawn) > 0 {
-		outcome, err = "stopped", nil
+		outcome, err = stopStopped, nil
 	}
 	b.answerStop(p, outcome, p.withdrawn, err)
 }
@@ -1388,7 +1397,7 @@ func (b *bridge) expireSettling() {
 func (b *bridge) answerWhileReading(p *turnStop) bool {
 	if !b.stopsTurn(p) {
 		b.releaseStop(p)
-		b.abandonStop(p, "not_taken", nil)
+		b.abandonStop(p, stopNotTaken, nil)
 		return false
 	}
 	b.log.Printf("stop %s answers at its bound: it stopped its turn, and what it withdraws waits for a read of the native transcript", p.requests[0].id)
@@ -1399,7 +1408,7 @@ func (b *bridge) answerWhileReading(p *turnStop) bool {
 		b.withdrawForStop(p, true)
 	}
 	b.expireRecords(p)
-	b.answerStop(p, "stopped", p.withdrawn, nil)
+	b.answerStop(p, stopStopped, p.withdrawn, nil)
 	return true
 }
 
@@ -1475,7 +1484,7 @@ func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err
 		answer.Error = err.Error()
 		label = answer.Error
 	}
-	if outcome == "stopped" {
+	if outcome == stopStopped {
 		if withdrawn == nil {
 			withdrawn = []string{}
 		}
@@ -1594,7 +1603,7 @@ func (b *bridge) sendOf(d delivery) (delivery, bool) {
 // wire id a relay's notice names (refused), and names message in p's answer.
 func (b *bridge) withdrawLine(p *turnStop, d delivery, message, reason string) {
 	withdrawn := func(w delivery) {
-		w.refuse("withdrawn", reason)
+		w.refuse(codeWithdrawn, reason)
 		b.refusedLine(w, false)
 		b.retireHeld(w)
 		b.notTaken(w)

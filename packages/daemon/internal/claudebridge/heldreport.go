@@ -94,9 +94,9 @@ type HeldReporter interface {
 	// envelope is envelope (withdrawnHere), or why it could not be read. It returns at once; the
 	// read runs apart, within heldReportTimeout.
 	Withdrawal(message, envelope string) <-chan WithdrawalRead
-	// WithdrawalReply reads Dispatch's record of message, a Send the bridge withdrew for reason,
-	// and where it shows no attempt of this session withdrawn or refused (withdrawn), posts the
-	// reply claude-envoy 7.3.0 to 10.0.6 post for such a Send (withdrawalReply) to the reply
+	// WithdrawalReply reads Dispatch's record of message, a Send of claude-envoy 7.3.0 to 10.0.6 the
+	// bridge withdrew for reason, and where it shows no attempt of this session withdrawn or
+	// refused (withdrawn), posts the withdrawal reply (withdrawalReply) to the reply
 	// route, as this session, on the one attempt this session accepted that nothing settled
 	// (holds), and on none where the record names none or several. It answers, once, on the
 	// channel it returns. It returns at once; the read and the post run apart, each within
@@ -645,7 +645,7 @@ func (r *heldReports) post(ctx context.Context, send heldSend) bool {
 // lacks or 400 for a reason or field it does not know yet, which it takes once upgraded, since
 // Dispatch deploys before the bridge. Its last word on the call is an answer it took, a whole
 // answer longer than the bridge reads, a 403, by which this session may never make it
-// (HELD_FORBIDDEN, HELD_NOT_PROVEN, THREAD_FORBIDDEN), and MESSAGE_NOT_FOUND, by which no such
+// (HELD_FORBIDDEN, HELD_NOT_PROVEN, THREAD_FORBIDDEN), and codeMessageNotFound, by which no such
 // message exists.
 func heldAgain(status int, answer []byte, err error) bool {
 	switch {
@@ -654,8 +654,22 @@ func heldAgain(status int, answer []byte, err error) bool {
 	case status/100 == 2, status == http.StatusForbidden:
 		return false
 	}
-	return refusalCode(answer) != "MESSAGE_NOT_FOUND"
+	return refusalCode(answer) != codeMessageNotFound
 }
+
+// codeMessageNotFound is Dispatch's code for a refusal of a message that does not exist.
+const codeMessageNotFound = "MESSAGE_NOT_FOUND"
+
+// The words of Dispatch's record of an attempt the bridge decides by: its states
+// (DELIVERY_ATTEMPT_STATES in packages/contracts), and the write receipt of an attempt whose take
+// is not written yet.
+const (
+	deliveryPending     = "pending"
+	deliverySent        = "sent"
+	deliveryQueued      = "queued"
+	deliveryFailed      = "failed"
+	writeReceiptPending = "pending"
+)
 
 // heldThread is what GET /api/v2/messages/{id} answers that resolve reads: the thread's root
 // and its replies, each with its author, its body and its delivery attempts.
@@ -703,10 +717,6 @@ func (t heldThread) message(id string) *heldThreadMessage {
 	return nil
 }
 
-// movedAcceptedSendReply is the reply a closing relay of claude-envoy posts on an accepted Send it
-// never handed to Claude Code (MOVED_ACCEPTED_SEND_REPLY, packages/contracts/src/agent-stream.ts).
-const movedAcceptedSendReply = "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
-
 // unreached is whether t, Dispatch's record of message, shows a person's Send whose attempt of
 // session under Envoy envelope envelope never reached Claude Code by Dispatch's account, as
 // claude-envoy's own recovery reads it (handledAttemptOutcome, packages/pi-shared/src/accept-user-turn.ts,
@@ -727,7 +737,7 @@ func (t heldThread) unreached(message, session, envelope string) bool {
 		return false
 	}
 	d := m.Deliveries[i]
-	if d.AcceptedAt == nil || d.WriteReceipt != nil || d.withdrawn() || d.ReplyReason != nil || d.State == "failed" || d.CreatedAt == nil {
+	if d.AcceptedAt == nil || d.WriteReceipt != nil || d.withdrawn() || d.ReplyReason != nil || d.State == deliveryFailed || d.CreatedAt == nil {
 		return false
 	}
 	if opened, err := time.Parse(time.RFC3339Nano, *d.CreatedAt); err != nil || time.Since(opened) > deliveryDuplicateWindow {
@@ -746,12 +756,12 @@ func (t heldThread) unreached(message, session, envelope string) bool {
 // attempt would show a person a Send that is not waiting.
 func (d heldDelivery) holds(session string) bool {
 	switch d.State {
-	case "pending", "sent", "queued":
+	case deliveryPending, deliverySent, deliveryQueued:
 	default:
 		return false
 	}
 	return d.SessionID == session && d.Attempt >= 1 && d.AcceptedAt != nil && d.ReplyID == nil && d.WithdrawnAt == nil &&
-		(d.WriteReceipt == nil || *d.WriteReceipt == "pending")
+		(d.WriteReceipt == nil || *d.WriteReceipt == writeReceiptPending)
 }
 
 // heldHere is whether d is an attempt this session accepted that Dispatch shows held. Only the
@@ -761,14 +771,17 @@ func (d heldDelivery) heldHere(session string) bool {
 	return d.SessionID == session && d.Attempt >= 1 && d.AcceptedAt != nil && d.HeldReason != nil
 }
 
-// legacyWithdrawalRefusal opens the reply claude-envoy 7.3.0 to 10.0.6 post for a Send the bridge
+// legacyWithdrawalRefusal opens the refusal claude-envoy 7.3.0 to 10.0.6 post for a Send the bridge
 // answered withdrawn that no stopped answer of its own named (bridgeWithdrew,
-// src/envoy-channel-server.ts).
+// src/envoy-channel-server.ts), which a failed attempt carries as its error. Those releases are
+// frozen, so these words stay what they shipped.
 const legacyWithdrawalRefusal = "Claude Code did not run this message: the Legion bridge withdrew it"
 
-// withdrawalReply is that reply, for a Send the bridge withdrew for reason, word for word.
+// withdrawalReply is the reply for a Send the bridge withdrew for reason, word for word the current
+// claude-envoy's (bridgeWithdrewReply, src/user-turn-router.ts), held to it by
+// packages/contracts/fixtures/handled-send-replies.json.
 func withdrawalReply(reason string) string {
-	return legacyWithdrawalRefusal + " (" + reason + "). Send it again to run it."
+	return "Claude Code did not run this message: the Legion bridge withdrew it (" + reason + "). Send it again to run it."
 }
 
 // givenUpReplies is the error reply of a Send of claude-envoy 7.3.0 to 10.0.6 the bridge gave up at
@@ -797,12 +810,13 @@ func (d heldDelivery) withdrawnHere(session, envelope string) bool {
 }
 
 // withdrawn is whether Dispatch's record shows d withdrawn: a stop's answer named it
-// (withdrawn_at), or a release of claude-envoy 7.3.0 to 10.0.6 failed it with its refusal of a
-// Send the bridge withdrew, which a failed attempt carries as the host's own outcome only where
-// Dispatch did not expire it itself (write_receipt_expired_at,
-// packages/envoy/internal/dispatch/model).
+// (withdrawn_at), or a plugin failed it with its reply of a Send the bridge withdrew, the refusal
+// of claude-envoy 7.3.0 to 10.0.6 (legacyWithdrawalRefusal) or the current claude-envoy's
+// withdrawal reply (withdrawalReply), which opens with the same words. A failed attempt carries
+// that reply as the host's own outcome only where Dispatch did not expire it itself
+// (write_receipt_expired_at, packages/envoy/internal/dispatch/model).
 func (d heldDelivery) withdrawn() bool {
-	return d.WithdrawnAt != nil || d.State == "failed" && d.WriteReceiptExpiredAt == nil && d.Error != nil &&
+	return d.WithdrawnAt != nil || d.State == deliveryFailed && d.WriteReceiptExpiredAt == nil && d.Error != nil &&
 		strings.HasPrefix(*d.Error, legacyWithdrawalRefusal)
 }
 
@@ -946,7 +960,8 @@ func (r *heldReports) logOnce(route, kind, format string, args ...any) {
 var heldUUIDMessage = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // heldTag is inboxUserUUID(message): the message's own UUID lowercased, or a version 5 UUID of
-// its id's sha256 for an id that is none.
+// its id's sha256 for an id that is none. It, heldAttemptOf and familyOf are held to claude-envoy's
+// row ids by packages/contracts/fixtures/inbox-row-ids.json.
 func heldTag(message string) string {
 	if heldUUIDMessage.MatchString(message) {
 		return strings.ToLower(message)
@@ -959,10 +974,14 @@ func heldTag(message string) string {
 	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
+// inboxAttemptMax is the most attempts a row id holds in its low bits (ATTEMPT_MAX,
+// packages/claude-envoy/src/inbox-uuid.ts).
+const inboxAttemptMax = 0x7fffffff
+
 // heldAttemptOf is the Dispatch attempt a guarded inbox line names, read back from the row ids
 // inboxAttemptUUID and inboxUserUUID give it: uuid is legacyUUID, its message's tag, with the low
-// 32 bits XORed with the attempt, 1 to 0x7fffffff, and every other character the same. A line
-// without both, or whose legacy is not its message's tag, names no attempt, and nothing is
+// 32 bits XORed with the attempt, 1 to inboxAttemptMax, and every other character the same. A
+// line without both, or whose legacy is not its message's tag, names no attempt, and nothing is
 // reported for it as an attempt.
 func heldAttemptOf(uuid, legacyUUID, message string) (HeldAttempt, bool) {
 	const low = 28 // the last 8 hex digits of a 36-character UUID
@@ -972,7 +991,7 @@ func heldAttemptOf(uuid, legacyUUID, message string) (HeldAttempt, bool) {
 	row, ok := heldLowBits(uuid[low:])
 	tag, _ := heldLowBits(legacyUUID[low:])
 	attempt := row ^ tag
-	if !ok || attempt < 1 || attempt > 0x7fffffff {
+	if !ok || attempt < 1 || attempt > inboxAttemptMax {
 		return HeldAttempt{}, false
 	}
 	return HeldAttempt{MessageID: message, Attempt: int(attempt)}, true

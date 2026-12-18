@@ -22,7 +22,9 @@ body: |-
   id names before the line is acknowledged. A transcript_unread answer or line that carries the
   bridge's report of the take, which evidence other than the Send's row proves, posts that report
   as the attempt's taken receipt in place of the cannot-tell reply, and the bridge's later settled
-  line still posts the write receipt.
+  line still posts the write receipt. A report past Dispatch's bounds on its tool names (64 names
+  of at most 200 bytes each), or naming a word Dispatch does not take, reads as no report, so the
+  session posts the cannot-tell reply in place of a taken receipt Dispatch would refuse.
 time: 2026-12-17T03:00:00Z
 custom:
   Issue: pr7226

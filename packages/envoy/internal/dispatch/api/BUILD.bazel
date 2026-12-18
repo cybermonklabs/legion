@@ -2078,7 +2078,6 @@ go_test(
         "//packages/contracts:fixtures/checks-settlement/listener-rules.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
-        "//packages/contracts:fixtures/handled-send-replies.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         # check_states_publish_test.go imports src/index.ts under Bun; srcs also holds the

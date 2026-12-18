@@ -3617,13 +3617,11 @@ type DeliveryTake struct {
 }
 
 const (
-	TakenRowUnsaved      = "row_unsaved"
-	TakenTurnIncomplete  = "turn_incomplete"
-	TakenToolsNamed      = "named"
-	TakenToolsNone       = "none"
-	TakenToolsUnknown    = "unknown"
-	TakenToolNamesMax    = 64
-	TakenToolNameMaxSize = 200
+	TakenRowUnsaved     = "row_unsaved"
+	TakenTurnIncomplete = "turn_incomplete"
+	TakenToolsNamed     = "named"
+	TakenToolsNone      = "none"
+	TakenToolsUnknown   = "unknown"
 )
 
 // DeliveryStates are the states a comment or message delivery attempt may hold.

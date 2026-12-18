@@ -574,40 +574,21 @@ func TestHeldCloseSendsTheSessionsCountWaitingToBeMadeAgainAtOnce(t *testing.T) 
 	testwait.Receive(t, "Close to return once Dispatch took the count", closed)
 }
 
-// heldAttemptOf mirrors packages/claude-envoy/src/inbox-uuid.ts. Each derived row's uuid and
-// legacy are what `bun -e` printed from inboxAttemptUUID and inboxUserUUID for its message and
-// attempt; the refused rows break one rule each.
-func TestHeldAttemptOfMirrorsTheInboxRowIDs(t *testing.T) {
+// heldAttemptOf reads no attempt from a line that breaks a rule of the bridge's own beside those
+// claude-envoy's row ids hold (TestInboxRowIDsReadTheContractsFixture): a legacy uuid that is not
+// the message's tag, low bits in uppercase, which claude-envoy never writes, and the line of
+// claude-envoy 7.3.0, which names its message alone.
+func TestHeldAttemptOfRefusesALineOfNoAttempt(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, uuid, legacy, message string
-		attempt                     int
-	}{
-		{"an uppercase UUID message id, attempt 1", "aabbccdd-1234-4567-89ab-123456789abd", "aabbccdd-1234-4567-89ab-123456789abc", "AABBCCDD-1234-4567-89AB-123456789ABC", 1},
-		{"the largest attempt", "aabbccdd-1234-4567-89ab-123429876543", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc", 0x7fffffff},
-		{"a message id that is no UUID, hashed", "dff6a246-042e-5dec-9b0e-5fe2fbddc1d7", "dff6a246-042e-5dec-9b0e-5fe2fbddc1c6", "event:held-vector", 17},
-		{"another hashed message id", "2184a32a-3bae-5ad7-96d7-45ec86794f2a", "2184a32a-3bae-5ad7-96d7-45ec8678ad6a", "not-a-uuid", 123456},
-		{"a version 7 UUID, which the tag hashes", "e4b85a8f-b487-5e8d-a5c0-3d6f71c74aa1", "e4b85a8f-b487-5e8d-a5c0-3d6f71c74aa3", "018f3a2b-1c2d-7e3f-8a4b-5c6d7e8f9a0b", 2},
-		{"a UUID of variant c, which the tag hashes", "9d4803bd-9b3f-5900-906f-52a23a7624ee", "9d4803bd-9b3f-5900-906f-52a23a7624ed", "aabbccdd-1234-4567-c9ab-123456789abc", 3},
-		{"a legacy uuid that is not the message's tag", "aabbccdd-1234-4567-89ab-123456789abd", "aabbccdd-1234-4567-89ab-123456789abc", "event:held-vector", 0},
-		{"a version 7 UUID's id taken as its own tag", "018f3a2b-1c2d-7e3f-8a4b-5c6d7e8f9a09", "018f3a2b-1c2d-7e3f-8a4b-5c6d7e8f9a0b", "018f3a2b-1c2d-7e3f-8a4b-5c6d7e8f9a0b", 0},
-		{"attempt 0: the row is the tag", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc", 0},
-		{"an attempt past 0x7fffffff", "aabbccdd-1234-4567-89ab-1234d6789abc", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc", 0},
-		{"a row that differs above the low 32 bits", "aabbccdd-1234-4567-89ab-123556789abd", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc", 0},
-		{"a row whose low bits are not hex", "aabbccdd-1234-4567-89ab-1234zzzzzzzz", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc", 0},
-		{"a row whose low bits are uppercase", "aabbccdd-1234-4567-89ab-123456789ABD", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc", 0},
-		{"a row with a character past its end", "aabbccdd-1234-4567-89ab-123456789abd0", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc", 0},
-		{"a v7.3.0 line: its message id alone", "", "", "aabbccdd-1234-4567-89ab-123456789abc", 0},
+	for _, row := range []struct{ name, uuid, legacy, message string }{
+		{"a legacy uuid that is not the message's tag", "aabbccdd-1234-4567-89ab-123456789abd", "aabbccdd-1234-4567-89ab-123456789abc", "event:held-vector"},
+		{"a row whose low bits are uppercase", "aabbccdd-1234-4567-89ab-123456789ABD", "aabbccdd-1234-4567-89ab-123456789abc", "aabbccdd-1234-4567-89ab-123456789abc"},
+		{"a v7.3.0 line: its message id alone", "", "", "aabbccdd-1234-4567-89ab-123456789abc"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got, ok := heldAttemptOf(row.uuid, row.legacy, row.message)
-			want := HeldAttempt{MessageID: row.message, Attempt: row.attempt}
-			if row.attempt == 0 && ok {
+			if got, ok := heldAttemptOf(row.uuid, row.legacy, row.message); ok {
 				t.Errorf("heldAttemptOf = %+v, want no attempt", got)
-			}
-			if row.attempt != 0 && (!ok || got != want) {
-				t.Errorf("heldAttemptOf = %+v, %t; want %+v", got, ok, want)
 			}
 		})
 	}

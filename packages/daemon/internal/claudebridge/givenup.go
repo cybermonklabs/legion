@@ -10,6 +10,22 @@ package claudebridge
 // cancel answered cancelled counts toward no give-up: it follows a person's Stop, and puts the
 // frame back in the queue (giveBack), never through decideNotTaken.
 
+// legacyRelayAttemptsBeforeFailed is the failed delivery at which the relay of claude-envoy 7.3.0
+// to 10.0.6 gives a frame up, its RELAY_ATTEMPTS_BEFORE_FAILED. Those releases are frozen, so this
+// count stays what they shipped whatever packages/contracts says now (relayAttemptsBeforeFailed,
+// the current plugin's count).
+const legacyRelayAttemptsBeforeFailed = 3
+
+// givenUpAt is the refusal of a frame at which its client gives the frame up, by its line's
+// take_receipts mark: a marked line is the current claude-envoy's (relayAttemptsBeforeFailed), and
+// an unmarked one is of claude-envoy 7.3.0 to 10.0.6 (legacyRelayAttemptsBeforeFailed).
+func givenUpAt(receipts bool) int {
+	if receipts {
+		return relayAttemptsBeforeFailed
+	}
+	return legacyRelayAttemptsBeforeFailed
+}
+
 // countDrop counts drop, a lasting drop of the frame of found that evidence decided Claude Code
 // did not take, once toward the give-up of the Send of claude-envoy 7.3.0 to 10.0.6 that frame
 // stands for (legacySend). The count lives on the Send's own attempt, its message's line, and a
@@ -29,8 +45,8 @@ func (b *bridge) countDrop(found []delivery, drop string) {
 		own := JournalAttempt{ID: message, UUID: heldTag(message)}
 		s := b.stateOf(own)
 		s.refused++
-		if _, untold := b.untold[d.uuid]; untold && s.refused < 3 {
-			s.refused = 3
+		if _, untold := b.untold[d.uuid]; untold && s.refused < legacyRelayAttemptsBeforeFailed {
+			s.refused = legacyRelayAttemptsBeforeFailed
 		}
 		records := []JournalRecord{{Kind: JournalRefused, ID: own.ID, UUID: own.UUID, DispatchMessageID: message, Count: s.refused, Drop: drop}}
 		if a := (JournalAttempt{ID: d.id, UUID: d.uuid}); a != own {
@@ -38,7 +54,7 @@ func (b *bridge) countDrop(found []delivery, drop string) {
 			records = append(records, JournalRecord{Kind: JournalRefused, ID: a.ID, UUID: a.UUID, DispatchMessageID: message, Count: s.refused, Drop: drop})
 		}
 		op := &journalOp{records: records, durable: func() {}, unwritable: keepTrying}
-		if s.refused == 3 {
+		if s.refused == legacyRelayAttemptsBeforeFailed {
 			b.log.Printf("Envoy delivery %s, a frame of Dispatch message %s, is not taken a third time, or once past its pass bound: that Send is given up", d.id, message)
 			op.durable = func() { b.replyGivenUp(message, drop) }
 		}
@@ -55,7 +71,7 @@ func (b *bridge) givenUp(d delivery) bool {
 		return false
 	}
 	s := b.attempts[JournalAttempt{ID: message, UUID: heldTag(message)}]
-	return s != nil && s.refused >= 3
+	return s != nil && s.refused >= legacyRelayAttemptsBeforeFailed
 }
 
 // replyGivenUp posts to Dispatch the error reply of message, a Send given up at drop, its third
@@ -118,7 +134,7 @@ func (b *bridge) givenUpReplyEnded(end replyEnd) {
 // it is not posted twice.
 func (b *bridge) replyGivenUps(records []JournalRecord) {
 	for _, r := range records {
-		if r.Kind == JournalRefused && r.Count == 3 && r.DispatchMessageID != "" && r.ID == r.DispatchMessageID {
+		if r.Kind == JournalRefused && r.Count == legacyRelayAttemptsBeforeFailed && r.DispatchMessageID != "" && r.ID == r.DispatchMessageID {
 			b.replyGivenUp(r.DispatchMessageID, r.Drop)
 		}
 	}

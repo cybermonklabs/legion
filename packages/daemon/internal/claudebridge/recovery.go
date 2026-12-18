@@ -895,7 +895,7 @@ func (b *bridge) withdrawHeld(s *attemptState, d delivery) {
 		durable: func() {
 			b.retireHeld(d)
 			b.refusedLine(d, false)
-			d.refuse("withdrawn", w.reason)
+			d.refuse(codeWithdrawn, w.reason)
 			if !d.receipts {
 				b.replyWithdrawals([]JournalRecord{withdrawal})
 			}
@@ -1177,7 +1177,7 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 	// output of another turn follows its handover. Its client offers a line of it again after the
 	// restart, as it does after a live drop, and that line goes to Claude Code as a new frame does.
 	// A stop that targeted it and a Send given up keep their own decisions below.
-	case d.receipts && read.hookDropped(handoverRow(h)) && !s.stopIntent() && s.refused < 3 && !s.refusedUnread && !b.givenUp(d):
+	case d.receipts && read.hookDropped(handoverRow(h)) && !s.stopIntent() && s.refused < givenUpAt(d.receipts) && !s.refusedUnread && !b.givenUp(d):
 		b.log.Printf("the restart leaves attempt %s to its next offer: the restored transcript holds a hook's removal of it, and nothing descends from it", a.UUID)
 		s.notTaken = true
 		b.recordNotTaken(d, nil, func() {})
@@ -1198,7 +1198,7 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 	// or the error reply its client posts at the refused line of a Send answered transcript_unread,
 	// which settles the attempt (decideLate). So it is not handed over again even on complete
 	// context loss; without that, it is left undecided as any frame is.
-	case s.refused >= 3 || s.refusedUnread || b.givenUp(d):
+	case s.refused >= givenUpAt(d.receipts) || s.refusedUnread || b.givenUp(d):
 		if why := b.replayBar(s, read); why != "" {
 			b.leaveUndecided(s, d, why)
 			return
@@ -1559,7 +1559,7 @@ func (b *bridge) answeredFromJournal(d *delivery) bool {
 		return false
 	case s == nil:
 		return b.answeredAsCard(*d)
-	case s.refused >= 3:
+	case s.refused >= givenUpAt(d.receipts):
 		b.log.Printf("Envoy delivery %s is refused: its client gave it up at its third refusal", d.id)
 		b.retireHeld(*d)
 		d.respond(errGivenUp)
@@ -1697,7 +1697,7 @@ func (b *bridge) answeredWithdrawn(d delivery) bool {
 	refuse := func(w delivery) {
 		b.retireHeld(w)
 		b.refusedLine(w, false)
-		w.refuse("withdrawn", withdrawal.reason)
+		w.refuse(codeWithdrawn, withdrawal.reason)
 	}
 	refuse(d)
 	b.settleWaiting(d.uuid, refuse)
@@ -1755,7 +1755,7 @@ func (b *bridge) answeredNotice(d delivery) bool {
 	}
 	b.log.Printf("Envoy delivery %s is a relay's notice of event %s, %s, which the bridge withdrew or holds: it is answered withdrawn, and never handed to Claude Code", d.id, event, of)
 	b.retireHeld(d)
-	d.refuse("withdrawn", reason)
+	d.refuse(codeWithdrawn, reason)
 	return true
 }
 
@@ -1778,26 +1778,27 @@ func (b *bridge) owes(message string) bool {
 // (cardHoldOf). The attempts it looks at are each handover the journal holds of the message, each
 // queued line of it, and the own line of it of claude-envoy 7.3.0 to 10.0.6, whose id is the
 // message's and whose UUID is the message's tag (heldTag), wherever the bridge holds that UUID.
+// Each is weighed with its line's take_receipts mark, which names its client (givenUpAt).
 func (b *bridge) heldAttempt(message string) (delivery, cardHold) {
 	var line delivery
 	hold := cardFree
-	consider := func(attempt delivery, s *attemptState) {
-		if h := b.cardHoldOf(attempt.uuid, s); h > hold {
+	consider := func(attempt delivery, receipts bool, s *attemptState) {
+		if h := b.cardHoldOf(attempt.uuid, receipts, s); h > hold {
 			line, hold = attempt, h
 		}
 	}
 	for a, s := range b.attempts {
 		if h := s.handover; h != nil && h.DispatchMessageID == message {
-			consider(delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: message}, s)
+			consider(delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: message}, h.ReceiptRequired, s)
 		}
 	}
 	for _, q := range b.queue {
 		if q.message == message && q.uuid != "" {
-			consider(delivery{id: q.id, uuid: q.uuid, legacy: q.legacy, message: message}, nil)
+			consider(delivery{id: q.id, uuid: q.uuid, legacy: q.legacy, message: message}, q.receipts, nil)
 		}
 	}
 	own := JournalAttempt{ID: message, UUID: heldTag(message)}
-	consider(delivery{id: own.ID, uuid: own.UUID, message: message}, b.attempts[own])
+	consider(delivery{id: own.ID, uuid: own.UUID, message: message}, false, b.attempts[own])
 	return line, hold
 }
 
@@ -1839,7 +1840,7 @@ func (b *bridge) answeredAsCard(d delivery) bool {
 			b.log.Printf("Envoy delivery %s is a card of Dispatch message %s, which a stop withdrew: it is answered withdrawn, and never handed to Claude Code", d.id, message)
 			b.retireHeld(d)
 			b.refusedLine(delivery{id: d.id, uuid: d.uuid, message: message}, false)
-			d.refuse("withdrawn", withdrawal.reason)
+			d.refuse(codeWithdrawn, withdrawal.reason)
 			return true
 		}
 		if b.owedHolds() {
@@ -1921,7 +1922,7 @@ func (b *bridge) answeredTargetedCard(d delivery, message string, s *attemptStat
 			withdrawn := func(w delivery) {
 				b.retireHeld(w)
 				b.refusedLine(delivery{id: w.id, uuid: w.uuid, message: message}, false)
-				w.refuse("withdrawn", kept.reason)
+				w.refuse(codeWithdrawn, kept.reason)
 			}
 			withdrawn(d)
 			b.settleWaiting(d.uuid, withdrawn)
@@ -1947,14 +1948,15 @@ func (b *bridge) ranAsAttempt(message string) bool {
 
 // cardHoldOf is what the attempt of uuid holds of a card of its message, s being what the journal
 // holds of it where it holds a handover of it, in the order answeredFromJournal and then
-// answeredNatively decide a line of that attempt.
-func (b *bridge) cardHoldOf(uuid string, s *attemptState) cardHold {
+// answeredNatively decide a line of that attempt; receipts is the take_receipts mark of the
+// attempt's line, which names the client whose give-up count its refusals are read by.
+func (b *bridge) cardHoldOf(uuid string, receipts bool, s *attemptState) cardHold {
 	same := func(d delivery) bool { return d.uuid == uuid }
 	handed := b.handed[uuid]
 	_, written := b.native[uuid]
 	_, unread := b.unread[uuid]
 	switch {
-	case s != nil && s.refused >= 3:
+	case s != nil && s.refused >= givenUpAt(receipts):
 		return cardGivenUp
 	case s != nil && s.outcome == recoveredTaken && !s.decided:
 		return cardDeciding
@@ -2078,7 +2080,7 @@ func (b *bridge) cardReadEnded(end cardReadEnd) {
 		b.recordWithdrawal(delivery{id: end.id, uuid: c.cards[0].uuid, message: c.message}, sendWithdrawal{reason: reason})
 		withdrawn := func(card delivery) {
 			b.refusedLine(delivery{id: card.id, uuid: card.uuid, message: c.message}, false)
-			card.refuse("withdrawn", reason)
+			card.refuse(codeWithdrawn, reason)
 		}
 		for _, card := range c.cards {
 			withdrawn(card)

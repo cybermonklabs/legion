@@ -1,14 +1,13 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -235,28 +234,12 @@ func TestAReplyReasonOutsideAnErrorReplyIsRefused(t *testing.T) {
 	}
 }
 
-// The reply route's copy of the moved-Send reply is the text the plugins post, as the contracts
-// fixture that claude-envoy's and the Claude Code bridge's tests read holds it.
-func TestTheMovedReplyIsTheTextThePluginsPost(t *testing.T) {
+// unreadDirectRepliesCTE writes the moved-Send reply into its SQL as a quoted literal, which a
+// quote in the reply would end early.
+func TestTheMovedReplyIsASQLLiteral(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../../../../contracts/fixtures/handled-send-replies.json")
-	if err != nil {
-		t.Fatalf("read the handled-send replies fixture: %v", err)
-	}
-	var fixture struct {
-		Replies struct {
-			MovedAcceptedSend string `json:"moved_accepted_send"`
-		} `json:"replies"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatalf("decode the handled-send replies fixture: %v", err)
-	}
-	if movedAcceptedSendReply != fixture.Replies.MovedAcceptedSend {
-		t.Fatalf("movedAcceptedSendReply = %q, want the fixture's %q", movedAcceptedSendReply, fixture.Replies.MovedAcceptedSend)
-	}
-	// unreadDirectRepliesCTE writes the text into its SQL as a quoted literal.
-	if strings.Contains(movedAcceptedSendReply, "'") {
-		t.Fatalf("movedAcceptedSendReply holds a quote, which unreadDirectRepliesCTE's literal cannot: %q", movedAcceptedSendReply)
+	if strings.Contains(contracts.MovedAcceptedSendReply, "'") {
+		t.Fatalf("contracts.MovedAcceptedSendReply holds a quote, which unreadDirectRepliesCTE's literal cannot: %q", contracts.MovedAcceptedSendReply)
 	}
 }
 
@@ -272,7 +255,7 @@ func TestAReplacedMovedReplyCountsNoUnreadReply(t *testing.T) {
 	if accepted := acceptDelivery(t, handler, root.ID, 1, "s1"); accepted.Code != http.StatusOK {
 		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	if moved := reply(movedAcceptedSendReply); moved.Code != http.StatusCreated {
+	if moved := reply(contracts.MovedAcceptedSendReply); moved.Code != http.StatusCreated {
 		t.Fatalf("the moved reply: status=%d body=%s", moved.Code, moved.Body.String())
 	}
 	before := unreadReplies(t, handler, "alice", "s1")
@@ -321,7 +304,7 @@ func TestTheAcceptingSessionsCannotTellReplyReplacesItsOwnMovedReply(t *testing.
 			t.Parallel()
 			world := newWriteReceiptWorld(t)
 			world.accept(t, "")
-			code, first := postAttemptReply(t, world, version, map[string]any{"body": movedAcceptedSendReply})
+			code, first := postAttemptReply(t, world, version, map[string]any{"body": contracts.MovedAcceptedSendReply})
 			if code != http.StatusCreated {
 				t.Fatalf("the moved reply answered %d %+v, want 201", code, first)
 			}
@@ -345,7 +328,7 @@ func TestTheAcceptingSessionsCannotTellReplyReplacesItsOwnMovedReply(t *testing.
 				deref(message.Deliveries[0].ReplyReason) != "transcript_unread" {
 				t.Fatalf("the conversation's attempt = %+v, want no reply and reply_reason transcript_unread", message.Deliveries)
 			}
-			if len(replies) != 1 || replies[0].ID != moved || replies[0].Body != movedAcceptedSendReply {
+			if len(replies) != 1 || replies[0].ID != moved || replies[0].Body != contracts.MovedAcceptedSendReply {
 				t.Fatalf("the conversation's replies = %+v, want the moved reply %s alone", replies, moved)
 			}
 			code, again := postAttemptReply(t, world, version, map[string]any{"error": cannotTellReply, "reason": "transcript_unread"})
@@ -374,9 +357,9 @@ func TestAnErrorAfterAnyOtherAnswerKeepsTheStoredReply(t *testing.T) {
 		code         int
 	}{
 		{"a cannot-tell reply after the session's other reply", "Shipped.", map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}, http.StatusOK},
-		{"an error without the reason after the moved reply", movedAcceptedSendReply, map[string]any{"error": cannotTellReply}, http.StatusOK},
-		{"a body after the moved reply", movedAcceptedSendReply, map[string]any{"body": cannotTellReply}, http.StatusOK},
-		{"another reason after the moved reply", movedAcceptedSendReply, map[string]any{"error": cannotTellReply, "reason": "legacy_unknown"}, http.StatusBadRequest},
+		{"an error without the reason after the moved reply", contracts.MovedAcceptedSendReply, map[string]any{"error": cannotTellReply}, http.StatusOK},
+		{"a body after the moved reply", contracts.MovedAcceptedSendReply, map[string]any{"body": cannotTellReply}, http.StatusOK},
+		{"another reason after the moved reply", contracts.MovedAcceptedSendReply, map[string]any{"error": cannotTellReply, "reason": "legacy_unknown"}, http.StatusBadRequest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -423,7 +406,7 @@ func TestACannotTellReplyReplacesNoOtherSessionsMovedReply(t *testing.T) {
 				t.Fatalf("accept as %s: %d %s", replaced, accepted.Code, accepted.Body.String())
 			}
 			rig.listener.replace(replaced, successor)
-			moved := rig.replyMessage(t, message, row.mover, map[string]any{"body": movedAcceptedSendReply}, false)
+			moved := rig.replyMessage(t, message, row.mover, map[string]any{"body": contracts.MovedAcceptedSendReply}, false)
 			if moved.Code != http.StatusCreated {
 				t.Fatalf("the moved reply of %s: %d %s", row.mover, moved.Code, moved.Body.String())
 			}

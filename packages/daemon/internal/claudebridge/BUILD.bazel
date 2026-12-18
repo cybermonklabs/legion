@@ -9,6 +9,7 @@ go_library(
         "capturewire.go",
         "claudeout.go",
         "config.go",
+        "contracts_generated.go",
         "coverage.go",
         "evidence.go",
         "fionread_darwin.go",
@@ -65,6 +66,7 @@ go_test(
         "capturewire_test.go",
         "claudeout_test.go",
         "clockwaits_test.go",
+        "contracts_generated_test.go",
         "copied_rules_test.go",
         "coverage_test.go",
         "duplicate_window_test.go",
@@ -114,7 +116,10 @@ go_test(
         "//packages/contracts:fixtures/claude-mid-turn-message.json",  # keep
         "//packages/contracts:fixtures/claude-resume-leaf.json",  # keep
         "//packages/contracts:fixtures/comparable-lines.json",  # keep
+        "//packages/contracts:fixtures/envoy-failure-notices.json",  # keep
         "//packages/contracts:fixtures/handled-send-replies.json",  # keep
+        "//packages/contracts:fixtures/inbox-row-ids.json",  # keep
+        "//packages/contracts:fixtures/legion-inbox-protocol.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
     deadline = 900,  # keep
@@ -153,6 +158,18 @@ go_test(
 exports_files(
     ["coverage-versions.json"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The files packages/contracts/scripts/gen-go.ts writes here and its --check compares, read by
+# relative path by //packages/contracts's tests (its _GO_READS).
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "contracts_generated.go",
+        "contracts_generated_test.go",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
 )
 
 # The coverage test's Go sources, coverage-versions.json among them as the library's embedsrcs,

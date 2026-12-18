@@ -107,6 +107,26 @@ const DeliveryDuplicateWindow = 259200000 * time.Millisecond
 // and the Claude Code bridge's bound on a copy's arrival read one number.
 const KeptRoleWindowMax = 10800000 * time.Millisecond
 
+// DeliveryAcceptWindow is how long after Dispatch opens a delivery attempt its session may first
+// accept it as a turn of its own. Generated from DELIVERY_ACCEPT_WINDOW_MS in packages/contracts,
+// which @legion/pi-shared reads too, so the accept route and the session judge one window.
+const DeliveryAcceptWindow = 60000 * time.Millisecond
+
+// MovedAcceptedSendReply is the reply a session posts on an accepted Send when its relay closed
+// before its host took it. Generated from MOVED_ACCEPTED_SEND_REPLY in packages/contracts, so the
+// reply route reads the words the plugins post.
+const MovedAcceptedSendReply = "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
+
+// RelayAttemptsBeforeFailed is how many failed deliveries of one frame a session's relay takes
+// before it gives the frame up. Generated from RELAY_ATTEMPTS_BEFORE_FAILED in packages/contracts.
+const RelayAttemptsBeforeFailed = 3
+
+// TakenToolNamesMax and TakenToolNameMaxBytes bound the tool names of a take's report
+// (model.DeliveryTake): Dispatch refuses a report past either. Generated from TAKEN_TOOL_NAMES_MAX
+// and TAKEN_TOOL_NAME_MAX_BYTES in packages/contracts, which the Legion bridge writes its report by.
+const TakenToolNamesMax = 64
+const TakenToolNameMaxBytes = 200
+
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
 // was last seen longer ago than this, and only then may another agent take or release the claim

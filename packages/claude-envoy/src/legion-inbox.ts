@@ -1,6 +1,13 @@
 import { createHash, randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
-import type { DeliveryCapability } from "@legion/contracts"
+import {
+  type DeliveryCapability,
+  DeliveryTakeReasonSchema,
+  DeliveryTakeToolRecordSchema,
+  RELAY_ATTEMPTS_BEFORE_FAILED,
+  TAKEN_TOOL_NAME_MAX_BYTES,
+  TAKEN_TOOL_NAMES_MAX,
+} from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
@@ -199,9 +206,17 @@ export interface InboxHeldLines {
 }
 
 const InboxTakenReportSchema = z.object({
-  reason: z.enum(["row_unsaved", "turn_incomplete"]),
-  tools: z.array(z.string()).exactOptional(),
-  tool_record: z.enum(["named", "none", "unknown"]).exactOptional(),
+  reason: DeliveryTakeReasonSchema,
+  tools: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((name) => Buffer.byteLength(name) <= TAKEN_TOOL_NAME_MAX_BYTES),
+    )
+    .max(TAKEN_TOOL_NAMES_MAX)
+    .exactOptional(),
+  tool_record: DeliveryTakeToolRecordSchema.exactOptional(),
   turn_ended: z.boolean().exactOptional(),
   history_lost: z.boolean().exactOptional(),
 })
@@ -209,7 +224,9 @@ const InboxTakenReportSchema = z.object({
 /** The bridge's report of a take whose transcript record is missing, on a `transcript_unread`
  *  answer or line: Claude Code took the Send, proved by evidence other than its row. The session
  *  posts it to Dispatch as the attempt's taken receipt in place of the cannot-tell reply
- *  (`DeliveryTake` in `@legion/contracts`, whose fields it carries). */
+ *  (`DeliveryTake` in `@legion/contracts`, whose fields, words and limits it carries). A report
+ *  past those limits, which Dispatch would refuse, reads as none, and the session posts the
+ *  cannot-tell reply. */
 export type InboxTakenReport = z.output<typeof InboxTakenReportSchema>
 
 /** Where a receipt-capable notifier saves its holds (`InboxReceipts.bind`). Each method that
@@ -351,18 +368,17 @@ const RECEIPTS_RECONNECT_MS = 250
 /** The longest wait before the receipts connection reopens while what its lines change cannot be
  *  saved: each failure in a row doubles the wait from `RECEIPTS_RECONNECT_MS`, up to this. */
 const RECEIPTS_BACKOFF_MAX_MS = 30_000
-/** The refusal number at which the bridge drops a held frame and the session gives it up. */
-const GIVE_UP_REFUSAL = 3
 /** The refusal numbers remembered, so a refused line the bridge sends again after a lost
- *  acknowledgement counts once: each held delivery is refused at most three times, and a session
- *  holds far fewer than a thousand. */
+ *  acknowledgement counts once: each held delivery is refused at most
+ *  `RELAY_ATTEMPTS_BEFORE_FAILED` times, the refusal at which the bridge drops it and the session
+ *  gives it up, and a session holds far fewer than a thousand. */
 const REFUSALS_REMEMBERED = 3_000
 
 /** What the plugin reads on its receipts connection beyond `settled` and `refused`, which its
  *  opening line lists, so the bridge sends nothing else to a plugin that lists nothing. */
 const RECEIPTS_READS = ["transcript_unread", "rehand", "handoff"] as const
 
-const ReceiptLineSchema = z.discriminatedUnion("kind", [
+export const ReceiptLineSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("settled"),
     id: z.string().min(1),
@@ -383,7 +399,9 @@ const ReceiptLineSchema = z.discriminatedUnion("kind", [
     id: z.string().min(1),
     uuid: z.string().min(1),
     error: z.string().optional(),
-    taken: InboxTakenReportSchema.optional(),
+    // A report Dispatch would refuse reads as none, rather than failing the line, which the bridge
+    // would then send again on every receipts connection.
+    taken: InboxTakenReportSchema.optional().catch(undefined),
   }),
   z.object({
     kind: z.literal("handoff"),
@@ -397,7 +415,19 @@ const ReceiptLineSchema = z.discriminatedUnion("kind", [
     row_uuid: z.string().min(1),
   }),
 ])
-type ReceiptLine = z.infer<typeof ReceiptLineSchema>
+export type ReceiptLine = z.infer<typeof ReceiptLineSchema>
+
+/** The acknowledgement this session writes of the bridge's receipts line `line`: by its delivery
+ *  and attempt, its kind, and for a `refused` line its refusal number. */
+export function receiptAck(line: ReceiptLine) {
+  return {
+    kind: "ack",
+    id: line.id,
+    uuid: line.uuid,
+    of: line.kind,
+    ...(line.kind === "refused" ? { count: line.count } : {}),
+  }
+}
 
 /** The code of a bridge's answer that holds a line, or undefined. A person's Send (`person`) is
  *  never held unrecorded: the bridge keeps no line of it and refuses it
@@ -705,15 +735,7 @@ export function createInboxNotifier(
   }
 
   const acknowledge = (socket: Socket, line: ReceiptLine): void => {
-    socket.write(
-      `${JSON.stringify({
-        kind: "ack",
-        id: line.id,
-        uuid: line.uuid,
-        of: line.kind,
-        ...(line.kind === "refused" ? { count: line.count } : {}),
-      })}\n`,
-    )
+    socket.write(`${JSON.stringify(receiptAck(line))}\n`)
   }
 
   /** Acknowledges `line` on `socket` once `effect`, what the line changes, is saved (see
@@ -806,7 +828,7 @@ export function createInboxNotifier(
     if (hold.code === undefined) {
       await host?.refused([hold.id, hold.uuid], reason, line.withdrawn === true)
       if (holds.get(holdKey(hold.id, hold.uuid)) === hold) await end(hold, refusal)
-    } else if (line.count >= GIVE_UP_REFUSAL) {
+    } else if (line.count >= RELAY_ATTEMPTS_BEFORE_FAILED) {
       await end(hold, new InboxGiveUpError(hold.id, reason, drop))
     } else if (hold.code !== "frame_unrecorded") {
       await end(hold, refusal)
