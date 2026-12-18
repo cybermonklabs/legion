@@ -17,6 +17,7 @@ go_test(
         "environment_reads_test.go",
         "host_picks_test.go",
         "lock_wait_reads_test.go",
+        "parallel_rule_test.go",
         "refusal_codes_test.go",
         "server_origins_test.go",
         "test_executables_test.go",
@@ -45,6 +46,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testparallel",
     ],
 )
 

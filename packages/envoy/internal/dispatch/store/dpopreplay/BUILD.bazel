@@ -16,11 +16,13 @@ go_test(
     srcs = [
         "dpop_proofs_test.go",
         "main_test.go",
+        "parallel_rule_test.go",
     ],
     embed = [":dpopreplay"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
     ],
 )

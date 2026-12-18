@@ -50,13 +50,13 @@ import (
 )
 
 // Analyzer reports each key a non-test file of package api reads from the query, or with FormValue
-// or PostFormValue, that no parameters struct of the routes it serves names (for a key read only
-// with FormValue or PostFormValue, nor the body of a multipart route it serves), each read whose
-// key the walk cannot resolve that ReadsThroughAHelper does not pin, or pins and no longer finds,
-// and each route declaration whose handler or parameters it cannot read.
+// or PostFormValue, that no parameters struct of the routes it serves names and Exceptions does
+// not list (for a key read only with FormValue or PostFormValue, nor the body of a multipart route
+// it serves), each read whose key the walk cannot resolve that ReadsThroughAHelper does not pin, or
+// pins and no longer finds, and each route declaration whose handler or parameters it cannot read.
 var Analyzer = &analysis.Analyzer{
 	Name:     "querykeys",
-	Doc:      "reports a key a non-test file of internal/dispatch/api reads from the query, or with FormValue or PostFormValue, that no parameters struct of the routes it serves names (for a key read only with FormValue or PostFormValue, nor the body of a multipart route it serves)",
+	Doc:      "reports a key a non-test file of internal/dispatch/api reads from the query, or with FormValue or PostFormValue, that no parameters struct of the routes it serves names and querykeys.Exceptions does not list (for a key read only with FormValue or PostFormValue, nor the body of a multipart route it serves)",
 	Requires: []*analysis.Analyzer{routes.Analyzer},
 	Run:      run,
 }

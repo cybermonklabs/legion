@@ -11,17 +11,12 @@ body: |-
   The rules over the whole server program (the copy-lock order, keyed writes, fixture imports,
   decision blocks, the `/api/v2` raw query and projection writes) are judged in the pass of each
   `main` package and each test package, from a summary of each package that its facts carry. An
-  allowlist a deleted test kept is now exported data of its analyzer's package. The `t.Parallel`
-  rule of `testparallel` is the analyzer `paralleltests` for the packages of module `packages/envoy`
-  that its census `paralleltests.Packages` names, and for `cmd/dispatch`'s tests behind the `memory`
-  tag (`paralleltests.Tagged`); their `parallel_rule_test.go` files are gone, and so is
-  `testparallel.RequireTag`, which no caller is left for. The daemon's and envoy-infra's packages
-  keep `testparallel.Require`. The new analyzer `testsleep` counts the sleeps of each server test
-  file and server test helper (a call of `time.Sleep` or `testwait.Pause`, a reference that takes
-  either function as a value, such as `f := time.Sleep`, and a statement that only receives from
-  `time.After` or `time.Tick`) and reports each sleep past the count that
-  `internal/lint/testsleep/sleeps.txt` gives its file; a pull request that removes sleeps lowers or
-  deletes its own lines.
+  allowlist a deleted test kept is now exported data of its analyzer's package. The new analyzer
+  `testsleep` counts the sleeps of each server test file and server test helper (a call of
+  `time.Sleep` or `testwait.Pause`, a reference that takes either function as a value, such as
+  `f := time.Sleep`, and a statement that only receives from `time.After` or `time.Tick`) and
+  reports each sleep past the count that `internal/lint/testsleep/sleeps.txt` gives its file; a pull
+  request that removes sleeps lowers or deletes its own lines.
 time: 2026-12-03T10:48:43Z
 custom:
     Issue: INFRA-7379
