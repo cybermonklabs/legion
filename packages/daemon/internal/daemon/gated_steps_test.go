@@ -106,7 +106,7 @@ func TestGatedStepsPublishWithoutADispatchClientIsRefused(t *testing.T) {
 
 // The router's 404 of a Dispatch that has no route for a write (dispatch.NoRoute) is a wait only
 // for a kind whose route a Dispatch may not serve yet: the record lane's step records and plans,
-// and the role holders' publication (waitsForTheRoute). The outbox's execute, which each row's run
+// and the role holders' publication (their descriptors' outboxkit.Retry.RouteWait). The outbox's execute, which each row's run
 // passes, decides it by the row's kind, so a step record and a plan wait here though their
 // executors say nothing of that answer, and the wait wraps nothing of Dispatch's refusal, so no
 // permanentRefusal ends the row on it. The gated steps' publication, whose route stands on every

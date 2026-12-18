@@ -49,7 +49,7 @@ type keptRoleMessage struct {
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
 // (keptRoleMessageEnded): why is the clause that says why no session of its role will be handed
 // it, which each executor words its end with. An executor that tells the issue finishes its row as
-// a failure no retry repairs (permanentRefusal), with a message on the issue that carries why
+// a failure no retry repairs (hookPromptUndelivered), with a message on the issue that carries why
 // (finishRefused); one that tells nobody logs it and ends its row.
 type keptRoleMessageUndelivered struct {
 	what  string
@@ -153,7 +153,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     row's own key (record.OutboxKey), which every attempt sends;
 //   - the listener refused the message itself (notify.ErrMessageRefused): the error is returned,
 //     and the row ends at that run with one ERROR line and no follow-up of the kind
-//     (messageRefused, permanentRefusal, finishRefused);
+//     (messageRefused, finishRefused);
 //   - every other failure: the error is returned, wrapped with the message's subject, and the row
 //     keeps its retry.
 //
@@ -170,7 +170,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //
 // All nine executors that publish to a role's topic, these three among them, end a row whose
 // message the listener refuses for itself (notify.ErrMessageRefused) at that run, with one ERROR
-// line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused): no notice,
+// line and no follow-up of the kind (messageRefused, finishRefused): no notice,
 // no message on the issue, not the one an undelivered hook prompt writes either. A notice of a pod
 // no path can read writes only how it ended on the store's record of that read
 // (refusedNoReaderEnd). The listener refuses the same message the same way however often it is

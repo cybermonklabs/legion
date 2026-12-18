@@ -23,7 +23,7 @@
 // listener's answer to it (rigPublishes) is what the steps count, so a run whose publishes never
 // reach the listener, or reach it and are answered otherwise, cannot pass.
 //
-// A negative control runs on a copy of the head in which permanentRefusal does not call
+// A negative control runs on a copy of the head in which validated (outbox_descriptors.go) does not call
 // messageRefused: each large row is then retried on its backoff, and the run fails at three named
 // assertions, while the small role message of the last step is still delivered:
 //
@@ -103,7 +103,7 @@ const (
 // leaves the outbox after that run; that the daemon's log holds messageRefusedLine at ERROR once
 // for each large row, naming its row, its kind, its issue, its attempts and the refusal, and no
 // `outbox row failed` line of it; and that the small role message reaches the merger's session.
-// Its control is a copy of the head in which permanentRefusal does not call messageRefused, which
+// Its control is a copy of the head in which validated does not call messageRefused, which
 // fails at 413-once, row-left and refusal-line (the file header says how).
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).

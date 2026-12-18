@@ -283,7 +283,7 @@ func (r *outbox) recordClaimLeft(ctx context.Context, tx pgx.Tx, issue, holder s
 }
 
 // claimReleaseFailure is a claim release's DELETE that failed, with the holder the row judged when
-// it sent it. It unwraps to the failure, so permanentRefusal and settle read Dispatch's own refusal
+// it sent it. It unwraps to the failure, so dispatchWriteRefused and settle read Dispatch's own refusal
 // through it exactly as they would without it, and finishRefused reads the holder off it when it
 // writes the refusal into the issue's record (ClaimLeftRefused). A read Dispatch refused is
 // returned as it is and carries no holder, since Dispatch named none.
@@ -299,8 +299,9 @@ func (f *claimReleaseFailure) Unwrap() error { return f.err }
 // claimHeldWait is the wait a claim release answers while Dispatch still holds the claim for its
 // holder (dispatch.Claimed): the holder has not stopped yet, and the row tries again on its
 // backoff until claimReleaseWait is up. It deliberately wraps nothing of Dispatch's refusal, only
-// its holder's name: settle computes permanentRefusal before it tests wait.ErrWaiting, so a wait
-// errors.As could reach the *dispatch.Error through would be finished rather than retried.
+// its holder's name: a refusal the kind names wins over a wait that wraps it
+// (outboxkit.Registry.Classify), so a wait errors.As could reach the *dispatch.Error through would
+// be finished rather than retried.
 //
 // It is routine (routineWaiting), so the hour's attempts stay at debug: the backoff caps at 64
 // seconds, so an hour costs about 57 of them, and every attempt from the seventh would otherwise

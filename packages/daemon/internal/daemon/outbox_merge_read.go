@@ -158,28 +158,12 @@ type mergeReader struct {
 // the next turn finds the reservation and counts it uncertain. The slot is given back before the
 // answer is applied. A failed request is tried at most three times, a minute and then five
 // minutes apart, or later where GitHub's rate limit asks.
-func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload record.MergeRead) error {
-	if r.dispatch == nil {
-		return errors.New("merge read executor has no Dispatch client")
-	}
+//
+// Its validator (validateMergeRead) read the issue and its merge history first, and finished a row
+// of a generation the issue has left without a request.
+func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload record.MergeRead, read mergeReadValidation) error {
 	now := r.now().UTC()
-	var issue *record.Issue
-	var history record.MergeHistoryRow
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if issue, err = r.records.Issue(ctx, tx, row.Issue); err != nil || issue == nil {
-			return err
-		}
-		history, err = r.records.MergeHistoryOf(ctx, tx, row.Issue)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the record of %s for its merge read: %w", row.Issue, err)
-	}
-	if issue == nil || issue.Generation != payload.Generation {
-		r.log.Info("outbox merge read finished without reading: its issue's generation moved", "row", row.ID, "issue", row.Issue,
-			"generation", payload.Generation)
-		return nil
-	}
+	issue, history := read.issue, read.history
 	recorded, err := issue.Repository()
 	if err != nil {
 		return fmt.Errorf("read the repository of %s for its merge read: %w", row.Issue, err)

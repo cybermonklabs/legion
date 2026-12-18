@@ -52,8 +52,8 @@
 # own, and writes nothing to the checkout's git. It needs no kube context, no tmux and no
 # container: the panes are child process groups of the driver.
 #
-# The negative control is a run on a copy of the head in which permanentRefusal
-# (packages/daemon/internal/daemon/outbox.go) does not call messageRefused: each large row is then
+# The negative control is a run on a copy of the head in which validated
+# (packages/daemon/internal/daemon/outbox_descriptors.go) does not call messageRefused: each large row is then
 # retried on its backoff, and the run fails at step 3, printing `FAIL
 # the-listener-answers-each-large-publish-413-once at 413-once`, at step 4, printing `FAIL
 # each-large-row-leaves-the-outbox at row-left`, and at step 5, printing `FAIL

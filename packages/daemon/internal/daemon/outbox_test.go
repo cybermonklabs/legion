@@ -5347,7 +5347,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 // store's outboxInOrder). The status write's finish queues the architect's notice that the status
 // is not set, the message post's the architect's notice of the message it did not post, and the
 // claim release's tells nobody; each logs its line. A step record that meets the same answer in the
-// same run waits (waitsForTheRoute): it stays for its retry, logged as a wait and never as a
+// same run waits (its descriptor's outboxkit.Retry.RouteWait): it stays for its retry, logged as a wait and never as a
 // failure, since a Dispatch older than the record lane serves no route of it yet.
 func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.T) {
 	t.Parallel()
