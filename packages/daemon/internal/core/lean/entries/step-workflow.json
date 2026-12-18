@@ -3,7 +3,10 @@
   "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, a stop with its notice, or nothing for an applied retry (internal/core/workflow)",
   "owner": "INFRA-6532",
   "limit": "5m",
-  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
+  "code": [
+    "packages/daemon/internal/core/workflow/",
+    "packages/daemon/internal/core/core.go"
+  ],
   "lean": {
     "modules": [
       "Cores.Workflow",
@@ -73,7 +76,9 @@
     "archive": "Cores.Workflow.Link"
   },
   "go": {
-    "packages": ["./internal/core/workflow/leancopy/..."],
+    "packages": [
+      "./internal/core/workflow/leancopy/..."
+    ],
     "fuzz": {
       "package": "./internal/core/workflow/leancopy",
       "target": "FuzzStepAgreesWithLean"
@@ -5714,6 +5719,101 @@
       "name": "Workflow.Witnesses.Main9982.unmerged_input_told",
       "module": "Cores.Workflow.Witnesses.Main9982",
       "test": "TestLean_Witnesses_Main9982_unmerged_input_told"
+    },
+    {
+      "name": "Workflow.LegacyWaits.migratedWait_hold",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_migratedWait_hold"
+    },
+    {
+      "name": "Workflow.LegacyWaits.migrated_backed",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_migrated_backed"
+    },
+    {
+      "name": "Workflow.LegacyWaits.migrated_no_loop",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_migrated_no_loop"
+    },
+    {
+      "name": "Workflow.LegacyWaits.migrated_released",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_migrated_released"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.free_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_free_case"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.busy_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_busy_case"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.two_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_two_case"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.kept_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_kept_case"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.retro_case",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_retro_case"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitUnconverted.copy_backs",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_copy_backs"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitUnconverted.never_released",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_never_released"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitUnconverted.facts",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_facts"
+    },
+    {
+      "name": "Workflow.LegacyWaitsTable.retro_held_released",
+      "module": "Cores.Workflow.LegacyWaitsTable",
+      "test": "TestLean_LegacyWaitsTable_retro_held_released"
+    },
+    {
+      "name": "Workflow.LegacyWaits.migrate_keeps",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_migrate_keeps"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitUnconverted.copy_keeps",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_copy_keeps"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitUnconverted.retro_cleared_stuck",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_retro_cleared_stuck"
+    },
+    {
+      "name": "Workflow.LegacyWaits.migrate_refuses",
+      "module": "Cores.Workflow.LegacyWaits",
+      "test": "TestLean_LegacyWaits_migrate_refuses"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitUnconverted.copy_refuses",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_copy_refuses"
+    },
+    {
+      "name": "Workflow.Faults.LegacyWaitUnconverted.place0_cleared_stuck",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_place0_cleared_stuck"
     }
   ],
   "faults": [
@@ -7630,6 +7730,56 @@
       "test": "TestLean_Faults_FlagOutlivesHead_refutes",
       "valid": "Workflow.Faults.FlagOutlivesHead.controls",
       "valid_test": "TestLean_Faults_FlagOutlivesHead_controls"
+    },
+    {
+      "id": "legacy-agent-wait-unconverted",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "refutes": "Workflow.Faults.LegacyWaitUnconverted.copy_backs",
+      "witness": "Workflow.Faults.LegacyWaitUnconverted.refutes_unconverted",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_unconverted",
+      "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
+    },
+    {
+      "id": "legacy-agent-wait-held-at-no-step",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "refutes": "Workflow.Faults.LegacyWaitUnconverted.copy_backs",
+      "witness": "Workflow.Faults.LegacyWaitUnconverted.refutes_held_no_step",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_held_no_step",
+      "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
+    },
+    {
+      "id": "legacy-retro-wait-cleared",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "refutes": "Workflow.Faults.LegacyWaitUnconverted.copy_keeps",
+      "witness": "Workflow.Faults.LegacyWaitUnconverted.refutes_retro_cleared",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_retro_cleared",
+      "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
+    },
+    {
+      "id": "legacy-place0-wait-unrefused",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "refutes": "Workflow.Faults.LegacyWaitUnconverted.copy_keeps",
+      "witness": "Workflow.Faults.LegacyWaitUnconverted.refutes_place0_unrefused",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_place0_unrefused",
+      "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
+    },
+    {
+      "id": "legacy-place0-retro-cleared",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
+      "refutes": "Workflow.Faults.LegacyWaitUnconverted.copy_refuses",
+      "witness": "Workflow.Faults.LegacyWaitUnconverted.refutes_place0_cleared",
+      "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_place0_cleared",
+      "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
+      "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
     }
   ]
 }

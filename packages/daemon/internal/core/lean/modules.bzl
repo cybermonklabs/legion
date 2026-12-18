@@ -505,6 +505,7 @@ MODULES = {
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.LegacyWaitUnconverted",
         "Cores.Workflow.Faults.MergedGateReads",
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
@@ -566,6 +567,8 @@ MODULES = {
         "Cores.Workflow.GateRules",
         "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.LackingRules",
+        "Cores.Workflow.LegacyWaits",
+        "Cores.Workflow.LegacyWaitsTable",
         "Cores.Workflow.Link",
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.MergedGate",
@@ -804,6 +807,9 @@ MODULES = {
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
     ],
+    "Cores.Workflow.Faults.LegacyWaitUnconverted": [
+        "Cores.Workflow.LegacyWaitsTable",
+    ],
     "Cores.Workflow.Faults.MergedGateReads": [
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.Witnesses.Main9982",
@@ -1014,6 +1020,12 @@ MODULES = {
     "Cores.Workflow.LackingRules": [
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Rows.Inputs",
+    ],
+    "Cores.Workflow.LegacyWaits": [
+        "Cores.Workflow.AwaitAgentRepeat",
+    ],
+    "Cores.Workflow.LegacyWaitsTable": [
+        "Cores.Workflow.LegacyWaits",
     ],
     "Cores.Workflow.Link": [
         "Cores.Workflow.Codec",
