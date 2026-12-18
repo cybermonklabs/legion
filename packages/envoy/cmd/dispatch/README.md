@@ -5153,7 +5153,8 @@ Its tables and functions have names other than those `20261217064910` dropped (s
 The foreign key and the two triggers take `SHARE ROW EXCLUSIVE` on `search_items`, which waits for its open writers and holds new ones while the migration runs; it reads no row but the first row of `search_items`, to record the fill done on a database that holds none, and rewrites none.
 A 500 ms lock timeout bounds the wait, and the runner tries again within its budget.
 On production on 2026-12-18 ([the sizing read](dispatch://INFRA-8556/artifact/infra8556-sizing-production-txt)), 145,483 of 1,058,357 items held more than 4,096 bytes, 4.68 GB of text, and their counts come to about 0.37 bytes a byte of text before compression, about 1.7 GB beside the table's 1.20 GiB heap (15.96 GiB with its TOAST and indexes).
-Counting a text takes about 0.46 ms a KB there, so the fill takes about 35 minutes of one backend, paced by the work it does; on the CI image a write that changes the text of an item at the 1 MiB cap took 0.58 s against 0.38 s with the triggers off, the median of seven each.
+Counting a text takes about 0.46 ms a KB there, so the fill takes about 35 minutes of one backend, paced by the work it does.
+On the CI image an update that changes the text of an item at the 1 MiB cap took 0.41 s against 0.31 s with the update trigger off for 1 MiB of 20,000 distinct words, at a box load of about 1,000, and 0.58 s against 0.38 s for the first 1 MiB of this README, the median of seven each (`TestBM25TermsWriteCostAtTheCap` times the first, with `DISPATCH_BM25_WRITE_MEASURE=1`).
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;

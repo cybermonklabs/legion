@@ -969,7 +969,7 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItems
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("read BM25 fill batch: %w", err)
+		return searchItemsFillBatchResult{}, fmt.Errorf("finish reading BM25 fill batch: %w", err)
 	}
 	var written int64
 	if len(ids) > 0 {

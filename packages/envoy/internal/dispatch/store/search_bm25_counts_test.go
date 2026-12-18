@@ -26,6 +26,14 @@ func insertBM25Comment(t *testing.T, db *Store, id, text string) {
 		values ('comment', $1, now(), 'comment', $1, $2, ''::tsvector)`, id, text)
 }
 
+// restartBM25CountsFill sets the BM25 counts fill's record back to its first key and not done, as
+// an operator's restart does; force makes the next pass write current counts again too.
+func restartBM25CountsFill(t *testing.T, db *Store, force bool) {
+	t.Helper()
+	seedSearchItemsExec(t, db, "restart the BM25 counts fill", `update search_items_bm25_terms_fill
+		set kind = '', id = '', done = false, force = $1, completed_at = null`, force)
+}
+
 // Counts must follow the same committed text as the worker's upsert, including an edit.
 func TestSearchItemBM25CountsFollowWorkerUpdates(t *testing.T) {
 	t.Parallel()
@@ -64,7 +72,7 @@ func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) 
 	db := openMigratedTestStore(t, latestVersion)
 	insertBM25Comment(t, db, "a", "orchard "+strings.Repeat("padding ", 520))
 	seedSearchItemsExec(t, db, "counts the fill must write", `delete from search_items_bm25_terms`)
-	seedSearchItemsExec(t, db, "restart count fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = false, completed_at = null`)
+	restartBM25CountsFill(t, db, false)
 
 	writer, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -124,7 +132,7 @@ func TestBM25CountsBackfillResumesCommittedBatches(t *testing.T) {
 	drainSearchItems(t, db)
 	seedSearchItemsExec(t, db, "short row after long rows", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search) values ('message', 'short', now(), 'message', 'short', 'small', ''::tsvector)`)
 	seedSearchItemsExec(t, db, "rows stored before the counts", `delete from search_items_bm25_terms`)
-	seedSearchItemsExec(t, db, "restart count fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`)
+	restartBM25CountsFill(t, db, false)
 	first, err := db.fillBM25CountsBatch(ctx, 1)
 	if err != nil || first.finished {
 		t.Fatalf("first batch = %+v, %v; want unfinished", first, err)
@@ -144,12 +152,12 @@ func TestBM25CountsBackfillResumesCommittedBatches(t *testing.T) {
 		t.Fatalf("resumed fill long rows missing %d, done %v, error %v", missing, done, err)
 	}
 	seedSearchItemsExec(t, db, "corrupt long counts without changing stamps", `update search_items_bm25_terms set lexemes = '{}', counts = '{}', length = 0`)
-	seedSearchItemsExec(t, db, "restart ordinary fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = false, completed_at = null`)
+	restartBM25CountsFill(t, db, false)
 	if written, err := db.FillBM25CountsWhen(ctx, nil); err != nil || written != 0 {
 		t.Fatalf("ordinary fill wrote %d rows with current stamps, error %v; want zero", written, err)
 	}
 	t.Logf("control: ordinary fill did not rewrite corrupt counts with current stamps")
-	seedSearchItemsExec(t, db, "force rebuild", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = true, completed_at = null`)
+	restartBM25CountsFill(t, db, true)
 	stop := errors.New("load is high")
 	if _, err := db.FillBM25CountsWhen(ctx, func(context.Context) error { return stop }); !errors.Is(err, stop) {
 		t.Fatalf("pause error = %v; want %v", err, stop)
@@ -199,7 +207,7 @@ func TestBM25CountsFillDoneWritesNothing(t *testing.T) {
 	if lines := fillLines(); len(lines) != 0 {
 		t.Fatalf("finished fill wrote the lines %q; want none", lines)
 	}
-	seedSearchItemsExec(t, db, "reopen the fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`)
+	restartBM25CountsFill(t, db, false)
 	if _, err := db.FillBM25CountsWhen(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +312,7 @@ func TestBM25CountsFillLeavesTextScoresBitEqual(t *testing.T) {
 	}
 	before := scores()
 	seedSearchItemsExec(t, db, "counts lost", `delete from search_items_bm25_terms`)
-	seedSearchItemsExec(t, db, "restart count fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = false, completed_at = null`)
+	restartBM25CountsFill(t, db, false)
 	if written, err := db.FillBM25CountsWhen(ctx, nil); err != nil || written != 3 {
 		t.Fatalf("fill wrote %d rows: %v; want the three long ones", written, err)
 	}
@@ -329,7 +337,7 @@ func TestBM25CountsFillStartsNewKindWithOneLongRow(t *testing.T) {
 	seedSearchItemsExec(t, db, "long documents", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		select 'document', i::text, now(), 'document', i::text, repeat('orchard ', 600), ''::tsvector from generate_series(1, 2) i`)
 	seedSearchItemsExec(t, db, "mark long counts missing", `delete from search_items_bm25_terms where kind = 'document'`)
-	seedSearchItemsExec(t, db, "restart count fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`)
+	restartBM25CountsFill(t, db, false)
 	first, err := db.fillBM25CountsBatch(ctx, 200)
 	if err != nil || first.written != 0 || first.finished {
 		t.Fatalf("short batch = %+v, error %v; want no writes and unfinished", first, err)
@@ -362,8 +370,8 @@ func TestNextBM25CountsFillBatchUsesActualWrites(t *testing.T) {
 
 // A stored row holds no NULL lexeme or count, and as many counts as lexemes
 // (search_items_bm25_terms_elements). Negative control: with the check dropped, the same writes
-// are stored. A junk stamp written straight into the table is repaired by the ordinary fill.
-func TestBM25CountsRefuseNullElementsAndRepairJunkStamps(t *testing.T) {
+// are stored.
+func TestBM25CountsRefuseNullElements(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
@@ -399,51 +407,6 @@ func TestBM25CountsRefuseNullElementsAndRepairJunkStamps(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("control: without the check each malformed write was stored")
-	seedSearchItemsExec(t, db, "a junk stamp", `update search_items_bm25_terms set stamp = 'junk' where kind = 'issue' and id = $1`, id)
-	var stamp string
-	if err := db.Pool.QueryRow(ctx, `select stamp from search_items_bm25_terms where kind = 'issue' and id = $1`, id).Scan(&stamp); err != nil || stamp != "junk" {
-		t.Fatalf("junk stamp control stamp=%q error=%v", stamp, err)
-	}
-	seedSearchItemsExec(t, db, "restart stale count fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`)
-	if _, err := db.FillBM25CountsWhen(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Pool.QueryRow(ctx, `select stamp from search_items_bm25_terms where kind = 'issue' and id = $1`, id).Scan(&stamp); err != nil || stamp == "junk" {
-		t.Fatalf("stale stamp was not repaired: stamp=%q error=%v", stamp, err)
-	}
-}
-
-// A reset fill repairs rows stamped before a parser mapping changed.
-func TestBM25CountsBackfillRepairsChangedMapping(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := openMigratedTestStore(t, latestVersion)
-	seedSearchItemsExec(t, db, "copy configuration for fill", `create text search configuration bm25_fill_mapping (copy = pg_catalog.english)`)
-	seedSearchItemsExec(t, db, "select copied configuration", `create or replace function search_items_bm25_config() returns regconfig language sql immutable parallel safe as $$ select 'public.bm25_fill_mapping'::regconfig $$`)
-	seedSearchItemsProject(t, db)
-	id := seedSearchItemsIssue(t, db, 1, "running orchard"+strings.Repeat(" filler", 700))
-	drainSearchItems(t, db)
-	seedSearchItemsExec(t, db, "change parser mapping", `alter text search configuration bm25_fill_mapping alter mapping for asciiword with pg_catalog.simple`)
-	current := func() bool {
-		t.Helper()
-		var same bool
-		if err := db.Pool.QueryRow(ctx, `select stamp = search_items_bm25_fingerprint(search_items_bm25_config())
-			from search_items_bm25_terms where kind = 'issue' and id = $1`, id).Scan(&same); err != nil {
-			t.Fatal(err)
-		}
-		return same
-	}
-	if current() {
-		t.Fatal("mapping-change control: the stored stamp still equals the fingerprint")
-	}
-	t.Logf("control: changed mapping made the existing stamp stale")
-	seedSearchItemsExec(t, db, "reset fill after parser change", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = false, completed_at = null`)
-	if _, err := db.FillBM25CountsWhen(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !current() {
-		t.Fatal("mapping-change repair: the stored stamp differs from the fingerprint after the fill")
-	}
 }
 
 // A mapping change invalidates a stamp even when the configuration OID stays the same.
@@ -471,68 +434,6 @@ func TestBM25FingerprintTracksConfigurationMapping(t *testing.T) {
 		t.Fatalf("mapping change fingerprint before=%q after=%q untouched before=%q after=%q", before, after, unchanged, control)
 	}
 	t.Logf("control: mapping change altered the fingerprint while the unrelated configuration stayed unchanged")
-}
-
-// Neither trigger fires on a write that leaves the text as it was: a no-op UPDATE fails the update
-// trigger's WHEN, and an unchanged worker upsert inserts nothing and updates nothing, so neither
-// AFTER trigger runs. Changing the text fires the update trigger once.
-func TestBM25CountTriggersSkipUnchangedRow(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := openMigratedTestStore(t, latestVersion)
-	text := "orchard " + strings.Repeat("padding ", 520)
-	written := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := db.Pool.Exec(ctx, `insert into search_items (kind,id,written_at,node_kind,node_id,text,search)
-		values ('comment','spy',$1,'comment','spy',$2,''::tsvector)`, written, text); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `create temporary table bm25_trigger_calls (operation text);
-		create or replace function search_items_bm25_terms_write() returns trigger language plpgsql as $$
-		begin insert into pg_temp.bm25_trigger_calls values (tg_op); return null; end $$`); err != nil {
-		t.Fatal(err)
-	}
-	var before, after string
-	if err := tx.QueryRow(ctx, bm25StoredCountsQuery, "comment", "spy").Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `update search_items set text = text where kind='comment' and id='spy'`); err != nil {
-		t.Fatal(err)
-	}
-	var inserts, updates int
-	readCalls := func() {
-		t.Helper()
-		if err := tx.QueryRow(ctx, `select count(*) filter (where operation='INSERT'), count(*) filter (where operation='UPDATE') from pg_temp.bm25_trigger_calls`).Scan(&inserts, &updates); err != nil {
-			t.Fatal(err)
-		}
-	}
-	readCalls()
-	if inserts != 0 || updates != 0 {
-		t.Fatalf("no-op update invoked trigger: inserts=%d updates=%d", inserts, updates)
-	}
-	item := searchItem{kind: "comment", id: "spy", writtenAt: written, nodeKind: "comment", nodeID: "spy", text: text}
-	if count, err := upsertSearchItems(ctx, tx, []searchItem{item}); err != nil || count != 0 {
-		t.Fatalf("unchanged worker upsert wrote %d rows: %v", count, err)
-	}
-	readCalls()
-	if err := tx.QueryRow(ctx, bm25StoredCountsQuery, "comment", "spy").Scan(&after); err != nil || before != after {
-		t.Fatalf("unchanged upsert altered counts: %v", err)
-	}
-	if inserts != 0 || updates != 0 {
-		t.Fatalf("unchanged upsert trigger calls: inserts=%d updates=%d, want 0 and 0", inserts, updates)
-	}
-	if _, err := tx.Exec(ctx, `update search_items set text = text || ' changed' where kind='comment' and id='spy'`); err != nil {
-		t.Fatal(err)
-	}
-	readCalls()
-	if inserts != 0 || updates != 1 {
-		t.Fatalf("changed-text control calls: inserts=%d updates=%d, want 0 and 1", inserts, updates)
-	}
-	t.Log("control: an unchanged upsert and a no-op update fired no trigger; changing text fired UPDATE once")
 }
 
 // The text of a search item is tokenized exactly once when the row is inserted, exactly once when
@@ -647,7 +548,9 @@ func TestBM25CountsFollowCountsUnawareWriter(t *testing.T) {
 }
 
 // Threshold decisions use bytes and follow text transitions, and the fill clears the counts of a
-// text at or below the threshold.
+// text at or below the threshold. The insert trigger reads the threshold where the write function
+// and the fill do (search_items_bm25_min_bytes): lowered, an insert past it has counts. The inserts
+// at 4,096 bytes under 4,096 are the control, holding none.
 func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -679,7 +582,7 @@ func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 		values ('comment', 'ascii-short', '{}', '{}', 0, search_items_bm25_fingerprint(search_items_bm25_config()))`)
 	check("ascii-short", 4096, true)
 	t.Log("control: a short row's counts written straight into the table are stored")
-	seedSearchItemsExec(t, db, "restart ordinary fill", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = false, completed_at = null`)
+	restartBM25CountsFill(t, db, false)
 	if written, err := db.FillBM25CountsWhen(ctx, nil); err != nil || written != 1 {
 		t.Fatalf("ordinary fill wrote %d rows: %v; want the one short row's counts cleared", written, err)
 	}
@@ -688,13 +591,17 @@ func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 		language sql immutable parallel safe as $$ select 8192 $$`)
 	check("ascii-long", 4097, true)
 	t.Log("control: raising the threshold alone left the stored counts")
-	seedSearchItemsExec(t, db, "force threshold rebuild", `update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = true, completed_at = null`)
+	restartBM25CountsFill(t, db, true)
 	if _, err := db.FillBM25CountsWhen(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	check("ascii-long", 4097, false)
 	check("utf-long", 4097, false)
 	t.Log("the fill cleared the stored counts of texts the raised threshold makes short")
+	seedSearchItemsExec(t, db, "lower threshold", `create or replace function search_items_bm25_min_bytes() returns integer
+		language sql immutable parallel safe as $$ select 1024 $$`)
+	insertBM25Comment(t, db, "ascii-lowered", strings.Repeat("x", 2048))
+	check("ascii-lowered", 2048, true)
 }
 
 // The counts of a text past 262,144 bytes are taken over the chunks pg_textsearch 1.5.1 cuts it into

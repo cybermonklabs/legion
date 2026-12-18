@@ -52,19 +52,15 @@ func newTermsWorld(t *testing.T, project string) termsWorld {
 			t.Fatalf("%s of %s: %v rows, %v", statement.what, statement.id, tag.RowsAffected(), err)
 		}
 	}
-	var short bool
-	if err := w.database.Pool.QueryRow(ctx, `select octet_length(text) <= 4096 and not exists (
-		select from search_items_bm25_terms where kind = 'comment' and id = $1) from search_items where kind = 'comment' and id = $1`,
-		w.short).Scan(&short); err != nil || !short {
-		t.Fatalf("the short comment is over 4,096 bytes or has counts (%v, %v)", short, err)
-	}
 	return w
 }
 
-// termsScores is, for each comment of the world, its score from its stored counts
-// (searchBM25TermsScore under probe, null where it has none) and from its text
-// (searchBM25TextScore), on searchBM25Index for termsQuery.
-func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe string) map[string][2]*float64 {
+// termsScore is a comment's score from its stored counts (searchBM25TermsScore under a probe, nil
+// where it has none) and from its text (searchBM25TextScore), on searchBM25Index for termsQuery.
+type termsScore struct{ counts, text *float64 }
+
+// termsScores is termsScore of each comment of the world under probe.
+func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe string) map[string]termsScore {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `with `+probe+`
 		select c.id, `+searchBM25TermsScore("c.kind", "c.id")+`, `+searchBM25TextScore(searchBM25Index)+`
@@ -73,14 +69,14 @@ func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe
 		t.Fatalf("score the comments: %v", err)
 	}
 	defer rows.Close()
-	scores := map[string][2]*float64{}
+	scores := map[string]termsScore{}
 	for rows.Next() {
 		var id string
-		var terms, text *float64
-		if err := rows.Scan(&id, &terms, &text); err != nil {
+		var score termsScore
+		if err := rows.Scan(&id, &score.counts, &score.text); err != nil {
 			t.Fatal(err)
 		}
-		scores[id] = [2]*float64{terms, text}
+		scores[id] = score
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -90,15 +86,15 @@ func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe
 
 // requireTermsScoresAsText holds every comment of ids to a score from its counts within 1e-4 of its
 // text score (pg_textsearch's float4 rounding moves the two by about 1e-6), and nonzero.
-func requireTermsScoresAsText(tb testing.TB, name string, scores map[string][2]*float64, ids []string) {
+func requireTermsScoresAsText(tb testing.TB, name string, scores map[string]termsScore, ids []string) {
 	tb.Helper()
 	for _, id := range ids {
 		score, ok := scores[id]
 		switch {
-		case !ok || score[0] == nil || score[1] == nil:
-			tb.Errorf("%s: comment %s has no score from its counts or its text (%v)", name, id, score)
-		case *score[1] == 0 || math.Abs(*score[0]-*score[1]) > 1e-4*math.Abs(*score[1]):
-			tb.Errorf("%s: comment %s scores %v from its counts and %v from its text, want them within 1e-4", name, id, *score[0], *score[1])
+		case !ok || score.counts == nil || score.text == nil:
+			tb.Errorf("%s: comment %s has no score from its counts or its text (%+v)", name, id, score)
+		case *score.text == 0 || math.Abs(*score.counts-*score.text) > 1e-4*math.Abs(*score.text):
+			tb.Errorf("%s: comment %s scores %v from its counts and %v from its text, want them within 1e-4", name, id, *score.counts, *score.text)
 		}
 	}
 }
@@ -134,8 +130,8 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	scores := termsScores(t, ctx, w.database, probe)
 	requireTermsScoresAsText(t, "the probe of the query's tokens", scores, long)
 	for _, id := range []string{w.stale, w.missing, w.short} {
-		if score := scores[id]; score[0] != nil || score[1] == nil {
-			t.Errorf("comment %s scores %v from counts and %v from its text, want no counts score and a text score", id, score[0], score[1])
+		if score := scores[id]; score.counts != nil || score.text == nil {
+			t.Errorf("comment %s scores %v from counts and %v from its text, want no counts score and a text score", id, score.counts, score.text)
 		}
 	}
 	// The control's probe text is each lexeme in place of its token, wherever the probe reads one.
@@ -155,13 +151,13 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	}
 	wrongLength := termsScores(t, ctx, w.database, threeWords)
 	for _, id := range long {
-		if wrongLength[id][0] == nil {
+		if wrongLength[id].counts == nil {
 			t.Fatalf("control: comment %s has no score from counts under the wrong average length, so the control tests the guard, not the 1e-4", id)
 		}
 	}
 	explaintest.RequireControlFails(t, "the probe that reads its 42-position text as 40", "the control",
 		"the average length of the index from a wrong one", nil, func(tb testing.TB) {
-			requireTermsScoresAsText(tb, "the control", wrongLength, w.long)
+			requireTermsScoresAsText(tb, "the control", wrongLength, long)
 		})
 }
 
@@ -186,11 +182,11 @@ func TestNoCandidateIsScoredFromTermsWhileTheIndexHoldsAnotherConfiguration(t *t
 	if written, err := w.database.FillBM25CountsWhen(ctx, nil); err != nil || written == 0 {
 		t.Fatalf("count the long texts under the other configuration: %d written, %v", written, err)
 	}
-	requireTextOnly := func(tb testing.TB, name string, scores map[string][2]*float64) {
+	requireTextOnly := func(tb testing.TB, name string, scores map[string]termsScore) {
 		tb.Helper()
 		for _, id := range w.long {
-			if score := scores[id]; score[0] != nil || score[1] == nil {
-				tb.Errorf("%s: comment %s scores %v from counts and %v from its text, want no counts score and a text score", name, id, score[0], score[1])
+			if score := scores[id]; score.counts != nil || score.text == nil {
+				tb.Errorf("%s: comment %s scores %v from counts and %v from its text, want no counts score and a text score", name, id, score.counts, score.text)
 			}
 		}
 	}

@@ -3274,7 +3274,7 @@ const bm25OwedItem = "registry-refused-long-comment"
 
 // owesBM25Counts writes a comment search item longer than the counts' threshold
 // (search_items_bm25_min_bytes) with no counts, as an item stored before migration
-// 20261213152844 is, and reopens the BM25 counts fill's record at its first key, so that fill owes
+// 20261218160046 is, and reopens the BM25 counts fill's record at its first key, so that fill owes
 // the item its counts. No queue row names the item, so the search items worker does not write it.
 func owesBM25Counts(t *testing.T, database *store.Store) {
 	t.Helper()

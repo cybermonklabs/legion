@@ -153,8 +153,10 @@ begin
   end if;
   return null;
 end $$;
+-- The insert trigger's WHEN reads the threshold too, so a changed threshold moves it with the
+-- function and the fill; the server folds the immutable function to its constant there.
 create trigger search_items_bm25_terms_insert after insert on public.search_items
-  for each row when (octet_length(new.text) > 4096)
+  for each row when (octet_length(new.text) > public.search_items_bm25_min_bytes())
   execute function public.search_items_bm25_terms_write();
 create trigger search_items_bm25_terms_update after update of text on public.search_items
   for each row when (new.text is distinct from old.text)
