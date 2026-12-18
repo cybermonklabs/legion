@@ -46,16 +46,8 @@
       "stack_read": true
     }
   ],
-  "merged": [
-    1,
-    2,
-    3,
-    8
-  ],
-  "merged_before": [
-    90,
-    91
-  ],
+  "merged": [1, 2, 3, 8],
+  "merged_before": [90, 91],
   "main_history": {
     "ref": "origin/main",
     "tip_committed_at": "2026-12-16T06:00:00Z",
