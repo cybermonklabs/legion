@@ -54,6 +54,11 @@ func TestQueueSettingsFromFile(t *testing.T) {
 		{"raise-with-queue-parameter-change", 1, "changes other parts of the ruleset"},
 		{"raise-with-bypass-change", 1, "changes other parts of the ruleset"},
 		{"merge-raised-first", 1, "max_entries_to_merge rose to 50 before max_entries_to_build did"},
+		{"first-group-member-merged-at-another-head", 1, "group group-2 merged at 2026-12-19T13:00:00Z"},
+		{"first-group-member-merged-after-raise", 1, "group group-1 merged at 2026-12-19T13:00:00Z"},
+		{"groups-unrecorded", 3, "holds no read of the merge bot's groups"},
+		{"group-member-unrecorded", 3, "holds no read of pull request #11"},
+		{"other-write-in-after-window", 1, "no reading whose window starts after it and ends before the next write of the ruleset at 2026-12-20T00:00:00Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
