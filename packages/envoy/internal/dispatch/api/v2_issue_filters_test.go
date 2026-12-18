@@ -416,6 +416,18 @@ func oracleCompareIssues(a, b storedIssueMeta) int {
 	return strings.Compare(a.Key, b.Key)
 }
 
+// oracleCompareRank orders two issues in the one board order (issuelist.SortRank): rank, then
+// created_at, then key, the rank and the key in byte order.
+func oracleCompareRank(a, b storedIssueMeta) int {
+	if c := strings.Compare(a.Rank, b.Rank); c != 0 {
+		return c
+	}
+	if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Key, b.Key)
+}
+
 func oracleHasLabel(labels []string, want string) bool {
 	for _, l := range labels {
 		if strings.EqualFold(l, want) {
@@ -1976,9 +1988,19 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		continued bool
 		// stored is a text the server sends once the fills of priority_members and issue_resolved
 		// read done, which the rows read after every other row, with the fills recorded done.
-		stored   bool
+		stored bool
+		// ordered is a text of another order than the status order (v2Order), read by
+		// orderCreds alone, a reader who reads PB and one who does not: its arms are its text's
+		// in the status order, which every credential reads. A stored one is also read with
+		// priority= and advances=, which alone reach a stored text.
+		ordered bool
+		// refused is read with the listener down, so the roster judges no route: a reader for whom
+		// expected holds a routed open issue is answered 503 ENVOY_UNAVAILABLE, and any other an
+		// empty page.
+		refused  bool
 		expected func(c accessCred) []storedIssueMeta
 	}
+	orderCreds := []accessCred{creds[0], creds[2]}
 	filterOracle := func(c accessCred, pred func(storedIssueMeta) bool) []storedIssueMeta {
 		var out []storedIssueMeta
 		for _, m := range issues {
@@ -2170,6 +2192,53 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			})
 		}
 	}
+	// Every text but a count's and a changed_after set's is written in each order (v2Order): its row
+	// read with sort= answers that row's issues in that order. A plain page with route_status in
+	// the one board order is cut in SQL, reading the routed keys and count; where the roster cannot
+	// judge, it reads the routes in that order, and with a routed open issue in view each reader is
+	// refused as in the status order. A plain unpinned page in the one board order that names no
+	// project reads over every project for the member, who sees both projects, and its text over the
+	// projects named reads them named, PA and PB.
+	bothProjects := url.Values{"project": {corpus.PublicProject, corpus.PrivateProject}}.Encode()
+	for _, row := range slices.Clone(inventory) {
+		if row.changedAfter || strings.HasSuffix(row.name, "_count") || strings.HasSuffix(row.name, "_counted_keys") {
+			continue
+		}
+		for _, o := range []struct {
+			order   v2Order
+			query   string
+			compare func(a, b storedIssueMeta) int
+		}{
+			{v2OrderStatusReversed, "sort=-status", func(a, b storedIssueMeta) int { return oracleCompareIssues(b, a) }},
+			{v2OrderRank, "sort=rank", oracleCompareRank},
+			{v2OrderRankReversed, "sort=-rank", func(a, b storedIssueMeta) int { return oracleCompareRank(b, a) }},
+		} {
+			target := withQuery(row.target, o.query)
+			expected := func(c accessCred) []storedIssueMeta {
+				ordered := slices.Clone(row.expected(c))
+				slices.SortStableFunc(ordered, o.compare)
+				return ordered
+			}
+			scope, routes := strings.CutSuffix(row.name, "_routes")
+			plainRoutes := routes && strings.HasPrefix(row.name, "plain") && !row.pinned
+			names := []string{row.name + o.order.name()}
+			if plainRoutes && o.order.rank() {
+				names = []string{scope + "_routed_keys" + o.order.name(), scope + "_routed_count"}
+				inventory = append(inventory, textRow{name: row.name + o.order.name(), target: target, refused: true, expected: row.expected})
+			}
+			everyProject := o.order.rank() && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
+			for _, name := range names {
+				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, ordered: true, expected: expected}
+				if everyProject && !strings.HasSuffix(name, "_count") {
+					every := ordered
+					every.name = "plain_every_project_" + strings.TrimPrefix(name, "plain_")
+					inventory = append(inventory, every)
+					ordered.target = withQuery(target, bothProjects)
+				}
+				inventory = append(inventory, ordered)
+			}
+		}
+	}
 
 	// The key statements of a first page with continuation=true (dispatch://INFRA-7641 plan section
 	// 4): one for each set of filters other than changed_after, pinned or not, in each form of the
@@ -2302,7 +2371,11 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			if row.continued && isKeyStatementName(row.name) {
 				requireKeyStatementTerms(t, row.name, wantSQL)
 			}
-			for _, cred := range creds {
+			rowCreds := creds
+			if row.ordered || row.refused {
+				rowCreds = orderCreds
+			}
+			for _, cred := range rowCreds {
 				t.Run(cred.name, func(t *testing.T) {
 					if row.pinned && !cred.hasPerson {
 						resp := cred.send(row.target)
@@ -2346,11 +2419,25 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 							}
 						}
 					}
+					if row.refused {
+						roster.down.Store(true)
+						resp := cred.send(row.target)
+						roster.down.Store(false)
+						sawText()
+						if len(row.expected(cred)) == 0 {
+							if page := decodeBody[issueListPageV2](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
+								t.Fatalf("%s as %s with the listener down: status=%d body=%s, want an empty page", row.target, cred.name, resp.Code, resp.Body.String())
+							}
+						} else if code, _ := refusalOf(t, resp); resp.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
+							t.Fatalf("%s as %s with the listener down: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", row.target, cred.name, resp.Code, resp.Body.String())
+						}
+						return
+					}
 					got, total := read(row.target)
 					want := row.expected(cred)
 					hold(row.target, got, total, want)
 					defer sawText()
-					if !priorityCreds[cred.name] {
+					if !priorityCreds[cred.name] || (row.ordered && !row.stored) {
 						return
 					}
 					// A key statement's row whose target names priority= or advances= already reads
