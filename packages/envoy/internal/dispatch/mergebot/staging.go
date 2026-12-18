@@ -77,7 +77,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
-	if finishesLanding(b.Modes.Of(repo)) {
+	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand && b.landingAllowed(repo) {
 		b.sweepUnmergedChecks(ctx, repo)
 	}
 	cache := causeCache{}
@@ -262,6 +262,9 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
 	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
+		if mode == ModeLand && !b.landingAllowed(s.Repo) {
+			return false, nil
+		}
 		return b.landStaging(ctx, s)
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)

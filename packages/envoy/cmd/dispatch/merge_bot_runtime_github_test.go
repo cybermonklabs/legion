@@ -244,8 +244,11 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == "/graphql":
 		return h.graphQL(body)
 	case path == runtimeRepoPath+"/rules/branches/main":
-		// The cutover ruleset's checks: merge-bot, the bot's own, beside CI's.
-		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}, map[string]any{"context": "pr-title"}, map[string]any{"context": "merge-bot"}}}}})
+		// The cutover ruleset's checks, each from its one App: merge-bot from the bot's own, beside
+		// CI's from GitHub Actions, and no merge_queue rule. Land mode lands only under these rules.
+		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
+			map[string]any{"context": "ci-ok", "integration_id": 15368}, map[string]any{"context": "pr-title", "integration_id": 15368},
+			map[string]any{"context": "merge-bot", "integration_id": mergebot.MergeBotApp}}}}})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/git/ref/heads/"):
 		branch := strings.TrimPrefix(path, runtimeRepoPath+"/git/ref/heads/")
 		sha, err := h.bareGit("rev-parse", "--verify", "--quiet", "refs/heads/"+branch)

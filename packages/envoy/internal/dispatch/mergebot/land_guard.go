@@ -20,3 +20,12 @@ const MergeBotApp int64 = 5341240
 func rulesetCutOver(s mergewindow.Snapshot) bool {
 	return s.Rules.Read && !s.Rules.MergeQueue && slices.Contains(s.Rules.CheckApps[mergewindow.BotCheckRunName], MergeBotApp)
 }
+
+// landingAllowed is whether land mode may post a merge-bot check or merge in repo now: the rules of
+// the window read the bot last took for repo are cut over (rulesetCutOver). A repository with no
+// such read is not. The passed staging stays in flight meanwhile, and the group the bot records
+// says why (WaitsRulesetNotCutOver).
+func (b *Bot) landingAllowed(repo string) bool {
+	seen, judged := b.latest[repo]
+	return judged && rulesetCutOver(seen.snapshot)
+}
