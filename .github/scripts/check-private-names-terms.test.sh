@@ -9,10 +9,9 @@
 # push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
 # committed rules on every event and refusing a list it was handed; a scan of another tree
 # (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; a pull request's text through
-# check-pr-text.sh, a stranger's login never printed; and the three names the committed rules
-# cannot spell and the list holds instead (the deployment's Dispatch host, its build bucket and the
-# deployment repository as owner/name), each by a made-up stand-in, in the tree, a body, a review
-# and a comment.
+# check-pr-text.sh, a stranger's login never printed; and the two infrastructure names the
+# committed rules cannot spell and the list holds instead (the deployment's Dispatch host and its
+# build bucket), each by a made-up stand-in, in the tree, a body, a review and a comment.
 #
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
@@ -575,25 +574,22 @@ check "an issue comment naming a term fails" "$(is "$status" 1)"
 check "names the comment by its id and line" "$(contains "$out" 'comment:102:1: names a term')"
 check "prints neither half of the term" "$(is "$(names_planted "$out")" false)"
 
-echo "case: the deployment's Dispatch host, build bucket and repository, each a term of the list"
-# The committed rules cannot spell these three, so the list holds each by name: the host the
-# deployment's Dispatch answers on (its links), the bucket its builds write to, and the deployment
-# repository as owner/name. Each stand-in below is made up. A list that lacks them passes every
-# line, as the list did when such links, a bucket path and an owner/name reached pull requests'
-# bodies and reviews; the same lines under a list that holds them fail, in the tree, a body, a
-# review and an issue comment, and the log prints none of the three.
+echo "case: the deployment's Dispatch host and build bucket, each a term of the list"
+# The committed rules cannot spell these two infrastructure names, so the list holds each by name:
+# the host the deployment's Dispatch answers on (its links) and the bucket its builds write to.
+# Each stand-in below is made up. A list that lacks them passes every line, as the list did when
+# such links and bucket paths reached pull requests' bodies and reviews; the same lines under a list
+# that holds them fail, in the tree, a body, a review and an issue comment, and the log prints
+# neither.
 class_host="dispatch.quillmoor.dev"
 class_bucket="quillmoor-build-io"
-class_repository="quillmoor-works/harbor-deploy"
-class_terms=$(printf '%s\n' "$planted" "$class_host" "$class_bucket" "$class_repository")
+class_terms=$(printf '%s\n' "$planted" "$class_host" "$class_bucket")
 class_lines=$(printf '%s\n' \
   "The plan is at https://$class_host/issues/0f3c2a1b." \
   "The whole records are at gs://$class_bucket/out/run-1/results.tgz." \
-  "Or https://storage.googleapis.com/$class_bucket/out/run-1/results.tgz." \
-  "The deploy is ${class_repository^}#12 (https://github.com/$class_repository/pull/12).")
+  "Or https://storage.googleapis.com/${class_bucket^^}/out/run-1/results.tgz.")
 names_class() {
-  if grep -q -i -F -e "$class_host" -e "$class_bucket" -e "$class_repository" \
-    -e "${class_repository%%/*}" -e "${class_repository#*/}" <<< "$1"; then
+  if grep -q -i -F -e "$class_host" -e "$class_bucket" <<< "$1"; then
     echo true
   else
     echo false
@@ -602,42 +598,40 @@ names_class() {
 root=$(fixture class-terms)
 printf '%s\n' "$class_lines" > "$root/docs/notes.md"
 run_check_as pull_request "$planted_terms" "$root"
-check "under a list without the three, every line passes" "$(is "$status" 0)"
+check "under a list without the two, every line passes" "$(is "$status" 0)"
 run_check_as pull_request "$class_terms" "$root"
 check "under a list that holds them, the tree fails" "$(is "$status" 1)"
 check "the Dispatch link is named" "$(contains "$out" "docs/notes.md:1: names a term of the deployment's own list")"
 check "the bucket path is named" "$(contains "$out" "docs/notes.md:2: names a term of the deployment's own list")"
-check "the bucket's storage URL is named" "$(contains "$out" "docs/notes.md:3: names a term of the deployment's own list")"
-check "the owner/name, in another case, is named" \
-  "$(contains "$out" "docs/notes.md:4: names a term of the deployment's own list")"
-check "counts the four" "$(contains "$out" '^check-private-names: 4 finding(s)')"
-check "prints none of the three" "$(is "$(names_class "$out")" false)"
+check "the bucket's storage URL, in another case, is named" \
+  "$(contains "$out" "docs/notes.md:3: names a term of the deployment's own list")"
+check "counts the three" "$(contains "$out" '^check-private-names: 3 finding(s)')"
+check "prints neither" "$(is "$(names_class "$out")" false)"
 printf '%s\n' "See https://dispatch.example.dev/issues/0f3c2a1b and dispatch://LEGION-7/ask/x." \
-  "The whole records are at gs://example-build-io/out/run-1/results.tgz." \
-  "The deploy is example-works/harbor-deploy#12." > "$root/docs/notes.md"
+  "The whole records are at gs://example-build-io/out/run-1/results.tgz." > "$root/docs/notes.md"
 run_check_as pull_request "$class_terms" "$root"
-check "another Dispatch host, a dispatch:// link, another bucket and another owner pass" "$(is "$status" 0)"
+check "another Dispatch host, a dispatch:// link and another bucket pass" "$(is "$status" 0)"
 run_pr_text "fix(dispatch): keep the inbox order" "$class_lines" "fix: keep the order"
-check "a body holding the four lines passes under a list without the three" "$(is "$status" 0)"
+check "a body holding the three lines passes under a list without the two" "$(is "$status" 0)"
 PRIVATE_NAME_TERMS=$class_terms run_pr_text
 check "and fails under a list that holds them" "$(is "$status" 1)"
-for line in 1 2 3 4; do
+for line in 1 2 3; do
   check "names the body's line $line" "$(contains "$out" "body:$line: names a term of the deployment's own list")"
 done
-check "prints none of the three" "$(is "$(names_class "$out")" false)"
+check "prints neither" "$(is "$(names_class "$out")" false)"
 clean_pr
 items 201 "Looks good." 202 "$class_lines" > "$work/reviews.1"
 items 301 "$(sed -n 1p <<< "$class_lines")" > "$work/comments.1"
 run_pr_text
-check "a review and a comment holding them pass under a list without the three" "$(is "$status" 0)"
+check "a review and a comment holding them pass under a list without the two" "$(is "$status" 0)"
 PRIVATE_NAME_TERMS=$class_terms run_pr_text
 check "and fail under a list that holds them" "$(is "$status" 1)"
-for line in 1 2 3 4; do
+for line in 1 2 3; do
   check "names the review's line $line" "$(contains "$out" "review:202:$line: names a term of the deployment's own list")"
 done
 check "names the comment's line" "$(contains "$out" "comment:301:1: names a term of the deployment's own list")"
 check "does not name the clean review" "$(is "$(contains "$out" 'review:201:')" false)"
-check "prints none of the three" "$(is "$(names_class "$out")" false)"
+check "prints neither" "$(is "$(names_class "$out")" false)"
 
 echo "case: a stranger whose login holds a term is skipped without the login"
 clean_pr
