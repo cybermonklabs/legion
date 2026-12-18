@@ -448,9 +448,9 @@ func TerminalStatusState(state string) bool {
 // the record does not keep (TerminalStatusState): a pending status is never recorded, so a newer
 // pending status leaves the recorded one in place.
 //
-// Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
-// GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
-// carries no pull request, and the listener drops it.
+// Its callers are the CI reconcile's githubRepoStatusObservation and the intake's head reads
+// (GithubStatusObservation), for each status of GET /repos/{owner}/{repo}/commits/{sha}/status. No
+// webhook maps a status: GitHub's status event carries no pull request, and the listener drops it.
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)
@@ -461,6 +461,21 @@ func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool)
 	obs.URL = truncateWithEllipsis(obs.URL, maxEnvelopeTextRunes)
 	obs.Description = truncateWithEllipsis(obs.Description, maxEnvelopeTextRunes)
 	return obs, true
+}
+
+// GithubStatusObservation maps one commit status object, in the shape GitHub's REST answer
+// GET /repos/{owner}/{repo}/commits/{ref}/status lists each status in (context, state, created_at,
+// target_url, description), to the observation the CI store records under owner/repo, pull request
+// number and head sha, as NormalizeStatusObservation keeps it. The sha and the number come from the
+// caller, because a listed status carries neither. The intake's head reads (internal/intake/reads)
+// read statuses as such objects.
+func GithubStatusObservation(object map[string]any, owner, repo, number, sha string) (StatusObservation, bool) {
+	return NormalizeStatusObservation(StatusObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: sha,
+		Context: stringValue(object["context"]), State: stringValue(object["state"]),
+		CreatedAt: stringValue(object["created_at"]), URL: stringValue(object["target_url"]),
+		Description: stringValue(object["description"]),
+	})
 }
 
 // LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.

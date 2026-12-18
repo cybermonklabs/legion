@@ -618,7 +618,7 @@ func TestIdentifiedNonVerifyClaimTakeoverPreservesIdentityAndFencesEarlierHolder
 			t.Errorf("delayed holder MarkSettled = (%t, %v); want false, nil", marked, err)
 		}
 	}}
-	zb.pass(pubB, logging.New("b"), takeoverNow)
+	zb.pass(t.Context(), pubB, logging.New("b"), takeoverNow)
 	if !checkedFence || pubB.count() != 1 {
 		t.Fatalf("takeover pass checkedFence=%t pubB.count=%d; want true and 1", checkedFence, pubB.count())
 	}
@@ -676,7 +676,7 @@ func TestUnidentifiedNonVerifyLegacyClaimReclaimsWithGenerationAdvance(t *testin
 	restarted := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	waitHeadCached(t, func(st State) bool { return st.Claim != nil && st.Claim.ID == "" }, restarted)
 	z, pub := testSummarizer(restarted, debounce), &recPub{}
-	z.pass(pub, logging.New("restarted"), now)
+	z.pass(t.Context(), pub, logging.New("restarted"), now)
 	reclaimed, _ := recordRunsStored(t, restarted)
 	if reclaimed.Claim != nil || reclaimed.Generation <= legacy.Generation || pub.count() != 0 {
 		t.Fatalf("reclaim pass left state %+v and %d publications; want unclaimed generation past %d and 0 publications",
@@ -684,7 +684,7 @@ func TestUnidentifiedNonVerifyLegacyClaimReclaimsWithGenerationAdvance(t *testin
 	}
 
 	waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.Generation == reclaimed.Generation }, restarted)
-	z.pass(pub, logging.New("restarted"), now)
+	z.pass(t.Context(), pub, logging.New("restarted"), now)
 	settled, _ := recordRunsStored(t, restarted)
 	if pub.count() != 1 || !settled.SettledEmitted || settled.Claim != nil || settled.Generation <= legacy.Generation {
 		t.Fatalf("post-reclaim settlement left %d publications and state %+v; want 1 publication at generation past %d",
@@ -844,7 +844,7 @@ func TestAFailedPublicationKeepsItsClaimAndPublishesAgainUnderTheSameIdentity(t 
 		// B finds A's claim fresh and leaves it: no takeover and no publication within its window.
 		waitHeadCached(t, func(st State) bool { return st.Claim != nil && st.Claim.ID == claimedA.Claim.ID }, b)
 		zb := testSummarizer(b, debounce)
-		zb.pass(stream, logging.New("b"), now)
+		zb.pass(t.Context(), stream, logging.New("b"), now)
 		if fresh, _ := recordRunsStored(t, b); len(stream.copies()) != 1 || !reflect.DeepEqual(fresh.Claim, claimedA.Claim) {
 			t.Fatalf("within A's claim's window B left claim %+v and the stream holds %d copies; want A's claim %+v untouched and one copy",
 				fresh.Claim, len(stream.copies()), claimedA.Claim)
@@ -871,7 +871,7 @@ func TestAFailedPublicationKeepsItsClaimAndPublishesAgainUnderTheSameIdentity(t 
 				t.Errorf("A's delayed MarkSettled = (%t, %v); want false, nil", marked, err)
 			}
 		})
-		zb.pass(stream, logging.New("b"), takeoverNow)
+		zb.pass(t.Context(), stream, logging.New("b"), takeoverNow)
 		if !checkedFence {
 			t.Fatal("B published nothing once A's claim ran out")
 		}
@@ -891,12 +891,12 @@ func TestAFailedPublicationKeepsItsClaimAndPublishesAgainUnderTheSameIdentity(t 
 		stream := &storingThenFailingPub{fails: 1}
 		h.fake.Set(h.lapse)
 		now := h.lapse.UnixMilli()
-		zb.pass(stream, logging.New("b"), now)
+		zb.pass(t.Context(), stream, logging.New("b"), now)
 		h.requireTakenAgain(t, zb, b, "B's takeover")
 		waitB, _ := waiting(zb)
 
 		answer(t, h.writer, h.request, h.s, b)
-		zb.pass(stream, logging.New("b"), now)
+		zb.pass(t.Context(), stream, logging.New("b"), now)
 		kept, _ := recordRunsStored(t, b)
 		if len(stream.copies()) != 1 || kept.SettledEmitted || kept.Generation != h.claimed.Generation ||
 			!kept.Claim.sameHolder(waitB.claimID, waitB.generation, waitB.claimedAt) || kept.Claim.ID != h.claimed.Claim.ID {
@@ -919,18 +919,18 @@ func TestAFailedPublicationKeepsItsClaimAndPublishesAgainUnderTheSameIdentity(t 
 		if marked, err := h.s.MarkSettled(verifyRecordKey, h.claimed); err != nil || marked {
 			t.Fatalf("A's delayed MarkSettled = (%t, %v); want false, nil", marked, err)
 		}
-		h.z.pass(h.pub, logging.New("a"), now)
+		h.z.pass(t.Context(), h.pub, logging.New("a"), now)
 		if h.pub.count() != 0 {
 			t.Fatalf("A published %d settlements on the claim B took over", h.pub.count())
 		}
 
 		// B's wait is due again only at authorizationRetry: a pass before then publishes nothing.
-		zb.pass(stream, logging.New("b"), now)
+		zb.pass(t.Context(), stream, logging.New("b"), now)
 		if len(stream.copies()) != 1 {
 			t.Fatalf("B published again before authorizationRetry: the stream holds %d copies", len(stream.copies()))
 		}
 		h.fake.Advance(authorizationRetry)
-		zb.pass(stream, logging.New("b"), h.fake.Now().UnixMilli())
+		zb.pass(t.Context(), stream, logging.New("b"), h.fake.Now().UnixMilli())
 		requireOneSettlementIdentity(t, stream.copies(), 2, "B's failed copy and its retry")
 		settled, _ := recordRunsStored(t, b)
 		if !settled.SettledEmitted || settled.Claim != nil || settled.Generation != h.claimed.Generation || settled.SettledHash != h.claimed.Hash() {
@@ -971,7 +971,7 @@ func TestIdentifiedVerifyClaimPublishCrashRecoveryPreservesIdentityAndFencesEarl
 	h.fake.Set(h.lapse)
 	lapseNow := h.lapse.UnixMilli()
 
-	z.pass(pub, logging.New("restarted"), lapseNow)
+	z.pass(t.Context(), pub, logging.New("restarted"), lapseNow)
 	h.requireTakenAgain(t, z, restarted, "the restarted listener's takeover after publish-before-mark crash")
 
 	// Delayed earlier holder is fenced before the second holder even marks the settlement.
@@ -986,7 +986,7 @@ func TestIdentifiedVerifyClaimPublishCrashRecoveryPreservesIdentityAndFencesEarl
 	}
 
 	// Next pass checks the adopted surviving verify request, sees the existing answer, and republishes.
-	z.pass(pub, logging.New("restarted"), lapseNow)
+	z.pass(t.Context(), pub, logging.New("restarted"), lapseNow)
 	if pub.count() != 1 {
 		t.Fatalf("restarted verify-on holder published %d settlements, want 1", pub.count())
 	}
@@ -1046,10 +1046,10 @@ func TestARecreatedRecordUsesANewSettlementIdentity(t *testing.T) {
 				readyHead(t, s)
 				waitHeadCached(t, func(st State) bool { return st.Claim == nil && !st.SettledEmitted }, s)
 				z, now := testSummarizer(s, 0), fake.Now().UnixMilli()
-				z.pass(pub, logging.New("test"), now)
+				z.pass(t.Context(), pub, logging.New("test"), now)
 				if verify {
 					answer(t, writer, asked(t, z), s)
-					z.pass(pub, logging.New("test"), now)
+					z.pass(t.Context(), pub, logging.New("test"), now)
 				}
 				settled, _ := recordRunsStored(t, s)
 				if pub.count() != settlements || len(claims) != settlements || !claims[settlements-1].ownBasis() ||
@@ -1101,7 +1101,7 @@ func TestAnOlderWritersRewriteAfterAFailedPublicationKeepsTheSettlementIdentity(
 	fake.Advance(2 * debounce)
 	z := testSummarizer(s, debounce)
 	stream := &storingThenFailingPub{fails: 1}
-	z.pass(stream, logging.New("test"), fake.Now().UnixMilli())
+	z.pass(t.Context(), stream, logging.New("test"), fake.Now().UnixMilli())
 	claimed, _ := recordRunsStored(t, s)
 	if len(stream.copies()) != 1 || claimed.SettledEmitted || !claimed.Claim.ownBasis() {
 		t.Fatalf("the first pass stored %d copies and left record %+v; want one copy and a claim of this build's basis kept, unsettled",
@@ -1164,7 +1164,7 @@ func TestAnOlderWritersRewriteAfterAFailedPublicationKeepsTheSettlementIdentity(
 				held.Generation, held.Claim, claimed.Claim.ID, claimed.Generation)
 		}
 	})
-	z.pass(stream, logging.New("test"), fake.Now().UnixMilli())
+	z.pass(t.Context(), stream, logging.New("test"), fake.Now().UnixMilli())
 	if !checked {
 		t.Fatal("no retry was published once the kept claim ran out")
 	}
@@ -1218,7 +1218,7 @@ func TestAnOlderBuildsVerifyClaimIsReclaimedAndSettledAtANewGeneration(t *testin
 
 	z := testSummarizer(s, 0)
 	now := fake.Now().UnixMilli()
-	z.pass(stream, logging.New("test"), now)
+	z.pass(t.Context(), stream, logging.New("test"), now)
 	reclaimed, _ := recordRunsStored(t, s)
 	if reclaimed.Claim != nil || reclaimed.Generation <= older.Generation || stream.count() != 1 {
 		t.Fatalf("the first pass over the older build's lapsed claim left generation %d, claim %+v and %d stored copies; want the claim reclaimed past generation %d and only the older copy",
@@ -1231,9 +1231,9 @@ func TestAnOlderBuildsVerifyClaimIsReclaimedAndSettledAtANewGeneration(t *testin
 		published, _ := recordRunsStored(t, s)
 		publishedUnder = published.Claim
 	}
-	z.pass(stream, logging.New("test"), now)
+	z.pass(t.Context(), stream, logging.New("test"), now)
 	answer(t, writer, asked(t, z), s)
-	z.pass(stream, logging.New("test"), now)
+	z.pass(t.Context(), stream, logging.New("test"), now)
 	settled, _ := recordRunsStored(t, s)
 	if stream.count() != 2 || !publishedUnder.ownBasis() || publishedUnder.Generation != reclaimed.Generation ||
 		!settled.SettledEmitted || settled.Claim != nil || settled.Generation != reclaimed.Generation {

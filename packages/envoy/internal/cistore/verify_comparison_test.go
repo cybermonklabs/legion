@@ -28,7 +28,7 @@ func TestVerifyComparisonDistinguishesAuthorizedReplayFromRefusal(t *testing.T) 
 	writer := dispatchWriter(t, conn)
 	readyHead(t, store)
 	z := testSummarizer(store, 0)
-	z.pass(&recPub{}, logging.New("test"), fake.Now().UnixMilli())
+	z.pass(t.Context(), &recPub{}, logging.New("test"), fake.Now().UnixMilli())
 	request := comparisonRequest(t, writer)
 	if outcome, err := writer.MarkVerifyComparison(t.Context(), request); err != nil || outcome != VerifyComparisonRecorded {
 		t.Fatalf("eligible comparison = %v, %v", outcome, err)
@@ -52,7 +52,7 @@ func TestVerifyComparisonChecksItsCapturedClaimInsideEveryCAS(t *testing.T) {
 			writer := dispatchWriter(t, conn)
 			readyHead(t, store)
 			z := testSummarizer(store, 0)
-			z.pass(&recPub{}, logging.New("test"), fake.Now().UnixMilli())
+			z.pass(t.Context(), &recPub{}, logging.New("test"), fake.Now().UnixMilli())
 			request := comparisonRequest(t, writer)
 			var once sync.Once
 			var changeErr error
@@ -98,7 +98,7 @@ func TestVerifyComparisonDoesNotRecreateAMissingRecord(t *testing.T) {
 	writer := dispatchWriter(t, conn)
 	readyHead(t, store)
 	z := testSummarizer(store, 0)
-	z.pass(&recPub{}, logging.New("test"), fake.Now().UnixMilli())
+	z.pass(t.Context(), &recPub{}, logging.New("test"), fake.Now().UnixMilli())
 	request := comparisonRequest(t, writer)
 	if err := writer.store.kv().Delete(verifyRecordKey); err != nil {
 		t.Fatal(err)

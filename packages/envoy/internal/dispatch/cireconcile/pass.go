@@ -707,6 +707,8 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	r.checkApp(ctx)
 	var rest []unreadHead
 	var where string
+	// The heads whose record checkExpired found gone; none under Covered, which checks no expiry.
+	var expired map[headKey]unreadHead
 	if err != nil {
 		// Under DISPATCH_CI_LOOPS=intake (Covered) the pass still repairs the CI-results runs an
 		// event missed, which writes Dispatch's own spec-check results and nothing of the CI
@@ -718,7 +720,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		marks := r.readMarks(ctx, writer, &c)
 		now := r.clock()
 		c.marks = r.besideMarks(now)
-		expired := r.checkExpired(ctx, writer, &c, true)
+		expired = r.checkExpired(ctx, writer, &c, true)
 		if hooks := r.hooks; hooks != nil && hooks.expiryChecked != nil {
 			hooks.expiryChecked()
 		}
