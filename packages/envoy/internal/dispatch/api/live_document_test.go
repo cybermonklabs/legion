@@ -638,8 +638,8 @@ func TestADocumentViewRefusesWhatTheTextReadRefuses(t *testing.T) {
 	for _, refusal := range []struct {
 		sub, what, artifactID, resume, want string
 	}{
-		{"missing", "an id no artifact holds", uuid.NewString(), "", apicode.ArtifactNotFound.V1Name()},
-		{"no-id", "a string that is no id", "not-an-id", "", apicode.ArtifactNotFound.V1Name()},
+		{"missing", "an id no artifact holds", uuid.NewString(), "", apicode.ArtifactTextNotFound.V1Name()},
+		{"no-id", "a string that is no id", "not-an-id", "", apicode.ArtifactTextNotFound.V1Name()},
 		{"file", "a file", file, "", apicode.NotDocument.V1Name()},
 		{"newer", "a document holding an element this build does not know", newer, "", apicode.DocNewerContent.V1Name()},
 		{"resume", "a readable document, with a resume", control, `{"since":"1"}`, "INVALID_FRAME"},

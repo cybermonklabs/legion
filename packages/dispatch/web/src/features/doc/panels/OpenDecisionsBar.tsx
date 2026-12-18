@@ -13,6 +13,7 @@ import {
 } from "../../../theme/shell-classes";
 import { blockFragment } from "../../refs/block-reference";
 import { PlainText } from "../../refs/plain-text";
+import { WHOLE_TEXT } from "../../refs/task-comments";
 import type { TextSource } from "../../refs/text-references";
 import { CONTROL_ON_PAGE, countChipClass } from "./panel-classes";
 
@@ -51,6 +52,7 @@ export function OpenDecisionsBar({
           The question is an ask block of this document, so a `#id` in it names a question
           of this document. */}
       <PlainText
+        taskComments={WHOLE_TEXT}
         markdown={openDecision.question}
         source={source}
         surface="document-open-decision"

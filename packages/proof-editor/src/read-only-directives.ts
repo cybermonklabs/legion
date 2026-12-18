@@ -38,9 +38,9 @@ function dropServerAttributes(nodes: MdastNode[], blockSchema: BlockSchema): voi
   }
 }
 
-function acceptedTypedBlock(blockSchema: BlockSchema | undefined) {
+function acceptedTypedBlock(blockSchema: BlockSchema | undefined, written = false) {
   return (node: MdastNode): boolean =>
-    blockSchema !== undefined && typedBlockRefusal(blockSchema, node) === undefined;
+    blockSchema !== undefined && typedBlockRefusal(blockSchema, node, written) === undefined;
 }
 
 /**
@@ -92,14 +92,24 @@ export function remarkReadOnlyDirectives(
  * while two builds serve it writes each block's from its ask's row (`rollWindowAskAttributes`), so
  * a pasted `state="answered"` is put back to the row's state once the paste settles, and once the
  * fleet is one build it takes them off the live tree, since the answer is held on the ask's node
- * alone. It runs after the mark plugins, so a block-level mark span is a mark node when the fit
- * check reads it.
+ * alone. (A past version is drawn from the tree its server read, through `setDocumentJSON`, and
+ * parses here no longer.) It runs after the mark plugins, so a block-level mark span is a mark
+ * node when the fit check reads it.
+ *
+ * `written` marks the parse of a write, the shared parser's (a paste, a suggestion's accept): it
+ * draws as its lines a typed block holding a value no write may set, such as a `minutes` value in
+ * the stored `<n>m` form or outside the bound (`typedBlockRefusal`). `setMarkdown`'s load is no
+ * write, so it reads every value a stored document may hold.
  */
-export function remarkLiveTypedBlocks(blockSchema: BlockSchema, getSchema: () => Schema) {
+export function remarkLiveTypedBlocks(
+  blockSchema: BlockSchema,
+  getSchema: () => Schema,
+  written = false
+) {
   validateBlockSchema(blockSchema);
   let decide: ReturnType<typeof remarkDecideTypedBlocks> | undefined;
   return (tree: MdastNode, file: { toString(): string }): void => {
-    decide ??= remarkDecideTypedBlocks(getSchema(), acceptedTypedBlock(blockSchema));
+    decide ??= remarkDecideTypedBlocks(getSchema(), acceptedTypedBlock(blockSchema, written));
     decide(tree, file);
   };
 }

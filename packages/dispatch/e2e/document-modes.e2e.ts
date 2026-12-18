@@ -464,7 +464,7 @@ test("R8: turning to a past version and back keeps one room and its unsent chara
 
   const editor = documentEditor(page);
   const typed = `${CURRENT_TEXT}${CHARACTER}`;
-  transport.holdClientFrames();
+  transport.holdClientFrames(() => true);
   await placeCaretAtEnd(editor);
   await page.keyboard.type(CHARACTER);
   await expect(editor.getByText(typed, { exact: true })).toBeVisible();

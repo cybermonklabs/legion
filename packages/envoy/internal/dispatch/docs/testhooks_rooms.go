@@ -176,6 +176,8 @@ type testHooks struct {
 	// and droppedNotices how many of each document's notices it has dropped.
 	droppingNotices map[string]bool
 	droppedNotices  map[string]int
+	// taskProgress is the task progress worker's state (testhooks_task_progress.go).
+	taskProgress *taskProgressWorker
 }
 
 // loadHold is one armed hold of a room's load: the first load to reach it waits there (held
@@ -217,6 +219,7 @@ func newTestHooks() *testHooks {
 		loadHolds:       make(map[string]*loadHold),
 		droppingNotices: make(map[string]bool),
 		droppedNotices:  make(map[string]int),
+		taskProgress:    newTaskProgressWorker(),
 	}
 }
 

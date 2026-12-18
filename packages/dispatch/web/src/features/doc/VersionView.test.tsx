@@ -7,11 +7,13 @@ import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { drawnDocument } from "../../__tests__/drawn-document";
 import { answerRequests } from "../../__tests__/network";
+import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
 import type { ArtifactVersionText, Definition, DisplayTree } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { FORMS, formTree } from "../refs/task-form-drawing-fixture";
 import { appKeymap } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
@@ -400,3 +402,33 @@ test.each([
     );
   }
 );
+
+// A past version is drawn from its tree (`DocumentView`), which draws a task form's comment as
+// nothing. So the view draws the version's tree whole and leaves it as it was: the task's box keeps
+// its state, no comment text shows, and a version with no reading draws its markdown the same way.
+for (const { checked, name } of FORMS) {
+  test(`VersionView draws the version's tree of ${name} whole, with the ${checked ? "ticked" : "unticked"} box and no comment text`, async () => {
+    const tree = formTree(name);
+    const before = structuredClone(tree);
+    const view = renderVersionView({ markdown: fixture(name).markdown, markdownTree: tree });
+    try {
+      const body = await drawnDocument();
+      expect(body.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(checked);
+      expect(body).not.toHaveTextContent("<!--");
+      expect(tree, "the version's tree reads as it did before").toEqual(before);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`VersionView draws a version of ${name} with no reading from its markdown, box and no comment text`, async () => {
+    const view = renderVersionView({ markdown: fixture(name).markdown, markdownTree: null });
+    try {
+      const body = await drawnDocument();
+      expect(body.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(checked);
+      expect(body).not.toHaveTextContent("<!--");
+    } finally {
+      view.unmount();
+    }
+  });
+}

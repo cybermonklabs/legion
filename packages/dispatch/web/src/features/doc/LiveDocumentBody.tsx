@@ -22,6 +22,7 @@ import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { FrameSizeContext } from "../issue-page/page-frame";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../margin/useMarginItems";
+import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import type { TextSource } from "../refs/text-references";
 import { keyTokens, useKeymap } from "../shell/keymap";
@@ -182,6 +183,10 @@ interface LiveDocumentBodyProps {
    *  (`ProofDocumentProps.insertMenus`). */
   insertMenus: boolean;
   isClosed: boolean;
+  /** The document's name and slug, which each row of edits this page saves names, so the row can
+   *  be named once the document is gone. */
+  artifactName: string;
+  artifactSlug: string;
   login: string;
   onAskAnswered: AskAnswered;
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
@@ -205,6 +210,8 @@ interface LiveDocumentBodyProps {
 
 export function LiveDocumentBody({
   artifactId,
+  artifactName,
+  artifactSlug,
   blockAsks,
   blockMarks,
   cancelEditorFocus,
@@ -468,6 +475,7 @@ export function LiveDocumentBody({
     pending,
     readmit,
     schemaReadOnly,
+    syncGivenUp,
   } = useLiveDocument({
     access: editorAccess,
     artifactId,
@@ -479,6 +487,17 @@ export function LiveDocumentBody({
       onEditorHandle(undefined);
     },
     root,
+    // Each row this page saves names the signed-in login, whose rows alone, with the rows of no
+    // login, it restores and counts, and the document, so the row can be named once the document
+    // is gone.
+    writer: {
+      document: {
+        issue: owner.kind === "issue" ? owner.key : null,
+        name: artifactName,
+        slug: artifactSlug,
+      },
+      login,
+    },
   });
   useEffect(() => pendingWaiter.follow(artifactId, pending), [artifactId, pending, pendingWaiter]);
   const { define, popover: definition } = useDocumentDefine(
@@ -557,6 +576,7 @@ export function LiveDocumentBody({
   }, [editor, highlightTerm, pastVersion]);
 
   const admissionHidesEditor = admission !== undefined && admission.kind !== "failed";
+  const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   // When the rail is drawn, leave 3rem for its 2.75rem button and a gap.
   const referenceItems =
     blockReferencesQuery.data?.map(({ id, count }) => ({
@@ -594,31 +614,41 @@ export function LiveDocumentBody({
             requirements={requirementCoverage.requirements}
           />
         )}
-        <DocumentReferences editor={editor} source={textSource} />
-        <DocumentRefPicker
-          editor={editor}
-          enabled={editorAccess(schemaReadOnly) === "edit"}
-          issueKey={owner.kind === "issue" ? owner.key : undefined}
-          project={owner.kind === "document" ? owner.project : undefined}
-        />
-        {askBlockHosts.map((host) => {
-          const blockId = String(host.node.attrs.blockId);
-          if (blockId === hostedBlockId) return null;
-          return (
-            <AskBlockCard
-              ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
-              freshness={freshness}
-              host={host}
-              inBody={false}
-              key={host.key}
-              onAnswered={onAskAnswered}
-              owner={owner.kind === "document" ? owner : undefined}
-              readOnly={isClosed || schemaReadOnly}
-              rowResolution={isClosed}
-              served={servedAsks.get(blockId)}
-            />
-          );
-        })}
+        {/* The link titles and the ask blocks read their records together, in reads of several
+            records (`ReadTogether`), let go once every link title has mounted
+            (`DocumentReferences`), unless the page stops waiting for the first sync that builds
+            the editor they mount in (`FIRST_SYNC_WAIT_MS`). */}
+        <ReadTogether
+          waiting={
+            !pastVersion && shownLoadError === undefined && !admissionHidesEditor && !syncGivenUp
+          }
+        >
+          <DocumentReferences editor={editor} source={textSource} />
+          <DocumentRefPicker
+            editor={editor}
+            enabled={editorAccess(schemaReadOnly) === "edit"}
+            issueKey={owner.kind === "issue" ? owner.key : undefined}
+            project={owner.kind === "document" ? owner.project : undefined}
+          />
+          {askBlockHosts.map((host) => {
+            const blockId = String(host.node.attrs.blockId);
+            if (blockId === hostedBlockId) return null;
+            return (
+              <AskBlockCard
+                ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+                freshness={freshness}
+                host={host}
+                inBody={false}
+                key={host.key}
+                onAnswered={onAskAnswered}
+                owner={owner.kind === "document" ? owner : undefined}
+                readOnly={isClosed || schemaReadOnly}
+                rowResolution={isClosed}
+                served={servedAsks.get(blockId)}
+              />
+            );
+          })}
+        </ReadTogether>
         <BlockReferenceRail
           items={referenceItems}
           onFilterBlock={(blockId) => marginRef.current.filterToBlock(blockId)}

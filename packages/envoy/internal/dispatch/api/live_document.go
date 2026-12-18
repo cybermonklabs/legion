@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The document view is one document's text token and editor count
@@ -130,11 +131,13 @@ func confirmsGone(err error) bool {
 }
 
 // deferredStreamer is the stream a document view writes through: a liveStreamer that also queues
-// deferred entries (liveStreamFrame.take). The stream the socket gives every kind it serves
-// (liveSubscriptionStream) is one.
+// deferred entries (liveStreamFrame.take) and names who its socket's upgrade resolved, whom the
+// view holds to the document's project (documentReadBy). The stream the socket gives every kind it
+// serves (liveSubscriptionStream) is one.
 type deferredStreamer interface {
 	liveStreamer
 	SendDeferred(ctx context.Context, take func() any) error
+	Caller() model.Actor
 }
 
 // startDocumentView checks a document view and starts its subscription. It refuses session_id,
@@ -168,15 +171,20 @@ func (s *server) startDocumentView(ctx context.Context, stream liveStreamer, sub
 }
 
 // runDocumentView is one document view's whole life: it refuses the view the access the text read
-// refuses, or joins the document's watch, and then queues the subscription's deferred entry each
-// time it is ready, until ctx ends or the subscription has been refused.
+// refuses, a document of a project its caller does not read among them, answered as a document
+// that does not exist (documentReadBy), and answers a document that does not exist as the text read
+// does (textNotFound), or joins the document's watch, and then queues the subscription's deferred
+// entry each time it is ready, until ctx ends or the subscription has been refused.
 func (s *server) runDocumentView(ctx context.Context, stream deferredStreamer, subscription *documentViewSub, artifactID string) {
 	artifact, err := textDocument(loadLiveArtifactRowByID(ctx, s.deps.Store.Pool, artifactID))
+	if err == nil {
+		err = s.documentReadBy(ctx, stream.Caller(), artifact.ID)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		subscription.refuse(documentViewRefusal(err))
+		subscription.refuse(documentViewRefusal(textNotFound(err)))
 		subscription.relay(ctx, stream)
 		return
 	}
@@ -457,7 +465,7 @@ func (w *documentWatch) woken(render bool) {
 // after the wake, until ctx ends. The reread is armed on the server's documentViewClock.
 func (w *documentWatch) run(ctx context.Context) {
 	s := w.hub.server
-	ctx, err := store.ForConcurrentRead(ctx)
+	ctx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		slog.Error("dispatch: a document view's watch could not mark its context for the pool", "artifact", w.artifactID, "error", err)
 		return

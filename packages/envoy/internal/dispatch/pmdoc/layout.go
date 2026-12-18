@@ -626,7 +626,7 @@ func (s *splicer) render(old int) bool {
 	if holdsFootnoteDefinition(node) {
 		return false
 	}
-	written, ends := asWrittenWithRunEnds(node)
+	written := asWritten(node)
 	class := markerClass(written)
 	other := s.markers.next(class)
 	if old >= 0 {
@@ -641,7 +641,7 @@ func (s *splicer) render(old int) bool {
 	r := s.r
 	r.otherListMarker = other
 	spans := r.spanBudget
-	r.breakLineHTML, r.runEnds = htmlOnBreakLines(node, written), ends
+	r.breakLineHTML = htmlOnBreakLines(node, written)
 	r.block(written, "")
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false

@@ -102,25 +102,25 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 		{"bare autolink", document(paragraph(link(bareURL), text(" b"))), []fragment{literal(bareURL + " b"), syntax("\n")}},
 		{"angle autolink", document(paragraph(link(angleURL), text(" b"))), []fragment{syntax("<"), literal(angleURL), syntax(">"), literal(" b"), syntax("\n")}},
 		{"trailing line feed in a quote", document(&Node{Type: "blockquote", Children: []*Node{paragraph(text("a\n "))}}), []fragment{
-			syntax("> "), spelled("a", ""), syntax("\n>"), spelled("&#32;"), syntax("\n"),
+			syntax("> "), spelled("a", ""), syntax("\n"), spelled("&#32;"), syntax("\n"),
 		}},
 		{"final hard breaks", document(paragraph(text("a"), hardBreak, hardBreak), paragraph(text("b"))), []fragment{
-			literal("a"), spelled("", ""), syntax("\n\n"), literal("b"), syntax("\n"),
+			literal("a"), spelled("\\\n", "\\\n"), syntax("\n\n"), literal("b"), syntax("\n"),
 		}},
 		{"final hard break in a heading", document(&Node{
 			Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{text("h"), hardBreak},
-		}), []fragment{syntax("## "), literal("h"), spelled(""), syntax("\n")}},
+		}), []fragment{literal("h"), spelled("\\\n"), syntax("\n---\n")}},
 		{"marker-only item over a sublist", document(&Node{Type: "bullet_list", Children: []*Node{{Type: "list_item", Children: []*Node{
 			paragraph(),
 			{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(2.0)}}, Children: []*Node{{Type: "list_item", Children: []*Node{paragraph(text("b"))}}}},
-		}}}}), []fragment{syntax("- \n  2. "), literal("b"), syntax("\n")}},
-		{"underscore delimiter on a marked space", document(paragraph(text(" ", emphasisMark("*")), text("!!", strongMark("*")))), []fragment{
-			syntax("_"), spelled("&#32;"), syntax("_**"), literal("!!"), syntax("**\n"),
+		}}}}), []fragment{syntax("- 2. "), literal("b"), syntax("\n")}},
+		{"delimiters around a marked space", document(paragraph(text(" ", emphasisMark("*")), text("!!", strongMark("*")))), []fragment{
+			syntax("*"), spelled("&#32;"), syntax("***"), literal("!!"), syntax("**\n"),
 		}},
-		{"astral reference after touching space-only marks", document(paragraph(
+		{"astral character after touching space-only marks", document(paragraph(
 			text(" ", Mark{Type: "strike_through"}), text("!", strongMark("*")), text("😀", emphasisMark("*")),
 		)), []fragment{
-			syntax("~~"), spelled("&#32;"), syntax("~~**"), literal("!"), syntax("***"), spelled("&#128512;"), syntax("*\n"),
+			syntax("~~"), spelled("&#32;"), syntax("~~**"), literal("!"), syntax("***"), literal("😀"), syntax("*\n"),
 		}},
 		{"starred spaces respelling", document(paragraph(
 			text(" ", emphasisMark("*")), text("d", strongMark("_"), emphasisMark("_")), text("!", emphasisMark("*")),
@@ -285,4 +285,14 @@ func TestRenderWithSourcesKeepsSegmentOrigins(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("source ranges in %q = %+v, want %+v", markdown, got, want)
 	}
+}
+
+// strongMark is a strong mark storing marker, as a transaction can set it.
+func strongMark(marker string) Mark {
+	return Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some(marker)}}}
+}
+
+// emphasisMark is an emphasis mark storing marker, as a transaction can set it.
+func emphasisMark(marker string) Mark {
+	return Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some(marker)}}}
 }

@@ -398,7 +398,7 @@ test("H15: losing and recovering the socket keeps the editor and its pending rep
   const editor = result.current.editor;
   act(() => f.fake.status("offline"));
   expect(result.current).toMatchObject({ phase: "built", connection: "offline", editor });
-  const initial = { count: 1, readOnly: false, rebuiltAt: undefined, stored: true };
+  const initial = { count: 1, kept: 0, readOnly: false, stored: true };
   act(() => f.fake.pending(initial));
   expect(result.current.pending.read()).toEqual(initial);
   const drained = { ...initial, count: 0 };
@@ -419,7 +419,7 @@ test("H22: the header gets a connected document's kept edits, their clearing by 
         count: 4,
         oldestAt: Date.now() - SEND_DEADLINE_MS + 1_000,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       };
       act(() => f.fake.pending(kept));
@@ -440,7 +440,7 @@ test("H22: the header gets a connected document's kept edits, their clearing by 
         header.getByText("4 edits saved in this browser, not confirmed by Dispatch yet.")
       ).toBeVisible();
 
-      const cleared = { count: 0, readOnly: false, rebuiltAt: undefined, stored: true };
+      const cleared = { count: 0, kept: 0, readOnly: false, stored: true };
       await act(async () => f.fake.pending(cleared));
       expect(hook.result.current.pending.read()).toEqual(cleared);
       expect(header.getByRole("status")).toHaveTextContent(/^connected$/u);
@@ -474,7 +474,7 @@ test.each([true, false])(
         const first = {
           count: 1,
           readOnly: false,
-          rebuiltAt: undefined,
+          kept: 0,
           stored: true,
           ...(timestamped ? { oldestAt: Date.now() } : {}),
         };

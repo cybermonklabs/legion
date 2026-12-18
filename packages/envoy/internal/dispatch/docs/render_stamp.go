@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // RenderStamp is the half of a version row's render stamp its writer holds in Go: the document
@@ -283,7 +283,7 @@ func (s *Service) storedTextSources(ctx context.Context, id string, read *stored
 	if err != nil || markdown != read.markdown {
 		return TextSources{}, false
 	}
-	if len(read.record) == 0 && !store.HoldsPooledConnection(ctx) && s.roomAtStoredText(id, read) {
+	if len(read.record) == 0 && !poolguard.HoldsPooledConnection(ctx) && s.roomAtStoredText(id, read) {
 		// Verify the durable stamp and latest version in the upsert's own snapshot. Between
 		// rendering and this statement another process can append or version the document.
 		_, err := s.store.Pool.Exec(ctx, `insert into artifact_version_sources (artifact_id, number, sources)

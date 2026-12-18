@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A text-keyed slot can fill several documents' trees. Each has its own live sources and only
@@ -92,7 +93,7 @@ func (r *displayTreeReader) resolveCurrentTextSources() {
 		}
 		reads = append(reads, reading{slot, sources, held})
 	}
-	canUseTable := !store.HoldsPooledConnection(r.ctx)
+	canUseTable := !poolguard.HoldsPooledConnection(r.ctx)
 	table := texttrees.For(r.server.deps.Store)
 	if canUseTable && len(keys) > 0 {
 		stored, err := table.ReadSourceKeys(r.ctx, keys)
@@ -141,7 +142,7 @@ func (r *displayTreeReader) resolveCurrentTextSources() {
 		read.sources = built.sources
 	})
 	if len(backfill) > 0 {
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(detachedFrom(r.ctx)), storeTreesTimeout)
+		ctx, cancel := context.WithTimeout(poolguard.ForConcurrentWorker(detachedFrom(r.ctx)), storeTreesTimeout)
 		err := table.StoreModeSources(ctx, backfill)
 		cancel()
 		if err != nil {

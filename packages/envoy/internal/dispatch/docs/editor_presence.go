@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Editor presence is how every envoy-dispatch process learns how many people edit a document on
@@ -148,7 +148,7 @@ func startEditorPresence(service *Service) *editorPresence {
 	if service.store == nil || service.store.Pool == nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	presence := &editorPresence{
 		service: service,
 		dirty:   make(map[string]struct{}),

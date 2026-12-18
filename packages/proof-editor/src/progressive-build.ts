@@ -53,9 +53,10 @@
  * tells a remote change from a reader's - the block-id stamp (`./editor/schema/block-ids.ts`)
  * and the ask content rule (`./ask-content.ts`) - reads the build as what it is, none of it is
  * undoable, and none of it is written back to the Yjs document. Each batch also carries
- * `DOCUMENT_LOAD_META`, as the transaction of `setMarkdown` and `setDocumentJSON` (`./lib.ts`)
- * does, because the build is a load of the document and not an edit of it: neither
- * prosemirror-tables' `fixTables` (`./table-editing.ts`) nor `./table-repair.ts` repairs a table
+ * `DOCUMENT_LOAD_META`, as `loadDocument` (`./document-load.ts`) marks the
+ * transaction of `setMarkdown` and `setDocumentJSON`, because the build is a
+ * load of the document and not an edit of it: neither prosemirror-tables'
+ * `fixTables` (`./table-editing.ts`) nor `./table-repair.ts` repairs a table
  * it brings. So a table with a header row alone keeps its empty body row, as every other reader
  * reads it, or no body row where the room holds none, the shape `relaxTableContentCheck` admits,
  * and the binding, which writes any difference between the editor and the fragment at its first
@@ -239,6 +240,9 @@ interface DOMObserver {
   /** Reads those changes, the ones its `MutationObserver` holds and has not delivered yet, and
    *  the page's selection where the editor has not read it yet, and dispatches what it finds. */
   flush(): void;
+  /** Reads now what its timer would read in 20 ms (`flushSoon`), which `flush` alone waits for;
+   *  with `always`, reads the page even when no such read waits (`patches/prosemirror-view`). */
+  forceFlush(always?: boolean): void;
   /** Stops and starts its listening to the page's selection, as ProseMirror's own drawing of
    *  the selection does around each write of it. */
   disconnectSelection(): void;
@@ -345,11 +349,11 @@ function parentOf(node: Node): Node | null {
  * `takeRecords`, and the move - and dispatches what it finds: the move in a transaction that
  * changes no document, the character as the reader's edit it is.
  *
- * The page is not read while a DOM change waits in the observer's `queue`, which ProseMirror
- * leaves there for a timer of its own: when it stops observing before its `MutationObserver`
- * has delivered a change (`DOMObserver.stop`), and when it puts a read off on purpose
- * (`flushSoon`). ProseMirror reads that queued change in a task of its own, as it would without
- * this read, while the write carries the selection the editor holds. Nor is it read while
+ * In an editable view, the page is not read while a DOM change waits in the observer's `queue`,
+ * which ProseMirror leaves there for a timer of its own: when it stops observing before its
+ * `MutationObserver` has delivered a change (`DOMObserver.stop`), and when it puts a read off on
+ * purpose (`flushSoon`). ProseMirror reads that queued change in a task of its own, as it would
+ * without this read, while the write carries the selection the editor holds. Nor is it read while
  * ProseMirror applies a DOM change: `flush` empties the queue, marks the range the change touched
  * in the document view and only then hands the change to `handleDOMChange`, so code that runs in
  * that call, such as an input rule's dispatch, finds the queue empty while the page holds text
@@ -357,18 +361,28 @@ function parentOf(node: Node): Node | null {
  * browser has not reported yet, and nothing else: another person's change arrives in a task of
  * its own, and by then ProseMirror's `MutationObserver` has delivered each DOM change the reader
  * made, at the end of the task that made it.
+ *
+ * A read-only view's `flush` reads no DOM change (`view.editable` guards that read), so there the
+ * read does not wait for one: `forceFlush` ends a pending 20 ms read, and `flush` empties the
+ * queue and reads the page's selection where both its ends lie in the view.
  */
 export function readThePage(view: EditorView): void {
-  if (!aDOMChangeIsInFlight(view)) domObserverOf(view).flush();
+  const observer = domObserverOf(view);
+  if (!view.editable) {
+    observer.forceFlush(true);
+    return;
+  }
+  if (!aDOMChangeIsInFlight(view)) observer.flush();
 }
 
 /** Whether a DOM change is in flight in `view`: waiting unread in its DOM observer's `queue`,
  *  where ProseMirror leaves it for a timer of its own (`readThePage` says when), or being applied,
  *  from the moment `flush` takes it off the queue and marks the range it touched in the document
  *  view (`markDirty`) until the redraw that follows. Meanwhile the page holds text the editor's
- *  document does not, so neither the page nor a position on it is read. The end of a composition
- *  marks the document view too (`clearComposition`), so this also answers true from then until
- *  that redraw. */
+ *  document does not, so in an editable view neither the page nor a position on it is read. The
+ *  end of a composition marks the document view too (`clearComposition`), so this also answers
+ *  true from then until that redraw. A read-only view reads no DOM change, so for it neither
+ *  `canReadTheCaret` nor `readThePage` asks this. */
 function aDOMChangeIsInFlight(view: EditorView): boolean {
   if (domObserverOf(view).queue.length > 0) return true;
   return !view.isDestroyed && docViewOf(view).dirty !== 0;
@@ -378,17 +392,25 @@ function aDOMChangeIsInFlight(view: EditorView): boolean {
  * Whether a plugin may read the reader's caret off the page into `view` now, with `readThePage`
  * or by reading the page's selection itself.
  *
- * Only while `view` is not destroyed. Only while the editor has the focus: an unfocused editor
- * holds no caret of the reader's on the page, and ProseMirror then writes no selection to the
- * page (`editorOwnsSelection`). Only while no composition is in progress, and no DOM change is in
- * flight, waiting in ProseMirror's DOM observer or being applied (`aDOMChangeIsInFlight`): the
- * page then holds text the document does not, so a position on the page may name another place
- * in the document. And a transaction dispatched during a composition writes its selection under
- * text the input method still holds, and the composition does not end as it would with no write
- * between (`afterTheComposition`).
+ * Only while `view` is not destroyed, and no composition is in progress: a transaction
+ * dispatched during a composition writes its selection under text the input method still holds,
+ * and the composition does not end as it would with no write between (`afterTheComposition`).
+ *
+ * An editable view holds the reader's caret on the page only while it has the focus, and
+ * ProseMirror writes no selection to an unfocused editable view (`editorOwnsSelection`); a read
+ * while a DOM change is in flight, waiting in ProseMirror's DOM observer or being applied
+ * (`aDOMChangeIsInFlight`), would read a position on page text the document does not hold. A
+ * read-only view is different: ProseMirror reads its selection without focus
+ * (`hasFocusAndSelection`) and writes it over the page's whenever the focus stands on an ancestor
+ * of the view (`editorOwnsSelection`), and its `flush` takes no DOM change, so `readThePage`
+ * drains its queue itself.
  */
 export function canReadTheCaret(view: EditorView): boolean {
-  return !view.isDestroyed && view.hasFocus() && !view.composing && !aDOMChangeIsInFlight(view);
+  if (view.isDestroyed || view.composing) return false;
+  // ProseMirror reads a read-only view's selection without focus (`hasFocusAndSelection`) and
+  // writes it over the page's unfocused too (`editorOwnsSelection`).
+  if (!view.editable) return true;
+  return view.hasFocus() && !aDOMChangeIsInFlight(view);
 }
 
 /**

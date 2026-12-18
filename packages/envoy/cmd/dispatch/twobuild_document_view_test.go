@@ -86,7 +86,7 @@ func startBesideBuilds(t *testing.T) (*twoBuilds, besidePairing) {
 	t.Helper()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
-	pairing := besidePairingOf(registeredProcessReportsEditors(t, builds.database, previous, builds.previousName(), 30*time.Second))
+	pairing := besidePairingOf(registeredProcessReportsEditors(t, builds.database, previous, builds.previousName()))
 	t.Logf("the %s is %s", builds.previousName(), pairing)
 	builds.startCurrent(t, nil)
 	return builds, pairing

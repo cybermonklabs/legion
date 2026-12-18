@@ -129,9 +129,8 @@ const (
 const convergeEntrySweep = 2 * time.Second
 
 // convergeOwedBound is how long a step waits for a task the daemon sends by itself. It outlasts
-// the longest wait either run can owe: the outbox's own retry backoff, which doubles to a minute
-// and is capped there (record.RetryBackoffMost), for a start row retry after run one's lock is
-// released, and one sweep period for run two.
+// the outbox's longest retry wait (64 seconds under fault.Backoff) for a start row retry after run
+// one's lock is released, and one sweep period for run two.
 const convergeOwedBound = 2 * time.Minute
 
 // phaseEntryConvergeLive is one run of the proof: the booted daemon, the one issue it drives, the
@@ -175,9 +174,9 @@ func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 	r.seed()
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = convergeWakeRate, convergeWakeBurst
 	r.boot(func(o *overrides) {
-		// The wall clock, in place of this package's still one (daemon.go's RealClock for a nil
-		// override): the launch the pacing holds runs when its timer fires, and a wake held on a
-		// clock whose timers never fire would never take its turn.
+		// The wall clock, in place of this package's still one (daemon_configuration.go's RealClock
+		// for a nil override): the launch the pacing holds runs when its timer fires, and a wake
+		// held on a clock whose timers never fire would never take its turn.
 		o.clock = nil
 		o.entrySweep = convergeEntrySweep
 	})
@@ -805,7 +804,7 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 // names from one the daemon has still to reach. No Go unit test reaches that on a booted daemon.
 func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {
 	t := r.t
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET /legion/v1/state = %d %s, want 200", status, body)
 	}

@@ -74,10 +74,14 @@ export interface AskCardProps {
   mode?: "answer" | "change";
   /** The pressed row's one chance to give its focus to the form opened in `change` mode. */
   takeInitialChangeFocus?: () => boolean;
+  /** Told each time a change of the answer from this card is over (`useAskAnswerForm`): Done
+   *  draws the change form in place of an ask's thread only while one is open. */
+  onChangeEnd?: () => void;
   /** Marks the ask's thread read through the shared thread read mark (`useMarkThreadRead`) once
    *  its newest write (the newest reply, or an answer given after every reply) has been on
    *  screen. Set only on the ask's own pages - its Conversation turn, its margin card, its
-   *  decision block - so the Inbox, its drawer and the Answers page start no unread-set reads. */
+   *  decision block - so the Inbox, Done among its views, and its drawer start no unread-set
+   *  reads. */
   markRead?: boolean;
   /** The host's freshness for identity and thread-read observers, else the app's defaults. */
   freshness?: EventFreshness;
@@ -132,6 +136,7 @@ export function AskCard({
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
+  onChangeEnd,
   markRead = false,
   freshness,
   unread,
@@ -152,6 +157,7 @@ export function AskCard({
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
     onAnswered,
+    onChangeEnd,
     readThread: nearScreen,
     takeInitialChangeFocus,
   });

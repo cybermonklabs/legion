@@ -1,4 +1,4 @@
-import type { DocumentConnection } from "@legion/proof-editor/transport";
+import type { ConnectionCallbacks, DocumentConnection } from "@legion/proof-editor/transport";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type RefObject,
@@ -12,18 +12,12 @@ import {
 
 import {
   isArtifactDeleted,
-  isArtifactNotFound,
   isDocumentNewerContent,
+  isDocumentRemoved,
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import {
-  type ConnectionState,
-  createPendingReports,
-  dropPendingEdits,
-  lastReadDeleteCount,
-  recordDeleteCount,
-} from "./connection";
+import { type ConnectionState, createPendingReports } from "./connection";
 import { liveTextQueryOptions } from "./document-queries";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { DocumentRuntime } from "./runtime";
@@ -39,8 +33,13 @@ type Phase =
   | "refused"
   | "failed";
 
+/** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
+ *  Proof schema the page offers to repair from markdown, a stored history that cannot load the page
+ *  offers to rebuild, content this build of Dispatch cannot read yet, which the page reads again on
+ *  its own, a document that is gone or deleted, whose saved edits the page shows, or any other
+ *  failure. */
 export interface AdmissionBlock {
-  readonly kind: "repair" | "rebuild" | "newer" | "failed";
+  readonly kind: "repair" | "rebuild" | "newer" | "removed" | "deleted" | "failed";
   readonly message: string;
 }
 
@@ -49,11 +48,21 @@ function admissionBlock(error: unknown): AdmissionBlock {
   if (isDocumentSchemaError(error)) return { kind: "repair", message };
   if (isDocumentUnloadable(error)) return { kind: "rebuild", message };
   if (isDocumentNewerContent(error)) return { kind: "newer", message };
+  if (isDocumentRemoved(error)) return { kind: "removed", message };
+  if (isArtifactDeleted(error)) return { kind: "deleted", message };
   return { kind: "failed", message };
 }
 
 const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
 const NEWER_CONTENT_RELOAD_MS = 60_000;
+
+/** How long after a document view starts loading, its admission's `/text` read and transport
+ *  import included, the page's reads wait for its first sync before they stop waiting for its first
+ *  wave of link titles (`ReadTogether`). A socket that connects and never syncs, or an admission that
+ *  never ends, would otherwise hold the margin's reads, which Dispatch answers over HTTP, for good. A
+ *  document that has synced by then holds them until its first wave mounts, however long its editor
+ *  takes to build. */
+export const FIRST_SYNC_WAIT_MS = 2_500;
 
 type EditorAccess = NonNullable<EditorOptions["access"]>;
 export type LiveEditorOptions = Omit<
@@ -67,6 +76,9 @@ interface UseLiveDocumentOptions {
   access(schemaReadOnly: boolean): EditorAccess;
   /** A change of builder identity reopens the editor. */
   editorOptions(connection: DocumentConnection): LiveEditorOptions;
+  /** The document and the signed-in login each row this page saves names, so the row's login
+   *  alone restores and counts it and the row can be named once the document is gone. */
+  writer: ConnectionCallbacks["writer"];
   onConstructed?(editor: Pick<EditorHandle, "view">): void;
   onBuilt?(editor: EditorHandle, connection: DocumentConnection): (() => void) | undefined;
   onTorndown?(): void;
@@ -86,6 +98,11 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
   const [loadError, setLoadError] = useState<string>();
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   const [editor, setEditor] = useState<EditorHandle>();
+  // Whether the page's reads have stopped waiting for this load's first sync: its connection went
+  // offline before it, or `FIRST_SYNC_WAIT_MS` passed without it. Its editor may then never come,
+  // so the page's reads stop waiting for this document's first wave (`ReadTogether`), and the
+  // provider's reconnect tries, which report `connecting` again, do not hold them again.
+  const [syncGivenUp, setSyncGivenUp] = useState(false);
   /** The editor is built and its room connected, so the room draws the current text. */
   const editorConnected = editor !== undefined && connection === "connected";
   const liveTextQuery = useQuery({
@@ -99,11 +116,27 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
   const schemaReadOnlyRef = useRef(false);
   const construction = useRef<EditorConstruction | undefined>(undefined);
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);
+  /** The live connection whose update the server refused, from that refusal until the teardown
+   *  after its drop: its editor takes no edit and it is not admitted again. */
+  const refusedConnection = useRef<DocumentConnection | undefined>(undefined);
   const readmitBlocked = useRef<(() => void) | undefined>(undefined);
   const readmit = useCallback(() => {
-    if (readmitBlocked.current !== undefined) readmitBlocked.current();
-    else connectionRef.current?.readmit();
+    if (readmitBlocked.current !== undefined) {
+      readmitBlocked.current();
+      return;
+    }
+    const live = connectionRef.current;
+    if (live !== undefined && live !== refusedConnection.current) live.readmit();
   }, []);
+  /** What the live editor of `socket` lets the reader do: nothing but read while the server has
+   *  refused an update of that connection (`refusedConnection`), else the host's access rule. */
+  const accessOf = useCallback(
+    (socket: DocumentConnection | undefined, readOnly: boolean): EditorAccess =>
+      socket !== undefined && socket === refusedConnection.current
+        ? "read"
+        : latest.current.access(readOnly),
+    []
+  );
 
   useEffect(() => {
     const parent = root.current;
@@ -112,7 +145,11 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     let mounted = true;
     let failed = false;
     let closeConnection: (() => void) | undefined;
+    // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
+    // Refusals of an update that changed nothing in the store, in a row since this effect began: a
+    // sync does not end the run, since each admission restores the same rows and is refused again.
+    let updateRefusals = 0;
     let newerReads = 0;
     let retryTimer: number | undefined;
     let status: ConnectionState = "connecting";
@@ -124,10 +161,19 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     setPhase("admitting");
     setConnection("connecting");
     pending.report(undefined);
+    pending.refused(undefined);
     setAdmission(undefined);
     setLoadError(undefined);
+    setSyncGivenUp(false);
     schemaReadOnlyRef.current = false;
     setSchemaReadOnly(false);
+    // The connection whose first sync the page's reads wait for, and whether that wait is over.
+    let currentSync: { synced: boolean } | undefined;
+    let syncWaitOver = false;
+    const syncWait = window.setTimeout(() => {
+      syncWaitOver = true;
+      if (mounted && currentSync?.synced !== true) setSyncGivenUp(true);
+    }, FIRST_SYNC_WAIT_MS);
 
     const reportLoadFailure = (error: unknown) => {
       if (!mounted) return;
@@ -135,6 +181,21 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
       setPhase("failed");
       reportConnection("failed");
       setLoadError(error instanceof Error ? error.message : String(error));
+    };
+    // A refusal the next admission would meet again: the page reads the text again after the
+    // refusal schedule's `attempt`th wait, and past the schedule's end stops and says `failure`.
+    const backOff = (attempt: number, failure: string) => {
+      const delay = SCHEMA_REFUSAL_DELAYS_MS[attempt];
+      if (delay === undefined) {
+        reportLoadFailure(failure);
+        return;
+      }
+      setPhase("refused");
+      reportConnection("connecting");
+      retryTimer = window.setTimeout(() => {
+        setPhase("admitting");
+        admit();
+      }, delay);
     };
 
     // Only admission's own fresh read gates a new socket. Refetches leave a live editor and its
@@ -148,27 +209,11 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
         (text) => {
           // A server of the build before the count answers none, and the socket sends none.
           deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-          // The tab's record of it, which a read that finds the document deleted drops the saved
-          // edits by: this editor's admission read, in this mount or a later one, and the
-          // document's deleted page.
-          if (deleteCount !== undefined) recordDeleteCount(artifactId, deleteCount);
           return undefined;
         },
-        async (error: unknown) => {
-          // The server's answer that the document is gone, or deleted: either way no room takes
-          // what this browser kept of it, and a restore would bring the document back for the
-          // first editor after it to send those rows (`dropPendingEdits`). A deleted document
-          // drops the rows written at the count of its deletes this tab last read, in this mount
-          // of the editor or an earlier one (`lastReadDeleteCount`), or lower, or every row where
-          // the tab has read none: a row at a higher count was written by a tab that read the
-          // document after a restore this tab has not heard of, and that tab keeps it.
-          if (isArtifactNotFound(error)) {
-            await dropPendingEdits(artifactId);
-          } else if (isArtifactDeleted(error)) {
-            await dropPendingEdits(artifactId, lastReadDeleteCount(artifactId));
-          }
-          return admissionBlock(error);
-        }
+        // An answer that the document is gone or deleted blocks the admission like any other
+        // failure, and deletes no saved row: the block shows the rows the browser kept of it.
+        (error: unknown) => admissionBlock(error)
       );
       void Promise.all([textRead, loadTransport()])
         .then(([block, connect]) => {
@@ -207,6 +252,9 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
           let active = true;
           let handle: EditorHandle | undefined;
           let disposeBindings: (() => void) | undefined;
+          const sync = { synced: false };
+          currentSync = sync;
+          if (syncWaitOver) setSyncGivenUp(true);
           // What a socket the server closed in place of any sync leaves to do: the server closes
           // one for a document outside the Proof schema (`onOutsideSchema`), and one whose page
           // read the document before a delete that has committed since (`onDeletedSinceOpened`).
@@ -217,20 +265,8 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
           const readAfterRefusal = () => {
             if (!active || failed) return;
             closeConnection?.();
-            const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
+            backOff(refusals, "the server keeps refusing its connection; reload the page to try again");
             refusals += 1;
-            if (delay === undefined) {
-              reportLoadFailure(
-                "the server keeps refusing its connection; reload the page to try again"
-              );
-              return;
-            }
-            setPhase("refused");
-            reportConnection("connecting");
-            retryTimer = window.setTimeout(() => {
-              setPhase("admitting");
-              admit();
-            }, delay);
           };
           const socket = connect(artifactId, {
             deleteCount,
@@ -240,26 +276,56 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
               if (!active) return;
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
-              construction.current?.setAccess(latest.current.access(readOnly));
+              construction.current?.setAccess(accessOf(socket, readOnly));
             },
             onOutsideSchema: readAfterRefusal,
             // The document was deleted after this connection's read of it, or this connection
-            // joined a room that did not hold the document the read answered. The read that
-            // follows answers the count the next connection sends, which sweeps the edits this
-            // browser kept at a lower one before it restores any (`deleteStalePendingEdits`):
-            // what was typed while the document was deleted goes, and what a tab opened after
-            // the restore kept, at the count it answers, stays. A read that finds the document
-            // deleted or gone drops the edits of it (`admit`).
+            // joined a room that did not hold the document the read answered. The editor and its
+            // connection go, and the read that follows answers the count the next connection
+            // sends; that connection keeps every row this browser kept at a lower count and sends
+            // none of them. A read that finds the document deleted or gone shows the rows the
+            // browser kept of it (`admit`).
             onDeletedSinceOpened: readAfterRefusal,
+            onUpdateRefused: (outcome) => {
+              if (!active || failed) return;
+              refusedConnection.current = socket;
+              // Each edit typed from now on would follow the refused one, so the editor takes
+              // none while the pending store keeps apart what the server refused.
+              construction.current?.setAccess("read");
+              void outcome.then(({ changed, dropped, kept }) => {
+                if (!active || failed) return;
+                closeConnection?.();
+                if (changed) {
+                  // The refused content is out of what the store sends, so a fresh read and a new
+                  // document cannot meet the same refusal: no back-off.
+                  if (dropped > 0) pending.refused({ dropped, kept });
+                  setPhase("admitting");
+                  reportConnection("connecting");
+                  admit();
+                  return;
+                }
+                // A refusal that changed nothing - no message named the update, or the store
+                // failed - meets the same refusal at the next admission, so it backs off as a
+                // refused socket does, and stops.
+                backOff(
+                  updateRefusals,
+                  "the server keeps refusing this page's edits; reload the page to try again"
+                );
+                updateRefusals += 1;
+              });
+            },
             onStatus: (next) => {
               if (active && !failed) reportConnection(next);
+              if (active && next === "offline" && !sync.synced) setSyncGivenUp(true);
             },
             onPending: (state) => {
               if (!active) return;
               pending.report(state);
             },
+            writer: latest.current.writer,
             onSynced: () => {
-              if (!active || failed) return;
+              if (!active || failed || refusedConnection.current === socket) return;
+              sync.synced = true;
               refusals = 0;
               // Publish the new phase after the provider callback returns, before the build
               // promise can settle.
@@ -268,7 +334,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
               });
               void createEditor(parent, {
                 ...editorOptions(socket),
-                access: latest.current.access(schemaReadOnlyRef.current),
+                access: accessOf(socket, schemaReadOnlyRef.current),
                 blockSchema: compiledBlockSchema,
                 onConstructed: (built) => {
                   if (!active) {
@@ -276,9 +342,9 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
                     return;
                   }
                   construction.current = built;
-                  // A close or an admission since the chunk started loading applies from the
-                  // first batch, before the editor can take a keystroke.
-                  built.setAccess(latest.current.access(schemaReadOnlyRef.current));
+                  // A close, an admission or a refusal since the chunk started loading applies
+                  // from the first batch, before the editor can take a keystroke.
+                  built.setAccess(accessOf(socket, schemaReadOnlyRef.current));
                   latest.current.onConstructed?.({ view: built.view });
                 },
                 ydoc: socket.doc,
@@ -304,6 +370,8 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
           closeConnection = () => {
             active = false;
             closeConnection = undefined;
+            if (currentSync === sync) currentSync = undefined;
+            if (mounted && syncWaitOver) setSyncGivenUp(true);
             disposeBindings?.();
             const built = construction.current;
             // The construction is the editor, bound or still building.
@@ -311,7 +379,8 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
             else handle?.destroy();
             socket.destroy();
             construction.current = undefined;
-            connectionRef.current = undefined;
+            if (connectionRef.current === socket) connectionRef.current = undefined;
+            if (refusedConnection.current === socket) refusedConnection.current = undefined;
             setEditor(undefined);
             if (built !== undefined || handle !== undefined) latest.current.onTorndown?.();
           };
@@ -323,10 +392,12 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     return () => {
       mounted = false;
       window.clearTimeout(retryTimer);
+      window.clearTimeout(syncWait);
       readmitBlocked.current = undefined;
       closeConnection?.();
     };
   }, [
+    accessOf,
     artifactId,
     createEditor,
     editorOptions,
@@ -344,8 +415,14 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
   }, [textReadAt]);
 
   useEffect(() => {
-    // The host's access rule changed, independently of the provider's last admission.
-    construction.current?.setAccess(access(schemaReadOnlyRef.current));
+    // The host's access rule changed, independently of the provider's last admission; a refused
+    // connection's editor stays read-only.
+    const live = connectionRef.current;
+    construction.current?.setAccess(
+      live !== undefined && live === refusedConnection.current
+        ? "read"
+        : access(schemaReadOnlyRef.current)
+    );
   }, [access]);
 
   return {
@@ -355,6 +432,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     admission,
     loadError,
     schemaReadOnly,
+    syncGivenUp,
     editor,
     editorConnected,
     readmit,

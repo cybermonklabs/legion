@@ -35,8 +35,8 @@ import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { placeThread } from "../doc/thread-place";
 import { servedAskOfBlock } from "../doc/typed-block-drawing";
+import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, type SectionHold } from "./pane-placement";
-
 /** Where the section bar stands in the column's own scrolled content, in pixels. */
 interface SectionBar {
   height: number;
@@ -332,8 +332,9 @@ function useDocumentAtBlock({
   // The placement is let go with the item it was armed for, and not with the document the
   // column happens to be showing. React runs every cleanup of a commit before every effect of
   // it, in declaration order, so another item runs the reading cleanup, then this one, then the
-  // reading effect: the old hold goes before the new one is armed. A failed read that recovers
-  // does not arm a second placement for the same item.
+  // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
+  // or `blockId` alone runs neither half of this effect, so a read of the document that fails
+  // and recovers arms no second placement for the item the reader is still on.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -383,6 +384,7 @@ export interface PaneThread {
  * skeleton opens, and whose slot the document carries, the ask's answer or the thread.
  */
 export function DocumentPane({
+  after,
   anchoredThread,
   artifactId,
   blockId,
@@ -396,6 +398,9 @@ export function DocumentPane({
   onAskAnswered,
   paneBody,
 }: {
+  /** What the column draws under the document, or under what it falls back to: Done's record
+   *  of the reader's answers and replies on the ask the document holds (`DonePane.tsx`). */
+  after?: ReactNode;
   /** The thread drawn under its own block, for a comment thread anchored in the document; a
    *  decision block's ask needs none, because the block draws its own question and thread. A
    *  host that passes one falls back where the document holds no such block: an anchor the
@@ -542,6 +547,7 @@ export function DocumentPane({
     >
       {definition}
       {body()}
+      {after}
     </PaneFrame>
   );
 }

@@ -12,6 +12,8 @@ import { copyText } from "../../lib/clipboard";
 import { pageMutedText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { KeptEditsPanel } from "../kept-edits/KeptEdits";
+import { recordShownDocument } from "../kept-edits/kept-rows";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
@@ -60,6 +62,8 @@ const artifactVersions = (artifact: Artifact) => artifact.versions;
 /** The document chrome reports its state upward so an issue can place its controls in the active
  * Spec tab row. Project document pages retain their artifact-header toolbar. */
 export interface DocumentToolbar {
+  /** The document the toolbar is of, whose kept rows its connection dot links to. */
+  artifactId: string;
   connection: ConnectionState | undefined;
   /** Read and subscribe at the indicator; a report alone does not republish this toolbar. */
   pending: PendingReports | undefined;
@@ -198,10 +202,19 @@ export function ProofDocument({
   const repairError = admission?.kind === "repair" ? admission : undefined;
   const rebuildError = admission?.kind === "rebuild" ? admission : undefined;
   const newerContent = admission?.kind === "newer";
-  // An admission the page explains in place of the editor: the repair and rebuild offers, and the
-  // newer-content note.
+  // A document that is gone or deleted (`isDocumentRemoved`, `isArtifactDeleted`), where the page
+  // shows the edits this browser kept of it in place of the editor.
+  const removedAdmission =
+    admission?.kind === "removed" || admission?.kind === "deleted"
+      ? { kind: admission.kind, message: admission.message }
+      : undefined;
+  // An admission the page explains in place of the editor: the repair and rebuild offers, the
+  // newer-content note, and a document that is gone or deleted.
   const admissionHidesEditor =
-    repairError !== undefined || rebuildError !== undefined || newerContent;
+    repairError !== undefined ||
+    rebuildError !== undefined ||
+    newerContent ||
+    removedAdmission !== undefined;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   // The past version on screen, read as `VersionView` reads it, with its anchor marks and under
   // its key, so the two share one read.
@@ -472,6 +485,7 @@ export function ProofDocument({
 
   useEffect(() => {
     onToolbarChange?.({
+      artifactId: artifact.id,
       connection,
       pending,
       copyBlockLink,
@@ -480,6 +494,7 @@ export function ProofDocument({
       versions,
     });
   }, [
+    artifact.id,
     connection,
     pending,
     copyBlockLink,
@@ -497,6 +512,19 @@ export function ProofDocument({
   useEffect(() => {
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange]);
+
+  // The address names this document by owner and slug, which a removal frees: the address's
+  // not-found branch finds the edits this browser kept of it through this record
+  // (`KeptEditsNotFound`). An issue's address takes the slug or the file name.
+  useEffect(() => {
+    if (owner.kind === "issue") {
+      for (const slug of [artifact.slug, artifact.name]) {
+        recordShownDocument({ issue: owner.key }, slug, artifact.id);
+      }
+    } else {
+      recordShownDocument({ project: owner.project }, owner.slug, artifact.id);
+    }
+  }, [artifact.id, artifact.name, artifact.slug, owner]);
 
   useEffect(() => {
     setQuoteRefusal(undefined);
@@ -525,6 +553,20 @@ export function ProofDocument({
         </p>
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
+      {removedAdmission === undefined ? null : (
+        // The document is gone or deleted: no room takes what this browser kept of it, and the
+        // page keeps every such row and shows it here, where the editor was.
+        <div className="space-y-3" data-testid="removed-document">
+          <p className={failedText} role="alert">
+            {removedAdmission.message}
+          </p>
+          <KeptEditsPanel
+            answer={{ kind: removedAdmission.kind }}
+            artifactId={artifact.id}
+            login={user.login}
+          />
+        </div>
+      )}
       <DocumentRepairPanel
         artifactName={artifact.name}
         isClosed={isClosed}
@@ -572,6 +614,8 @@ export function ProofDocument({
       {hasShownCurrent ? (
         <LiveDocumentBody
           artifactId={artifact.id}
+          artifactName={artifact.name}
+          artifactSlug={artifact.slug}
           blockAsks={blockAsks}
           blockMarks={specMarks.marks}
           cancelEditorFocus={cancelEditorFocus}

@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Table reads and writes the stored display trees and sources over one connection pool. It is a
@@ -111,12 +112,12 @@ func ModeOfKind(kind string) pmdoc.DisplayMode {
 //
 // It stores nothing and answers nil in the two cases that are no failure. There is no text to
 // store; or the caller still holds a pooled connection, where taking a second one is the
-// deadlock store.ErrNestedAcquire refuses, and work this optional asks rather than being
+// deadlock poolguard.ErrNestedAcquire refuses, and work this optional asks rather than being
 // refused, which would log the refusal's stack in a path that is working as intended.
 //
 // A nil store - one a test builds with no database - answers errNoPool, as a nil pool does.
 func StoreFor(ctx context.Context, st *store.Store, mode pmdoc.DisplayMode, texts ...string) error {
-	if len(texts) == 0 || store.HoldsPooledConnection(ctx) {
+	if len(texts) == 0 || poolguard.HoldsPooledConnection(ctx) {
 		return nil
 	}
 	return For(st).Store(ctx, mode, texts...)

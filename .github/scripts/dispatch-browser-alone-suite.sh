@@ -1,19 +1,14 @@
 #!/usr/bin/env bash
-# One `-alone` leg of the Dispatch browser suite: the stack's binaries, the Playwright run of
-# one project, or of one shard of it, one row at a time, the row count and, on a sharded leg, the
-# two row lists the merge job reads, and the memory and CPU sampler this leg starts and reads back.
+# One `-alone` leg of the Dispatch browser suite: the Playwright run of one project, or of one
+# shard of it, one row at a time, the row count and, on a sharded leg, the two row lists the merge
+# job reads, and the memory and CPU sampler this leg starts and reads back.
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-alone-suite.sh <project> <connections> [<shard> <legs>]
+#   .github/scripts/dispatch-browser-alone-suite.sh <project> [<shard> <legs>]
 #
 # <project> is this leg's Playwright project, one of the three `-alone` ones or `chromium-bus`:
-# it is the `--project` the run takes. `chromium-bus`'s stack starts a natsd of its own, the one
-# the binaries job built into the DISPATCH_E2E_BROKER_BIN_DIR exported below
-# (packages/dispatch/e2e/harness-bus.ts).
-# <connections> is the connection limit the stack's Postgres must allow, which the binaries job
-# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
-# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
+# it is the `--project` the run takes.
 # <shard> and <legs>, given together, make this leg shard <shard> of <legs> of the project's
 # rows (`--shard=<shard>/<legs>`), and its leg `<project>-shard-<shard>`; without them the leg is
 # the project, unsharded. The leg is the alone job's `${{ matrix.leg }}`, and it names the blob
@@ -24,80 +19,94 @@
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives.
 #
+# What Bazel built for the leg reaches it in the variables
+# .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first:
+# the web dist, the server run-server.sh executes, the directory whose natsd the `chromium-bus`
+# stack starts (packages/dispatch/e2e/harness-bus.ts) and the connections the stack's Postgres
+# must allow. These projects select no row of broker-approval.e2e.ts, so this leg starts no
+# run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
+#
 # The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
 # is the root the Playwright config path and the reporter path below are read from.
 #
-# It reads two variables the runner sets for every step: $RUNNER_TEMP, under which this leg's
-# reports, record and run directory are written, and $GITHUB_WORKSPACE, the checkout the sampler
-# and the stack's binaries are read from.
+# A target without RUNNER_TEMP writes under a short private directory and keeps its report
+# and record in Bazel's undeclared outputs. With RUNNER_TEMP, the workflow uploads them.
 #
-# Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
-#   ../../.github/scripts/dispatch-browser-alone-suite.sh webkit-alone 100
-#   ../../.github/scripts/dispatch-browser-alone-suite.sh chromium-alone 100 1 2
+# Run from packages/dispatch with the built-input variables set:
+#   ../../.github/scripts/dispatch-browser-alone-suite.sh webkit-alone
+#   ../../.github/scripts/dispatch-browser-alone-suite.sh chromium-alone 1 2
 # CI runs it through the leg's Bazel target (packages/dispatch/BUILD.bazel) in
 # dispatch-browser.yaml's alone job, at the step "Browser-test dispatch dashboard
 # (${{ matrix.leg }})".
 set -euo pipefail
 
 usage() {
-  echo "::error::dispatch-browser-alone-suite.sh takes this leg's Playwright project, the" \
-    "stack's connection limit and, for a sharded leg, its shard and the leg count:" \
-    ".github/scripts/dispatch-browser-alone-suite.sh <project> <connections> [<shard> <legs>]." \
+  echo "::error::dispatch-browser-alone-suite.sh takes this leg's Playwright project and, for a" \
+    "sharded leg, its shard and the leg count:" \
+    ".github/scripts/dispatch-browser-alone-suite.sh <project> [<shard> <legs>]." \
     "It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 2 ] || [ "$#" -eq 4 ] || usage "$@"
+[ "$#" -eq 1 ] || [ "$#" -eq 3 ] || usage "$@"
 project=$1
-connections=$2
 leg=$project
 shard=()
-if [ "$#" -eq 4 ]; then
-  [[ "$4" =~ ^[1-9][0-9]*$ && "$3" =~ ^[1-9][0-9]*$ ]] && [ "$3" -le "$4" ] || usage "$@"
-  leg="$project-shard-$3"
-  shard=("--shard=$3/$4")
+if [ "$#" -eq 3 ]; then
+  [[ "$3" =~ ^[1-9][0-9]*$ && "$2" =~ ^[1-9][0-9]*$ ]] && [ "$2" -le "$3" ] || usage "$@"
+  leg="$project-shard-$2"
+  shard=("--shard=$2/$3")
 fi
+: "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
 
-# $RUNNER_TEMP holds everything this step writes, the run directory the stack pool
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+target="e2e_${project//-/_}"
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  work=$RUNNER_TEMP
+  report=$RUNNER_TEMP/leg-report
+else
+  # A short directory of the target's own under /tmp, not $TEST_TMPDIR: each stack's Postgres serves
+  # on a unix socket in the run directory, whose path holds at most 107 bytes
+  # (e2e/harness-postgres.ts's socketPathLimit), and $TEST_TMPDIR's path alone can pass that, as
+  # in a test job's container (172 bytes for the template's socket at e9e95219). A directory, not
+  # a link, since the harness resolves its paths; it goes when this script exits, after the record
+  # below is kept.
+  work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
+  report=${TEST_UNDECLARED_OUTPUTS_DIR:?the suite writes its report under TEST_UNDECLARED_OUTPUTS_DIR, which Bazel sets, unless RUNNER_TEMP reaches it}
+fi
+record=$work/dispatch-e2e-record
+# $work holds everything this step writes, the run directory the stack pool
 # makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
 # the upload steps below read. TMPDIR is exported on the command line, not in this
 # step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
-export TMPDIR="$RUNNER_TEMP"
+export TMPDIR="$work"
 # The two directories this step's output is sorted into, each of them one artifact
 # below, as the shard job sorts its own and for the same reason: only the first line
 # of a multi-line `path:` is translated into the container's own filesystem.
-mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record"
+mkdir -p "$report/rows" "$record"
 # The sampler, started as a background process of this step's own shell and killed by
 # the trap below, as the shard job starts and kills it. It writes memory-samples.txt
 # and cpu-samples.txt into the directory it is given, which the record below is, and
 # the reading at the end of this step takes them from there.
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
+"$root/.github/scripts/dispatch-browser-samples.sh" sample "$record" &
 sampler=$!
-trap 'kill "$sampler" 2>/dev/null || true' EXIT
+trap 'kill "$sampler" 2>/dev/null || true; [ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
 # This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
 # binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
 # container has no docker to run the image provider's digest with.
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-# Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
-export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which this leg executes instead of building: run-server.sh
-# executes the server by its path, and harness-bus.ts executes the natsd of the chromium-bus leg
-# from the directory that holds it. These projects select no row of broker-approval.e2e.ts, so
-# this leg starts no run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
-export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
-export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
-export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
+export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$leg.zip"
 # Where e2e/leg-rows-reporter.ts writes a sharded leg's two row lists, alone-<leg>.selection.jsonl
 # and alone-<leg>.ran.jsonl: the rows/ directory the upload carries beside the blob report, as
-# the shard job's legs write theirs. The merge job's reading one holds the legs of one project
+# the shard job's groups write theirs. The merge job's reading one holds the legs of one project
 # against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of the
 # project that neither leg ran or that both ran; the row count cannot. The reporter writes only
 # under `--shard`: an unsharded leg has no other leg to be held against.
-export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
+export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_ROWS_LEG="alone-$leg"
 # `--project` and `--workers=1` are the whole selection, with `--shard` on a sharded leg, and the
 # first of them selects this leg's rows and nothing else. Until dispatch://INFRA-1280 it did not:
@@ -129,19 +138,29 @@ export DISPATCH_E2E_LEG_ROWS_LEG="alone-$leg"
 # where) and leaves Playwright's split as it is.
 #
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
-# for the reason dispatch-browser-shard-suite.sh gives at length.
-rm -f "$RUNNER_TEMP/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" "${shard[@]}" --workers=1 --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/leg-rows-reporter.ts 2>&1 ||
-    echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
+# for the reason dispatch-browser-shard-suite.sh gives at length, and its traces under
+# e2e/test-results/<target> (`--output`), for the reason that script gives too.
+rm -f "$work/suite-status"
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" "${shard[@]}" --workers=1 --output "e2e/test-results/$target" --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/leg-rows-reporter.ts 2>&1 ||
+    echo "$?" > "$work/suite-status"; } | tee "$work/playwright-log.txt"
 status=0
-[ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")
+[ ! -f "$work/suite-status" ] || status=$(cat "$work/suite-status")
 kill "$sampler" 2>/dev/null || true
 # The row count this leg printed, for the merge job's first reading. It travels beside
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
-sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
-  tail -n 1 > "$RUNNER_TEMP/leg-report/rows/alone-$leg.txt"
+sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$work/playwright-log.txt" |
+  tail -n 1 > "$report/rows/alone-$leg.txt"
 # The sampler's two readings, titled with this leg so a run's notices say which
 # machine each is from. After the suite and before the exit below, so this step still
 # ends on the suite's own status.
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$leg"
+"$root/.github/scripts/dispatch-browser-samples.sh" report "$record" "$leg"
+# A target with directories of its own collects what its run left behind itself, as the alone
+# job's step after this one does, and keeps the record beside its report. Neither changes how
+# the leg ends.
+if [ -z "${RUNNER_TEMP:-}" ]; then
+  "$root/.github/scripts/dispatch-browser-alone-record.sh" "$work" ||
+    echo "dispatch-browser-alone-suite: the record of what the run left behind is incomplete"
+  cp -R "$record" "$report/record" ||
+    echo "dispatch-browser-alone-suite: could not keep the record beside the report"
+fi
 exit "$status"

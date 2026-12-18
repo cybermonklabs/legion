@@ -133,19 +133,25 @@ func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow
 }
 
 // workflowStart is whether payload is a start of a role in the workflow: not a look of the
-// production check (payload.CheckLook) and not a start of the retro after a close (afterCloseStart).
-// A phase worker's start, an architect's, a non-retro wake's and a news start's are all of this
-// kind.
-// Such a start is retired where its issue has left the workflow, and fenced on the issue's
-// generation, phase and entry, where a look is fenced on its check and a retro on its run.
+// production check (payload.CheckLook), not a wake or a cancelled release's resume of a checker
+// that waits between looks (checkWaitStart), and not a start of the retro after a close
+// (afterCloseStart). A phase worker's start, an architect's, a wake that serves neither the check
+// nor the retro, and a news start are all of this kind. Such a start is retired where its issue
+// has left the workflow, and fenced on the issue's generation, phase and entry, where a look is
+// fenced on its check, a checker's resume on its open check and worker claim
+// (workflow.CheckWakeOf), and a retro on its run.
 func workflowStart(payload record.SuperviseRequest) bool {
-	return payload.CheckLook == 0 && !afterCloseStart(payload)
+	return payload.CheckLook == 0 && !checkWaitStart(payload) && !afterCloseStart(payload)
 }
 
-// entryHolds is whether a task of taskEntry still holds against roleEntry, the entry the role's
-// phases row stands at now (record.PhaseRow.Entry): a task of an entry below the row's is work a
-// later entry of the same phase and run has superseded. Its callers read it under a task of an
-// entry (taskEntry > 0), where roleEntry is the row's.
+// checkWaitStart resumes a released checking session without opening a look. It reuses the
+// check opening as its fence, so an older daemon can still decode the row.
+func checkWaitStart(payload record.SuperviseRequest) bool {
+	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && (payload.WakeKind != "" || payload.ReleaseResume)
+}
+
+// entryHolds compares a task's entry with the current entry of its stored run, or the
+// architect's own row. A later entry supersedes an older task.
 func entryHolds(taskEntry, roleEntry int64) bool {
 	return taskEntry >= roleEntry
 }

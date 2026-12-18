@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Ledger is what the document operations joined to one database transaction produce until it
@@ -99,8 +100,7 @@ type Ledger struct {
 	readBacks map[string]pmdoc.WrittenReadBack
 	// owedSettlements are the documents whose settlement this transaction marked owed, which
 	// Commit arms once it has committed: each document showing a copy of an ask this transaction
-	// answered or resolved (SettleCopiesOf, SettleCopiesOfWithdrawn), and a deleted document it
-	// restored (SettleRestoredDocument).
+	// answered or resolved (SettleCopiesOf).
 	owedSettlements []string
 	// announced is, for each document this transaction appended to, the last version it appended,
 	// in the order it first appended to each: what its commit announces to every process, once
@@ -1315,7 +1315,7 @@ func (l *Ledger) publishEvents() {
 // texttrees.StoreDocumentTexts also stores the source map for the display tree. A caller still
 // holding a pooled connection stores neither map nor the tree.
 func (l *Ledger) storeVersionTrees(ctx context.Context) {
-	if len(l.versionTexts) == 0 || store.HoldsPooledConnection(ctx) {
+	if len(l.versionTexts) == 0 || poolguard.HoldsPooledConnection(ctx) {
 		return
 	}
 	written := l.versionTexts

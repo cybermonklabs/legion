@@ -5,6 +5,7 @@ import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import type { ChangeBaseline } from "./change-marks";
@@ -77,6 +78,8 @@ export function VersionView({
   });
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [refusal, setRefusal] = useState<{ text: typeof versionQuery.data; message: string }>();
+  // The page's reads wait for this read before they go out together (`PageReadTogether`).
+  usePageReadsPending(versionQuery.isPending);
 
   if (versionQuery.isPending) return <p>Loading version…</p>;
   const text = versionQuery.data;

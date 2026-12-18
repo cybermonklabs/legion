@@ -101,6 +101,9 @@ type liveSocket struct {
 	// socket's authorization is decided: a frame carries no credential of its own, so a view the
 	// socket serves reads what the caller proved when it opened (holds).
 	credential *model.Credential
+	// caller is who the upgrade resolved the credential as, which a document view holds to the
+	// project of the document it names (runDocumentView, documentReadBy).
+	caller model.Actor
 	// queue holds the hub's frames and the socket's own refusals (Send).
 	queue chan any
 	// stream holds the frames of the events and agent subscriptions (SendWait) and the deferred
@@ -178,6 +181,9 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 func (socket *liveSocket) holds(scope string) bool {
 	return socket.credential.Holds(scope)
 }
+
+// Caller is who the socket's upgrade resolved its credential as (deferredStreamer).
+func (stream *liveSubscriptionStream) Caller() model.Actor { return stream.socket.caller }
 
 // liveSocketAge is how long a socket opening now lives: Deps.LiveSocketAge's, or
 // randomLiveSocketAge's.
@@ -508,7 +514,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	live, retired, err := s.retiredBuild(r.Context(), build)
 	if err != nil {
 		// A read that fails retires nothing: the socket is served as it was before pages named a build.
-		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
+		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
 	conn, err := upgrader.Upgrade(w, r, nil)
@@ -519,11 +525,12 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
+	socket.caller = actor
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
 		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
 		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
-		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
+		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
 	}
