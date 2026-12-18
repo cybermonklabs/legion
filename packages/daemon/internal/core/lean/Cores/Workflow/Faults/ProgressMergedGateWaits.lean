@@ -1,4 +1,4 @@
-import Cores.Workflow.Progress
+import Cores.Workflow.ProgressFact
 
 /-!
 # ProgressMergedGateWaits: row 4 as a plant of the whole step, refuted by one fact
@@ -25,6 +25,9 @@ which lacks `a` (`EngineWrite.readAnswer`); then its close.
 
 - `refutes : ¬ FactKeepsProgress stepWith`: the fact leaves `m` open with no next move (`stuck`): the planted gate stays
   shut, the settle's last pass does not return `m`, its read is answered, and every other task is done.
+- `planted_releasable`, `planted_not_excluded`: the registered guarantee, the close's exclusions carried
+  (`FactKeepsProgressExcluded`, `ProgressFact.lean`), does not catch this plant: the planted result falls into the
+  exclusion `AttestationReleasable`, which reads the copy's gate (`GateOpens`), the rule the plant replaces.
 - `control`: the copy's `step` on the same fact lets `m` through the gate: `m` is verifying at its merge, finished, and
   every open task of the state it leaves has a next move (there is none).
 -/
@@ -481,6 +484,13 @@ theorem refute_of {stepFn : State → Event → State × List Effect} {s : State
   intro h
   exact hn ((h (fun _ => True) s acts at_ mid hI hA (fun _ _ _ => trivial)).2 hout t ⟨hm, hf⟩)
 
+/-! ## The close's exclusions (`Close.Excluded`, `ProgressClose.lean`), read on a concrete state -/
+
+instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
+instance (s : State) (t : Task) : Decidable (Close.GateOpens s t) := by unfold Close.GateOpens; infer_instance
+instance (s : State) : Decidable (Close.AttestationReleasable s) := by
+  unfold Close.AttestationReleasable; infer_instance
+
 /-! ## The fact -/
 
 def implStep : LineStep :=
@@ -563,6 +573,15 @@ theorem refutes : ¬ FactKeepsProgress stepWith := by
   exact refute_of before_inv (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
     (by unfold IdsPositive; decide +kernel)) hout hm hf hn
 
+/-- **Row 4's plant is not caught by the registered guarantee** (`FactKeepsProgressExcluded`, `ProgressFact.lean`): the
+planted result falls into the close's exclusion `AttestationReleasable` (`ProgressClose.lean`). `m` waits for its
+attestation with its join ready and its implementer's row completed, and the copy's gate, which that exclusion reads
+(`GateOpens`), opens on it: its own pull request merged to main and `a` is done. The plant is exactly the gate shut
+there, so its stall is a configuration the guarantee leaves out. -/
+theorem planted_releasable : Close.AttestationReleasable planted := by decide +kernel
+
+theorem planted_not_excluded : ¬ Close.Excluded planted := fun h => h.attestationReleasable planted_releasable
+
 /-- A state whose every task is finished has no open task, so it is progressing. -/
 theorem progressing_of_finished {reaches : Notice → Prop} {s : State} (h : ∀ t ∈ s.tasks, Finished t = true) :
     Progressing reaches s := fun _ t ht => absurd (h t ht.1) (by simp [ht.2])
@@ -579,6 +598,10 @@ theorem control (reaches : Notice → Prop) :
 
 /-- info: 'Workflow.Faults.ProgressMergedGateWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
+/--
+info: 'Workflow.Faults.ProgressMergedGateWaits.planted_releasable' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms planted_releasable
 /-- info: 'Workflow.Faults.ProgressMergedGateWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 
