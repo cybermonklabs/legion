@@ -32,9 +32,14 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":tsbridge"],
-    # Its tests start a bridge in Bun, which installs the bridge's TypeScript with
-    # `bun install --frozen-lockfile` from npm's registry into the test's own cache directory.
-    tags = ["requires-network"],  # keep
+    # In the sandbox, with no network: its tests start a bridge in the declared bun, which installs
+    # the bridge's TypeScript with `bun install --frozen-lockfile` into the test's own cache
+    # directory, from the declared copy of that lock's install cache (carry_typescript), not from
+    # npm's registry.
+    tools = [
+        "bun",
+        "carry_typescript",
+    ],  # keep
     deps = [
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",

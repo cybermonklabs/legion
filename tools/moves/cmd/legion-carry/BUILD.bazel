@@ -46,11 +46,17 @@ go_test(
     deadline = 900,  # keep
     embed = [":legion-carry_lib"],
     env = {"LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)"},  # keep
-    # Its TypeScript tests start a bridge in Bun, which installs the bridge's TypeScript with
-    # `bun install --frozen-lockfile` from npm's registry.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    # In the sandbox, with no network: its TypeScript tests start a bridge in the declared bun,
+    # which loads the TypeScript of the workspace install bun_checkout publishes into the declared
+    # tree (source_tree; testrepo.RequireBun gives it to tsbridge), not one `bun install` fetches
+    # from npm's registry. Its jj test and the command run the declared jj, and any go the command
+    # runs is the declared go.
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+        "jj",
+        "source_tree",
     ],  # keep
     deps = [
         "//tools/moves/internal/check",
