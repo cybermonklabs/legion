@@ -109,7 +109,6 @@ func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess
 	return nil
 }
 
-<<<<<<< A
 // makeSessionCopy makes agent's own working copy of branch, the issue's own branch or a task's,
 // beside the issue's workspace dir, or brings the one there up to date (workspace.ProvisionTask),
 // and answers its directory and whether it was made now. With no agent, the role is one a daemon
@@ -126,26 +125,6 @@ func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch st
 		if target, err = workspace.CopyDir(dir, branch, agent); err != nil {
 			return "", false, fmt.Errorf("the working copy of %s: %w", branch, err)
 		}
-=======
-// makeTaskWorkingCopy makes the working copy of a task's own branch beside the issue's, or brings
-// the one there up to date (workspace.ProvisionTask), prints its directory, and starts the build
-// of its CodeGraph index, which a role queries in place of reading the tree. The issue's own
-// branch is the issue's own working copy, which the role's launch made, so it is printed and
-// nothing runs. The lock waits and the commands before the checkout share one slow-command budget;
-// the checkout gets workspace.CheckoutTimeout, since a whole checkout outlives that budget.
-//
-// The build runs detached (`legion worker-shim host warm-codegraph-run`), with its log in the
-// role's TMPDIR, so the role waits on no index: a build that cannot start is said on stderr and
-// the working copy stands, since a role with no index reads the source instead.
-func makeTaskWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProcess, jj, dir, branch string) error {
-	target, err := workspace.TaskDir(dir, branch)
-	if err != nil {
-		return fmt.Errorf("the working copy of %s: %w", branch, err)
-	}
-	if target == dir {
-		fmt.Fprintln(stdout, dir)
-		return nil
->>>>>>> A-target
 	}
 	git, ok := lookpath.On(ws.getenv("PATH"), "git")
 	if !ok {
@@ -171,9 +150,6 @@ func makeTaskWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProce
 		}
 		made = missing != nil
 	}
-<<<<<<< A
-=======
-<<<<<<< A
 	return own.Dir, made, nil
 }
 
@@ -185,21 +161,5 @@ func makeTaskWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProce
 func warmSessionCopy(cmd *cobra.Command, ws workspaceProcess, dir string) {
 	if err := startTheCodegraphBuild(dir, ws.tempDir()); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), dir, err)
-=======
-	if ws.getenv(shimwire.RestoreSavedWorkEnv) == "1" {
-		restoring, cancel := context.WithTimeout(cmd.Context(), budget)
-		defer cancel()
-		started := time.Now()
-		runIn := func(at string, args ...string) (string, error) {
-			return workspace.RunCommand(restoring, procgroup.NoReaper, budget, started, ws.environ, at, nil, args)
-		}
-		if _, err := workspace.RestoreSaved(runIn, jj, git, task.Dir, ws.getenv("LEGION_ISSUE")); err != nil {
-			return fmt.Errorf("put the saved work of %s back: %w", task.Dir, err)
-		}
-	}
->>>>>>> A-target
-	if err := startTheCodegraphBuild(paneuser.WarmCodegraphRequest{Dir: task.Dir, LogDir: ws.tempDir()}); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), task.Dir, err)
->>>>>>> A-target
 	}
 }

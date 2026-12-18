@@ -622,25 +622,6 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 	if _, out := waiting.letOut(); out {
 		m.endKeptPlace()
 	}
-<<<<<<< A
-	if m.held != nil {
-		// Every kind a machine parks today starts a process (StartsProcess), and this hold is
-		// ended for one (endHeld): the process that launch would replace is stopped by the
-		// suspension instead. The branch is what keeps a kind added later that starts no process
-		// out of a launch's own steps — such a wake replaces nothing, so ending the hold at its
-		// turn would stop the process in the middle of the turn the hold exists to keep whole
-		// (holdSuspension).
-		if !StartsProcess(waiting.kind) {
-			m.log.Info("supervise: this claim's wake came due while a suspension waits for its turn to end; the hold keeps that turn and the wake does nothing",
-				"kind", waiting.kind, "reason", m.held.Reason, "by", m.held.By)
-			// The wake is spent and nothing is left of it; the credit goes back with the
-			// decision (endRefreshLane).
-			return nil
-		}
-		return m.endHeld(ctx, true, stopOwed)
-	}
-=======
->>>>>>> A-target
 	if pause, holds := m.pauseHolds(); holds {
 		return m.pauseGate(ctx, waiting, pause)
 	}

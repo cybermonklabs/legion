@@ -7,14 +7,7 @@ go_library(
         "commands.go",
         "config.go",
         "outbox.go",
-<<<<<<< A
-=======
-<<<<<<< A
         "session_copies.go",
-=======
-        "saved_work.go",
->>>>>>> A-target
->>>>>>> A-target
         "shim.go",
         "totals.go",
         "workspace_work.go",

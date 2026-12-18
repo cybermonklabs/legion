@@ -356,15 +356,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, s.cfg, s.backends, c)
 		},
-<<<<<<< A
-		RefreshGate:  supervise.NewRefreshGate(0),
-		WakePace:     pace,
-		Paused:       opts.paused,
-		PauseStopped: opts.pauseStopped,
-=======
-		WakePace: pace,
-		Paused:   opts.paused,
->>>>>>> A-target
+		RefreshGate: supervise.NewRefreshGate(0),
+		WakePace:    pace,
+		Paused:      opts.paused,
 		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: store.ForConcurrentWorker,

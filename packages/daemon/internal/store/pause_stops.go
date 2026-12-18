@@ -121,61 +121,9 @@ func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token
 	return ended, nil
 }
 
-<<<<<<< A
-// RecordPauseStoppedTx records that the claim stopped for held at at, and whether it was owed a
-// launch, and answers whether this is the first record of that stop. The claim's newest stop of
-// that pause decides how:
-//
-//   - open, or ended `cancelled` by the resume: it ends `stopped`, since the role did stop
-//     (decision 6), and the call answers true;
-//   - ended `stopped` already: the stop is on record — a stop transaction made again because the
-//     answer of its commit was lost (supervise.Deps.PauseStopped), or a role stopped twice within
-//     one pause — so the row stays, owing a launch where either stop owed one, and the call
-//     answers false, which tells the caller its other records stand too;
-//   - ended otherwise, or none: one stop already ended is written, as for the gate's own stop of
-//     a launch (decision 7), so the role's newest stop is always on record, and the call answers
-//     true. It names the pause's project, as OpenPauseStopTx's does.
-//
-// RecordPauseStopTx calls it under the issue's lock (LockIssueForPause), so two stops of one claim
-// never write it side by side.
-func RecordPauseStoppedTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopClaim, at time.Time, launchOwed bool) (bool, error) {
-	if err := validPauseStopClaim(stop); err != nil {
-		return false, err
-	}
-	var newest int64
-	var end string
-	err := tx.QueryRow(ctx, `select id, coalesce(ended_as, '') from project_pause_stops
-		where pause_id = $1 and claim = $2 order by id desc limit 1`, held.ID, string(stop.Claim)).Scan(&newest, &end)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, fmt.Errorf("record pause %d's stop of %s: %w", held.ID, stop.Claim, err)
-	}
-	found := err == nil
-	switch {
-	case found && PauseStopEnd(end) == PauseStopStopped:
-		_, err = tx.Exec(ctx, `update project_pause_stops set launch_owed = launch_owed or $2 where id = $1`, newest, launchOwed)
-	case found && (end == "" || PauseStopEnd(end) == PauseStopCancelled):
-		_, err = tx.Exec(ctx, `update project_pause_stops set ended_at = $2, ended_as = $4, launch_owed = $3 where id = $1`,
-			newest, at, launchOwed, string(PauseStopStopped))
-	default:
-		_, err = tx.Exec(ctx, `insert into project_pause_stops
-			(pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed)
-			values ($1, $2, $3, $4, $5, $6, $6, $8, $7)`,
-			held.ID, held.Project, string(stop.Claim), stop.Issue, string(stop.Role), at, launchOwed, string(PauseStopStopped))
-	}
-	if err != nil {
-		return false, fmt.Errorf("record pause %d's stop of %s: %w", held.ID, stop.Claim, err)
-	}
-	return !found || PauseStopEnd(end) != PauseStopStopped, nil
-}
-
-// LockIssueForPause takes the transaction-scoped advisory lock every pause stop of a claim of issue
-// takes first: two stops of one issue's roles then run one
-// after another, and the later reads what the earlier wrote. The lock is released when tx ends.
-=======
 // LockIssueForPause takes a transaction-scoped advisory lock of issue: the finish of a replacement
 // of its pod takes it first (FinishPodReplacement), so two such finishes of one issue run one after
 // another, and the later reads what the earlier wrote. The lock is released when tx ends.
->>>>>>> A-target
 //
 // It is keyed on the issue as record.Postgres.ClaimRow keys an issue's lifecycle lane, but in
 // the two-key form, pg_advisory_xact_lock(int, int): Postgres keeps the two-key space apart from
@@ -209,54 +157,6 @@ func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop,
 	return stops, nil
 }
 
-<<<<<<< A
-// PauseStoppedClaims is every claim held's resume starts, in token order: each claim of held's
-// project whose stop was recorded `stopped` while held stood — a stop of held itself, or one that
-// ended at or after held began — and which still stands suspended by the daemon, as the pause's
-// stop left it, with no step preparation's suspension over it. Of those it takes a claim whose
-// issue the daemon records and whose issue and tree root both stand in the workflow — a status
-// outOfWorkflow does not name, a phase short of done and no linger — so a resume never starts an
-// issue that left the workflow or lingers while the pause stood. It takes as
-// well a claim of an issue the daemon keeps no record of, an operator's own spawn, whose stop was
-// owed a launch. A record another project's daemon keeps of the same key on a shared database is
-// not this daemon's (internal/daemon's projectRecords.Issue). held's project is its Dispatch key,
-// as the stops and the issues table hold it. outOfWorkflow is record.OutOfWorkflowStatuses, which
-// the store does not restate.
-func (s *Store) PauseStoppedClaims(ctx context.Context, held Pause, outOfWorkflow []string) ([]claim.Token, error) {
-	return ReadOnly(ctx, s.pool, "read the claims a pause stopped", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-		return PauseStoppedClaimsTx(ctx, tx, held, outOfWorkflow)
-	})
-}
-
-// PauseStoppedClaimsTx reads PauseStoppedClaims through the caller's transaction.
-func PauseStoppedClaimsTx(ctx context.Context, tx pgx.Tx, held Pause, outOfWorkflow []string) ([]claim.Token, error) {
-	rows, err := tx.Query(ctx, `select distinct s.claim from project_pause_stops s
-		join claims c on c.token = s.claim
-		left join issues i on i.key = s.issue and i.project = s.project
-		left join issues root on root.key = i.tree
-		where s.project = $1 and (s.pause_id = $2 or s.ended_at >= $3) and s.ended_as = $4
-			and c.state = $5 and c.suspended_by = $6 and not c.step_suspended
-			and ((i.key is null and s.launch_owed) or
-				(i.status <> all($7) and i.phase <> 'done' and i.linger_until is null
-				and root.status <> all($7) and root.phase <> 'done' and root.linger_until is null))
-		order by s.claim`, held.Project, held.ID, held.Since, string(PauseStopStopped),
-		string(supervise.StateSuspended), string(supervise.SuspendedByDaemon), outOfWorkflow)
-	if err != nil {
-		return nil, fmt.Errorf("read the claims pause %d stopped: %w", held.ID, err)
-	}
-	tokens, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the claims pause %d stopped: %w", held.ID, err)
-	}
-	stopped := make([]claim.Token, len(tokens))
-	for i, token := range tokens {
-		stopped[i] = claim.Token(token)
-	}
-	return stopped, nil
-}
-
-=======
->>>>>>> A-target
 // StoppedByAPause is the id of the pause whose stop of claim token is the claim's newest stop that
 // ended `stopped`, whichever pause made it, and 0 where none did. It is the stop heldMessageOwed
 // reads (internal/daemon's outbox.heldMessageOwed, the one statement of the held role message's

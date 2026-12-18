@@ -1579,7 +1579,6 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // reads it). Admitted is the architect's own phase, which completes nothing (handoff), and it comes
 // before every phase a worker works, so no worker's phase there is one the task moved on from:
 // the guard keeps the refusal a completion at admitted had while no role was named for that
-<<<<<<< A
 // phase. The two holds of an owner's plan are read where their task stands (TaskScope.standsAt),
 // so each report of a run an event ended before the hold is taken as it is without the hold. A
 // parent held for its children stands at its retro: the pass of its last step moved it there in
@@ -1591,15 +1590,6 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // stop ended (pastReportOf). A task with plan rows takes it the same way, whatever step it stands
 // at now; the test of the run itself is ranUnreported, on row, role's row where the task stands as
 // the caller read it in this transaction.
-=======
-// phase. A parent held for its children is read where its task stands (TaskScope.standsAt), so
-// each report of a run an event ended before the hold is taken as it is without the hold: it
-// stands at its retro, since the pass of its last step moved it there in place of the retro, as an
-// approval moves an issue into accepting, so the report of the run that pass ended is taken as it
-// is there. A task with plan rows takes it the same way, whatever step it stands at now; the test
-// of the run itself is ranUnreported, on row, role's row where the task stands as the caller read
-// it in this transaction.
->>>>>>> A-target
 //
 // Verifying is a phase no role works, so a completion there is refused like any other, but for one:
 // the merger's completion of the generation that merged, while the record still owes it
@@ -1880,7 +1870,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// reported is the phase this completion is of: the phase of the run its claim runs or last ran
 	// (reportedRun), which is the task's own where the run is open there and,
 	// for a run the task has moved on without, the phase of that run's place, which pastCompletion
-<<<<<<< A
 	// answers. At step, a completion is current only from the role of the running step or from the
 	// open run of the task's place (TaskScope.worksStep). At a join (Walk.joins), whose steps run
 	// together at the phase of its first step, it is current from the claim of each step of the join
@@ -1921,19 +1910,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			reported = s.walk.steps()[own-1]
 		}
 	}
-<<<<<<< A
 	var late *intake.Refusal
-=======
-=======
-	// answers. At step, a completion is current only from the role of the running step
-	// (TaskScope.stepIsOf).
-	reported, ref, err := e.reportedRun(ctx, tx, s, fact)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	current := reported == at && s.stepIsOf(fact.Role)
->>>>>>> A-target
->>>>>>> A-target
 	if !current {
 		var now *intake.Refusal
 		if now, late, err = e.pastCompletion(ctx, tx, s, row, entry, fact, reported); err != nil || now != nil {
@@ -4733,24 +4710,14 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return err
 	}
 	// A move back out of the retro or the merge is a return for a cause that stays, and it carries
-<<<<<<< A
 	// each open defect reported in this generation for the moving task (carryReturn), which the start
 	// task of the phase it reaches names, with each defect an earlier return carried for that task:
 	// the returned work takes them, and this generation's merge ends them (D7).
-<<<<<<< A
-=======
 	// A failed step's rerun of itself (Walk.reruns) counts the task's pass, which tells each attempt
 	// of the step from the last in the completion's key (api/handoff.go), and no round, no pair, no
 	// hook and no notice: its prompt carries the limit
 	// (dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32).
-=======
-	// each open defect reported in this generation (carryReturn), which the start task of the phase
-	// it reaches names: the returned work takes them, and this generation's merge ends them (D7).
-	// A failed step's rerun of itself (Walk.reruns) counts no pass, no round and no pair, and tells
-	// no owner: its prompt carries the limit (dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32).
->>>>>>> A-target
 	rerun := w.reruns(row)
->>>>>>> A-target
 	var carried []record.Defect
 	if movedBack {
 		if err := e.recordPass(ctx, tx, s, at, row.To, pr, len(open) > 0); err != nil {
@@ -4871,15 +4838,9 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
 	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
-<<<<<<< A
 		start: record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(w)),
-			StartReason: startReason, StepWaitFrom: from, StartMovedBack: movedBack},
-		notices: endNotices(notice, w, from, reports)}); err != nil {
-=======
-		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(w)),
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
-		notice: notice}); err != nil {
->>>>>>> A-target
+		notices: endNotices(notice, w, from, reports)}); err != nil {
 		return err
 	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the

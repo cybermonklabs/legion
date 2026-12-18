@@ -69,24 +69,13 @@ func (m *Machine) holdRepoint(observation runtime.Observation) {
 // (`runtime.tmux.take_over`) and cannot see. The observation's detail names which. An end that
 // something outside the pod made (runtime.PodEndNotOurs) is no fault of the process either:
 // endedFromOutside also records the end, takes the task back, persists its judgement and replaces
-<<<<<<< A
 // the process. This recovery marks the displacement before the take-back; endedFromOutside marks
 // its decision after it. The process is recovered as repoint recovers a stale one: nothing is
 // charged, neither a launch failure nor a
 // death with work outstanding, and the claim's session is relaunched at once (replaceProcess). A
 // turn the process was in is lost, and its task goes back to waiting, sent again once the session
-// resumes; a held suspension ends in a suspension. The process is gone, so a compaction running
-// over it is dropped before this runs and its end gives the claim back nothing (judge,
-=======
-// the process where the claim owes work. This recovery marks the displacement before the
-// take-back; endedFromOutside marks its decision after it. The process is recovered as repoint
-// recovers a stale one: nothing is charged, neither a launch failure nor a death with work
-// outstanding, and the claim's session is relaunched at once where the claim owes work
-// (relaunchIfOwed). A turn the process was in is lost, and its task goes back to waiting, sent
-// again once the session resumes; a claim that owes nothing has its session ended, kept. The
-// process is gone, so a compaction running over it is dropped before this runs
-// and its end gives the claim back nothing (judge,
->>>>>>> A-target
+// resumes. The process is gone, so a compaction running over it is dropped before this runs and
+// its end gives the claim back nothing (judge,
 // compactionLostProcess). It and endedFromOutside are the recoveries that carry an out-of-memory
 // end's note (runtime.Observation.OutOfMemory), since a pod the daemon replaced can also have run
 // out of memory before the replacement landed, and the role whose turn that end cut off is told
@@ -652,85 +641,18 @@ func ProcessEnds() []ProcessEnd {
 // rather than a worker that stopped with nobody told.
 func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 
-<<<<<<< A
 // replaceProcess is the recovery a process ended or found stale through no fault of its own
 // (repoint's stale address, refreshPlugin's stale plugin contract, displaced's pod replaced, and
 // endedFromOutside's pod ended from outside it, whose take-back comes before this) shares once
 // logged: a task whose turn the process was running goes back to waiting first (interrupted),
-// the same recovery a death in a turn gets; a held suspension ends here as it does for a death
-// (endHeld), suspended rather than relaunched; otherwise the claim is relaunched at once through
-// the launch path a death uses (launch), a Resume of its recorded session or a Spawn over its
+// the same recovery a death in a turn gets; then the claim is relaunched at once through the
+// launch path a death uses (launch), a Resume of its recorded session or a Spawn over its
 // existing Sandbox when it has not registered yet. interruption is the sentence the turn's
 // recovery is logged with, and outOfMemory says whether the end that cut that turn off was the
 // pod running out of memory: only an end of a pod can carry one, since the other callers replace
 // a process that is still running. ending is why the process is let go, in the daemon's words,
 // which the launch records with what that process ended (launch, letGo), and by which it decides
-// whether it stops that process before its start (stopsFirst); a held suspension's stop records
-// its own (endHeld).
-=======
-// relaunchIfOwed ends a displacement and an end from outside the pod (displaced, endedFromOutside)
-// once their take-back has put a task the gone turn was in back to waiting, and writes what the
-// claim got once that is decided. A claim that owes nothing is let go (letGoOwingNothing). Any
-// other claim is relaunched
-// (replaceProcess), an end from outside the pod writing continuedFromOutsideLine first, with
-// starting, whether the claim's agent was still starting when its pod ended.
-func (m *Machine) relaunchIfOwed(ctx context.Context, observation runtime.Observation, ending string, starting bool) error {
-	if let, err := m.letGoOwingNothing(ctx); let {
-		return err
-	}
-	if ending == endFromOutside {
-		m.log.Info(continuedFromOutsideLine, "starting", starting, "detail", observation.Detail)
-	}
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, ending)
-	return err
-}
-
-// letGoOwingNothing is the end of a claim whose process went with its pod through no fault of its
-// own and that owes no work (owesWork): its process, which is gone, is let go with its session
-// kept and the claim left queued (ended), the end startLeft makes, so the daemon's next start of
-// its role starts it, and it writes owesNothingLine. It answers whether it let the claim go, and
-// false for a claim that owes work, which its caller relaunches. A read that failed lets nothing
-// go: it is no word that the claim owes nothing, and a claim left stopped on an open step is the
-// loss the relaunch is for.
-func (m *Machine) letGoOwingNothing(ctx context.Context) (bool, error) {
-	owes, err := m.owesWork(ctx)
-	if err != nil {
-		m.log.Warn("supervise: could not read whether the claim owes work; relaunching it", "error", err)
-		return false, nil
-	}
-	if owes {
-		return false, nil
-	}
-	m.log.Info(owesNothingLine)
-	return true, m.ended(ctx, endEnded, stopOwed)
-}
-
-// owesNothingLine is the line of a claim whose pod went while it owed no work (letGoOwingNothing).
-const owesNothingLine = "supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for its next start"
-
-// owesWork is the daemon's answer to whether the claim owes work (Deps.OwesWork), read under the
-// RPC timeout.
-func (m *Machine) owesWork(ctx context.Context) (bool, error) {
-	if m.deps.OwesWork == nil {
-		return true, nil
-	}
-	reading, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
-	defer cancel()
-	return m.deps.OwesWork(reading, m.claim)
-}
-
-// replaceProcess is the recovery a process ended or found stale through no fault of its own
-// (repoint's stale address, refreshPlugin's stale plugin contract, and, for a claim that owes work,
-// displaced's pod replaced and endedFromOutside's pod ended from outside it, whose take-back comes
-// before this: relaunchIfOwed) shares once logged: a task whose turn the process was running goes
-// back to waiting first (interrupted), the same recovery a death in a turn gets; then the claim
-// is relaunched at once through the launch path a death uses (launch), a Resume of its recorded
-// session or a Spawn over its existing Sandbox when it has not registered yet. interruption is the
-// sentence the turn's recovery is logged with, and outOfMemory says whether the end that cut that
-// turn off was the pod running out of memory: only an end of a pod can carry one, since the other
-// callers replace a process that is still running. ending is why the process is let go, in the
-// daemon's words, which the launch records with what that process ended (launch, letGo).
->>>>>>> A-target
+// whether it stops that process before its start (stopsFirst).
 //
 // It answers the end it reached beside its error, for the caller that has somebody to tell
 // (ProcessEnd): every one of these recoveries can end the process and still fail — the launch's

@@ -350,27 +350,6 @@ type Issue struct {
 	// reaches (workflow's leave), and the re-admission of its tree's root, for every issue of the
 	// tree (admit's releaseTreeSlots). PutStanding keeps the stored value.
 	ReleasedForWaitAt *time.Time
-<<<<<<< A
-=======
-	// Backlog is the pause a move to backlog made of the issue at its generation, nil where none
-<<<<<<< A
-	// stands (BacklogPause). Only the pause's own writes set it (Store.PauseForBacklog,
-	// EndBacklogPause): PutStanding keeps the stored value.
-	Backlog *BacklogPause
-	// AncestorStopped is whether an issue above the issue in its parent chain stops it
-	// (Issue.StopsBelow): a move to backlog, icebox or triage, or the legion label taken off a
-	// root, stops every issue below it as well, and a closed ancestor stops nothing (rule 2 of
-	// INFRA-6532's tree model, design row 31 of INFRA-3570). The store reads it from the ancestors'
-	// rows at each read (ancestorStoppedColumn), and nothing writes it.
-	AncestorStopped bool
-=======
-	// stands (BacklogPause), and SavedWorkGeneration the generation whose working copies the last
-	// save pushed to origin, 0 for none. Only the pause's own writes set them (Store.PauseForBacklog,
-	// BacklogSaved, BacklogSaveFailed, EndBacklogPause): PutStanding keeps the stored values.
-	Backlog             *BacklogPause
-	SavedWorkGeneration uint64
->>>>>>> A-target
->>>>>>> A-target
 	// SlotBinding records the effective review approval of this task. PutStanding keeps the stored
 	// value; the binding is internal to admission and is not part of an API response.
 	SlotBinding *SlotBinding `json:"-"`

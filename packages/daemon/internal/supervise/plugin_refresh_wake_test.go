@@ -58,15 +58,10 @@ const (
 // ready has its registration accepted rather than refused for a contract this harness gives it
 // no way to speak.
 //
-<<<<<<< A
 // rate is the pace it is parked at, which decides when the turn comes: one interval of that
 // rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
 // takes the shipped rate but one, which needs its turn to fall inside another bound of the
 // claim's (refreshWakeRate).
-=======
-// It parks at the rate these tests chose (wakeRate), so the turn comes one interval of it after
-// the burst is spent (pacedDeps), inside the harness's stop deadline (testStop, Timeouts.Stop).
->>>>>>> A-target
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateReady)
@@ -157,50 +152,6 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-<<<<<<< A
-// A suspension held over a claim whose refresh waits is ended at that wake's turn, as one held
-// over a waiting launch is (wakeNow, endHeld): the process the refresh would have replaced is
-// stopped by the suspension instead, and nothing is launched in its place. The claim's next
-// resume brings it up on this daemon's plugin by itself, which is the whole of what the refresh
-// was for, so nothing of the lane is owed afterwards.
-//
-// The pace is twice the shipped one so that the turn comes before the hold's own stop deadline
-// (refreshWakeRate, testStop): that deadline would suspend the claim by itself a few seconds
-// later, and a test that let it fire would read the same claim whatever the turn did.
-func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {
-	h, waiting := refreshParkedAt(t, refreshWakeRate, StateReady)
-	stale := h.locator()
-	// A turn of the agent's own is what makes the suspension one the machine holds rather than
-	// one it runs where it arrives (holdSuspension).
-	h.must(StreamTurnStart{Claim: h.token})
-	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the tree lingers", By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !suspensionHeld(err) {
-		t.Fatalf("the suspend of a claim in a turn answered %v, want the hold for the turn's end", err)
-	}
-	if wait := waiting.At.Sub(h.clock.Now()); wait >= testStop {
-		t.Fatalf("the refresh's turn is %s away and the hold's own deadline %s, want the turn first: this test would read the deadline", wait, testStop)
-	}
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	got := h.claim()
-	if got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Locator != nil {
-		t.Fatalf("after the refresh's turn the claim is %s by %q recording %+v, want it suspended by the daemon with its process let go",
-			got.State, got.SuspendedBy, got.Locator)
-	}
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != stale {
-		t.Fatalf("the turn suspended %+v, want the process the refresh was to replace, %+v", suspend.Locator, stale)
-	}
-	h.wantStarts(h.token, 1)
-	if held := h.m.View().WakeWaiting; held != nil {
-		t.Fatalf("the claim names wake %+v, want none: its turn has run", held)
-	}
-	if got.PluginRelaunchFor != 0 {
-		t.Fatalf("the suspended claim is marked for %d, want 0: the refresh replaced no process", got.PluginRelaunchFor)
-	}
-}
-
-=======
->>>>>>> A-target
 // A compaction asked for while the refresh's relaunch waits is a take that did not happen, as
 // one asked over a waiting launch is (compactStart): that relaunch lets the process go at its
 // turn, so there is nothing of its session worth ten minutes of a model. The claim is left
@@ -485,15 +436,9 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 // parks a wake, and this case reads the kind of that wake as well as the kind of the line its turn
 // writes.
 //
-<<<<<<< A
 // The negative control is the intent left standing at the end of the decision (endRefreshLane's
 // last line removed): the resume's wake then parks under `plugin-refresh` and its line says the
 // lane ran a refresh it never raised.
-=======
-// The negative control is the intent left standing at the end of the decision (dropPluginIntent
-// removed from Machine.unlock): the start's wake then parks under `plugin-refresh` and its line
-// says the lane ran a refresh it never raised.
->>>>>>> A-target
 func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *testing.T) {
 	h, _ := refreshRetryArmed(t)
 	// The tree's cleanup is reserved by the time the retry rechecks the lifecycle, which is the

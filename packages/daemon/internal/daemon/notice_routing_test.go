@@ -588,7 +588,6 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	}
 }
 
-<<<<<<< A
 // A task-stopped notice of an owner's stop_task names the architect that made the call
 // (record.Notice.StoppedBy), and that architect is answered by its own call: the executor
 // finishes the row without publishing when the architect the notice's issue reaches is the one
@@ -637,18 +636,11 @@ func TestATaskStoppedNoticeReachesNoArchitectThatStoppedTheTask(t *testing.T) {
 	}
 }
 
-// A root architect suspended outside a linger comes back when a start of it or the operator's task
-// (`legion claims deliver`) resumes it, so its notices are held for it, not finished: the row
-// waits, logged once, and is delivered once the architect holds its role again. The fence is per
-// architect, so the held rows hold no other architect's notices.
-func TestANoticeForASuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
-=======
 // A root architect whose session the daemon ended outside a linger comes back when a start of it or
 // the operator's task (`legion claims deliver`) launches it, so its notices are held for it, not
 // finished: the row waits, logged once, and is delivered once the architect holds its role again.
 // The fence is per architect, so the held rows hold no other architect's notices.
 func TestANoticeForARootWhoseSessionEndedIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
->>>>>>> A-target
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()

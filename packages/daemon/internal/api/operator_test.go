@@ -411,90 +411,9 @@ func TestTheOperatorsFreshSessionRetryOfAFailedArchitectSpawnsAFreshSession(t *t
 	}
 }
 
-<<<<<<< A
-// Forgetting a different session is refused, naming the session the claim actually records so the
-// operator cannot clear a newly registered session by mistake.
-func TestForgetSessionRefusesASessionMismatch(t *testing.T) {
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	h.ready(architectToken, "ses_architect", 1)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
-	h.runtime.ScriptResume(refused, refused)
-	machine, _ := h.supervisor.Machine(architectToken)
-	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *machine.Claim().Locator, Kind: runtime.Gone,
-	}}); err == nil {
-		t.Fatal("the relaunches the runtime refused answered no error")
-	}
-	before := h.stored(architectToken)
-
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session",
-		map[string]string{"session": "ses_other"}), http.StatusConflict,
-		"forget-session refused: legion-legion-legion-208-architect records session ses_architect; pass --session ses_architect to start fresh")
-
-	after := h.stored(architectToken)
-	if after.Session != before.Session || after.SessionFile != before.SessionFile || after.State != before.State {
-		t.Fatalf("forget-session moved the claim: %+v -> %+v", before, after)
-	}
-}
-
-// An operator may deliberately start fresh from a session the database still holds, but only after
-// the process is stopped and only by naming that exact session. The pending task survives to the
-// fresh launch, which here is the daemon's resume of its own suspension by rule.
-func TestForgetSessionWithExplicitSessionStartsASuspendedClaimFresh(t *testing.T) {
-	h := newHarness(t)
-	body := spawnBody()
-	body.Task = "Continue the review."
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body); recorder.Code != http.StatusCreated {
-		t.Fatalf("spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
-	}
-	conn := fake.NewConn()
-	h.conns.Register(architectToken, conn)
-	h.ready(architectToken, "ses_architect", 1)
-	suspendedBy(t, h, architectToken, supervise.SuspendedByDaemon)
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session",
-		map[string]string{"session": "ses_architect"})
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("forget-session = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	var forgotten OperatorClaim
-	decodeInto(t, recorder, &forgotten)
-	if forgotten.State != string(supervise.StateSuspended) || forgotten.Session != "" || forgotten.SessionFile != "" ||
-		forgotten.Pending == nil || forgotten.Pending.Task != body.Task {
-		t.Fatalf("forget-session answered %+v, want the suspended claim with its task and no session", forgotten)
-	}
-	m, _ := h.supervisor.Machine(architectToken)
-	if err := m.Handle(h.ctx, supervise.RequestRuleResume{Claim: architectToken, Reason: "the daemon resumes its own suspension"}); err != nil {
-		t.Fatalf("the daemon's resume of the forgotten claim: %v", err)
-	}
-	if launched := m.Claim(); launched.Pending == nil || launched.Pending.Task != body.Task {
-		t.Fatalf("the resumed claim holds %+v, want the fresh launch carrying its pending task", launched.Pending)
-	}
-	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 2 || spawns[1].Spec.ResumeSessionFile != "" {
-		t.Fatalf("spawns = %+v, want the resumed claim to spawn fresh", spawns)
-	}
-}
-
-func TestForgetSessionRefusesAStillLiveClaimEvenWithAnExplicitSession(t *testing.T) {
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	h.ready(architectToken, "ses_architect", 1)
-
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/forget-session",
-		map[string]string{"session": "ses_architect"}), http.StatusConflict,
-		"forget-session refused: legion-legion-legion-208-architect is ready; stop it first, or start it in a new session with legion claims retry --fresh-session")
-}
-
-// The operator's retry is for a claim that runs nothing. A live claim has not failed and the
-// daemon resumes a suspended one by its own rule: each is refused, naming its state, and left as
-// it was. A retired claim is no longer one of them: it runs again, which
-=======
 // The operator's retry is for a claim that runs nothing. A live claim has not failed: it is
-// refused, naming its state, and left as it was. A retired claim is no longer one of them
-// (dispatch://INFRA-956 R3): it runs again, which
->>>>>>> A-target
+// refused, naming its state, and left as it was. A retired claim is no longer one of them: it runs
+// again, which
 // TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine and
 // TestTheOperatorsRetryOfAStoppedPhaseWorkerRestartsItsPhase hold to.
 func TestTheOperatorsRetryOfAClaimThatHasNotFailedIsRefused(t *testing.T) {

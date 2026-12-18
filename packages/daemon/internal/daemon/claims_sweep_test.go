@@ -32,15 +32,9 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	sup, _ := newPluginSupervisor(t, 24, true)
 	trace := &claimsTrace{}
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
-<<<<<<< A
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	retired := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateRetired, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
-=======
-	token := claim.ControllerToken("legion")
-	retired := supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
-		Generation: 1, State: supervise.StateQueued, Session: "ses-controller", SessionFile: "/sessions/controller.jsonl", PluginContract: 1}
->>>>>>> A-target
+		Generation: 1, State: supervise.StateQueued, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
 	if err := sup.store.PutClaim(ctx, retired); err != nil {
 		t.Fatalf("store the retired claim: %v", err)
 	}

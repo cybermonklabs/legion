@@ -194,34 +194,16 @@ func (r *ownerStepsRig) waitBoots(count int) {
 	})
 }
 
-<<<<<<< A
-// The real boot: a task stopped at testing, whose tester the outbox has suspended
-// (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
-// second one boots on the same store: once its boot has applied its resume by rule, neither issue
-// has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
-// The control clears the stop before the second boot as the workflow writes and clears it together
-// (stopTask, startAtFirstStep), the issue's hold and its task's stopped state: task a running at
-// testing again, the issue standing in testing on it (seedIssueAt), where a stopped task's step is
-// no running step (record.Issue.Running), whatever the issue's phase. The boot's resume by rule
-// then starts the tester again.
-func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
-=======
 // The real boot: a parent held before its retro for the child beneath it. The daemon stops and a
 // second one boots on the same store: once its boot has applied its resume by rule, the parent has
 // no start queued and no launch, and its hold stands. The control puts the parent's task running
-<<<<<<< A
 // at reviewing again before the second boot, the issue standing in reviewing on it (seedIssueAt),
 // its reviewer's approval taken away (the phases row's decision, verdict and completion, which the
 // task attestations migration clears the same way), and its reviewer's claim queued, whose session
 // the daemon ended, which the boot's resume by rule reads (the workflow's queuedPhaseOwners): a
 // held parent's step is no running step (record.Issue.Running), and a running one is. The boot's
-=======
-// at reviewing again before the second boot, the issue standing in reviewing on it (seedIssueAt):
-// a held parent's step is no running step (record.Issue.Running), and a running one is. The boot's
->>>>>>> A-target
 // resume by rule then starts the reviewer again.
 func TestABootResumesNoHeldParent(t *testing.T) {
->>>>>>> A-target
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
@@ -242,8 +224,8 @@ func TestABootResumesNoHeldParent(t *testing.T) {
 		}
 		r.holds(stopped, record.HoldTaskStopped)
 		r.holds(parent, record.HoldForChildren)
-		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
-			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
+		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateQueued) {
+			t.Fatalf("after the second boot %s's tester is %s, want its session ended and the claim queued", stopped, tester.State)
 		}
 	})
 
@@ -256,11 +238,7 @@ func TestABootResumesNoHeldParent(t *testing.T) {
 				if err != nil || issue == nil {
 					return fmt.Errorf("read %s: %v (recorded %t)", stopped, err, issue != nil)
 				}
-<<<<<<< A
-				_, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Testing)
-=======
 				issue.Hold = nil
-<<<<<<< A
 				if _, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Reviewing); err != nil {
 					return err
 				}
@@ -269,10 +247,6 @@ func TestABootResumesNoHeldParent(t *testing.T) {
 					return err
 				}
 				_, err = tx.Exec(ctx, `update claims set state = 'queued' where token = $1`, string(r.tokenOf(parent, claim.RoleReviewer)))
-=======
-				_, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Reviewing)
->>>>>>> A-target
->>>>>>> A-target
 				return err
 			}); err != nil {
 				t.Fatalf("clear the stop of %s: %v", stopped, err)
@@ -305,7 +279,7 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	var last api.OperatorClaim
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the step_stop of "+r.key+"'s tester", func() bool {
 		last = r.d.claim(tester.token)
-		return last.State == string(supervise.StateSuspended) && last.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return last.State == string(supervise.StateQueued)
 	})
 	r.holds(r.key, record.HoldTaskStopped)
 	delete(r.claims, tester.token)
@@ -453,7 +427,7 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						worker.endTurn()
 						testwait.Eventually(t, "the stopped "+string(worker.role)+" to be suspended by the daemon", func() bool {
 							got := r.d.claim(worker.token)
-							return got.State == string(supervise.StateSuspended) && got.SuspendedBy == string(supervise.SuspendedByDaemon)
+							return got.State == string(supervise.StateQueued)
 						})
 						r.holds(r.key, record.HoldTaskStopped)
 					}

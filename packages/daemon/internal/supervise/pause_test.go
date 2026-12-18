@@ -805,13 +805,8 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 	// count of the places joined in it (countedPacer).
 	parked := func(t *testing.T) (*harness, *pauseFlag, func() int) {
 		t.Helper()
-<<<<<<< A
-		h, flag, stops := pauseHarness(t, queuedClaim())
-		limiter := wakepace.New(1, 1, nil)
-=======
 		h, flag := pauseHarness(t, queuedClaim())
-		limiter := wakepace.New(1, 1)
->>>>>>> A-target
+		limiter := wakepace.New(1, 1, nil)
 		limiter.Reserve(h.clock.Now())
 		pacer, taken := countedPacer(h.deps.Clock, limiter, nil)
 		h.deps.WakePace = WakePace{Pacer: pacer, Rate: 1, Burst: 1, Interval: limiter.Interval()}

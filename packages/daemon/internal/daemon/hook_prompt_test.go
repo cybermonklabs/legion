@@ -369,14 +369,8 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 	return runner, sup
 }
 
-<<<<<<< A
-// suspendedClaim creates role's claim on the rig's issue, suspended by the daemon, its session
-// intact.
-func suspendedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
-=======
-// queuedClaim creates role's claim on LEGION-208 queued with its session kept.
+// queuedClaim creates role's claim on the rig's issue, queued with its session kept.
 func queuedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
->>>>>>> A-target
 	t.Helper()
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,

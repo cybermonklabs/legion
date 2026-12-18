@@ -756,48 +756,11 @@ func TestAnOperatorsRetryLetsOutATryThePauseMetAfterItsWrite(t *testing.T) {
 	h.wantWakeLine(h.token, "kind=launch", "paced=false")
 }
 
-<<<<<<< A
-// An operator's request no row of the state the gate found decides, and that is no retry, is
-// refused as that state refuses it — a queued claim is spawned, not resumed — and the refusal costs
-// the claim nothing: the wake it dropped is taken up again and runs at the moment it already held.
-func TestAnOperatorsResumeRefusedByTheParkedClaimLeavesItsWakeItsTurn(t *testing.T) {
-	h := pacedHarness(t, wakeRate)
-	second := h.machineFor(wakeClaim(secondToken, StateQueued))
-
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
-	h.clock.Advance(wakeInterval / 4)
-	second.Wait()
-
-	err := h.postTo(second, RequestResume{Claim: secondToken, By: AskedByOperator})
-
-	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.State != StateQueued {
-		t.Fatalf("the operator's resume answered %v, want a refusal naming %s", err, StateQueued)
-	}
-	h.clock.Advance(wakeInterval + wakePart - wakeInterval/4 - time.Nanosecond)
-	second.Wait()
-	h.wantStarts(secondToken, 0)
-
-	h.clock.Advance(time.Nanosecond)
-	second.Wait()
-
-	h.wantStarts(secondToken, 1)
-	h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
-}
-
-// Only the operator's own resume and retry are let past the wake pacing, because a person is
-// waiting on each. The controller's come through the agent door, which it asks of as many agents
-// at once as it decides to — lifting its own holds after a deploy, it asks it of every agent it
-// held — so each takes its turn behind the wake ahead of it, as every launch the pacing holds
-// does, and launches at that turn.
-=======
 // Only the operator's own start, fresh session and retry are let past the wake pacing, because a
 // person is waiting on each. The controller's come through the agent door, which it asks of as
 // many agents at once as it decides to, and a start no person asked for is the daemon's, so each
 // takes its turn behind the wake ahead of it, as every launch the pacing holds does, and launches
 // at that turn.
->>>>>>> A-target
 //
 // The negative control is exemptWake letting every RequestFreshSession and RequestAskedRetry
 // through whoever names it, or every RequestSpawn whatever it says: the paced rows then launch at
@@ -2502,24 +2465,12 @@ func TestAnOperatorsDeliveryToAClaimWithNoProcessStartsNothingOfItsOwn(t *testin
 		t.Fatalf("the parked claim names wake %+v, want its wake %+v kept at its place", held, waiting)
 	}
 
-<<<<<<< A
-	// The queue behind them is untouched by the deliveries' launches: the burst let one wake out,
-	// and the rule's resume took the place behind it, which its delivery then gave up, so the
-	// claim raised after the two deliveries takes the turn that place would have taken.
-	h.mustPostTo(behind, RequestSpawn{Claim: waveToken(0)})
-	h.clock.Advance(2 * (wakeInterval + wakePart))
-	behind.Wait()
-
-	h.wantStarts(waveToken(0), 1)
-	h.wantWakeLine(waveToken(0), "kind=launch", "waitedFor="+(wakeInterval+wakePart).String())
-=======
 	h.clock.Advance(wakeInterval)
 	parked.Wait()
 
 	h.wantStarts(thirdToken, 1)
 	h.wantWakeLine(thirdToken, "kind=launch", "waitedFor="+wakeInterval.String())
 	h.wantStarts(secondToken, 0)
->>>>>>> A-target
 }
 
 // The other park an operator's task can reach: a claim that is ready with a launch of the
@@ -2934,63 +2885,3 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 }
-<<<<<<< A
-
-// A stale-plugin relaunch a held suspension ends in a suspension marks nothing, whether or not
-// the write of that suspension lands. The relaunch replaces no process there: replaceProcess
-// stops it and suspends the claim instead (endHeld, suspendedFor), and the resume that follows
-// is a launch of its own, raised from the top where the operator or the rule asks for it
-// (revive). So the claim comes back from the suspension unmarked, and a resumed process that
-// still speaks another contract is relaunched once more for free before the mark that charges it
-// is there — one relaunch, since that one marks the claim where it starts its process.
-//
-// The suspension's own write is the case this test drives failing: the claim is suspended in
-// memory whether or not it lands (suspended's letGo and persist), so the mark must read the same
-// either way, and here it does — none was written to put back or to leave standing.
-//
-// The negative control is the mark written where the relaunch is decided
-// (markPluginRelaunch setting `m.claim.PluginRelaunchFor = m.deps.PluginContract`): the
-// suspended claim then carries the mark of a relaunch that replaced nothing, which this test
-// reads at the mark.
-func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateWorking)
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-
-	// The daemon's suspend arrives in a turn and is held for that turn's end, and the stop the
-	// end runs is refused by the runtime, so the hold stands over a claim that still records its
-	// process (holdSuspension, suspendHeld).
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon}); !suspensionHeld(err) {
-		t.Fatalf("the suspend of a claim in a turn = %v, want the hold", err)
-	}
-	h.rt.FailSuspend(errBoom)
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err == nil {
-		t.Fatal("the turn's end ran the held suspension; this test needs a stop the runtime refuses")
-	}
-	if h.m.held == nil {
-		t.Fatal("the suspension is no longer held; this test needs one held over a live process")
-	}
-
-	// The sweep finds the claim's plugin stale. The relaunch ends the held suspension rather
-	// than launching, and the write of that suspension fails.
-	h.store.fail("PutClaim", errBoom)
-	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); !errors.Is(err, errBoom) {
-		t.Fatalf("the stale-plugin relaunch whose suspension could not be written = %v, want the store's refusal", err)
-	}
-	h.store.fail("PutClaim", nil)
-
-	got := h.claim()
-	if got.State != StateSuspended || got.Locator != nil {
-		t.Fatalf("the claim is %s recording %+v, want suspended with its process let go", got.State, got.Locator)
-	}
-	if got.PluginRelaunchFor != 0 {
-		t.Fatalf("the suspended claim is marked for %d, want 0: its relaunch replaced no process", got.PluginRelaunchFor)
-	}
-	h.wantCalls("Resume", 0)
-}
-
-// suspendHeld is whether err is the answer a suspension held for later gives its caller.
-func suspensionHeld(err error) bool { return errors.Is(err, ErrSuspendHeld) }
-=======
->>>>>>> A-target

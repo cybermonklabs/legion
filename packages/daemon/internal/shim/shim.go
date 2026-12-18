@@ -145,26 +145,15 @@ type Config struct {
 	Log io.Writer
 	// Grace is how long a SIGTERMed child has before it is killed; zero is DefaultGrace.
 	Grace time.Duration
-<<<<<<< A
 	// RemoveOwnCopies removes each working copy of the shim's agent session that holds nothing
 	// origin does not hold once its agent has exited (removeOwnCopies): a tmux pane's shim, which no
 	// role-init stands above to remove them when the role ends (`legion worker-shim --dir`).
 	RemoveOwnCopies bool
-=======
 	// StopGrace is how long the shim's runtime gives the whole shim to exit after its stop signal
 	// before it is killed — a pod's terminationGracePeriodSeconds, which the launcher passes as
 	// `--stop-grace`; zero is DefaultStopGrace. Run keeps its wait for the warm-up (warmUpDrain)
 	// inside it.
 	StopGrace time.Duration
-<<<<<<< A
-=======
-	// RestoreBudget bounds how long a launch that asks for the restore spends making each saved
-	// task's working copy again before its agent starts (restoreAtLaunch); zero is
-	// DefaultRestoreBudget. A copy the budget does not reach is put back by its task's `legion
-	// working-copy`.
-	RestoreBudget time.Duration
->>>>>>> A-target
->>>>>>> A-target
 	// Clock is the time the shim waits on; nil is the real one.
 	Clock Clock
 }
@@ -211,9 +200,6 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer s.drainCommands()
 	defer s.stop()
 	go s.watch(ctx)
-<<<<<<< A
-=======
-<<<<<<< A
 	release := func() {}
 	if s.cfg.RemoveOwnCopies {
 		held, err := s.holdSession(ctx)
@@ -232,13 +218,6 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		s.removeOwnCopies()
 	}
 	return code, err
-=======
-	if err := s.restoreAtLaunch(); err != nil {
-		return 1, err
-	}
->>>>>>> A-target
-	return s.run()
->>>>>>> A-target
 }
 
 type shim struct {

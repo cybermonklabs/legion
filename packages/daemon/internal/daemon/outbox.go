@@ -4161,26 +4161,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
-<<<<<<< A
-		// A wake's start (WakeKind) of a role a park, a close or a moved phase took over while the
-		// row waited — the pause holds a wake's row for as long as it stands — is that path's to
-		// start again, not the wake's: the row finishes here, above StartedBy, so it records no start
-		// against the claim.
-		// A wake of the retro after a close (afterCloseStart: its agent's, or the tree root's architect
-		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
-		// linger suspended that claim, and the retro's open record, which fenced the row above, is
-		// what says it is wanted back.
-		if found {
-			held := machine.Claim()
-			if payload.WakeKind != "" && !afterCloseStart(payload) &&
-				held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
-				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
-					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
-				return nil
-			}
-		}
-=======
->>>>>>> A-target
 		// An issue the workflow has taken out — closed, parked, iceboxed, sent back to triage —
 		// has had its Sandbox given back by the departure that took it out, so a start that
 		// reaches the runner behind that departure would build the pod again and pick up the
@@ -4771,17 +4751,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		return nil
-<<<<<<< A
-	case "suspend", "step_stop":
-		// A step stop is a suspend of the process of the step a stopped task ran (workflow's
-		// stopTask): the same fence, the same source (the daemon), so the session stays, and the
-		// step's pending task retires with its phase. It is an op of its own only so the open-issue
-		// invariant can tell it from the stop of an issue the workflow takes out.
-=======
-	case "end_session":
+	case "end_session", "step_stop":
 		// An end_session ends the claim's session: its process (or the launch under way) goes, its
-		// session stays recorded and the claim is queued (supervise.RequestEnd).
->>>>>>> A-target
+		// session stays recorded and the claim is queued (supervise.RequestEnd). A step stop ends
+		// the session of the step a stopped task ran (workflow's stopTask) the same way, with the
+		// same fence, and the step's pending task retires with its phase. It is an op of its own
+		// only so the open-issue invariant can tell it from the end of an issue the workflow takes
+		// out.
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}
@@ -4817,21 +4793,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "turn-start", turned, "check-turn-start", *fence)
 			return nil
 		}
-<<<<<<< A
-		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByDaemon}); err != nil {
-			return fmt.Errorf("suspend claim %s: %w", token, err)
-=======
 		// A claim in a turn is not cut off: the end answers supervise.ErrInTurn, changing nothing,
-		// and the row asks again on its backoff. A launch under way stops at once, so a backlog's
-		// slot returns without waiting for an agent that has run no turn of the issue's work. The
-		// end of a claim of an issue whose backlog save is made cuts its turn off
-		// (supervise.RequestEnd.CutsTurn): a move to backlog freezes every writer of its issue.
-		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, CutsTurn: issue.StoppedForBacklog()}); err != nil {
+		// and the row asks again on its backoff. A launch under way stops at once: an agent that
+		// is not up has run no turn of the issue's work.
+		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason}); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return routineWaiting{err: fmt.Errorf("end claim %s: %w", token, err)}
 			}
 			return fmt.Errorf("end claim %s: %w", token, err)
->>>>>>> A-target
 		}
 		return nil
 	case "issue_close":

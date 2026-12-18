@@ -1081,18 +1081,10 @@ func (m *Machine) EndSignOffMark(ctx context.Context, row int64) error {
 }
 
 // PassedOverByRound is whether a pod update round passes over this claim by R1's rule, read of
-<<<<<<< A
-// the claim alone. The round does not ask such a claim, does not wait for it, and does not wake or
-// resume it. It is every suspension: by the daemon, a project pause's
-// stop among them, by a root's exit, or by an unknown source. Such a claim runs no process and no
-// turn in the pod, so an ask reaches no session, and a wake or a resume for the ask would override
-// the reason the daemon stopped the claim.
-=======
 // the claim alone. The round does not ask such a claim, does not wait for it, and does not wake
-// it (dispatch://INFRA-4109 R1). It is a claim queued after a launch: its session was ended, so
-// it runs no process and no turn in the pod, an ask reaches no session, and a wake for the ask
-// would start an agent the desired state did not start.
->>>>>>> A-target
+// it. It is a claim queued after a launch: its session was ended, so it runs no process and no
+// turn in the pod, an ask reaches no session, and a wake for the ask would start an agent the
+// desired state did not start.
 //
 // internal/daemon's roundAsks leaves every claim this method names out of the round's ask and its
 // wait, and PublishUpdateAsk publishes no ask to one, so the ask, the wait and the publish state
@@ -2159,18 +2151,10 @@ type Machine struct {
 	// staleRelaunch is the stale-plugin relaunch held for the agent's turn to end, naming the pass
 	// that found the claim ("boot", "sweep"); nil for none. Relaunching a stale claim where it
 	// stands would end a turn whose worker the stale-plugin lane asked nothing of, so the relaunch
-<<<<<<< A
-	// waits for the turn (refreshPlugin, turnEnded). It is memory only, as the held suspension's
-	// deadline timer is: the daemon's boot pass and every orphan sweep post StalePlugin again for
-	// a claim still stale (refreshStalePlugins in internal/daemon), so a restart that forgets this
-	// mark finds the same claim again, and letGo drops it with the process it was made for.
-=======
-	// waits for the turn (refreshPlugin, turnEnded). It is memory only: a restart's boot pass posts
-	// StalePlugin again for a claim whose turn is
-	// still running, since that turn began before the new daemon started (refreshStalePlugins in
-	// internal/daemon, RelaunchesWithoutATask), and letGo drops it with the process it was made
-	// for.
->>>>>>> A-target
+	// waits for the turn (refreshPlugin, turnEnded). It is memory only: the daemon's boot pass and
+	// every orphan sweep post StalePlugin again for a claim still stale (refreshStalePlugins in
+	// internal/daemon), so a restart that forgets this mark finds the same claim again, and letGo
+	// drops it with the process it was made for.
 	staleRelaunch *string
 	// turnRepoint is a stale address held for the agent's turn to end: the runtime's
 	// StaleAddress over a process whose moved address leaves it working, its role profile alone
@@ -2736,24 +2720,12 @@ func endRetiresOf(c Claim) string {
 // from one source hands each machine its events on its own goroutine, so one claim's stop does
 // not hold another's hello. Meanwhile Deciding names ev, whoever the caller.
 //
-<<<<<<< A
-// A suspension is the one event that acts before it takes the lock: it cancels the start in
-// flight, if one is running (stopStart), and then waits for the decision that start belongs to as
-// every event does. Without that, suspending a worker whose pod is coming up waited out the whole
-// launch — minutes under Kubernetes, and 120 seconds was not enough for a suspension to be
-// answered at all. The cancelled start
-// has charged nothing, and the row this suspension then runs finds a claim launching with no
-// process to stop (holdSuspendUntilReady). A project pause's stop whose pause has ended cancels
-// nothing, since it stops nothing (pauseStopEnded, ErrPauseEnded): the start it would cut short
-// may be the very launch the resume let out.
-=======
 // The daemon's end (RequestEnd) is the one event that acts before it takes the lock: it cancels
 // the start in flight, if one is running (stopStart), and then waits for the decision that start
 // belongs to as every event does. Without that, ending a worker whose pod is coming up waited out
 // the whole launch — minutes under Kubernetes (dispatch://INFRA-714 R10). The cancelled start
 // has charged nothing, and the row the end then runs finds a claim launching with no process to
 // stop (endSession).
->>>>>>> A-target
 //
 // No decision waits for another role's session load in the claim's issue pod: a launch the pod's
 // start gate cannot grant at once parks on the machine as a wake that carries its podHold and its
@@ -3960,13 +3932,8 @@ func (m *Machine) stoppingProcess() func() {
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUnfinishedLaunch, markRound
 // (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
-<<<<<<< A
-// ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures, TakeReadmission and
-// the refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
-=======
-// ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, PrepareAskedRetry and TakeReadmission;
-// each but Handle names itself as it takes mu (Machine.section),
->>>>>>> A-target
+// ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, PrepareAskedRetry, TakeReadmission and the
+// refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
 // so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
 // are Claim, OnDurableState, Wait, compaction, HoldForPodReplacement and the two goroutine tails in
 // delivery.go and secrets.go. It is that rule a section added later has to keep, rather than this
@@ -4545,21 +4512,12 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 //
 // It answers whether the launch ends here, and what ending it answered: the start left (startLeft),
 // or a read failed — the start's or the held task's — which is logged as that read's and which
-<<<<<<< A
 // startReadFailed tries again with again, armed under kind, the kind the launch waits under
 // (pluginIntent.waitsUnder), as the lifecycle recheck beside it arms its retry. A claim that still
 // records its process, or that no launch left waiting, was judged by the decision that raised its
 // launch and is judged by nothing here, and so is a claim whose Start is the zero StartWork.
 func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again func(context.Context) error) (bool, error) {
-	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.claim.ReleasedLaunch()) {
-=======
-// startReadFailed tries again with again, as the lifecycle recheck beside it arms its retry. A
-// claim that still records its process, or that no launch left waiting, was judged by the
-// decision that raised its launch and is judged by nothing here, and so is a claim whose Start is
-// the zero StartWork.
-func (m *Machine) startLeftWhileParked(ctx context.Context, again func(context.Context) error) (bool, error) {
 	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.bootRelaunchOwed) {
->>>>>>> A-target
 		return false, nil
 	}
 	start := m.claim.Start

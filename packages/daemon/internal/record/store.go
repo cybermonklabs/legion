@@ -187,14 +187,6 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
-<<<<<<< A
-=======
-<<<<<<< A
-	`backlog_paused_at, ` + string(ancestorStoppedColumn) + `, ` +
-=======
-	`backlog_paused_at, backlog_saved_at, backlog_released_at, backlog_save_failure, backlog_saved_heads, saved_work_generation, ` +
->>>>>>> A-target
->>>>>>> A-target
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
@@ -1064,15 +1056,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-<<<<<<< A
 		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
-=======
-<<<<<<< A
-		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &issue.AncestorStopped, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
-=======
-		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &heldSince, &running, &issue.TasksStopped); err != nil {
->>>>>>> A-target
->>>>>>> A-target
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

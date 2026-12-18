@@ -1077,19 +1077,11 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-<<<<<<< A
-	if got := childWorker.Claim().State; got != supervise.StateSuspended {
+	if got := childWorker.Claim().State; got != supervise.StateQueued {
 		t.Errorf("child implementer = %s after its root moved to backlog, want suspended", got)
 	}
-	if got := rootWorker.Claim().State; got != supervise.StateSuspended {
-		t.Errorf("root implementer = %s after its root moved to backlog, want suspended", got)
-=======
-	if got := childWorker.Claim().State; got != supervise.StateQueued {
-		t.Errorf("child implementer = %s after its root moved to icebox, want suspended", got)
-	}
 	if got := rootWorker.Claim().State; got != supervise.StateQueued {
-		t.Errorf("root implementer = %s after its root moved to icebox, want suspended", got)
->>>>>>> A-target
+		t.Errorf("root implementer = %s after its root moved to backlog, want suspended", got)
 	}
 }
 

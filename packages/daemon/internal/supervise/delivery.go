@@ -1155,18 +1155,11 @@ func (c Claim) openRoundHoldsTask() bool {
 // carried (unsentNews), and a task no acknowledged prompt carried at all: no turn of the agent's
 // own is ever taken for one of these (askFirstNeverTakes).
 //
-<<<<<<< A
-// Four states hand the claim nothing and hold the task instead of dropping it: a claim holding a
-// suspension (holdSuspension), a claim that has answered its open update round
-// (answeredOpenRound, opened by openPodUpdate), a claim whose launch waits its turn in the
-// wake pacing over the process this send would reach (launchWaits), and a claim whose plugin is
-// stale enough that this daemon refuses its every `legion` call (staleRefusesClaim). Starting
-=======
-// Two states hand the claim nothing and hold the task instead of dropping it: a claim that has
-// answered its open update round
-// (answeredOpenRound, opened by openPodUpdate), and a claim whose launch waits its turn in the
-// wake pacing over the process this send would reach (launchWaits). Starting
->>>>>>> A-target
+// Three states hand the claim nothing and hold the task instead of dropping it: a claim that has
+// answered its open update round (answeredOpenRound, opened by openPodUpdate), a claim whose
+// launch waits its turn in the wake pacing over the process this send would reach (launchWaits),
+// and a claim whose plugin is stale enough that this daemon refuses its every `legion` call
+// (staleRefusesClaim). Starting
 // the worker of an answered round on a task it is about to lose would waste both the turn and
 // the work, and so would starting the worker of a process the next turn replaces: that launch
 // lets the process go (launchNow), and the task it had just begun would be retired as served at

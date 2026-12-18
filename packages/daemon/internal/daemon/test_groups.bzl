@@ -349,11 +349,7 @@ GROUPS = [
         "TestEveryStatusRowKindHasAStillWantedRule",
         "TestEveryStreamEventMapsToItsSuperviseEvent",
         "TestFollowHeadKeepsARecordMovedSinceTheListByWhatItReadNoLater",
-<<<<<<< A
-        "TestForgetSessionLetsTheControllerKeeperSpawnFresh",
         "TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule",
-=======
->>>>>>> A-target
         "TestGatePublicationExecutorSendsTheSetAndRetriesARefusal",
         "TestHashGateStartsConfirmWithDispatch",
         "TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace",

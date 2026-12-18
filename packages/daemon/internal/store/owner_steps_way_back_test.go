@@ -152,21 +152,11 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				Role: claim.RoleTester, Phase: phase.Testing, StoppedBy: stopper}},
 			{name: "the notice of a plan not taken", newKind: true, payload: record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 				Reason: "The first step of " + key + " took no plan of an earlier owner"}},
-<<<<<<< A
 			{name: "the stop of a stopped task's step", newKind: true, payload: record.SuperviseRequest{Op: "step_stop", Tree: tree,
 				Role: claim.RoleTester, Generation: 1, Reason: "task a of " + key + " was stopped by its owner"}},
 			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
 			{name: "a held notice for the controller", payload: record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
-=======
-			{name: "the stop of a stopped task's step", kind: record.OutboxKindSupervise, newKind: true, payload: map[string]any{"op": "step_stop", "tree": tree,
-				"role": claim.RoleTester, "generation": 1, "reason": "task a of " + key + " was stopped by its owner"}},
-			{name: "a phase-finished notice", kind: record.OutboxKindNotice, payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			{name: "a held notice for the controller", kind: record.OutboxKindControllerNotice, payload: record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			// The release before names the end of a session "suspend", which the current writer no
-			// longer makes.
-			{name: "a suspend", kind: record.OutboxKindSupervise, payload: map[string]any{"op": "suspend", "tree": tree, "role": claim.RoleImplementer, "generation": 1}},
->>>>>>> A-target
+			{name: "an end of a session", payload: record.SuperviseRequest{Op: "end_session", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
 	}
 	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)

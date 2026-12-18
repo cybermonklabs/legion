@@ -131,15 +131,9 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 	if !original.Estimate().IsZero() {
 		t.Fatal("the stopped launch still occupies the pacing queue")
 	}
-<<<<<<< A
 	h.clock.Advance(2 * (wakeInterval + wakePart))
 	pacer.Join(wakepace.Second) // Spend the refilled burst after the old turn.
-	younger := h.machineFor(wakeClaim(secondToken, StateSuspended))
-=======
-	h.clock.Advance(2 * wakeInterval)
-	pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the refilled burst after the old turn.
 	younger := h.machineFor(endedClaim(secondToken))
->>>>>>> A-target
 	h.mustPostTo(younger, MessageMarked{Claim: secondToken, At: h.clock.Now()})
 	h.mustPostTo(younger, RequestSpawn{Claim: secondToken})
 	other := h.machineFor(wakeClaim(thirdToken, StateQueued))
@@ -295,13 +289,8 @@ func TestTheDaemonsEndOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(t *t
 			kept, returned.Estimate())
 	}
 
-<<<<<<< A
 	later := pacer.Join(wakepace.Second)
-	h.must(RequestRuleResume{Claim: h.token, Reason: "it owns its issue's phase"})
-=======
-	later := pacer.Join(wakepace.Second, wakepace.Rank{})
 	h.must(RequestSpawn{Claim: h.token})
->>>>>>> A-target
 	next := waitingPlace(t, h.m)
 	if !next.JoinedAt().Equal(returned.JoinedAt()) || !next.Before(later) {
 		t.Fatalf("the next launch joined %s and waits until %s, the later place until %s; want the kept join %s, ahead of the later place",
@@ -355,11 +344,6 @@ func TestAFreshSessionKeepsTheWaitingLaunchsPosition(t *testing.T) {
 				h.must(RequestSpawn{Claim: h.token})
 			}
 
-<<<<<<< A
-			later := pacer.Join(wakepace.Second)
-			h.must(RequestResume{Claim: h.token, By: AskedByController})
-=======
->>>>>>> A-target
 			next := waitingPlace(t, h.m)
 			if next.Before(later) != tc.fresh {
 				t.Fatalf("the next launch waits until %s and the later place until %s; want the launch ahead of the later place %t",

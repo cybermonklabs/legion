@@ -19,7 +19,6 @@ import (
 func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-<<<<<<< A
 		name       string
 		status     string
 		given      int64
@@ -31,21 +30,6 @@ func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 		{name: "level with the entry its run names", status: "in_progress", given: seededEntry, starts: 1},
 		{name: "not stopped by this pause", status: "in_progress", given: seededEntry, notStopped: true},
 		{name: "of an issue in backlog", status: "backlog", given: seededEntry - 1},
-=======
-		name          string
-		status        string
-		given         int64
-		want          string
-		starts        int
-		stopRecorded  bool
-		backlogPaused bool
-	}{
-		{name: "behind the entry its run names", status: "in_progress", given: seededEntry - 1, want: seededEntryTask, starts: 1, stopRecorded: true},
-		{name: "level with the entry its run names", status: "in_progress", given: seededEntry, starts: 1, stopRecorded: true},
-		{name: "with no stop of this pause recorded", status: "in_progress", given: seededEntry, starts: 1},
-		{name: "of an issue in backlog", status: "backlog", given: seededEntry - 1, stopRecorded: true},
-		{name: "returned to todo but its backlog pause remains", status: "todo", given: seededEntry, backlogPaused: true, stopRecorded: true},
->>>>>>> A-target
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -69,14 +53,6 @@ func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 				string(token), project); err != nil {
 				t.Fatalf("seed the implementer whose session the pause ended: %v", err)
 			}
-<<<<<<< A
-=======
-			if tc.backlogPaused {
-				if _, err := pool.Exec(ctx, `update issues set backlog_paused_at = now() where key = $1`, entryIssue); err != nil {
-					t.Fatal(err)
-				}
-			}
->>>>>>> A-target
 			var pauseID int64
 			if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
 				values ('LEGION', now() - interval '1 minute', 'operator', 'test pause', now(), 'operator', '') returning id`).Scan(&pauseID); err != nil {

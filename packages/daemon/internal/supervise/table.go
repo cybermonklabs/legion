@@ -616,49 +616,6 @@ type RequestReady struct {
 	Session    string
 }
 
-<<<<<<< A
-// RequestSuspend stops the claim's process and keeps its session. Reason is why, for the line the
-// suspension logs; By is who asks, which the suspended claim records (Claim.SuspendedBy) and every
-// suspension must name. For a daemon suspension, Deadline, when set, stops a hold at that moment
-// when its turn has not ended (holdSuspension); without one, the hold waits for the turn's end.
-//
-// NeverHold is a suspension that may not be held: one a caller posts only because it read the
-// claim in no turn, and whose refusal it reports to its own caller as nothing having happened. A
-// claim whose state moved under it — into a turn (holdSuspension), or into a launch that has not
-// registered (holdSuspendUntilReady) — refuses it with a *RefusedError naming that state, and
-// records nothing: no hold, no timer, no write. Without it the hold would stop the agent at the
-// turn's end, behind an answer that told the caller its request did nothing (api's freshSession).
-// Every other suspension leaves it false and is held as above: the outbox retries its rows until
-// the claim answers nil.
-//
-// Pause is the project pause this suspension stops the claim for (store.Pause.ID, decision 4 of
-// dispatch://INFRA-3759's plan), 0 for a suspension of no pause. It is set by the daemon's
-// `pause_stop` row and by the gate's own stop of a launch it held (pauseStopDue), only with By
-// SuspendedByDaemon — any other source with a pause, or a negative id, is refused
-// (suspendRequest). A suspension that carries one ends in the pause's stop transaction rather than
-// the plain claim write (Deps.PauseStopped, suspendedFor), and a hold of one is the pause's: kept
-// across a start while its pause is open (StartedBy), and dropped at the start of the claim's next
-// decision once that pause has ended (dropEndedPauseHold), the resume's event (ResumePause) among
-// them. A step preparation's request that takes a pause's hold over clears its Pause
-// (holdSuspension).
-type RequestSuspend struct {
-	Claim     claim.Token
-	Reason    string
-	By        SuspendSource
-	Deadline  time.Time
-	NeverHold bool
-	Pause     int64
-	// StepSuspend leaves the previous session behind for the agent of the step or retro that
-	// this start serves. Claim.StepSuspended records that ownership.
-	StepSuspend bool
-	// KeepsWakePlace is a suspension an asker's request makes on the way to the claim's next
-	// launch, api's fresh session, which suspends, forgets the session and resumes: it keeps the
-	// position of a launch of the claim that waits in the wake pacing for that next launch
-	// (keepWakePlace, suspendedFor), as the controller's or the operator's stop does
-	// (keepsWakePlace), since the fresh session's start is the launch the asker wanted at that
-	// place. Every other suspension, the daemon's own, leaves it false and keeps none.
-	KeepsWakePlace bool
-=======
 // RequestEnd is the daemon's own end of a claim's session (endSession): the process, or the launch
 // under way, is let go, the recorded session kept, and the claim left queued, for the desired
 // state's next start to launch. Reason is why, for the line the end logs; nothing records it. A
@@ -689,7 +646,6 @@ type RequestEnd struct {
 type RequestFreshSession struct {
 	Claim claim.Token
 	By    Asker
->>>>>>> A-target
 }
 
 // Asker is who asks for a stop, a retry or a fresh session through the daemon's routes or its own
@@ -982,17 +938,6 @@ type RequestDeliver struct {
 	// of a next change on the issue's own branch (record.SuperviseRequest.StartAt). Every other task
 	// names none (Delivery.StartAt).
 	StartAt runtime.StartAt
-<<<<<<< A
-	// ResumesNothing marks the daemon's own task that carries no ID and is no operator's: the
-	// controller keeper's start message (internal/daemon's controllerKeeper.ready). A suspended
-	// claim refuses it with a *RefusedError, queuing nothing and launching nothing (deliverResuming),
-	// since the next launch's ready sends it again; and it is no operator's delivery to the pacing
-	// (operatorDelivery). Without it a suspension of the controller at or after its ready would be
-	// undone by the message, which reads as an operator's delivery and resumes the claim whoever
-	// suspended it, keeping a session older than its age (replaceAgedSession).
-	ResumesNothing bool
-=======
->>>>>>> A-target
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
 	// prompt's acknowledgement records on a running claim that records none, the rule Delivery.Agent owns.
@@ -1415,16 +1360,9 @@ func fillTable(t *builder) {
 	// What the runtime says about the process. A verdict that finds running a process a gone
 	// verdict took for dead during a compaction gives the claim back as that compaction's end does
 	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
-<<<<<<< A
 	// (compacting.back).
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
-=======
-	// (compacting.back). A process gone with its pod while its claim owes no work ends the claim's
-	// session rather than relaunching it (relaunchIfOwed), from this row and every probe's.
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting, as does an uncertain reading of a stale process; working after an unanswered ask or a turn the agent reported, ask whether the turn is over; gone with its pod while the claim owes no work, end its session with the session kept", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle, StateQueued}, live...)
->>>>>>> A-target
 	t.ignore(onObservation, noProcess, processless...)
 
 	// The shim.
@@ -1437,14 +1375,8 @@ func fillTable(t *builder) {
 	t.ignore(onHello, noProcess, gone...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
-<<<<<<< A
 	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
 	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
-=======
-	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction), and a
-	// process gone with its pod while its claim owes no work ends its session (relaunchIfOwed).
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle, StateQueued}, live...)
->>>>>>> A-target
 	t.ignore(onClosed, noProcess, processless...)
 
 	// The prompt's own outcome, from the send's goroutine.
@@ -1504,11 +1436,7 @@ func fillTable(t *builder) {
 
 	// Timers.
 	t.row(onBootTimer, "the boot interval: probe the unregistered process", bootInterval,
-<<<<<<< A
 		[]ClaimState{StateLaunching, StateFailed}, booting...)
-=======
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, booting...)
->>>>>>> A-target
 	t.ignore(onBootTimer, "the agent registered, so its process is no longer probed each interval", StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onBootTimer, "no boot is being watched", processless...)
 
@@ -1531,14 +1459,8 @@ func fillTable(t *builder) {
 	t.ignore(onPromptRetryTimer, noSend, gone...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
-<<<<<<< A
 	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
-=======
-	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction), and a
-	// process gone with its pod while its claim owes no work ends its session (relaunchIfOwed).
-	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle, StateQueued}, live...)
->>>>>>> A-target
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	// A request's revive the window after a refused claim write held back is made over the claim as
@@ -1615,28 +1537,10 @@ func fillTable(t *builder) {
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
 		StateQueued, StateLaunching, StateShimConnected, StateFailed)
 
-<<<<<<< A
 	// A restored claim whose stored record says its process's end is decided, at boot
 	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing.
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
 		[]ClaimState{StateLaunching, StateFailed}, live...)
-=======
-	// A task waiting for a ready or idle claim whose plugin is stale (StaleTask, raised by
-	// sendPending): the claim is relaunched onto the current plugin, and the new process's ready
-	// sends the task. The launch can be refused or fail, so queued and failed are among the
-	// destinations.
-	t.row(onStaleTask, "a task waits for a claim on another plugin contract: relaunch it onto the current one, whose ready sends the task", relaunchForStaleTask,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, prompted...)
-	t.ignore(onStaleTask, "the claim is in a turn; the end of that turn sends the task again, which raises the relaunch again", StateWorking)
-	t.ignore(onStaleTask, "a launch is under way or none is made, and the process it starts speaks this daemon's contract", unready...)
-	t.ignore(onStaleTask, noProcess, gone...)
-
-	// A restored claim whose stored record says its process's end is decided, at boot
-	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing. An end
-	// from outside the pod of a claim that owes no work ends its session instead (letGoOwingNothing).
-	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised, or let go a claim an end from outside the pod left owing no work", relaunchRecordedDeath,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
->>>>>>> A-target
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
 
 	// The daemon's stall backstop over a claim whose agent stopped stepping mid-turn. It is a

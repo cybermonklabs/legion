@@ -595,21 +595,12 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	round := "pod:" + populatedPods["LEGION-208"]
 	implementerLocator := populatedPodLocator(implementer208, "LEGION-208", 5)
 	// When each claim that stands stopped stopped in this story, which its write is stamped at
-<<<<<<< A
-	// (seeding.claimAt): issue 208's planner, suspended
+	// (seeding.claimAt): issue 208's planner, whose session the daemon ended
 	// for the pod's replacement after it answered the round at 09:06:30; issue 211's implementer,
 	// at its pod's release; issue 212's tester, retired while its issue stood in its phase;
-	// issue 218's tree architect, suspended by the daemon after its run took its slot at
+	// issue 218's tree architect, whose session the daemon ended after its run took its slot at
 	// 08:14:52; and issue 219's tree architect, retired at the close of its run before this one,
 	// which took its slot at 10:27:44 on the 19th. Issue 219's implementer has not stopped: its
-=======
-	// (seeding.claimAt): LEGION-208's planner, whose session the daemon ended
-	// for the pod's replacement after it answered the round at 09:06:30; LEGION-211's implementer,
-	// at its pod's release; LEGION-212's tester, retired while its issue stood in its phase;
-	// LEGION-218's tree architect, whose session the daemon ended after its run took its slot at
-	// 08:14:52; and LEGION-219's tree architect, retired at the close of its run before this one,
-	// which took its slot at 10:27:44 on the 19th. LEGION-219's implementer has not stopped: its
->>>>>>> A-target
 	// start, which a slot holder's `working` is dated by, began at 09:12:00 and has reached its
 	// registration. Every other claim's write is stamped with the wall clock, which no fixture
 	// serves.
@@ -671,15 +662,9 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 47, 3),
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}, PendingCause: supervise.CauseDied,
 			LeakCheckCause: "the shared public leak check could not be installed: GitHub answered the read of example-org/deployment at leak-check-v3 with HTTP 404: Not Found"},
-<<<<<<< A
-		// The daemon suspended this worker in issue 200's tree, which handed it over, and it keeps
-		// the task it held through the suspension, with the two sends that never reached a turn. Its
-		// issue's own tree has not been opened, so the rule names it nowhere.
-=======
-		// The daemon ended this worker's session in LEGION-200's tree, which handed it over, and it
+		// The daemon ended this worker's session in issue 200's tree, which handed it over, and it
 		// keeps the task it held, with the two sends that never reached a turn. Its issue's own tree
 		// has not been opened, so the rule names it nowhere.
->>>>>>> A-target
 		{Token: token("LEGION-211", claim.RoleImplementer), Project: "legion", Tree: "LEGION-200", Issue: "LEGION-211", Role: claim.RoleImplementer,
 			Generation: 2, State: supervise.StateQueued, Session: "ses_implementer_211", GivenEntry: 1,
 			Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.started211, 10), Task: populatedTask, Phase: phase.Implementing, QueuedAt: at(22, 8, 54, 20),
@@ -696,21 +681,12 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// A tester of its tree retired while the issue stood in its phase; its root waits on a
 		// person, whose answer resumes the tree.
 		{Token: token("LEGION-212", claim.RoleTester), Project: "legion", Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleTester,
-<<<<<<< A
-			Generation: 1, State: supervise.StateRetired, Session: "ses_tester_212"},
-		// The daemon suspended issue 218's tree architect, whose tree runs on: its tree's admission
-		// starts it again.
-		{Token: token("LEGION-218", claim.RoleArchitect), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleArchitect,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_architect_218"},
-		// The implementer of issue 219 has registered after one failed launch and has not said
-=======
 			Generation: 1, State: supervise.StateQueued, Session: "ses_tester_212"},
-		// The daemon ended the session of LEGION-218's tree architect, whose tree runs on: its
+		// The daemon ended the session of issue 218's tree architect, whose tree runs on: its
 		// tree's admission starts it again.
 		{Token: token("LEGION-218", claim.RoleArchitect), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateQueued, Session: "ses_architect_218"},
-		// The implementer of LEGION-219 has registered after one failed launch and has not said
->>>>>>> A-target
+		// The implementer of issue 219 has registered after one failed launch and has not said
 		// ready, so its restored machine watches its registration at the deployment's base bound.
 		// The other live roles of the two reviewing roots are idle in their own issue pods.
 		{Token: token("LEGION-218", claim.RoleImplementer), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleImplementer,

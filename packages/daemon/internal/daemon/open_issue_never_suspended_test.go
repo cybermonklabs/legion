@@ -167,11 +167,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		}
 		var stopping int
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = any($1)
-<<<<<<< A
-			and (kind = 'issue_suspend' or (kind = 'supervise' and payload->>'op' in ('suspend', 'step_stop')))`,
-=======
-			and (kind in ('issue_suspend', 'issue_release') or (kind = 'supervise' and payload->>'op' = 'end_session'))`,
->>>>>>> A-target
+			and (kind = 'issue_suspend' or (kind = 'supervise' and payload->>'op' in ('end_session', 'step_stop')))`,
 			[]string{root, forward, backward, running, checking}).Scan(&stopping); err != nil {
 			t.Fatalf("%s: count stopping rows: %v", stage, err)
 		}
@@ -270,18 +266,12 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 }
 
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates every stop an open issue's claims
-<<<<<<< A
 // may take: the tree move that carries a child, the three statuses that take an issue out of the
 // workflow, and the owner's stop of a task. The stop of a task leaves the issue in the workflow:
 // the stopped task's issue stays held until a later version of its plan starts the task again.
 // Each is told from the others by the kind and op it writes.
 // TestAnOpenIssueThatIsWorkingHasNoClaimStopped shows that an open issue whose pod is working takes
 // none of these.
-=======
-// may take: the tree move that carries a child and the statuses that take an issue out of the
-// workflow. TestAnOpenIssueThatIsWorkingHasNoClaimStopped covers an open issue whose pod is
-// working, which takes none of these.
->>>>>>> A-target
 func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 	t.Parallel()
 

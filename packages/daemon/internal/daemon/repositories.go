@@ -2484,12 +2484,7 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	if err != nil {
 		return launchRepository{}, err
 	}
-<<<<<<< A
 	read := launchRepository{Repo: repo, DefaultBranch: issue.DefaultBranch}
-=======
-	read := launchRepository{Repo: repo, DefaultBranch: issue.DefaultBranch,
-		RestoreSavedWork: issue.SavedWorkGeneration != 0 && issue.SavedWorkGeneration == issue.Generation}
->>>>>>> A-target
 	if !launch {
 		return read, nil
 	}

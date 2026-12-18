@@ -129,14 +129,6 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
 	// Removed routes answer every call with their refusal (RemovedRoutes).
-<<<<<<< A
-	"POST /legion/v1/children/park":                   true,
-	"POST /legion/v1/claims/release-records":          true,
-	"POST /legion/v1/agents/suspend":                  true,
-	"POST /legion/v1/agents/resume":                   true,
-	"POST /legion/v1/operator/claims/{token}/suspend": true,
-	"POST /legion/v1/operator/claims/{token}/resume":  true,
-=======
 	"POST /legion/v1/children/park":                          true,
 	"POST /legion/v1/claims/release-records":                 true,
 	"POST /legion/v1/agents/suspend":                         true,
@@ -144,8 +136,6 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/suspend":        true,
 	"POST /legion/v1/operator/claims/{token}/resume":         true,
 	"POST /legion/v1/operator/claims/{token}/forget-session": true,
-	"POST /legion/v1/tasks/stop":                             true,
->>>>>>> A-target
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key

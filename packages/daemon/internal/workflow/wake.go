@@ -58,17 +58,10 @@ type Pods interface {
 // is ready. Naming no phase keeps the row out of every phase fence: the issue's phase may move
 // between the wake and the relaunch, and the wake's task is never the phase's work.
 //
-<<<<<<< A
-// The row is marked with the wake's kind, so the start finishes without acting once a park, a
-// close or a moved phase has taken the role over while the row waited, and carries the wake's
-// detail beside its kind
-// (record.SuperviseRequest.WakeDetail). The outbox holds every start of a paused project.
-=======
 // The row is marked with the wake's kind and carries the wake's detail beside it
 // (record.SuperviseRequest.WakeDetail). The start path's own reads of the issue's desired state
 // finish it without acting where the issue is in backlog, out of the workflow or in a lingering
 // tree. The outbox holds every start of a paused project.
->>>>>>> A-target
 func wakeRow(issue record.Issue, role claim.Role, kind, detail, task string) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Generation: issue.GenerationOf("start", role), Task: task,
 		WakeKind: kind, WakeDetail: detail}

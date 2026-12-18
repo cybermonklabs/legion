@@ -3277,22 +3277,12 @@ func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
 // each claim it posts (refreshStalePlugins, waitingWakes).
 //
 // pauses is the project's pause (projectPause, nil without a workflow): the machines read its flag
-<<<<<<< A
-// (Deps.Paused, the service's one atomic load) and write a pause's stop through its stop
-// transaction (Deps.PauseStopped); it reads the machines this supervisor holds for its catch-up
-// and its resume.
-func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
-	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
-	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
-=======
 // (Deps.Paused, the service's one atomic load); it reads the machines this supervisor holds for
 // its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
-	pacer *wakepace.Pacer, interval time.Duration, pauses *projectPause) (*supervision, error) {
+	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
 	// The boot builds a machine for every claim of the project, queued and failed ones too, so an
 	// operator's retry of a failed claim, and an outbox start of a queued role, find its machine after a
->>>>>>> A-target
 	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
 	// whatever the project's size.
 	claims, err := st.EveryClaimOfProject(boot, p.project)

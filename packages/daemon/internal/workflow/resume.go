@@ -60,18 +60,9 @@ import (
 // for the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging. A role a start
 // already covers (StartFor) gets no second.
 //
-<<<<<<< A
-// The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
-// that still has to run a step no role may start, of a role neither the deployment nor the plan in
-// force defines or of a role the plan defines on a model the deployment no longer lists
-// (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
-// role works, on a person or on its children, and starts no such role. The owners' read
-// (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
-=======
 // The sweep runs first so the resume reads the trees it closed as lingering. The log of each role
 // of the deployment whose name a plan's own role takes (noteShadowedRoles) comes next. The owners'
 // read (queuedPhaseOwners) comes next, and the status repair runs on the issues and running roots
->>>>>>> A-target
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
 // what it would answer after the repair.
@@ -329,14 +320,11 @@ func (e *Engine) queuedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwners,
 	if err != nil {
 		return phaseOwners{}, err
 	}
-<<<<<<< A
 	return e.queuedPhaseOwnersOf(ctx, tx, issues)
 }
 
 // queuedPhaseOwnersOf is queuedPhaseOwners over issues, every issue the store holds.
 func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []record.Issue) (phaseOwners, error) {
-=======
->>>>>>> A-target
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
@@ -347,14 +335,10 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-<<<<<<< A
-		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
-=======
 		// An issue a pause holds wants no agents until its pause ends (R36): its return brings it
 		// back through the line, whose promotion starts its claims (ResumeFromBacklog). Its status
 		// is Dispatch's until Dispatch shows the backlog, so the pause itself is read here.
 		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) || issue.Backlog != nil {
->>>>>>> A-target
 			continue
 		}
 		root, ok := byKey[issue.Tree]

@@ -27,14 +27,7 @@ go_library(
         "review_refs.go",
         "reviewclone.go",
         "revset_ids.go",
-<<<<<<< A
-=======
-<<<<<<< A
         "session_copy.go",
-=======
-        "saved.go",
->>>>>>> A-target
->>>>>>> A-target
         "stalelock.go",
         "start_at_branch.go",
         "steps.go",
@@ -99,14 +92,7 @@ go_test(
         "review_ancestry_test.go",
         "review_object_test.go",
         "reviewclone_test.go",
-<<<<<<< A
-=======
-<<<<<<< A
         "session_copy_remove_test.go",
-=======
-        "saved_test.go",
->>>>>>> A-target
->>>>>>> A-target
         "sharedclone_test.go",
         "stalelock_test.go",
         "start_at_branch_test.go",

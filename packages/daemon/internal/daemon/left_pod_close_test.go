@@ -133,13 +133,8 @@ func parkChild(t *testing.T, rig *idleRig) {
 	parked.Phase, parked.Status, parked.DispatchStatus = phase.Done, "backlog", "backlog"
 	payloads := make([]record.OutboxPayload, 0, len(claim.Roles)+1)
 	for _, role := range claim.Roles {
-<<<<<<< A
-		payloads = append(payloads, record.SuperviseRequest{Op: "suspend", Tree: parked.Tree, Role: role,
-			Generation: parked.Generation, Reason: parked.Key + " is backlog"})
-=======
 		payloads = append(payloads, record.SuperviseRequest{Op: "end_session", Tree: parked.Tree, Role: role,
-			Generation: parked.Generation, Reason: parked.Key + " is icebox"})
->>>>>>> A-target
+			Generation: parked.Generation, Reason: parked.Key + " is backlog"})
 	}
 	payloads = append(payloads, record.IssueSuspend{Tree: parked.Tree, Generation: parked.Generation, TreeGeneration: 1})
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -100,13 +100,9 @@ go_library(
         "contract_20261214231304_repository-visibility.go",
         "contract_20261215031312_gh-session-rest-budget-removed.go",
         "contract_20261215125644_claim-registration-view.go",
-<<<<<<< A
-=======
-        "contract_20261215172907_stop-task-removed.go",
         "contract_20261215180718_claim-suspension-removed.go",
         "contract_20261215233108_session-working-copies.go",
         "contract_20261216212342_claim-words.go",
->>>>>>> A-target
         "contracts.go",
         "controller.go",
         "controller_notice.go",
