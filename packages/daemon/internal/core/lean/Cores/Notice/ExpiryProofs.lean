@@ -1,4 +1,4 @@
-import Cores.Notice.RunProofs
+import Cores.Notice.KeptProofs
 
 /-!
 # The exactly-one pair at each stage, and Envoy's take receipt
@@ -67,7 +67,7 @@ theorem exactlyOneOnExpiry : ExactlyOneOnExpiry step := by
   obtain ⟨hlt, notExpired, notRefused⟩ := before_end hm hkeeps hik hk hkj htake
   have beforeBound : ek.time < tm + l.bound (.role r) := by
     show ek.time < tm + (l.keep + l.lag)
-    exact Nat.lt_of_lt_of_le hlt (by rw [← Nat.add_assoc]; exact hkeeps.2.2.2)
+    exact Nat.lt_of_lt_of_le hlt (by rw [← Nat.add_assoc]; exact envoy_end_role hm hi hn hkeeps)
   refine ⟨notExpired, beforeBound, ?_⟩
   rcases when_due_recipient l evs i n (.role r) kd tm k ek hm hi hn hik hk hmv hfirst with
       hw | hrf | hx | hb
@@ -78,14 +78,14 @@ theorem exactlyOneOnExpiry : ExactlyOneOnExpiry step := by
 
 /-- `exactly_one_at_controller`. -/
 theorem exactlyOneAtController : ExactlyOneAtController step := by
-  intro l evs i n r tm k a ek d m em j hm hi hn hik hesc hk hfirst hkeeps hkm hmm hout hfirst2 hmj
-    htake
+  intro l evs i n r tm k a kf ek d m em j hm hi hn hik hesc hk hfirst hkeeps hkm hmm hout hfirst2
+    hmj htake
   obtain ⟨hlt, notExpired, notRefused⟩ := before_end hm hkeeps hkm hmm hmj htake
   have beforeBound : em.time < ek.time + l.bound .controller := by
     show em.time < ek.time + (l.keep + l.lag)
-    exact Nat.lt_of_lt_of_le hlt (by rw [← Nat.add_assoc]; exact hkeeps.2.2.2)
+    exact Nat.lt_of_lt_of_le hlt (by rw [← Nat.add_assoc]; exact envoy_end_ctl hm hesc hk hkeeps)
   refine ⟨notExpired, beforeBound, ?_⟩
-  rcases when_due_controller l evs i n r tm k a ek m em hm hi hn hik hesc hk hfirst hkm hmm hout
+  rcases when_due_controller l evs i n r tm k a kf ek m em hm hi hn hik hesc hk hfirst hkm hmm hout
       hfirst2 with hw | hrf | hx | hb
   · exact hw
   · exact absurd hrf notRefused

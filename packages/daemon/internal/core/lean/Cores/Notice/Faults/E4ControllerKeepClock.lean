@@ -51,7 +51,7 @@ theorem refutes : ¬ ExactlyOneAtController step := by
   have htimes : ∀ e ∈ evs, e.time < 27 := by decide
   have hkeeps : EnvoyKeeps step l evs 4 1 .controller 12 27 := by
     refine ⟨fun j e _ _ he => htimes e (List.mem_of_getElem? he), fun j te _ he => ?_,
-      fun j a w te _ he => ?_, by decide⟩
+      fun j a w te _ he => ?_, Or.inl (by decide)⟩
     · have := List.mem_of_getElem? he
       simp [evs, ctlUp, role1, r1] at this
     · have := List.mem_of_getElem? he
@@ -66,7 +66,7 @@ theorem refutes : ¬ ExactlyOneAtController step := by
     intro m' h4 h6
     obtain rfl | rfl : m' = 4 ∨ m' = 5 := by omega
     all_goals decide
-  exact (h l evs 2 1 1 0 4 2 (.expired 1 r1 12) 27 6 (.tick 22) 7
+  exact (h l evs 2 1 1 0 4 2 10 (.expired 1 r1 12) 27 6 (.tick 22) 7
     (monotone_of_pairwise (by decide)) (by decide) (by decide) (by decide) (by decide) (by decide)
     hfirst hkeeps (by decide) (by decide) (by decide) hfirst2 (by decide)
     (Or.inr ⟨24, by decide⟩)).2.2 (by decide)

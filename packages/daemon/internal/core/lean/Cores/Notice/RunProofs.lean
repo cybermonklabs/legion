@@ -114,7 +114,9 @@ theorem moveOn_await {l : Limits} {σ : State} {x y : Notice} (h : (moveOn l σ 
     Sends y (moveOn l σ x).2 ∧ σ.now ≤ y.sent + l.bound y.target := by
   obtain ⟨rfl, -, -, -, he⟩ := moveOn_some h
   refine ⟨?_, ?_⟩
-  · rw [he]; unfold Sends; rw [toController_target]; simp [toController]
+  · rw [he]; unfold Sends; rw [toController_target]
+    exact ⟨_, List.mem_append_left _ (List.mem_singleton_self _),
+      by simp [Effect.escalatesAttempt, toController]⟩
   · show σ.now ≤ σ.now + l.bound (toController σ x).target
     exact Nat.le_add_right _ _
 
@@ -289,7 +291,9 @@ theorem answer_comes {l : Limits} {evs : List Event} {R : Time} {n : Id}
     obtain ⟨kf, rfl⟩ := deliversAttempt_eq hd
     obtain ⟨q, hq1, hq2, hq3⟩ := hans p hpl j hjl happ _ hf
     exact hq q hq2 (by omega) (by rw [← hyn]; exact hq3)
-  · obtain ⟨q, hq1, hq2, hq3⟩ := hans p hpl j hjl happ _ hs
+  · obtain ⟨f, hf, hd⟩ := hs
+    obtain ⟨kf, rfl⟩ := escalatesAttempt_eq hd
+    obtain ⟨q, hq1, hq2, hq3⟩ := hans p hpl j hjl happ _ hf
     exact hq q hq2 (by omega) (by rw [← hyn]; exact hq3)
 
 /-- `notice_reaches_someone` clause 6: within the bound at its recipient and the answer bound. -/
@@ -321,9 +325,9 @@ theorem clause_recipient_keep (l : Limits) (evs : List Event) (R : Time) (i : Na
 
 /-- `notice_reaches_someone` clause 7: within the keep at the controller and the answer bound. -/
 theorem clause_controller_keep (l : Limits) (evs : List Event) (R : Time) (k : Nat) (n : Id)
-    (a : Nat) (ek : Event) (j : Nat) (ev : Event) (hm : Monotone evs)
+    (a : Nat) (kf : Time) (ek : Event) (j : Nat) (ev : Event) (hm : Monotone evs)
     (hans : AnswersWithin step l evs R)
-    (hesc : Effect.escalate n a ∈ effectsAt step l evs k) (hk : evs[k]? = some ek) (hkj : k ≤ j)
+    (hesc : Effect.escalate n a kf ∈ effectsAt step l evs k) (hk : evs[k]? = some ek) (hkj : k ≤ j)
     (hj : evs[j]? = some ev) (hkeep : ek.time + l.bound .controller + R ≤ ev.time) :
     ∃ m, k ≤ m ∧ m ≤ j ∧ (ReachedAt step l evs m n ∨ Effect.outage n ∈ effectsAt step l evs m) := by
   rw [effectsAt_of hk] at hesc
@@ -390,9 +394,9 @@ theorem not_takes_of_not_mayWait {σ : State} (h : ¬ MayWait σ .controller .pl
 /-- `controller_only_when_due` clause 2: the first outage write after the first publish to the
 controller. -/
 theorem when_due_controller (l : Limits) (evs : List Event) (i : Nat) (n : Id) (r : Role) (tm : Time)
-    (k a : Nat) (ek : Event) (m : Nat) (em : Event) (hm : Monotone evs)
+    (k a : Nat) (kf : Time) (ek : Event) (m : Nat) (em : Event) (hm : Monotone evs)
     (hi : evs[i]? = some (.raise n (.role r) .plain tm)) (hn : heldAt step l evs i n = none)
-    (hik : i ≤ k) (hesc : Effect.escalate n a ∈ effectsAt step l evs k) (hk : evs[k]? = some ek)
+    (hik : i ≤ k) (hesc : Effect.escalate n a kf ∈ effectsAt step l evs k) (hk : evs[k]? = some ek)
     (hfirst : ∀ k', i ≤ k' → k' < k → ¬ (∃ f ∈ effectsAt step l evs k', f.escalates n = true) ∧
       Effect.outage n ∉ effectsAt step l evs k' ∧ ¬ ReachedAt step l evs k' n)
     (hkm : k ≤ m) (hmm : evs[m]? = some em) (hout : Effect.outage n ∈ effectsAt step l evs m)

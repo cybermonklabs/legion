@@ -40,14 +40,15 @@ theorem notice_reaches_someone : NoticeReachesSomeone step :=
    fun l s e n x hx hw => clause_later_at_once l s e n x hx hw,
    fun l evs R i n t k tm j ev hm hans hi hn hij hj hk =>
      clause_recipient_keep l evs R i n t k tm j ev hm hans hi hn hij hj hk,
-   fun l evs R k n a ek j ev hm hans hesc hk hkj hj hkeep =>
-     clause_controller_keep l evs R k n a ek j ev hm hans hesc hk hkj hj hkeep⟩
+   fun l evs R k n a kf ek j ev hm hans hesc hk hkj hj hkeep =>
+     clause_controller_keep l evs R k n a kf ek j ev hm hans hesc hk hkj hj hkeep⟩
 
 theorem controller_only_when_due : ControllerOnlyWhenDue step :=
   ⟨fun l evs i n t k tm m em hm hi hn him hmm hmv hfirst =>
      when_due_recipient l evs i n t k tm m em hm hi hn him hmm hmv hfirst,
-   fun l evs i n r tm k a ek m em hm hi hn hik hesc hk hfirst hkm hmm hout hfirst2 =>
-     when_due_controller l evs i n r tm k a ek m em hm hi hn hik hesc hk hfirst hkm hmm hout hfirst2⟩
+   fun l evs i n r tm k a kf ek m em hm hi hn hik hesc hk hfirst hkm hmm hout hfirst2 =>
+     when_due_controller l evs i n r tm k a kf ek m em hm hi hn hik hesc hk hfirst hkm hmm hout
+       hfirst2⟩
 
 theorem no_notice_dropped : NoNoticeDropped step := noNoticeDropped
 

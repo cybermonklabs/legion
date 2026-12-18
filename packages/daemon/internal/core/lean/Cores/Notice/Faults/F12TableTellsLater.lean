@@ -53,9 +53,9 @@ sends it to the controller. The plant sends it nowhere at the raise, and to the 
 `1 + gap`. -/
 theorem control : find 1 before.notices = none ∧ ¬ MayWait (Notice.step l before raise).1 r1 .plain ∧
     MovesOn 1 r1 .plain (Notice.step l before raise).2 ∧
-    (Notice.step l before raise).2 = [.escalate 1 1] ∧
+    (Notice.step l before raise).2 = [.escalate 1 1 10] ∧
     ¬ MayWait (step l before raise).1 r1 .plain ∧ ¬ MovesOn 1 r1 .plain (step l before raise).2 ∧
-    (step l (step l before raise).1 (.tick (1 + gap))).2 = [.escalate 1 1] := by
+    (step l (step l before raise).1 (.tick (1 + gap))).2 = [.escalate 1 1 10] := by
   decide
 
 /--

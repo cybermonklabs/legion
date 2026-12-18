@@ -38,7 +38,7 @@ def raise : Event := .raise 1 r1 .upgrade 1
 step publishes the upgrade notice to the controller. -/
 theorem refutes : ¬ UpgradeNoticeNeverToController step := by
   intro h
-  exact absurd (h.1 l before raise 1 1 (by unfold Unique; decide) (by decide)) (by decide)
+  exact absurd (h.1 l before raise 1 1 10 (by unfold Unique; decide) (by decide)) (by decide)
 
 /--
 info: 'Notice.Faults.U1UpgradeToController.refutes' depends on axioms: [propext]
@@ -51,7 +51,7 @@ it to the controller. -/
 theorem control : kindOf before raise 1 = some .upgrade ∧
     ¬ (∃ f ∈ (Notice.step l before raise).2, f.escalates 1 = true) ∧
     (Notice.step l before raise).2 = [.issue 1, .alert 1] ∧
-    (step l before raise).2 = [.escalate 1 1] := by
+    (step l before raise).2 = [.escalate 1 1 10] := by
   decide
 
 /--

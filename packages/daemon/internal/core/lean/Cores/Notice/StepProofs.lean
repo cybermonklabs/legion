@@ -98,7 +98,9 @@ theorem clause_published (l : Limits) (s : State) (n : Id) (t : Target) (k : Kin
         hin _ (List.mem_append_left _ ?_), by simp [Effect.delivers]⟩
       simp [sendTo, bump, fresh, Notice.target]
     | controller =>
-      refine ⟨.escalate n 1, hin _ (List.mem_append_left _ ?_), by simp [Effect.escalates]⟩
+      refine ⟨.escalate n 1 (keepLeft l (clocked s (.raise n .controller k tm))
+          (bump (fresh (clocked s (.raise n .controller k tm)) n .controller k))),
+        hin _ (List.mem_append_left _ ?_), by simp [Effect.escalates]⟩
       simp [sendTo, bump, fresh, Notice.target]
   · apply hin
     apply List.mem_append_right

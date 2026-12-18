@@ -52,7 +52,7 @@ def evs : List Event :=
     .holder r1 up 3, .taken 1 r1 4]
 
 theorem facts : effectsAt step l evs 2 = [.deliver 1 1 1 10] ∧ effectsAt step l evs 3 = [] ∧
-    effectsAt step l evs 4 = [.escalate 1 2] ∧ effectsAt step l evs 5 = [] ∧
+    effectsAt step l evs 4 = [.escalate 1 2 10] ∧ effectsAt step l evs 5 = [] ∧
     effectsAt step l evs 6 = [] ∧ (∀ e ∈ evs, e.time < 15) := by
   decide
 
@@ -63,7 +63,7 @@ info: 'Notice.ExactlyOne.facts' depends on axioms: [propext]
 
 theorem keeps : EnvoyKeeps step l evs 2 1 r1 0 15 := by
   refine ⟨fun j e _ _ he => facts.2.2.2.2.2 e (List.mem_of_getElem? he), fun j te _ he => ?_,
-    fun j a w te _ he => ?_, by decide⟩
+    fun j a w te _ he => ?_, Or.inl (by decide)⟩
   · have := List.mem_of_getElem? he
     simp [evs, ctlUp, role1] at this
   · have := List.mem_of_getElem? he
@@ -100,7 +100,8 @@ theorem at_once_two_clock : ¬ RecipientNotAfterController step := by
     obtain rfl | rfl | rfl | rfl : i' = 3 ∨ i' = 4 ∨ i' = 5 ∨ i' = 6 := by omega
     all_goals decide
   exact h l evs 2 1 1 .plain 0 15 4 6 (monotone_of_pairwise (by decide)) (by decide) (by decide)
-    hfresh keeps (by decide) (by decide) (Or.inr ⟨.escalate 1 2, by rw [facts.2.2.1]; simp, by decide⟩)
+    hfresh keeps (by decide) (by decide)
+    (Or.inr ⟨.escalate 1 2 10, by rw [facts.2.2.1]; simp, by decide⟩)
     two_clock_case.2.2.2.2.2.2
 
 /--
@@ -115,7 +116,8 @@ def evsCtl : List Event :=
   [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .expired 1 r1 12,
     .result 1 2 .held 13, .holder .controller ineligible 14, ctlBack, .taken 1 .controller 16]
 
-theorem factsCtl : effectsAt step l evsCtl 4 = [.escalate 1 2] ∧ effectsAt step l evsCtl 6 = [.outage 1] ∧
+theorem factsCtl : effectsAt step l evsCtl 4 = [.escalate 1 2 10] ∧
+    effectsAt step l evsCtl 6 = [.outage 1] ∧
     (∀ e ∈ evsCtl, e.time < 27) := by
   decide
 
@@ -126,7 +128,7 @@ info: 'Notice.ExactlyOne.factsCtl' depends on axioms: [propext]
 
 theorem keepsCtl : EnvoyKeeps step l evsCtl 4 1 .controller 12 27 := by
   refine ⟨fun j e _ _ he => factsCtl.2.2 e (List.mem_of_getElem? he), fun j te _ he => ?_,
-    fun j a w te _ he => ?_, by decide⟩
+    fun j a w te _ he => ?_, Or.inl (by decide)⟩
   · have := List.mem_of_getElem? he
     simp [evsCtl, ctlBack, ctlUp, role1, r1] at this
   · have := List.mem_of_getElem? he
@@ -142,7 +144,7 @@ after the first publish to the controller comes at event 6, at 14, at no dead le
 controller's copy and before the bound at 27, and after it the controller does not take the notice;
 at event 8 Envoy's receipt tells that a controller session took its kept copy. -/
 theorem controller_two_clock_case : EnvoyKeeps step l evsCtl 4 1 .controller 12 27 ∧
-    Effect.escalate 1 2 ∈ effectsAt step l evsCtl 4 ∧
+    Effect.escalate 1 2 10 ∈ effectsAt step l evsCtl 4 ∧
     (∀ k', 2 ≤ k' → k' < 4 → ¬ (∃ f ∈ effectsAt step l evsCtl k', f.escalates 1 = true) ∧
       Effect.outage 1 ∉ effectsAt step l evsCtl k' ∧ ¬ ReachedAt step l evsCtl k' 1) ∧
     Effect.outage 1 ∈ effectsAt step l evsCtl 6 ∧

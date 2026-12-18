@@ -61,7 +61,7 @@ info: 'Notice.Faults.E2ShortBound.refutes' depends on axioms: [propext, Quot.sou
 the notice still waits at its recipient after it. The plant sends it to the controller there. -/
 theorem control : ¬ MovesOn 1 r1 .plain (effectsAt Notice.step l evs 4) ∧
     MayWait (stateAt Notice.step l evs 5) r1 .plain ∧ effectsAt Notice.step l evs 4 = [] ∧
-    effectsAt step l evs 4 = [.escalate 1 2] := by
+    effectsAt step l evs 4 = [.escalate 1 2 10] := by
   decide
 
 /--
@@ -78,7 +78,7 @@ theorem refutes_taken : ¬ ExactlyOneOnExpiry step := by
   have htimes : ∀ e ∈ evs, e.time < 15 := by decide
   have hkeeps : EnvoyKeeps step l evs 2 1 r1 0 15 := by
     refine ⟨fun j e _ _ he => htimes e (List.mem_of_getElem? he), fun j te _ he => ?_,
-      fun j a w te _ he => ?_, by decide⟩
+      fun j a w te _ he => ?_, Or.inl (by decide)⟩
     · have := List.mem_of_getElem? he
       simp [evs, ctlUp, role1] at this
     · have := List.mem_of_getElem? he

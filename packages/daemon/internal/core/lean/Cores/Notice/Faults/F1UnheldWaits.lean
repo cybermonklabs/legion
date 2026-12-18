@@ -51,7 +51,7 @@ info: 'Notice.Faults.F1UnheldWaits.refutes' depends on axioms: [propext]
 sends it to the controller. The plant keeps it at the suspended owner and sends it nowhere. -/
 theorem control : find 1 before.notices = none ∧ ¬ MayWait (Notice.step l before raise).1 r1 .plain ∧
     MovesOn 1 r1 .plain (Notice.step l before raise).2 ∧
-    (Notice.step l before raise).2 = [.escalate 1 1] ∧
+    (Notice.step l before raise).2 = [.escalate 1 1 10] ∧
     ¬ MayWait (step l before raise).1 r1 .plain ∧ ¬ MovesOn 1 r1 .plain (step l before raise).2 ∧
     find 1 (step l before raise).1.notices ≠ none := by
   decide

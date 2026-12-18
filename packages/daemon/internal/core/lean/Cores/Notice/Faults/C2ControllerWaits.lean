@@ -36,7 +36,8 @@ publish to the controller (event 1, at 0) to event 3 (at 16, the publish's time 
 1), no session takes the notice and the plant writes no outage. -/
 theorem refutes : ¬ NoticeReachesSomeone step := by
   intro h
-  obtain ⟨m, hk, hj, hm⟩ := h.2.2.2.2.2.2 l evs 1 1 1 1 (.raise 1 .controller .plain 0) 3 (.tick 16)
+  obtain ⟨m, hk, hj, hm⟩ := h.2.2.2.2.2.2 l evs 1 1 1 1 10 (.raise 1 .controller .plain 0) 3
+    (.tick 16)
     (monotone_of_pairwise (by decide)) (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide)
   obtain rfl | rfl | rfl : m = 1 ∨ m = 2 ∨ m = 3 := by omega
@@ -49,9 +50,9 @@ info: 'Notice.Faults.C2ControllerWaits.refutes' depends on axioms: [propext, Quo
 
 /-- The model meets the same instance of clause 7: it publishes the notice to the controller at
 event 1 and writes it into the outage item at event 3. The plant writes nothing after the publish. -/
-theorem control : Effect.escalate 1 1 ∈ effectsAt Notice.step l evs 1 ∧
+theorem control : Effect.escalate 1 1 10 ∈ effectsAt Notice.step l evs 1 ∧
     Effect.outage 1 ∈ effectsAt Notice.step l evs 3 ∧
-    effectsAt step l evs 1 = [.escalate 1 1, .start 1 .controller] ∧
+    effectsAt step l evs 1 = [.escalate 1 1 10, .start 1 .controller] ∧
     effectsAt step l evs 2 = [] ∧ effectsAt step l evs 3 = [] ∧
     effectsAt Notice.step l evs 3 = [.outage 1] := by
   decide
