@@ -112,14 +112,20 @@ type NamedPlace = { name: string; open: OpenPlace };
  *  document, the version or the priority description the mount edits or shows. */
 export type StoredSource = () => Promise<string>;
 
-/** An editor mount opened: its containing scope and the read of its stored source. */
-type OpenEditor = () => Promise<{ readonly scope: Locator; readonly stored: StoredSource }>;
+/** An editor mount opened: its containing scope, the read of its stored source, and its mount. */
+type OpenEditor = () => Promise<{
+  readonly mount: "editor" | "document";
+  readonly scope: Locator;
+  readonly stored: StoredSource;
+}>;
 
 type PostPlaceGroup = "agents" | "asks" | "conversation" | "documents" | "inbox" | "issue-page";
 export type BlockPlaceGroup = "editors" | PostPlaceGroup;
 
-/** What holds a place's body: a painted post, or a Proof editor mount. */
-export type PlaceMount = "post" | "editor";
+/** What holds a place's body: a painted post, a Proof editor mount, or a document drawn from its
+ *  trees by `DocumentView` with no editor (an older version, the Inbox reading pane), which
+ *  draws a table as the editor draws it. */
+export type PlaceMount = "post" | "editor" | "document";
 
 /** The table a place's scope draws, as the table rows read it. */
 export function tableIn(scope: Locator, mount: PlaceMount): Locator {
@@ -668,6 +674,7 @@ export async function visitBlockPlaces(
         await expect(body).toHaveAttribute("data-read-only", "true");
         await expect(version.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
         return {
+          mount: "document",
           scope: body,
           stored: async () => (await getArtifactVersion(spec.id, 1)).markdown,
         };
@@ -691,7 +698,7 @@ export async function visitBlockPlaces(
         await expect(body).toHaveAttribute("data-document-drawn", "true");
         await expect(body).toHaveAttribute("data-read-only", "true");
         await expect(pane.getByRole("textbox", { name: "Document editor" })).toHaveCount(0);
-        return { scope: body, stored: specText };
+        return { mount: "document", scope: body, stored: specText };
       },
       "priority description": async () => {
         const priority = await createPriority({
@@ -701,6 +708,7 @@ export async function visitBlockPlaces(
         });
         await page.goto(`/priorities/${priority.id}`);
         return {
+          mount: "editor",
           scope: page.getByRole("textbox", { exact: true, name: "Description" }),
           stored: async () =>
             (await listPriorities()).priorities?.find((row) => row.id === priority.id)
@@ -714,14 +722,14 @@ export async function visitBlockPlaces(
         await outlinePage.keyboard.press("Enter");
         const editor = row.locator('[data-editor-box] [contenteditable="true"]');
         await expect(editor).toBeFocused();
-        return { scope: editor, stored: specText };
+        return { mount: "editor", scope: editor, stored: specText };
       },
     };
     if (group === "editors") {
       for (const [place, open] of Object.entries(editors)) {
         await test.step(place, async () => {
-          const { scope, stored } = await open();
-          await visit(place, scope, "editor", stored);
+          const { mount, scope, stored } = await open();
+          await visit(place, scope, mount, stored);
         });
       }
       return;

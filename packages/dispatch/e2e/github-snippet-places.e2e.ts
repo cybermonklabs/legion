@@ -1,10 +1,11 @@
 /** @stack real a pinned GitHub line link drawn as its snippet in every place a Markdown body's
  *  blocks reach: each block-body mount of a reading surface of `DISPATCH_READING_SURFACES`, with
- *  its alternate hosts, and the five Proof editor mounts, through the one route map the table
- *  rows use (`visitBlockPlaces`, e2e/markdown-table-places.ts), against the real snippet route and
- *  the fake GitHub. Every other mount keeps its source-backed reason there, mount by mount. A link
- *  left plain and a snippet not drawn are read once the page has handled every snippet answer
- *  (`snippetAnswersHandled`). */
+ *  its alternate hosts, and the five editor mounts - three Proof editors, and an older version and
+ *  the Inbox reading pane's document, which `DocumentView` draws from their trees with no editor -
+ *  through the one route map the table rows use (`visitBlockPlaces`,
+ *  e2e/markdown-table-places.ts), against the real snippet route and the fake GitHub. Every other
+ *  mount keeps its source-backed reason there, mount by mount. A link left plain and a snippet not
+ *  drawn are read once the page has handled every snippet answer (`snippetAnswersHandled`). */
 import { randomBytes } from "node:crypto";
 import type { Locator, Page, Route } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
@@ -249,7 +250,7 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
     "editors",
     placeMarkdown(pinned),
     async (place, scope, mount, stored) => {
-      expect(mount, `${place}: an editor mount`).toBe("editor");
+      expect(["editor", "document"], `${place}: an editor mount`).toContain(mount);
       if (stored === undefined) throw new Error(`${place}: an editor mount with no stored source`);
       visited.push(place);
       // The mount is open and its snippet read waits at the page: nothing is drawn yet.
@@ -260,15 +261,19 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
         figureFor(scope, links.standalone),
         `${place}: the snippet before its answer`
       ).toHaveCount(0);
-      const documentBefore = await editorDocument(scope);
-      expect(
-        documentBefore.markdown,
-        `${place}: the editor's document holds the link as written; model text length ${documentBefore.markdown.length}, selection ${JSON.stringify(documentBefore.selection)}`
-      ).toContain(links.standalone);
-      expect(
-        documentBefore.markdown,
-        `${place}: the editor's document holds no source line`
-      ).not.toContain(linesOf(10, 12).join("\n"));
+      // A document drawn from its trees holds no editor whose model could be read: what it draws
+      // is held below, and the source the server keeps is held for every mount.
+      const documentBefore = mount === "editor" ? await editorDocument(scope) : undefined;
+      if (documentBefore !== undefined) {
+        expect(
+          documentBefore.markdown,
+          `${place}: the editor's document holds the link as written; model text length ${documentBefore.markdown.length}, selection ${JSON.stringify(documentBefore.selection)}`
+        ).toContain(links.standalone);
+        expect(
+          documentBefore.markdown,
+          `${place}: the editor's document holds no source line`
+        ).not.toContain(linesOf(10, 12).join("\n"));
+      }
       const storedBefore = await stored();
       expect(storedBefore, `${place}: the stored source holds the link`).toContain(
         links.standalone
@@ -276,10 +281,12 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
       await gate.open();
       await checkPlace(place, scope, mount, pinned);
       // Drawing the snippet changed neither the editor's document nor the source the server keeps.
-      expect(
-        (await editorDocument(scope)).markdown,
-        `${place}: the editor's document after the snippet drew`
-      ).toEqual(documentBefore.markdown);
+      if (documentBefore !== undefined) {
+        expect(
+          (await editorDocument(scope)).markdown,
+          `${place}: the editor's document after the snippet drew`
+        ).toEqual(documentBefore.markdown);
+      }
       expect(await stored(), `${place}: the stored source after the snippet drew`).toBe(
         storedBefore
       );
