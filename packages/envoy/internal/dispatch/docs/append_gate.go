@@ -445,12 +445,8 @@ func (p *PgVersioned) heldHistoryHolds(ctx context.Context, room string, head in
 			return log, nil
 		}
 		log.through = persistence.Version(head)
-		if marked {
-			var err error
-			if log.cuts, err = readGuardedCuts(ctx, tx, room, head); err != nil {
-				return foldLog{}, err
-			}
-		}
+		// Control: the held check reads no guarded cuts, so it decodes guarded parts unjudged.
+		_ = marked
 		return log, nil
 	}, func(snapshot foldLog, history updateSource) error {
 		var err error
