@@ -1,0 +1,43 @@
+# check: c-reader-resources
+# must fail: one-selection-per-row
+--- a/packages/envoy/internal/cipher/store/audit_projection_run.go
++++ b/packages/envoy/internal/cipher/store/audit_projection_run.go
+@@ -686,7 +686,7 @@
+ 		case rowDropped, rowPending, rowFetching:
+ 			return w.fail(dst, ErrAuditProjectionRunEnded)
+ 		}
+-		w.source.row = w.row
++		w.source.row, w.source.run = w.row, r
+ 		projection, err := audit.NewProjection(r.version, w.row.identity, &w.source)
+ 		if err != nil {
+ 			return w.fail(dst, err)
+@@ -756,6 +756,9 @@
+ 	row *runRow
+ 	// err is the first error a read met, which the pure projection reports only by a code.
+ 	err error
++	// run is the row's run, and next each segment's ordinal past the furthest span read.
++	run  *AuditProjectionRun
++	next [auditProjectionSegments]int64
+ }
+ 
+ // ReadSpans answers at most len(dst) spans of at's segment from at, and (0, io.EOF) only past
+@@ -783,8 +786,18 @@
+ 	if at.Ordinal >= count {
+ 		return 0, io.EOF
+ 	}
++	// Fault: a replay selects the current row again, in the run's transaction while it is open.
++	if at.Ordinal < s.next[at.Segment] && s.run != nil && s.run.fill != nil {
++		id := row.identity
++		if _, err := s.run.fill.tx.Exec(s.run.fill.statements, "select id from audit where source_generation = $1 and at = $2 and id = $3",
++			pgtype.UUID{Bytes: id.SourceGeneration, Valid: true}, id.At, id.AuditID); err != nil {
++			return 0, err
++		}
++	}
+ 	start := row.starts[at.Segment] + int(at.Ordinal)
+-	return copy(dst, row.spans[start:start+int(min(int64(len(dst)), count-at.Ordinal))]), nil
++	n := copy(dst, row.spans[start:start+int(min(int64(len(dst)), count-at.Ordinal))])
++	s.next[at.Segment] = max(s.next[at.Segment], at.Ordinal+int64(n))
++	return n, nil
+ }
+ 
+ var _ audit.ProjectionSpanSource = (*runSource)(nil)

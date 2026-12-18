@@ -1,0 +1,35 @@
+# check: c-frozen-facts
+# must fail: facts-at-append
+--- a/packages/envoy/internal/cipher/store/audit.go
++++ b/packages/envoy/internal/cipher/store/audit.go
+@@ -6,6 +6,7 @@
+ 	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
++	"github.com/jackc/pgx/v5/pgxpool"
+ 
+ 	"github.com/sjawhar/envoy/internal/cipher/audit"
+ )
+@@ -48,7 +49,21 @@
+ 		}
+ 		rows[i] = row
+ 	}
+-	facts, err := freezeFacts(ctx, tx, events, rows)
++	factsTx := tx
++	if rows[0].Kind == audit.KindRequestGranted {
++		pool, err := pgxpool.New(ctx, tx.Conn().Config().ConnString())
++		if err != nil {
++			return err
++		}
++		defer pool.Close()
++		outside, err := pool.Begin(ctx)
++		if err != nil {
++			return err
++		}
++		defer outside.Rollback(ctx)
++		factsTx = outside
++	}
++	facts, err := freezeFacts(ctx, factsTx, events, rows)
+ 	if err != nil {
+ 		return err
+ 	}

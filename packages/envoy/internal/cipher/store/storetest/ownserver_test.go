@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,10 +33,13 @@ const ownServerPort = 5432
 // ownServer starts a Postgres server of t's own and returns its URL as the server's superuser,
 // postgres, naming its postgres database: for a test whose server no other test binary may reach,
 // such as one that holds a lock every broker test binary on a shared server takes. The programs
-// are initdb and postgres (serverPrograms), which TestMain finds once for the test binary, from
-// the pinned archive when BROKER_TEST_POSTGRES is set and from the host otherwise. A host program
-// that is missing, or a process that runs as root, which both programs refuse, skips t, naming it,
-// and fails t on GitHub Actions (testdb.SkipOutsideCI). An invalid archive configuration fails t.
+// are initdb and postgres of PostgreSQL pgmigrate.MinServerMajor or later, since t runs the
+// broker's migrations on the server (serverPrograms), which TestMain finds once for the test
+// binary, from the pinned archive when BROKER_TEST_POSTGRES is set and from the host otherwise.
+// Host programs missing from every place serverPrograms looks, or a process that runs as root,
+// which both programs refuse, skip t, naming why, and fail t on GitHub Actions
+// (testdb.SkipOutsideCI). Host programs that are there but each of an older major fail t
+// everywhere, naming what each place gave, and so does an invalid archive configuration.
 //
 // The data directory, data under t.TempDir(), is a copy of the test binary's one untouched data
 // directory, which TestMain has initdb make before any test runs (main_test.go), with trust
@@ -158,10 +164,11 @@ func ownServer(t *testing.T) url.URL {
 	return *bounded
 }
 
-// serverUnavailable is why no Postgres server of a test's own can start on this machine: a server
-// program missing, or a process that runs as root, which both programs refuse. ownServer skips its
-// test with it, and fails the test with it on GitHub Actions (testdb.SkipOutsideCI), where an
-// error of any other kind fails the test everywhere.
+// serverUnavailable is why no Postgres server of a test's own can start on this machine: no place
+// serverPrograms looks in that gives both server programs, or a process that runs as root, which
+// both programs refuse. ownServer skips its test with it, and fails the test with it on GitHub
+// Actions (testdb.SkipOutsideCI), where an error of any other kind fails the test everywhere, as
+// serverPrograms' answer that every server it found is older than the broker's migrations run on.
 type serverUnavailable string
 
 func (reason serverUnavailable) Error() string { return string(reason) }
@@ -171,14 +178,28 @@ func (reason serverUnavailable) Error() string { return string(reason) }
 // tree in data. With no variable, serverPrograms keeps the host lookup.
 const postgresEnv = "BROKER_TEST_POSTGRES"
 
-// serverPrograms is the paths of initdb and postgres. With postgresEnv present they come only
-// from the test's runfiles, under RUNFILES_DIR or TEST_SRCDIR, with initdb beside postgres so both
-// are of one release. Missing or invalid archive inputs are errors, never a host lookup.
-// Otherwise they are in the directory pg_config --bindir names where pg_config is on the PATH,
-// as on a Debian or Ubuntu machine, whose server programs are in /usr/lib/postgresql/<major>/bin,
-// off the PATH, and on the PATH where it is not. Both come from the one place, so the two are of
-// one major. One missing there is a serverUnavailable naming it, and a pg_config that names no
-// directory an error. TestMain looks them up once (makePristineData) for ownServer to report.
+// postgresLibraries holds a directory <major>/bin for each PostgreSQL server major that Debian's
+// and Ubuntu's postgresql-<major> installed, each with its initdb and postgres, off the PATH. It
+// is a variable so that a test can point serverPrograms at a directory of its own.
+var postgresLibraries = "/usr/lib/postgresql"
+
+// serverPrograms is the paths of initdb and postgres of one PostgreSQL major, from one place, of
+// pgmigrate.MinServerMajor or later: each server of a test's own runs the broker's migrations,
+// which fail on an older one. With postgresEnv present they come only from the test's runfiles,
+// under RUNFILES_DIR or TEST_SRCDIR, with initdb beside postgres so both are of one release, and
+// missing or invalid archive inputs are errors, never a host lookup. Otherwise it looks first in
+// the directory pg_config --bindir names where pg_config is on the PATH, as on a Debian or Ubuntu
+// machine, whose server programs are off the PATH, and at the two the PATH gives where it is not;
+// then in each postgresLibraries/<major>/bin, newest major first, where Debian and Ubuntu install
+// each server major. It takes the first place that gives both programs and whose postgres prints
+// a major of the floor or later for --version.
+//
+// Where no place gives both programs, the answer is a serverUnavailable naming what each place
+// lacks. Where a place gives both but none prints such a major, it is an error naming the floor and
+// what each place gave, which fails the test everywhere rather than skipping it: the machine has a
+// server, one the migrations refuse, and a skip would count as a pass that ran nothing. A
+// pg_config whose --bindir fails is an error too. TestMain looks them up once for the test binary
+// (makePristineData) and keeps either answer for ownServer to report.
 func serverPrograms() (initdb, postgres string, err error) {
 	if rel, configured := os.LookupEnv(postgresEnv); configured {
 		root := os.Getenv("RUNFILES_DIR")
@@ -204,7 +225,43 @@ func serverPrograms() (initdb, postgres string, err error) {
 		}
 		return initdb, postgres, nil
 	}
-	find := exec.LookPath
+	major := regexp.MustCompile(`\(PostgreSQL\) (\d+)`)
+	var tried []string
+	// givesBoth is whether some place gave both programs, whatever its postgres printed.
+	givesBoth := false
+	// take answers the two programs find gives, as the place from, where it gives both and its
+	// postgres runs and prints a major of the floor or later for --version. Where it does not, it
+	// adds from to tried, with the program it lacks or what its postgres printed.
+	take := func(from string, find func(name string) (string, error)) (string, string, bool) {
+		var paths []string
+		for _, name := range []string{"initdb", "postgres"} {
+			path, err := find(name)
+			if err != nil {
+				tried = append(tried, fmt.Sprintf("%s gives no %s (%v)", from, name, err))
+				return "", "", false
+			}
+			paths = append(paths, path)
+		}
+		givesBoth = true
+		output, err := exec.Command(paths[1], "--version").CombinedOutput()
+		printed := strings.TrimSpace(string(output))
+		if err != nil {
+			tried = append(tried, fmt.Sprintf("%s gives %s, which does not run (%v): %q", from, paths[1], err, printed))
+			return "", "", false
+		}
+		if found := major.FindStringSubmatch(printed); found != nil {
+			if serverMajor, err := strconv.Atoi(found[1]); err == nil && serverMajor >= pgmigrate.MinServerMajor {
+				return paths[0], paths[1], true
+			}
+		}
+		tried = append(tried, fmt.Sprintf("%s gives %s %q", from, paths[1], printed))
+		return "", "", false
+	}
+	in := func(directory string) func(name string) (string, error) {
+		return func(name string) (string, error) { return exec.LookPath(filepath.Join(directory, name)) }
+	}
+
+	from, find, pgConfigBin := "PATH", exec.LookPath, ""
 	if pgConfig, err := exec.LookPath("pg_config"); err == nil {
 		out, err := exec.Command(pgConfig, "--bindir").Output()
 		if err != nil {
@@ -214,21 +271,38 @@ func serverPrograms() (initdb, postgres string, err error) {
 			}
 			return "", "", fmt.Errorf("%s --bindir: %v", pgConfig, err)
 		}
-		bin := strings.TrimSpace(string(out))
-		find = func(name string) (string, error) { return exec.LookPath(filepath.Join(bin, name)) }
+		pgConfigBin = strings.TrimSpace(string(out))
+		from, find = fmt.Sprintf("%s (%s --bindir)", pgConfigBin, pgConfig), in(pgConfigBin)
 	}
-	program := func(name string) (string, error) {
-		path, err := find(name)
-		if err != nil {
-			return "", serverUnavailable(fmt.Sprintf("a Postgres server of the test's own needs %s: %v", name, err))
+	if initdb, postgres, ok := take(from, find); ok {
+		return initdb, postgres, nil
+	}
+	entries, err := os.ReadDir(postgresLibraries)
+	if err != nil {
+		tried = append(tried, fmt.Sprintf("%s gives none (%v)", postgresLibraries, err))
+	}
+	var majors []int
+	for _, entry := range entries {
+		if libraryMajor, err := strconv.Atoi(entry.Name()); err == nil {
+			majors = append(majors, libraryMajor)
 		}
-		return path, nil
 	}
-	if initdb, err = program("initdb"); err != nil {
-		return "", "", err
+	slices.Sort(majors)
+	slices.Reverse(majors)
+	for _, libraryMajor := range majors {
+		directory := filepath.Join(postgresLibraries, strconv.Itoa(libraryMajor), "bin")
+		// The directory pg_config named was tried first, and would answer the same again.
+		if pgConfigBin != "" && filepath.Clean(pgConfigBin) == directory {
+			continue
+		}
+		if initdb, postgres, ok := take(directory, in(directory)); ok {
+			return initdb, postgres, nil
+		}
 	}
-	if postgres, err = program("postgres"); err != nil {
-		return "", "", err
+	if !givesBoth {
+		return "", "", serverUnavailable(fmt.Sprintf("a Postgres server of the test's own needs initdb and postgres from one place, and none gives both: %s",
+			strings.Join(tried, "; ")))
 	}
-	return initdb, postgres, nil
+	return "", "", fmt.Errorf("a Postgres server of the test's own needs initdb and postgres of PostgreSQL %d or later from one place, the oldest major the broker's migrations run on (pgmigrate.MinServerMajor), and none gives both: %s; install a server of that major or later, which Debian and Ubuntu put in %s/<major>/bin",
+		pgmigrate.MinServerMajor, strings.Join(tried, "; "), postgresLibraries)
 }

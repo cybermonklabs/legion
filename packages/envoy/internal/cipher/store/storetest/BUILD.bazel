@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/advisory",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testservicetiming",
@@ -57,6 +58,7 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",

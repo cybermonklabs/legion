@@ -1,0 +1,12 @@
+# check: c-keep-rows
+# must fail: every-partition-refuses
+--- a/packages/envoy/internal/cipher/store/testdata/audit_partition_by_month.sql
++++ b/packages/envoy/internal/cipher/store/testdata/audit_partition_by_month.sql
+@@ -301,7 +301,6 @@
+   end loop;
+   execute format('create table %1$I.audit_default partition of %1$I.audit default', schema_name);
+   perform copy_audit_privileges(format('%I.audit', schema_name)::regclass, format('%I.audit_default', schema_name)::regclass);
+-  perform protect_audit_relation(format('%I.audit_default', schema_name)::regclass);
+ end
+ $$;
+ 

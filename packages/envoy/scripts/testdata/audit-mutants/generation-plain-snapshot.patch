@@ -1,0 +1,13 @@
+# check: c-generation-lock
+# must fail: rr-stale-snapshot
+--- a/packages/envoy/internal/cipher/store/migrations/20261206180444_audit_expansion.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261206180444_audit_expansion.up.sql
+@@ -108,7 +108,7 @@
+ declare
+   generation uuid;
+ begin
+-  select r.active into strict generation from audit_generation_registry r where r.singleton for share;
++  select r.active into strict generation from audit_generation_registry r where r.singleton;
+   return generation;
+ end
+ $$;

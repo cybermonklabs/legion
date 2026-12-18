@@ -1,0 +1,20 @@
+# check: c-one-writer
+# scenario: head
+# must fail: source-one-writer
+# must pass: decision-atomic
+# must pass: release-no-value-session
+# must pass: release-no-value-airlock
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -1079,6 +1079,7 @@
+-	if err := store.AppendAudit(ctx, tx, audit.EnrollmentCreated{
+-		EnrollmentID: in.ID.String(), Actor: record.LauncherActor(cred.ID.String()), EnrollmentKind: in.Kind,
+-		RuntimeID: in.RuntimeID, Thumbprint: in.Thumbprint, Slot: in.Slot, Claim: in.Claim,
+-	}); err != nil {
++	if _, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail)
++		values ('enrollment.created', $1, $2, jsonb_strip_nulls(jsonb_build_object(
++			'kind', $3::text, 'runtime_id', $4::text, 'thumbprint', $5::text,
++			'slot', nullif($6::text,''), 'claim', nullif($7::text,''))))`,
++		in.ID, record.LauncherActor(cred.ID.String()), in.Kind, in.RuntimeID, in.Thumbprint, in.Slot, in.Claim); err != nil {
+ 		return Enrollment{}, false, err
+ 	}

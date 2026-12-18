@@ -3,6 +3,8 @@ package requests
 import (
 	"errors"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 )
 
 // TestAJudgedRowIsWrittenWhenTheLandedReadLosesItsConnection is found by the tester of
@@ -37,7 +39,7 @@ func TestAJudgedRowIsWrittenWhenTheLandedReadLosesItsConnection(t *testing.T) {
 		// a transaction there cut other tests' transactions.
 		return m.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend($1)`, int64(backend)).Scan(&ended)
 	}
-	res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": lost.Error()})
+	res, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve", Applied: audit.AppliedUnknown, NotApplied: new(lost.Error())})
 	m.testLandedRead = nil
 	if !ended {
 		t.Fatal("the hook ended no backend, so this run did not lose the landed read's connection and proves nothing")

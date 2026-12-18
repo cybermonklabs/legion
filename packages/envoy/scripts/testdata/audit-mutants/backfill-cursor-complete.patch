@@ -1,0 +1,14 @@
+# check: c-legacy-backfill
+# must fail: backfill-completion
+# Incorrectly treat the highest written id as proof that all lower ids completed.
+--- a/packages/envoy/internal/cipher/store/audit_backfill.go
++++ b/packages/envoy/internal/cipher/store/audit_backfill.go
+@@ -109,7 +109,7 @@
+ // the statement's time.
+ const missingFactsObservation = `select
+ 		(select count(*) from audit a where a.facts is null
+-			and not exists (select from audit_facts_backfill b where b.source_generation = a.source_generation and b.audit_id = a.id)),
++			and a.id > coalesce((select max(audit_id) from audit_facts_backfill), 0)),
+ 		(select g.id from audit_generations g where g.state = 'active'),
+ 		statement_timestamp()`
+ 

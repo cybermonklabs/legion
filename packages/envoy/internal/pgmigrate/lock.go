@@ -121,6 +121,13 @@ const MigrationStatementTimeout = 5 * time.Minute
 // builds under its advisory lock; the post-boot search build has a separate key and may overlap.
 const IndexBuildMaintenanceWorkMem = "1GB"
 
+// MinServerMajor is the oldest PostgreSQL major the broker's migrations run on
+// (internal/cipher/store/store.go). PostgreSQL 16 has no transaction_timeout, so a concurrent
+// build there neither clears nor restores it (indexBuildSettings). Dispatch's migrations need 17
+// for pg_textsearch. A test that starts a Postgres server of its own to run the broker's
+// migrations takes one of this major or later (the broker's storetest, serverPrograms).
+const MinServerMajor = 16
+
 // indexBuildSettings sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
 // own maintenance_work_mem, whichever is larger, to no parallel maintenance worker, to
 // statement_timeout and, when available, transaction_timeout 0, and to client_min_messages error.

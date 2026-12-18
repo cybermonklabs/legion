@@ -1,0 +1,16 @@
+# check: c-maintenance-prerequisite
+# must fail: test-page-bound-ordinary-refused
+# must pass: test-page-bound-cluster-refused
+# must pass: test-page-bound-store-refused
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -1189,9 +1189,6 @@
+ 	if cfg.ProjectAccessTestFailureTTL != 0 {
+ 		return errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and is refused by this build; take it out")
+ 	}
+-	if cfg.AuditTestGrantLogPageBound != 0 {
+-		return errors.New("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND is for tests alone and is refused by this build; take it out")
+-	}
+ 	return nil
+ }
+ 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -187,7 +188,7 @@ func TestTheJudgesApprovalGrantsUnderTheRecordsOwnApprover(t *testing.T) {
 			m, enr, key := newJudgeFixture(t)
 			req := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the key", 600, c.secret)
 
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant", "issue": "ACME-1353"})
+			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
 			if err != nil || dec.State != "granted" || dec.GrantID == "" {
 				t.Fatalf("ApplyJudgeDecision = %+v, %v; want a granted decision", dec, err)
 			}
@@ -229,7 +230,7 @@ func TestAVerdictThatDecidesNothingWritesOnlyItself(t *testing.T) {
 	m, enr, key := newJudgeFixture(t)
 	req := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the key", 600, "DEEL_API_KEY")
 
-	wrote, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny", "why": "an answer outside grant and deny, which hands the request over"})
+	wrote, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny", Reason: "an answer outside grant and deny, which hands the request over"})
 	if err != nil {
 		t.Fatalf("LogJudged: %v", err)
 	}
@@ -247,10 +248,10 @@ func TestAVerdictThatDecidesNothingWritesOnlyItself(t *testing.T) {
 		t.Fatalf("after a verdict that hands the request over = %+v; want the request untouched and pending", got)
 	}
 
-	// A verdict a caller left nil is a row all the same: audit.detail is NOT NULL, so it is
-	// written with the outcome alone rather than refused.
+	// A verdict that carries nothing is a row all the same: it is written with the outcome alone
+	// rather than refused.
 	bare := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the key too", 600, "SHARED_KEY")
-	if _, err := m.LogJudged(t.Context(), *bare.RecordID, judgeModel, nil); err != nil {
+	if _, err := m.LogJudged(t.Context(), *bare.RecordID, judgeModel, audit.Judged{}); err != nil {
 		t.Fatalf("LogJudged(no detail): %v", err)
 	}
 	if judged := readJudged(t, m, *bare.RecordID); len(judged) != 1 || judged[0].actor != judge || judged[0].verdict != JudgedHandedOver {
@@ -266,7 +267,7 @@ func TestAVerdictThatDecidesNothingWritesOnlyItself(t *testing.T) {
 		t.Fatalf("the person's denial: %v", err)
 	}
 	before := len(readJudged(t, m, *decided.RecordID))
-	wrote, err = m.LogJudged(t.Context(), *decided.RecordID, judgeModel, map[string]any{"verdict": "grant", "not_applied": "already decided"})
+	wrote, err = m.LogJudged(t.Context(), *decided.RecordID, judgeModel, audit.Judged{Verdict: "grant", NotApplied: new("already decided")})
 	if err != nil {
 		t.Fatalf("LogJudged(decided): %v", err)
 	}
@@ -315,7 +316,7 @@ func TestApplyJudgeDecisionRefusesARecordTheTagsDoNotAdmit(t *testing.T) {
 				c.tagsAfter(t, m)
 			}
 
-			_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+			_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
 			if !errors.Is(err, record.ErrNotJudgeable) {
 				t.Fatalf("ApplyJudgeDecision = %v; want record.ErrNotJudgeable", err)
 			}
@@ -342,7 +343,7 @@ func TestOneDecisionBetweenThePersonAndTheJudge(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key := newJudgeFixture(t)
 			req := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the key", 600, "DEEL_API_KEY")
-			verdict := map[string]any{"verdict": "grant"}
+			verdict := audit.Judged{Verdict: "grant"}
 
 			if judgeFirst {
 				if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, verdict); err != nil || dec.GrantID == "" {
@@ -352,7 +353,7 @@ func TestOneDecisionBetweenThePersonAndTheJudge(t *testing.T) {
 					t.Fatalf("the person deciding after the judge = %+v, %v; want ErrTerminal", dec, err)
 				}
 			} else {
-				if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny", "error": "the model did not answer"}); err != nil {
+				if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "deny", Error: new("the model did not answer")}); err != nil {
 					t.Fatalf("the hand-over: %v", err)
 				}
 				if dec, err := m.ApplyDecision(t.Context(), *req.RecordID, true, fixtureOperator); err != nil || dec.GrantID == "" {
@@ -431,7 +432,7 @@ func TestTheJudgedRowSaysWhatTheTransactionDid(t *testing.T) {
 				c.before(t, m, enr)
 			}
 
-			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+			dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
 			if err != nil {
 				t.Fatalf("ApplyJudgeDecision = %+v, %v; want the decision made", dec, err)
 			}
@@ -469,7 +470,7 @@ func TestTheJudgeSettlesNoWithheldName(t *testing.T) {
 		t.Fatalf("withhold the name: %v", err)
 	}
 
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
 	if !errors.Is(err, record.ErrNotApprover) {
 		t.Fatalf("the judge's approval of a withheld name = %+v, %v; want record.ErrNotApprover", dec, err)
 	}
@@ -483,7 +484,7 @@ func TestTheJudgeSettlesNoWithheldName(t *testing.T) {
 
 	// The run that met the refusal hands the request to its person, who may grant it, as they
 	// always could.
-	if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant", "not_applied": "withheld"}); err != nil {
+	if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant", NotApplied: new("withheld")}); err != nil {
 		t.Fatalf("the hand-over: %v", err)
 	}
 	person, err := m.ApplyDecision(t.Context(), *req.RecordID, true, fixtureOperator)
@@ -512,7 +513,7 @@ func TestTheJudgeSettlesNoAdminSecret(t *testing.T) {
 	retag(t, m, adminSecret())
 	req := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the admin console", 600, adminSecretName)
 
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
 	if !errors.Is(err, record.ErrNotApprover) {
 		t.Fatalf("the judge's approval of an administrator's secret = %+v, %v; want record.ErrNotApprover", dec, err)
 	}
@@ -548,7 +549,7 @@ func TestTheJudgeDecidesNoFederationSecret(t *testing.T) {
 		t.Fatalf("a federation key's request was held for the judge: handed %+v, judge deciding %v", watched.handed, req.JudgeDeciding)
 	}
 
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"})
 	if !errors.Is(err, record.ErrNotApprover) {
 		t.Fatalf("the judge's approval of a federation secret = %+v, %v; want record.ErrNotApprover", dec, err)
 	}

@@ -1,0 +1,16 @@
+# check: c-maintenance-prerequisite
+# must fail: closed-set-builder-exclusion
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -184,8 +184,9 @@
+ 		if err != nil || pending == nil {
+ 			return err
+ 		}
+-		uncertain, err := s.applyPending(ctx, run, runner.Conn(), migrations, *pending)
+-		discard = uncertain
++		err = run.RetryLockTimeouts(ctx, pending.Name, func(ctx context.Context) error {
++			return s.applyNonTransactional(ctx, run, runner.Conn(), migrations, *pending)
++		})
+ 		if err != nil {
+ 			return err
+ 		}

@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": 404,
+    "message": "No such object: cloud-samples-data/audit-check-absent-fixture-7123",
+    "errors": [
+      {
+        "message": "No such object: cloud-samples-data/audit-check-absent-fixture-7123",
+        "domain": "global",
+        "reason": "notFound"
+      }
+    ]
+  }
+}

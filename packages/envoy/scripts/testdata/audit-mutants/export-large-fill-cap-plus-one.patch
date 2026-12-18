@@ -1,0 +1,22 @@
+# check: c-export-large
+# must fail: fill-cap
+--- a/packages/envoy/internal/cipher/auditexport/batch.go
++++ b/packages/envoy/internal/cipher/auditexport/batch.go
+@@ -91,7 +91,7 @@
+ 	if version != audit.ProjectionVersion1 {
+ 		return nil, fmt.Errorf("audit archive batch: version %d: %w", version, ErrUnsupportedVersion)
+ 	}
+-	b := &Batch{archive: a, version: version, body: make([]byte, 0, MaxObjectSize), stage: make([]byte, inlineRowBytes, FillFragments*audit.ProjectionFragmentBytes), sum: sha256.New()}
++	b := &Batch{archive: a, version: version, body: make([]byte, 0, MaxObjectSize), stage: make([]byte, inlineRowBytes, (FillFragments+1)*audit.ProjectionFragmentBytes), sum: sha256.New()}
+ 	if err := b.Reset(start); err != nil {
+ 		return nil, err
+ 	}
+@@ -221,7 +221,7 @@
+ 	}
+ 	defer func() { <-a.oversized }()
+ 	const fragmentBytes = audit.ProjectionFragmentBytes
+-	buf := b.stage[:FillFragments*fragmentBytes]
++	buf := b.stage[:(FillFragments+1)*fragmentBytes]
+ 	fill := n
+ 	total := int64(fill)
+ 	var part int64

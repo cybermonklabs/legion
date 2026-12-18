@@ -1,0 +1,16 @@
+# check: c-caller-text
+# scenario: head
+# must fail: redaction-request-reason
+# must fail: redaction-log-lines
+# must pass: redaction-release-values
+--- a/packages/envoy/internal/cipher/store/grantlog.go
++++ b/packages/envoy/internal/cipher/store/grantlog.go
+@@ -237,7 +237,7 @@
+ func (ev GrantLogEvent) projected() (GrantLogEvent, error) {
+ 	var known audit.Redactor
+-	ev.Reason, ev.Detail = known.Text(ev.Reason).String(), known.Text(ev.Detail).String()
++	ev.Detail = known.Text(ev.Detail).String()
+ 	raw, err := audit.ProjectDetail(audit.Kind(ev.Kind), ev.Raw)
+ 	ev.Raw = raw
+ 	return ev, err
+ }

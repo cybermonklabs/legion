@@ -1,0 +1,20 @@
+{
+  "kind": "storage#object",
+  "id": "cloud-samples-data/storage//1517966426338904",
+  "selfLink": "https://www.googleapis.com/storage/v1/b/cloud-samples-data/o/storage%2F",
+  "mediaLink": "https://storage.googleapis.com/download/storage/v1/b/cloud-samples-data/o/storage%2F?generation=1517966426338904&alt=media",
+  "name": "storage/",
+  "bucket": "cloud-samples-data",
+  "generation": "1517966426338904",
+  "metageneration": "1",
+  "contentType": "application/x-www-form-urlencoded;charset=UTF-8",
+  "storageClass": "MULTI_REGIONAL",
+  "size": "0",
+  "md5Hash": "1B2M2Y8AsgTpgAmY7PhCfg==",
+  "crc32c": "AAAAAA==",
+  "etag": "CNjs/czRktkCEAE=",
+  "timeCreated": "2018-02-07T01:20:26.313Z",
+  "updated": "2018-02-07T01:20:26.313Z",
+  "timeStorageClassUpdated": "2018-02-07T01:20:26.313Z",
+  "timeFinalized": "2018-02-07T01:20:26.313Z"
+}

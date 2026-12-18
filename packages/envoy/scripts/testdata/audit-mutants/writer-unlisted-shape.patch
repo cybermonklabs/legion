@@ -1,0 +1,22 @@
+# check: c-one-writer
+# scenario: head
+# must fail: writer-catalog
+# Every grant.moved row gains a third key, a shape that no catalog variant names: the exact
+# {from,to} variant claims none of them, so each such row claims no variant and no real row
+# writes {from,to}.
+--- a/packages/envoy/internal/cipher/audit/events.go
++++ b/packages/envoy/internal/cipher/audit/events.go
+@@ -174,9 +174,10 @@
+ 
+ func (e GrantMoved) Row() (Row, error) {
+ 	detail := struct {
+-		From string `json:"from"`
+-		To   string `json:"to"`
+-	}{e.From, e.To}
++		From  string `json:"from"`
++		To    string `json:"to"`
++		Moved bool   `json:"moved"`
++	}{e.From, e.To, true}
+ 	return row(keys{kind: KindGrantMoved, enrollmentID: e.To, grantID: e.GrantID, actor: e.Actor}, []Kind{KindGrantMoved}, detail)
+ }
+ 

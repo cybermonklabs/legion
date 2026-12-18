@@ -598,10 +598,11 @@ func (e *explainTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuery
 // so the pages measured below are the pages a review really reads.
 const grantLogPage = 1000
 
-// TestGrantLogPagesByPrimaryKey measures what reading a closed period costs when the audit table
-// has no index on at, which this change may not add: rows are seeded before, inside and after a
-// period, the period is read page by page, and the plan of the first page and of the last are
-// recorded with `explain (analyze, buffers)` and written to the test's own output.
+// TestGrantLogPagesByPrimaryKey measures what reading a closed period costs through the grant
+// log's numeric id cursor, which the route keeps although the audit expansion indexes (at, id):
+// rows are seeded before, inside and after a period, the period is read page by page, and the plan
+// of the first page and of the last are recorded with `explain (analyze, buffers)` and written to
+// the test's own output.
 //
 // It asserts correctness only — every row of the period, each once, and nothing from outside it —
 // and deliberately asserts nothing about the plan's shape or its timing: a test that pinned a
@@ -613,8 +614,8 @@ const grantLogPage = 1000
 // The plans it records are of a table of a few thousand rows, where Postgres reads the whole of
 // audit and sorts it rather than walking audit_pkey, because at that size the scan is the cheaper
 // plan. That is not what a deployment's table does, and the test says nothing about which plan is
-// right: measured on this change at 2,000,000 audit rows with a 256,413-row quarter (PostgreSQL
-// 18.6), the planner reads audit_pkey forward and sorts nothing, which is what
+// right: measured before the expansion's (at, id) index, at 2,000,000 audit rows with a 256,413-row
+// quarter (PostgreSQL 18.6), the planner read audit_pkey forward and sorted nothing, which is what
 // store.readGrantLog's own comment describes — 725 ms for the first page, which walks the rows
 // older than since, 55 ms for a page inside the period and 484 ms for the last, which walks to
 // the end of the table, so the whole quarter is 257 pages and about 15 s.
@@ -680,7 +681,7 @@ func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 		if pages > inside/grantLogPage+2 {
 			t.Fatalf("paging the period did not end after %d pages", pages)
 		}
-		events, err := store.ReadGrantLog(ctx, traced.Pool, store.GrantLogQuery{
+		events, err := store.ReadGrantLog(ctx, traced, store.GrantLogQuery{
 			Since: period.since, Until: period.until, After: after, Limit: grantLogPage,
 		})
 		if err != nil {

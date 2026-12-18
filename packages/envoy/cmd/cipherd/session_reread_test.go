@@ -37,6 +37,15 @@ const rereadSpare = 30 * time.Second
 // panics the binary with no line of the row's own (gaveUp).
 func (p *brokerProcess) sessionReread(t *testing.T, databaseURL, name string) (int, http.Header, map[string]any) {
 	t.Helper()
+	return p.sessionRereadAt(t, "http://"+p.Addr, databaseURL, name)
+}
+
+// sessionRereadAt is sessionReread for a broker whose BROKER_PUBLIC_URL is public rather than the
+// URL it derives from its bound address: the proof names public and the path, which is what the
+// broker verifies it against (api.server's proofSubject), and the request goes to public, which
+// reaches the broker.
+func (p *brokerProcess) sessionRereadAt(t *testing.T, public, databaseURL, name string) (int, http.Header, map[string]any) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Remaining(t, rereadSpare))
 	defer cancel()
 	conn, err := pgx.Connect(ctx, databaseURL)
@@ -48,7 +57,7 @@ func (p *brokerProcess) sessionReread(t *testing.T, databaseURL, name string) (i
 		p.gaveUp(t, ctx, "the session's insert into the broker's database", err)
 	}}
 	enrollmentID, key := ciphertest.InsertSession(t, insert, ciphertest.RereaderOperator)
-	url := "http://" + p.Addr + "/v1/secrets/" + name + "/reread"
+	url := public + "/v1/secrets/" + name + "/reread"
 	signed, err := proof.Sign(key, enrollmentID, http.MethodPost, url, time.Now())
 	if err != nil {
 		t.Fatalf("proof.Sign: %v", err)

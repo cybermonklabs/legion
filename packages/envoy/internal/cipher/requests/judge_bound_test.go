@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -105,7 +106,7 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 				t.Fatalf("JudgeProject = %v, %v; want false: the run's own check passed", private, err)
 			}
 			approve := func() (Decision, error) {
-				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"})
 			}
 
 			var approval callAnswer[Decision]
@@ -131,9 +132,9 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 			// unknown, so the row is written through the read that resolves it too, on what the
 			// approval left of the run. The fast case writes a referral's row, beside the
 			// approval's own.
-			row := map[string]any{"verdict": "approve"}
+			row := audit.Judged{Verdict: "approve"}
 			if !c.granted {
-				row = map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": err.Error()}
+				row = audit.Judged{Verdict: "approve", Applied: audit.AppliedUnknown, NotApplied: new(err.Error())}
 			}
 			logged := testwait.Receive(t, "LogJudged's answer on the run's context", onItsOwn(func() (JudgedLog, error) {
 				return m.LogJudged(ctx, *req.RecordID, judgeModel, row)
@@ -243,7 +244,7 @@ func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 		t.Fatalf("JudgeRequestState = %q, %v; want pending", state, err)
 	}
 	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"}); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
 	}
 
@@ -273,7 +274,7 @@ func TestAnApprovalAsksTheMemberKindFirstUnderTheDecisionsOneBound(t *testing.T)
 	log := &boundLog{inner: m.Projects}
 	m.Projects = log
 	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "approve"}); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
 	}
 	asked := log.questions()

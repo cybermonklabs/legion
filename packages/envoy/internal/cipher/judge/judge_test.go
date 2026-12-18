@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -192,7 +193,7 @@ func TestTheChecksBeforeTheModel(t *testing.T) {
 			}
 			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request)
 
-			var row map[string]any
+			var row audit.Judged
 			if c.final {
 				var why string
 				row, why = theOneRefusal(t, machine)
@@ -206,14 +207,14 @@ func TestTheChecksBeforeTheModel(t *testing.T) {
 			} else {
 				row = theOneRow(t, machine)
 			}
-			if got := failedCheck(t, row); got != c.want {
+			if got := failedCheck(row); got != c.want {
 				t.Errorf("the row names %q as the check that failed; want %q", got, c.want)
 			}
-			if c.wantDetail != "" && !strings.Contains(failedDetail(t, row), c.wantDetail) {
-				t.Errorf("the failed check reads %q; want it to say %q", failedDetail(t, row), c.wantDetail)
+			if c.wantDetail != "" && !strings.Contains(failedDetail(row), c.wantDetail) {
+				t.Errorf("the failed check reads %q; want it to say %q", failedDetail(row), c.wantDetail)
 			}
-			if model.asked() != 0 || row["asked"] != false {
-				t.Errorf("the model got %d requests and the row reads asked %v; want neither", model.asked(), row["asked"])
+			if model.asked() != 0 || row.Asked {
+				t.Errorf("the model got %d requests and the row reads asked %v; want neither", model.asked(), row.Asked)
 			}
 			if read := len(dispatch.got()) > 0; read != c.readsDispatch {
 				t.Errorf("Dispatch got %d requests; want any: %v", len(dispatch.got()), c.readsDispatch)
@@ -233,7 +234,7 @@ func TestTheModelsTwoVerdicts(t *testing.T) {
 		if denied, _ := machine.refused(); len(applied) != 1 || len(logged) != 0 || len(denied) != 0 {
 			t.Fatalf("the run applied %d, logged %d and refused %d; want the one grant", len(applied), len(logged), len(denied))
 		}
-		if applied[0]["verdict"] != requests.JudgedGranted || applied[0]["reason"] != "The reason meets the guidance." || applied[0]["asked"] != true || onlyCall(t, applied[0])["verdict"] != callGranted {
+		if applied[0].Verdict != requests.JudgedGranted || applied[0].Reason != "The reason meets the guidance." || !applied[0].Asked || onlyCall(t, applied[0]).Verdict != callGranted {
 			t.Errorf("the row reads %v; want verdict granted, the reason, the model asked, and its one call granted", applied[0])
 		}
 	})
@@ -244,20 +245,19 @@ func TestTheModelsTwoVerdicts(t *testing.T) {
 			t.Errorf("the refusal reads %q; want %q", why, want)
 		}
 		noRetry(t, why)
-		if row["verdict"] != requests.JudgedRefused || row["asked"] != true || onlyCall(t, row)["verdict"] != callDenied {
-			t.Errorf("the row reads verdict %v, asked %v, calls %v; want refused, the model asked, and its one call denied", row["verdict"], row["asked"], row["calls"])
+		if row.Verdict != requests.JudgedRefused || !row.Asked || onlyCall(t, row).Verdict != callDenied {
+			t.Errorf("the row reads verdict %v, asked %v, calls %v; want refused, the model asked, and its one call denied", row.Verdict, row.Asked, row.Calls)
 		}
 	})
 }
 
 // onlyCall is the one entry of a row's calls, for a request with one judge key.
-func onlyCall(t *testing.T, row map[string]any) map[string]any {
+func onlyCall(t *testing.T, row audit.Judged) audit.JudgedCall {
 	t.Helper()
-	calls, _ := row["calls"].([]map[string]any)
-	if len(calls) != 1 {
-		t.Fatalf("the row lists calls %v; want the one call of a one-key request", row["calls"])
+	if len(row.Calls) != 1 {
+		t.Fatalf("the row lists calls %v; want the one call of a one-key request", row.Calls)
 	}
-	return calls[0]
+	return row.Calls[0]
 }
 
 // TestAModelThatGivesNoVerdictHandsTheRequestOver: a model endpoint that fails, an answer that is
@@ -303,12 +303,12 @@ func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 				testwait.Receive(t, "the run to write its row after the retry's own 503", done)
 			}
 			row := theOneRow(t, machine)
-			if _, carries := row["error"].(string); !carries {
-				t.Errorf("the row carries error %v; want what the model call failed with", row["error"])
+			if row.Error == nil || *row.Error == "" {
+				t.Errorf("the row carries error %q; want what the model call failed with", orNone(row.Error))
 			}
 			call := onlyCall(t, row)
-			if errText, _ := call["error"].(string); row["verdict"] != requests.JudgedHandedOver || call["verdict"] != callFailed || errText == "" {
-				t.Errorf("the row reads verdict %v with call %v; want handed to the person, and the call failed with its error", row["verdict"], call)
+			if row.Verdict != requests.JudgedHandedOver || call.Verdict != callFailed || call.Error == nil || *call.Error == "" {
+				t.Errorf("the row reads verdict %v with call %+v; want handed to the person, and the call failed with its error", row.Verdict, call)
 			}
 		})
 	}
@@ -389,7 +389,7 @@ func TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides(t *testing.T) {
 	if len(applied) != 1 || len(logged) != 0 || model.asked() != 1 {
 		t.Fatalf("the run applied %d grants and logged %d rows, with the model asked %d times; want one grant after one model call", len(applied), len(logged), model.asked())
 	}
-	if failed := failedCheck(t, applied[0]); failed != "" {
+	if failed := failedCheck(applied[0]); failed != "" {
 		t.Errorf("the grant's row names %q as the check that failed; want every check passed", failed)
 	}
 	if data := model.data(t); len(data.Keys) != 1 || data.Keys[0].Name != testSecret {
@@ -474,9 +474,9 @@ func TestTheModelsWordsAreClampedAndFiltered(t *testing.T) {
 	t.Run("an answer of 50 kB", func(t *testing.T) {
 		machine := runAgainstTheModel(t, strings.Repeat("not an object at all. ", 50_000/22))
 		row := theOneRow(t, machine)
-		raw, ok := row["raw_answer"].(string)
-		if !ok {
-			t.Fatalf("the row carries raw_answer %v; want the answer that did not parse", row["raw_answer"])
+		raw := row.RawAnswer
+		if raw == "" {
+			t.Fatalf("the row carries raw_answer %q; want the answer that did not parse", row.RawAnswer)
 		}
 		if runes := len([]rune(raw)); runes != maxRawAnswer {
 			t.Errorf("the raw answer is %d runes; want it clamped to %d", runes, maxRawAnswer)
@@ -489,7 +489,7 @@ func TestTheModelsWordsAreClampedAndFiltered(t *testing.T) {
 		if len(applied) != 1 {
 			t.Fatalf("the run applied %d decisions; want one", len(applied))
 		}
-		if reason := applied[0]["reason"]; reason != "it is finenowthen" {
+		if reason := applied[0].Reason; reason != "it is finenowthen" {
 			t.Errorf("the row's reason is %q; want the refused runes dropped and the rest kept", reason)
 		}
 	})
@@ -522,15 +522,15 @@ func TestAGrantTheRequestMachineRefusedStillRecordsItsVerdict(t *testing.T) {
 			if len(applied) != 1 || len(logged) != 1 {
 				t.Fatalf("the run applied %d decisions and logged %d rows; want one attempt and one row", len(applied), len(logged))
 			}
-			if _, carries := applied[0]["applied"]; carries {
-				t.Errorf("the attempt's row reads applied %v; want the key left to the transaction, which is the only thing that knows what it did", applied[0]["applied"])
+			if !applied[0].Applied.IsZero() {
+				t.Errorf("the attempt's row reads applied %+v; want the key left to the transaction, which is the only thing that knows what it did", applied[0].Applied)
 			}
 			row := logged[0]
-			if row["verdict"] != outcome || row["applied"] != false || onlyCall(t, row)["verdict"] != callGranted {
-				t.Errorf("the row reads verdict %v, applied %v, calls %v; want %q, the grant recorded as one that did not land, and the model's grant in its call", row["verdict"], row["applied"], row["calls"], outcome)
+			if row.Verdict != outcome || row.Applied != audit.AppliedFalse || onlyCall(t, row).Verdict != callGranted {
+				t.Errorf("the row reads verdict %v, applied %+v, calls %v; want %q, the grant recorded as one that did not land, and the model's grant in its call", row.Verdict, row.Applied, row.Calls, outcome)
 			}
-			if notApplied, _ := row["not_applied"].(string); !strings.Contains(notApplied, refusal.Error()) {
-				t.Errorf("the row reads not_applied %q; want the machine's own refusal", row["not_applied"])
+			if !strings.Contains(orNone(row.NotApplied), refusal.Error()) {
+				t.Errorf("the row reads not_applied %q; want the machine's own refusal", orNone(row.NotApplied))
 			}
 		})
 	}
@@ -594,8 +594,8 @@ func TestALostRaceRaisesNoErrorLineAndEveryOtherRefusalDoes(t *testing.T) {
 			if len(logged) != 1 {
 				t.Fatalf("the run logged %d rows; want the verdict kept once", len(logged))
 			}
-			if _, carries := logged[0]["error"]; carries {
-				t.Errorf("the row carries error %v; want none: the model answered, and it was the apply that was refused", logged[0]["error"])
+			if logged[0].Error != nil {
+				t.Errorf("the row carries error %q; want none: the model answered, and it was the apply that was refused", *logged[0].Error)
 			}
 		})
 	}
@@ -657,7 +657,7 @@ func TestSkipChecksAsksTheModelAboutARequestACheckWouldHaveStopped(t *testing.T)
 	if len(applied) != 1 || len(logged) != 0 {
 		t.Fatalf("the run applied %d decisions and logged %d rows; want the model's grant applied", len(applied), len(logged))
 	}
-	if failed := failedCheck(t, applied[0]); failed != checkLifetime {
+	if failed := failedCheck(applied[0]); failed != checkLifetime {
 		t.Errorf("the row names %q as the check that failed; want the lifetime check recorded all the same", failed)
 	}
 }
@@ -698,14 +698,14 @@ func TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere(t *testing.T) {
 		return len(applied) + len(logged), len(applied)+len(logged) > 0
 	})
 	row := theOneRow(t, machine)
-	if failed := failedCheck(t, row); failed != checkProject {
+	if failed := failedCheck(row); failed != checkProject {
 		t.Fatalf("the row names %q as the check that failed; want %q, the read the phase cut short JudgeRowReserve before the runner's own deadline", failed, checkProject)
 	}
-	if detail := failedDetail(t, row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
+	if detail := failedDetail(row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
 		t.Errorf("the project check reads %q; want it to say the read could not finish, cut by a deadline", detail)
 	}
-	if row["asked"] != false || model.asked() != 0 {
-		t.Errorf("the row reads asked %v and the model got %d requests; want a hand-over that asked the model nothing", row["asked"], model.asked())
+	if row.Asked || model.asked() != 0 {
+		t.Errorf("the row reads asked %v and the model got %d requests; want a hand-over that asked the model nothing", row.Asked, model.asked())
 	}
 }
 
@@ -787,15 +787,15 @@ func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 		return len(logged), len(logged) == 1
 	})
 	row := theOneRow(t, machine)
-	if row["asked"] != true {
-		t.Errorf("the row reads asked %v; want the model asked", row["asked"])
+	if !row.Asked {
+		t.Errorf("the row reads asked %v; want the model asked", row.Asked)
 	}
 	// The row's record of what ended the model call: agentloop's own time fault, naming the bound
 	// it went past, so the call ran out its whole modelBound after the phase had spent its own.
-	if fault := fmt.Sprintf("the model run ended in %s: the run went past %s", agentloop.FaultTime, modelBound); !strings.Contains(fmt.Sprint(row["error"]), fault) {
-		t.Errorf("the row carries error %v; want the model call's own timeout, %q", row["error"], fault)
+	if fault := fmt.Sprintf("the model run ended in %s: the run went past %s", agentloop.FaultTime, modelBound); !strings.Contains(orNone(row.Error), fault) {
+		t.Errorf("the row carries error %q; want the model call's own timeout, %q", orNone(row.Error), fault)
 	}
-	if failed := failedCheck(t, row); failed != "" {
+	if failed := failedCheck(row); failed != "" {
 		t.Errorf("the row names %q as a failed check; want every check passed before the model", failed)
 	}
 }
@@ -822,7 +822,7 @@ func TestASlowProjectReadStillWritesItsJudgedRow(t *testing.T) {
 	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(ctx, citedPending())
 
 	row := theOneRow(t, machine)
-	if failed := failedCheck(t, row); failed != checkProject {
+	if failed := failedCheck(row); failed != checkProject {
 		t.Fatalf("the row names %q as the check that failed; want %q, the read the bound cut short", failed, checkProject)
 	}
 	// The row's record of why the check failed: whether the project is private could not be read,
@@ -830,11 +830,11 @@ func TestASlowProjectReadStillWritesItsJudgedRow(t *testing.T) {
 	// stand-in answers not private), and one that refused names a private project. The only
 	// deadline short of projectTakes is the phase's, JudgeRowReserve before the run's end, so the
 	// phase cut the read short.
-	if detail := failedDetail(t, row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
+	if detail := failedDetail(row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
 		t.Errorf("the project check reads %q; want it to say the read could not finish, cut by a deadline", detail)
 	}
-	if row["asked"] != false || model.asked() != 0 || len(dispatch.got()) != 0 {
-		t.Errorf("the row reads asked %v, the model got %d requests and Dispatch %d; want a hand-over that asked nothing more", row["asked"], model.asked(), len(dispatch.got()))
+	if row.Asked || model.asked() != 0 || len(dispatch.got()) != 0 {
+		t.Errorf("the row reads asked %v, the model got %d requests and Dispatch %d; want a hand-over that asked nothing more", row.Asked, model.asked(), len(dispatch.got()))
 	}
 }
 
@@ -876,10 +876,10 @@ func TestARequestThatIsNoLongerPendingIsNeverPutToTheModel(t *testing.T) {
 				t.Errorf("the model got %d requests; want none for a request that is no longer pending", model.asked())
 			}
 			row := theOneRow(t, machine)
-			if row["not_pending"] != c.want || row["asked"] != false {
-				t.Errorf("the row reads not_pending %q, asked %v; want %q and the model never asked", row["not_pending"], row["asked"], c.want)
+			if row.NotPending != c.want || row.Asked {
+				t.Errorf("the row reads not_pending %q, asked %v; want %q and the model never asked", row.NotPending, row.Asked, c.want)
 			}
-			if failed := failedCheck(t, row); failed != "" {
+			if failed := failedCheck(row); failed != "" {
 				t.Errorf("the row names %q as a failed check; want every check passed: the request itself was fine", failed)
 			}
 		})

@@ -1,0 +1,10 @@
+# check: c-one-writer
+# scenario: head
+# must fail: writer-compatibility
+# must pass: seed-fault-observed
+# seed: writer-missing-held-case
+# The head driver reads the build's base capture, writes a private copy of it beside the run's
+# evidence without the first case whose head rows the base holds and whose variants other base
+# cases still claim, and compares the head with that copy. The published capture slot stays
+# unchanged. The comparison must find the base lacking a case it holds rows of, which coverage of
+# the same variants in other cases cannot excuse.

@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 )
 
 // SecretStoreDatabase is the store's pool as the secret stores read and write it
@@ -35,4 +36,9 @@ func (t poolTx) Exec(ctx context.Context, sql string, args ...any) error {
 // QueryRow runs the query; pgx's Row is a secretstore.Row.
 func (t poolTx) QueryRow(ctx context.Context, sql string, args ...any) secretstore.Row {
 	return t.tx.QueryRow(ctx, sql, args...)
+}
+
+// LockRequestCount takes the registry's onepassword-budget class until the transaction ends.
+func (t poolTx) LockRequestCount(ctx context.Context) error {
+	return advisory.Xact(ctx, t.tx, advisory.OnePasswordBudget())
 }

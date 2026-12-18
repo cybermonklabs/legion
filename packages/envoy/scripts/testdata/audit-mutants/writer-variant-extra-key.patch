@@ -1,0 +1,22 @@
+# check: c-one-writer
+# scenario: head
+# must fail: writer-compatibility
+# Every request.created row gains a "writer" key under its unchanged catalog variants: their
+# presence predicates still claim each row, so the catalog holds, and the rows differ from the
+# rows both releases wrote for the same variants.
+--- a/packages/envoy/internal/cipher/audit/events.go
++++ b/packages/envoy/internal/cipher/audit/events.go
+@@ -293,8 +293,12 @@
+ }
+ 
+ func (e RequestCreated) Row() (Row, error) {
++	detail := struct {
++		RequestCreatedDetail
++		Writer string `json:"writer"`
++	}{e.Detail, "typed"}
+ 	return row(keys{kind: KindRequestCreated, enrollmentID: e.EnrollmentID, requestID: e.RequestID, actor: e.Actor},
+-		[]Kind{KindRequestCreated}, e.Detail)
++		[]Kind{KindRequestCreated}, detail)
+ }
+ 
+ // RequestEnded is the request.cancelled, request.expired or request.denied row of a pending

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -50,4 +51,40 @@ func TestOpenPrintsNoPartOfTheDatabasePassword(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Open refuses a BROKER_DATABASE_URL that turns off pgx's statement description cache
+// (description_cache_capacity=0), naming the setting and the parameter, before anything connects:
+// the audit projection sends each FETCH in pgx's cache-describe mode, which pgx refuses on a
+// connection without that cache. A URL naming a port nothing answers on meets the refusal, not a
+// connect error, as does the test database's URL with the parameter; that URL without it opens.
+func TestOpenRefusesADisabledDescriptionCache(t *testing.T) {
+	const want = "BROKER_DATABASE_URL cannot be used: it sets description_cache_capacity to 0"
+	refused := func(name, dsn string) {
+		t.Helper()
+		st, err := store.Open(t.Context(), dsn)
+		if err == nil {
+			st.Close()
+			t.Fatalf("Open opened %s with description_cache_capacity=0, want a refusal", name)
+		}
+		if !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "connect to Postgres") {
+			t.Errorf("Open of %s = %v, want the refusal %q before any connect", name, err, want)
+		}
+		if strings.Contains(err.Error(), "zqtail0123") {
+			t.Errorf("Open of %s = %v, which holds the password", name, err)
+		}
+	}
+	at := "@"
+	refused("a database nothing answers for", "postgres://broker:zqtail0123"+at+testport.Refused(t)+"/cipher?description_cache_capacity=0")
+	dsn := storetest.DatabaseURL(t)
+	separator := "?"
+	if strings.Contains(dsn, "?") {
+		separator = "&"
+	}
+	refused("the test database", dsn+separator+"description_cache_capacity=0")
+	st, err := store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatalf("Open of the test database's URL = %v, want it open", err)
+	}
+	st.Close()
 }

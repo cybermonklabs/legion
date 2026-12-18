@@ -1,0 +1,6 @@
+# check: c-legacy-backfill
+# must fail: backfill-authority
+# must pass: seed-fault-observed
+# seed: backfill-restricted-insert
+# Grant INSERT on audit_facts_backfill to the actual restricted scenario LOGIN.
+# The unchanged real head command then writes, so the denied-INSERT assertion fails.

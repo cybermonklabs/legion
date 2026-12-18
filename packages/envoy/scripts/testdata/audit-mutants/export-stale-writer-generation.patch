@@ -1,0 +1,52 @@
+# check: c-export-fence
+# must fail: rc-rotation-race
+--- a/packages/envoy/internal/cipher/store/audit.go
++++ b/packages/envoy/internal/cipher/store/audit.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"encoding/json"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+@@ -16,14 +17,19 @@
+ // broker's rows always held: the session's time zone, in PostgreSQL's ISO form. An empty key
+ // leaves its column null. facts is each row's frozen facts (freezeFacts); at, xact_id and
+ // source_generation are the table's defaults.
+-const appendAudit = `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail, facts)
++const appendAudit = `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail, facts, source_generation)
+ 	select r.kind, r.enrollment_id::uuid, r.request_id::uuid, r.grant_id::uuid, r.actor,
+ 		r.detail::jsonb || coalesce((select jsonb_object_agg(t.key, to_jsonb(t.value::timestamptz))
+ 			from jsonb_each_text(r.times::jsonb) t), '{}'::jsonb),
+-		r.facts::jsonb
++		r.facts::jsonb, $9::uuid
+ 	from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
+ 		with ordinality as r(kind, enrollment_id, request_id, grant_id, actor, detail, times, facts, n)
+ 	order by r.n`
++
++var exportCachedAuditGeneration struct {
++	sync.Mutex
++	value string
++}
+ 
+ // AppendAudit writes one audit row for each of events, in that order, in tx, the transaction of
+ // the change the rows record, so the change and its rows commit together or not at all. It is the
+@@ -60,7 +66,16 @@
+ 			return err
+ 		}
+ 	}
+-	_, err = tx.Exec(ctx, appendAudit, kinds, enrollments, requests, grants, actors, details, times, facts)
++	exportCachedAuditGeneration.Lock()
++	if exportCachedAuditGeneration.value == "" {
++		if err := tx.QueryRow(ctx, "select active::text from audit_generation_registry").Scan(&exportCachedAuditGeneration.value); err != nil {
++			exportCachedAuditGeneration.Unlock()
++			return err
++		}
++	}
++	generation := exportCachedAuditGeneration.value
++	exportCachedAuditGeneration.Unlock()
++	_, err = tx.Exec(ctx, appendAudit, kinds, enrollments, requests, grants, actors, details, times, facts, generation)
+ 	return err
+ }
+ 
