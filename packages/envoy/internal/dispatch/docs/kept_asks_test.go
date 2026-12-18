@@ -167,6 +167,74 @@ func withBlockAppended(block *pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
+// askElementIn is the element of fragment, at any depth, whose blockId attribute is id, nil where
+// it holds none. It is read outside a transaction, so the element it answers can be written in one.
+func askElementIn(fragment *crdt.YXmlFragment, id string) *crdt.YXmlElement {
+	var found *crdt.YXmlElement
+	var walk func(element *crdt.YXmlElement)
+	walk = func(element *crdt.YXmlElement) {
+		if found != nil {
+			return
+		}
+		if held, ok := element.GetAttribute(pmdoc.BlockIDAttr); ok && held == id {
+			found = element
+			return
+		}
+		for _, child := range element.Children() {
+			if nested, ok := child.(*crdt.YXmlElement); ok {
+				walk(nested)
+			}
+		}
+	}
+	for _, child := range fragment.Children() {
+		if element, ok := child.(*crdt.YXmlElement); ok {
+			walk(element)
+		}
+	}
+	return found
+}
+
+// renamingBlockID sends the room an update that writes renamed over the blockId attribute of the
+// block id, and nothing else. It is the rename a deletion does not describe: ygo deletes the key's
+// previous value itself while it integrates the new one, so the update's own delete set is empty
+// (crdt's Item.integrate), and the row fails if it is not, since then it would prove nothing of an
+// update that deletes nothing. The document holds no block under id afterwards, as a removal leaves
+// none.
+func renamingBlockID(id, renamed string) func(*testing.T, *restoreIssue, *docstest.Peer) func() {
+	return func(t *testing.T, _ *restoreIssue, peer *docstest.Peer) func() {
+		t.Helper()
+		fragment := peer.Doc.GetXmlFragment(fragmentName)
+		element := askElementIn(fragment, id)
+		if element == nil {
+			t.Fatalf("the socket's copy holds no block %s to rename", id)
+		}
+		update, err := peer.Send(func(txn *crdt.Transaction) {
+			element.SetAttribute(txn, pmdoc.BlockIDAttr, renamed)
+		})
+		if err != nil {
+			t.Fatalf("send the rename of block %s: %v", id, err)
+		}
+		ids, err := crdt.ContentIDsFromUpdateV1(update)
+		if err != nil {
+			t.Fatalf("read the rename's content ids: %v", err)
+		}
+		if ids.Deletes != nil && !ids.Deletes.IsEmpty() {
+			t.Fatal("the rename's update deletes something: the row proves nothing of an update whose delete set is empty")
+		}
+		return func() {}
+	}
+}
+
+// sendingTree sends the room the update that rewrites the socket's copy to what change makes of its
+// tree (sendTreeAs), and answers what removes the room's observer of it.
+func sendingTree(change func(*pmdoc.Node) *pmdoc.Node) func(*testing.T, *restoreIssue, *docstest.Peer) func() {
+	return func(t *testing.T, issue *restoreIssue, peer *docstest.Peer) func() {
+		t.Helper()
+		_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, change)
+		return unsubscribe
+	}
+}
+
 // requireAskBlockKeptClose fails unless the room closed peer's socket with the ask-block
 // refusal: DocumentTooLargeCloseCode and DocumentAskBlockKeptCloseReason. A room that takes the
 // update instead, leaving no ask block q-own in issue's spec, fails it at once rather than at the
@@ -211,31 +279,34 @@ func requireAnswerKept(t *testing.T, issue *restoreIssue, ask string) {
 // hold the person scope (SocketCaller.PersonScoped false) - may not take an answered ask's block
 // out of the document or retype it, as the edits route refuses the same token's write with 409
 // ANSWERED_ASK_KEPT (refuseDroppedAnsweredAsks). Alice answers q-own; the socket's update removes
-// its block, retypes it to a paragraph under the same id, or removes the callout that holds it.
-// Each is refused whole: the room closes the socket with DocumentTooLargeCloseCode and
-// DocumentAskBlockKeptCloseReason, still holds the block, settles a version that holds it, and
-// records no removal of the ask.
+// its block, retypes it to a paragraph under the same id, removes the callout that holds it, or
+// renames the block's id, which deletes nothing of its own, since ygo deletes the attribute key's
+// previous value while it integrates the new one. Each is refused whole: the room closes the socket
+// with DocumentTooLargeCloseCode and DocumentAskBlockKeptCloseReason, still holds the block,
+// settles a version that holds it, and records no removal of the ask.
 //
 // Controls: an apply check that keeps no answer (keptAsksOf reading no answered ask) takes
 // each update: the socket stays open and the version leaves q-own out. A check that asks only
 // whether the block's id is still in the tree, whatever its type, takes the retype. A rule read
-// off the update's top-level blocks alone takes the callout's removal.
+// off the update's top-level blocks alone takes the callout's removal. A check read for only when
+// the update's delete set is not empty takes the rename, and the settled version holds the block
+// under its new id, which no ask names.
 func TestASocketWhoseWritesAreNotAPersonsOwnKeepsAnAnsweredAsksBlock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		markdown string
-		change   func(*pmdoc.Node) *pmdoc.Node
+		send     func(*testing.T, *restoreIssue, *docstest.Peer) func()
 	}{
-		{"removing the block", keptAnswersSpec, withoutBlockByID("q-own")},
-		{"retyping it to a paragraph", keptAnswersSpec, withBlockRetyped("q-own")},
-		{"removing the callout that holds it", keptAnswersHead + keptAnswersCallout + keptAnswersTail, withoutBlockByID("c1")},
+		{"removing the block", keptAnswersSpec, sendingTree(withoutBlockByID("q-own"))},
+		{"retyping it to a paragraph", keptAnswersSpec, sendingTree(withBlockRetyped("q-own"))},
+		{"removing the callout that holds it", keptAnswersHead + keptAnswersCallout + keptAnswersTail, sendingTree(withoutBlockByID("c1"))},
+		{"renaming its block id, which deletes nothing", keptAnswersSpec, renamingBlockID("q-own", "q-renamed")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			issue, ask, peer := answeredAskSocket(t, row.markdown, SocketCaller{Actor: agentTokenSession("session-keeps-the-answer"), MayWrite: true})
-			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, row.change)
-			defer unsubscribe()
+			defer row.send(t, issue, peer)()
 			requireAskBlockKeptClose(t, issue, peer)
 			requireAnswerKept(t, issue, ask)
 		})
@@ -361,42 +432,73 @@ func TestAPersonsBrowserBesideARefusedSocketIsRecordedAsNoRemover(t *testing.T) 
 	}
 }
 
-// An update of a socket whose writes are not a person's own that takes q-own's block out and also
-// carries a paragraph inserted after one the room has never received is refused whole, though
-// that paragraph would park: the block's deletion lands in the update's own apply, since the room
-// holds the block, the check refuses it, and nothing of the update stays behind - the room's
-// guarded queue holds no struct of it - so no later landing of the paragraph's predecessor brings
-// the deletion in with it.
+// An update of a socket whose writes are not a person's own that parks is refused whole, whether it
+// takes q-own's block out by a deletion or by a rename of its block id: nothing of it stays behind,
+// the room's guarded queue holds no struct of it, so no later landing of what it waits for brings
+// its change in with it, in a drain the room's check does not judge.
 //
-// Control: an apply check that passes an update one of whose structs parks takes the deletion, and
-// the version leaves q-own out.
+// The deletion row's update also carries a paragraph inserted after one the room has never
+// received. The rename row's update writes the block id a second time, over a first write the room
+// has never received, so the keyed item waits for that one; it is the rename a delete set does not
+// describe, parked.
+//
+// Control: an apply check that passes an update one of whose structs parks takes both, and the
+// version leaves q-own out; the rename row also fails a check that reads only the update's delete
+// set.
 func TestAParkingUpdateThatTakesAnAnsweredAsksBlockOutIsRefusedWhole(t *testing.T) {
 	t.Parallel()
-	issue, ask, peer := answeredAskSocket(t, keptAnswersSpec, SocketCaller{Actor: agentTokenSession("session-parks-a-removal"), MayWrite: true})
-	room := issue.service.srv.GetDoc(issue.spec)
-	if room == nil {
-		t.Fatal("the room is not resident while its socket is open")
+	for _, row := range []struct {
+		name   string
+		parked func(*testing.T, *crdt.Doc, *crdt.YXmlFragment) []byte
+	}{
+		{"a deletion behind a paragraph the room never received", func(t *testing.T, writer *crdt.Doc, fragment *crdt.YXmlFragment) []byte {
+			t.Helper()
+			if docspeer.Transact(writer, rewrite(t, fragment, withBlockAppended(parsedBlock(t, "A paragraph the room never receives.\n")))) == nil {
+				t.Fatal("the unsent paragraph made no update")
+			}
+			removed := withoutBlockByID("q-own")
+			return docspeer.Transact(writer, rewrite(t, fragment, func(tree *pmdoc.Node) *pmdoc.Node {
+				return withBlockAppended(parsedBlock(t, "A paragraph after it.\n"))(removed(tree))
+			}))
+		}},
+		{"a block-id rename behind a rename the room never received", func(t *testing.T, writer *crdt.Doc, fragment *crdt.YXmlFragment) []byte {
+			t.Helper()
+			element := askElementIn(fragment, "q-own")
+			if element == nil {
+				t.Fatal("the writer's copy holds no block q-own to rename")
+			}
+			if docspeer.Transact(writer, func(txn *crdt.Transaction) {
+				element.SetAttribute(txn, pmdoc.BlockIDAttr, "q-waiting")
+			}) == nil {
+				t.Fatal("the unsent rename made no update")
+			}
+			return docspeer.Transact(writer, func(txn *crdt.Transaction) {
+				element.SetAttribute(txn, pmdoc.BlockIDAttr, "q-landed")
+			})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			issue, ask, peer := answeredAskSocket(t, keptAnswersSpec, SocketCaller{Actor: agentTokenSession("session-parks-a-removal"), MayWrite: true})
+			room := issue.service.srv.GetDoc(issue.spec)
+			if room == nil {
+				t.Fatal("the room is not resident while its socket is open")
+			}
+			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(room, nil), 841)
+			parked := row.parked(t, writer, writer.GetXmlFragment(fragmentName))
+			if parked == nil {
+				t.Fatal("the parking change made no update")
+			}
+			if err := peer.Write(ygsync.EncodeUpdate(parked)); err != nil {
+				t.Fatalf("send the parking update: %v", err)
+			}
+			requireAskBlockKeptClose(t, issue, peer)
+			if guarded := room.PendingStats().Guarded; guarded != 0 {
+				t.Fatalf("the room's guarded queue holds %d structs of the refused update, want none", guarded)
+			}
+			requireAnswerKept(t, issue, ask)
+		})
 	}
-	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(room, nil), 841)
-	fragment := writer.GetXmlFragment(fragmentName)
-	if docspeer.Transact(writer, rewrite(t, fragment, withBlockAppended(parsedBlock(t, "A paragraph the room never receives.\n")))) == nil {
-		t.Fatal("the unsent paragraph made no update")
-	}
-	removed := withoutBlockByID("q-own")
-	parked := docspeer.Transact(writer, rewrite(t, fragment, func(tree *pmdoc.Node) *pmdoc.Node {
-		return withBlockAppended(parsedBlock(t, "A paragraph after it.\n"))(removed(tree))
-	}))
-	if parked == nil {
-		t.Fatal("the removal made no update")
-	}
-	if err := peer.Write(ygsync.EncodeUpdate(parked)); err != nil {
-		t.Fatalf("send the parking update: %v", err)
-	}
-	requireAskBlockKeptClose(t, issue, peer)
-	if guarded := room.PendingStats().Guarded; guarded != 0 {
-		t.Fatalf("the room's guarded queue holds %d structs of the refused update, want none", guarded)
-	}
-	requireAnswerKept(t, issue, ask)
 }
 
 // No socket a broker-issued token opened may take an open ask's block out of the document, as the
@@ -404,26 +506,29 @@ func TestAParkingUpdateThatTakesAnAnsweredAsksBlockOutIsRefusedWhole(t *testing.
 // refuseBatchDroppedAskBlocks), a token whose credential holds the person scope among them: only a
 // person's own editor removes an open ask's block, and settlement then retracts its ask. q-own is
 // open; a token's socket whose credential holds the person scope, and one whose credential does
-// not, each send an update that removes its block. Each is refused whole with the ask-block
+// not, each send an update that removes its block, and the person-scoped one also sends a rename
+// of the block's id, whose own delete set is empty. Each is refused whole with the ask-block
 // close, the room still holds the block, and the ask is still open after the settlement.
 //
-// Control: keptAsksOf reading answered asks alone takes the removal, and the settlement retracts
-// q-own's ask.
+// Control: keptAsksOf reading answered asks alone takes every one of them, and the settlement
+// retracts q-own's ask. A check read for only when the update's delete set is not empty takes the
+// rename.
 func TestNoTokenSocketTakesAnOpenAsksBlockOut(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		caller SocketCaller
+		send   func(*testing.T, *restoreIssue, *docstest.Peer) func()
 	}{
-		{"a token whose credential holds the person scope", SocketCaller{Actor: tokenSession(), MayWrite: true, PersonScoped: true}},
-		{"a token whose credential does not", SocketCaller{Actor: agentTokenSession("session-opens-no-ask"), MayWrite: true}},
+		{"a token whose credential holds the person scope", SocketCaller{Actor: tokenSession(), MayWrite: true, PersonScoped: true}, sendingTree(withoutBlockByID("q-own"))},
+		{"a token whose credential does not", SocketCaller{Actor: agentTokenSession("session-opens-no-ask"), MayWrite: true}, sendingTree(withoutBlockByID("q-own"))},
+		{"a token renaming its block id, which deletes nothing", SocketCaller{Actor: tokenSession(), MayWrite: true, PersonScoped: true}, renamingBlockID("q-own", "q-renamed")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			issue := newRestoreIssue(t, keptAnswersSpec)
 			peer := socketOn(t, issue, row.caller)
-			_, _, unsubscribe := sendTreeAs(t, issue.service, issue.spec, peer, withoutBlockByID("q-own"))
-			defer unsubscribe()
+			defer row.send(t, issue, peer)()
 			requireAskBlockKeptClose(t, issue, peer)
 			if askBlockIn(liveTree(t, issue.service, issue.spec), "q-own") == nil {
 				t.Fatal("the room holds no ask block q-own after the refused update")
