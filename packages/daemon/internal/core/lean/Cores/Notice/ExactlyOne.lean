@@ -61,7 +61,7 @@ info: 'Notice.ExactlyOne.facts' depends on axioms: [propext]
 -/
 #guard_msgs in #print axioms facts
 
-theorem keeps : EnvoyKeeps step l evs 2 1 r1 0 15 := by
+theorem keeps : EnvoyKeeps l evs 2 1 r1 0 15 := by
   refine ⟨fun j e _ _ he => facts.2.2.2.2.2 e (List.mem_of_getElem? he), fun j te _ he => ?_,
     fun j a w te _ he => ?_, by decide⟩
   · have := List.mem_of_getElem? he
@@ -77,14 +77,14 @@ info: 'Notice.ExactlyOne.keeps' depends on axioms: [propext]
 /-- The recipient's case: under Envoy's contract, the first move of the notice on from its recipient
 comes at event 4, at 2, at no dead letter and before the bound at 15, and after it role 1 does not
 take the notice; at event 6 Envoy's receipt tells that a session of role 1 took its kept copy. -/
-theorem two_clock_case : EnvoyKeeps step l evs 2 1 r1 0 15 ∧
+theorem two_clock_case : EnvoyKeeps l evs 2 1 r1 0 15 ∧
     MovesOn 1 r1 .plain (effectsAt step l evs 4) ∧
     (∀ m', 2 ≤ m' → m' < 4 →
       ¬ MovesOn 1 r1 .plain (effectsAt step l evs m') ∧ ¬ ReachedAt step l evs m' 1) ∧
     ¬ ExpiredAt evs 4 1 r1 ∧ 2 < 0 + l.bound r1 ∧ ¬ MayWait (stateAt step l evs 5) r1 .plain ∧
-    TakeAt step l evs 2 6 1 r1 := by
+    TakeAt evs 6 1 r1 := by
   refine ⟨keeps, by decide, fun m' h2 h4 => ?_, by decide, by decide, by decide,
-    Or.inr ⟨4, by decide⟩⟩
+    ⟨4, by decide⟩⟩
   obtain rfl | rfl : m' = 2 ∨ m' = 3 := by omega
   all_goals decide
 
@@ -124,7 +124,7 @@ info: 'Notice.ExactlyOne.factsCtl' depends on axioms: [propext]
 -/
 #guard_msgs in #print axioms factsCtl
 
-theorem keepsCtl : EnvoyKeeps step l evsCtl 4 1 .controller 12 27 := by
+theorem keepsCtl : EnvoyKeeps l evsCtl 4 1 .controller 12 27 := by
   refine ⟨fun j e _ _ he => factsCtl.2.2 e (List.mem_of_getElem? he), fun j te _ he => ?_,
     fun j a w te _ he => ?_, by decide⟩
   · have := List.mem_of_getElem? he
@@ -141,7 +141,7 @@ info: 'Notice.ExactlyOne.keepsCtl' depends on axioms: [propext]
 after the first publish to the controller comes at event 6, at 14, at no dead letter of the
 controller's copy and before the bound at 27, and after it the controller does not take the notice;
 at event 8 Envoy's receipt tells that a controller session took its kept copy. -/
-theorem controller_two_clock_case : EnvoyKeeps step l evsCtl 4 1 .controller 12 27 ∧
+theorem controller_two_clock_case : EnvoyKeeps l evsCtl 4 1 .controller 12 27 ∧
     Effect.escalate 1 2 ∈ effectsAt step l evsCtl 4 ∧
     (∀ k', 2 ≤ k' → k' < 4 → ¬ (∃ f ∈ effectsAt step l evsCtl k', f.escalates 1 = true) ∧
       Effect.outage 1 ∉ effectsAt step l evsCtl k' ∧ ¬ ReachedAt step l evsCtl k' 1) ∧
@@ -149,9 +149,9 @@ theorem controller_two_clock_case : EnvoyKeeps step l evsCtl 4 1 .controller 12 
     (∀ m', 4 ≤ m' → m' < 6 → Effect.outage 1 ∉ effectsAt step l evsCtl m' ∧
       ¬ ReachedAt step l evsCtl m' 1) ∧
     ¬ ExpiredAt evsCtl 6 1 .controller ∧ 14 < 12 + l.bound .controller ∧
-    ¬ Takes (stateAt step l evsCtl 7).controller ∧ TakeAt step l evsCtl 4 8 1 .controller := by
+    ¬ Takes (stateAt step l evsCtl 7).controller ∧ TakeAt evsCtl 8 1 .controller := by
   refine ⟨keepsCtl, by rw [factsCtl.1]; simp, fun k' h2 h4 => ?_, by rw [factsCtl.2.1]; simp,
-    fun m' h4 h6 => ?_, by decide, by decide, by decide, Or.inr ⟨16, by decide⟩⟩
+    fun m' h4 h6 => ?_, by decide, by decide, by decide, ⟨16, by decide⟩⟩
   · obtain rfl | rfl : k' = 2 ∨ k' = 3 := by omega
     all_goals decide
   · obtain rfl | rfl : m' = 4 ∨ m' = 5 := by omega

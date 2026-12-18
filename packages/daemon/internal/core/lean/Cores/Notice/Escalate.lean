@@ -35,7 +35,7 @@ theorem sent_settle {l : Limits} {σ : State} {x y : Notice} (h : (settle l σ x
 theorem sent_onResult {l : Limits} {σ : State} {x y : Notice} {o : Outcome}
     (h : (onResult l σ x o).1 = some y) : y.sent = x.sent ∨ y.sent = σ.now := by
   cases o with
-  | reached => simp [onResult] at h
+  | stored => simp [onResult] at h; subst h; exact Or.inl rfl
   | held => simp [onResult] at h; subst h; exact Or.inl rfl
   | refused _ => exact Or.inr (sent_moveOn (l := l) h)
   | failed =>
@@ -133,7 +133,7 @@ theorem escOk_evolve (l : Limits) (s : State) (e : Event) (x : Notice) : EscOk x
   rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t, tm, -, he⟩ <;> rw [he]
   · intro a ha; simp at ha
   · cases o with
-    | reached => intro a ha; simp [onResult] at ha
+    | stored => intro a ha; simp [onResult] at ha
     | held => intro a ha; simp [onResult] at ha
     | refused _ => exact escOk_moveOn l _ x
     | failed =>

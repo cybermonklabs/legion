@@ -129,14 +129,14 @@ instance : Wire Refusal where
 
 instance : Wire Outcome where
   put
-    | .reached, rest => putCount 0 rest
+    | .stored, rest => putCount 0 rest
     | .held, rest => putCount 1 rest
     | .refused why, rest => putCount 2 (Wire.put why rest)
     | .failed, rest => putCount 3 rest
   get bs := do
     let (tag, bs) ← getCount bs
     match tag with
-    | 0 => pure (.reached, bs)
+    | 0 => pure (.stored, bs)
     | 1 => pure (.held, bs)
     | 2 =>
       let (why, bs) ← Wire.get bs

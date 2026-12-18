@@ -303,7 +303,7 @@ theorem moveOn_some_plain {l : Limits} {σ : State} {x y : Notice} (h : (moveOn 
 theorem onResult_upgrade_target {l : Limits} {σ : State} {x y : Notice} {o : Outcome}
     (h : (onResult l σ x o).1 = some y) (hk : y.kind = .upgrade) : y.target = x.target := by
   cases o with
-  | reached => simp [onResult] at h
+  | stored => simp [onResult] at h; subst h; rfl
   | held => simp [onResult] at h; subst h; rfl
   | refused _ =>
     have h' : (moveOn l σ x).1 = some y := h

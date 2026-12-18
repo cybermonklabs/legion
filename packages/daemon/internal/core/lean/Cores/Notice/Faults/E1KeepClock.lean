@@ -35,7 +35,7 @@ def step : StepFn := rules.step
 /-- Published to role 1 at 0, kept by Envoy at 1, the plant's keep ends at 10, and a session of
 role 1 takes the kept copy at 12. -/
 def evs : List Event :=
-  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .tick 10, .result 1 1 .reached 12]
+  [ctlUp, role1 up, .raise 1 r1 .plain 0, .result 1 1 .held 1, .tick 10, .taken 1 r1 12]
 
 /-- Clause 1 fails for the plant in `evs`: its first move of the notice on from its recipient comes
 at event 4, at 10, after which the recipient still takes it, with no refusal and no dead letter, and
@@ -70,12 +70,12 @@ info: 'Notice.Faults.E1KeepClock.control' depends on axioms: [propext]
 
 /-- `ExactlyOneOnExpiry` fails for the plant in `evs`: under Envoy's contract with the drop at 15,
 the plant's first move of the notice on from its recipient comes at event 4, at 10, after which
-role 1 still takes the notice, and at event 5 a session of role 1 takes attempt 1, which the plant
-delivered at event 2. -/
+role 1 still takes the notice, and at event 5 Envoy's receipt tells that a session of role 1 took
+the kept copy. -/
 theorem refutes_taken : ¬ ExactlyOneOnExpiry step := by
   intro h
   have htimes : ∀ e ∈ evs, e.time < 15 := by decide
-  have hkeeps : EnvoyKeeps step l evs 2 1 r1 0 15 := by
+  have hkeeps : EnvoyKeeps l evs 2 1 r1 0 15 := by
     refine ⟨fun j e _ _ he => htimes e (List.mem_of_getElem? he), fun j te _ he => ?_,
       fun j a w te _ he => ?_, by decide⟩
     · have := List.mem_of_getElem? he
@@ -90,7 +90,7 @@ theorem refutes_taken : ¬ ExactlyOneOnExpiry step := by
   have h2 : effectsAt step l evs 2 = [.deliver 1 1 1] := by decide
   exact (h l evs 2 1 1 .plain 0 15 4 (.tick 10) 5 (monotone_of_pairwise (by decide)) (by decide)
     (by decide) hkeeps (by decide) (by decide) (by decide) first (by decide)
-    (Or.inl ⟨1, 12, 2, by decide, by decide, by decide, by rw [h2]; decide⟩)).2.2 (by decide)
+    ⟨12, by decide⟩).2.2 (by decide)
 
 /--
 info: 'Notice.Faults.E1KeepClock.refutes_taken' depends on axioms: [propext, Quot.sound]
