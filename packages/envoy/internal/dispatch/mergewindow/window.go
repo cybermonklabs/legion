@@ -388,13 +388,9 @@ func (w *window) subject(i int) bool {
 }
 
 // approvalEvidence is whether p holds the approval evidence its repository's mode reads, or that
-// evidence was not read: in review mode a standing approval at any commit or its reviews not read,
-// in check mode checkEvidence.
+// evidence was not read (the package's approvalEvidence, in w's mode).
 func (w *window) approvalEvidence(p PullRequest) bool {
-	if w.checkMode {
-		return checkEvidence(p)
-	}
-	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
+	return approvalEvidence(w.checkMode, p)
 }
 
 // checkEvidence is the approval evidence of a pull request in check mode, as a standing approval

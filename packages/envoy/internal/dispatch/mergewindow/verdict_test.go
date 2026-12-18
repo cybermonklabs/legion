@@ -13,11 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -39,16 +39,20 @@ type verdictRig struct {
 
 // issueResults stands in for the bot's read of an issue's results (api.GateReader.ResultsAt): each
 // issue's read passes unless failing names it, or rejected names it, whose acceptance:owner run
-// did not pass.
+// did not pass, or unread names it, whose results could not be read.
 type issueResults struct {
 	mu       sync.Mutex
 	failing  map[string]bool
 	rejected map[string]bool
+	unread   map[string]bool
 }
 
 func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int) (mergebot.IssueResults, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.unread[issue] {
+		return mergebot.IssueResults{Read: false}, nil
+	}
 	if r.failing[issue] {
 		return mergebot.IssueResults{Read: true, Failing: []string{"b-check"}}, nil
 	}
@@ -65,6 +69,15 @@ func (r *issueResults) reject(issue string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.rejected[issue] = true
+}
+
+func (r *issueResults) unreadable(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unread == nil {
+		r.unread = map[string]bool{}
+	}
+	r.unread[issue] = true
 }
 
 func newVerdictRig(t *testing.T) *verdictRig {
@@ -208,8 +221,9 @@ func (r *verdictRig) endStaging(t *testing.T, id uuid.UUID, verdict mergebot.Sta
 // verdict, approved or not; a held verdict names each holder; a pull request holds others only
 // while the bot would take it at its current head (not excluded at it, and every fact of R1 holding
 // there); a member of a group in flight holds at any rank; a ready pull request of lower rank holds
-// nothing of higher rank; and a pull request whose rank was not read is unread, which the bot does
-// not take.
+// nothing of higher rank; a pull request whose rank was not read is unread, which the bot does not
+// take; and a pull request whose results could not be read leaves a lower one that conflicts with
+// it not judged rather than free.
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
 
@@ -284,6 +298,21 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 				r.pass(true)
 				r.requireFree(t, "the pass", 2)
 			})
+		}
+	})
+
+	t.Run("a pull request whose results could not be read leaves a lower conflicting one unjudged", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "A")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.open(1, "ACME-1", true, "s.txt")
+		r.open(2, "ACME-2", true, "s.txt")
+		r.results.unreadable("ACME-1")
+		r.pass(true)
+		v, ok := r.verdict(t, 2)
+		if !ok || v.Kind != mergewindow.NotJudged || !slices.ContainsFunc(v.Unread, func(fact string) bool { return strings.Contains(fact, "#1") }) {
+			t.Fatalf("#2's verdict is %+v (judged %t); want not judged for a fact of #1 not read", v, ok)
 		}
 	})
 
@@ -400,6 +429,39 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.pass(false)
 		r.requireFree(t, "after #1's acceptance run failed", 2)
 		requireJournalled(t, r, "result", step, 1)
+	})
+
+	t.Run("only a new plan generation adds an acceptance step", func(t *testing.T) {
+		t.Parallel()
+		r, _ := holderAndHeld(t)
+		r.results.reject("ACME-1")
+		plan := uuid.NewString()
+		if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
+			_, err := workflowstore.PutPlan(t.Context(), tx, workflowstore.PlanWrite{
+				ID: plan, Issue: "ACME-1", Project: new("ACME"), Generation: new(int64(2)), Source: new(workflowstore.PlanSourceDefault),
+				Tasks: []workflowstore.PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}},
+			}, model.Actor{Kind: "session", ID: "legion-daemon:ACME"}, r.h.Clock.Now())
+			return err
+		}); err != nil {
+			t.Fatalf("write ACME-1's plan: %v", err)
+		}
+		r.pass(false)
+		r.requireFree(t, "after #1's new plan asked for its owner's acceptance", 2)
+		requireJournalled(t, r, "result", plan, 1)
+	})
+
+	// A control: an event of the issue's conversation moves no input of the verdict, so the pass
+	// judges nothing and #1 still holds #2.
+	t.Run("a comment changes no input", func(t *testing.T) {
+		t.Parallel()
+		r, _ := holderAndHeld(t)
+		judged := r.judgements()
+		appendIssueEvent(t, r, "ACME-1", "comment.created")
+		r.pass(false)
+		if got := r.judgements(); got != judged {
+			t.Fatalf("a pass after a comment judged the repository (%d judgements, %d before); want none", got, judged)
+		}
+		r.requireHeld(t, "after a comment", 2, 1)
 	})
 
 	t.Run("only a design gate changes", func(t *testing.T) {
