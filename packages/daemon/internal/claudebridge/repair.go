@@ -508,18 +508,15 @@ const (
 // and what it does with the transcript: the last last-prompt row's leafUuid, moved on to the file's
 // last main row where that row's parents reach it, unless the last-prompt row is explicit and no
 // main row follows it; with no last-prompt row, the file's last main row, moved on to the newest
-// main row whose parents reach it (newestReaching); then the nearest user or assistant row at or
+// main row whose parents reach it (newestReaching) where another main row ranks newest
+// (compareRank, the first of two that rank alike); then the nearest user or assistant row at or
 // above that. Where the last last-prompt row is explicit and names no row, and no main row follows
 // it, Claude Code resumes no earlier row (resumesEmpty); where the row it would resume from has no
-// time that parses, or the walk from it must step back from a row whose time does not parse
-// (walk), it exits (resumeExits). The leaf is "" in both, and where the climb finds no user or
-// assistant row, which leaves a repair to name the leaf itself. In the newest-row pass that decides
-// whether the last main row moves on, a row whose time does not parse ranks above every row whose
-// time does, the first of two such rows above the second.
+// time that parses, it exits (resumeExits). The leaf is "" in both, and where the climb finds no
+// user or assistant row, which leaves a repair to name the leaf itself.
 func (c *claudeResume) leaf() (string, resumeOutcome) {
-	var last, newest, checkpoint string
-	var newestMs int64
-	var untimedNewest bool
+	var last, checkpoint string
+	newest := -1
 	var named, explicit, withdrawn bool
 	next := 0
 	prompts := func(upTo int) {
@@ -541,12 +538,8 @@ func (c *claudeResume) leaf() (string, resumeOutcome) {
 			continue
 		}
 		last = r.UUID
-		switch {
-		case untimedNewest:
-		case !c.timed[i]:
-			newest, untimedNewest = r.UUID, true
-		case newest == "" || c.ms[i] > newestMs:
-			newest, newestMs = r.UUID, c.ms[i]
+		if newest < 0 || c.compareRank(i, newest) > 0 {
+			newest = i
 		}
 		explicit, withdrawn = false, false
 	}
@@ -555,7 +548,7 @@ func (c *claudeResume) leaf() (string, resumeOutcome) {
 		return "", resumesEmpty
 	}
 	from := last
-	if !named && from != "" && newest != "" && newest != from {
+	if !named && from != "" && newest >= 0 && c.rows[newest].UUID != from {
 		from = c.newestReaching(from)
 	}
 	if _, ok := c.held(checkpoint); ok {
@@ -572,7 +565,7 @@ func (c *claudeResume) leaf() (string, resumeOutcome) {
 		}
 		seen[r.UUID] = true
 		if r.Type == "user" || r.Type == "assistant" {
-			if !c.timed[i] || c.walk(r.UUID) == nil {
+			if !c.timed[i] {
 				return "", resumeExits
 			}
 			return r.UUID, resumesRows
@@ -598,9 +591,27 @@ func (c *claudeResume) reaches(from, to string) bool {
 	return false
 }
 
-// newestReaching is the main row other than to whose parents reach to, ranked newest: a row whose
-// time does not parse above every row whose time does, then the latest time, the later in the map
-// of two of one rank or one time; to where none reaches it.
+// compareRank is how row i compares with row j in Claude Code's passes for the newest row: a time
+// that does not parse ranks above every time, a time that parses by the time, and a missing time
+// below every time.
+func (c *claudeResume) compareRank(i, j int) int {
+	tier := func(k int) int {
+		switch {
+		case c.timed[k]:
+			return 1
+		case c.rows[k].Timestamp == "":
+			return 0
+		}
+		return 2
+	}
+	if ti, tj := tier(i), tier(j); ti != tj || ti != 1 {
+		return cmp.Compare(ti, tj)
+	}
+	return cmp.Compare(c.ms[i], c.ms[j])
+}
+
+// newestReaching is the main row other than to whose parents reach to, the newest by compareRank,
+// the later in the map of two that rank alike; to where none reaches it.
 func (c *claudeResume) newestReaching(to string) string {
 	known := map[string]bool{to: true}
 	reach := func(u string) bool {
@@ -624,34 +635,25 @@ func (c *claudeResume) newestReaching(to string) string {
 		}
 		return got
 	}
-	best, bestMs, found, untimedBest := to, int64(0), false, false
+	best := -1
 	for _, first := range c.order {
 		i := c.at[c.rows[first].UUID]
 		r := c.rows[i]
-		if r.IsSidechain || r.UUID == to {
-			continue
-		}
-		var ranks bool
-		switch {
-		case !c.timed[i]:
-			ranks = true
-		case untimedBest:
-		default:
-			ranks = !found || c.ms[i] >= bestMs
-		}
-		if ranks && reach(r.UUID) {
-			best, bestMs, found, untimedBest = r.UUID, c.ms[i], true, !c.timed[i]
+		if !r.IsSidechain && r.UUID != to && (best < 0 || c.compareRank(i, best) >= 0) && reach(r.UUID) {
+			best = i
 		}
 	}
-	return best
+	if best < 0 {
+		return to
+	}
+	return c.rows[best].UUID
 }
 
 // walk is the rows a resume from leaf holds, leaf first, as Claude Code's chain walk takes them
 // (w$t in 2.1.310, dBt in 2.1.311): each row's parent, or, where the map lacks the parent or the
 // walk has taken it already, the row stepBack finds within claudeResumeStep; the walk ends at a
-// row with no parent, a row it took already, or where no row is found. It is nil where that step
-// would start from a row whose time does not parse: there Claude Code finds no conversation to
-// resume, and exits.
+// row with no parent, a row it took already, or where no row is found, as from a row with no time
+// that parses.
 func (c *claudeResume) walk(leaf string) []string {
 	var held []string
 	walked := make(map[string]bool)
@@ -668,9 +670,6 @@ func (c *claudeResume) walk(leaf string) []string {
 		}
 		next, found := c.held(p)
 		if !found || walked[p] {
-			if !c.timed[at] {
-				return nil
-			}
 			next, found = c.stepBack(at, walked, claudeResumeStep)
 		}
 		at, ok = next, found

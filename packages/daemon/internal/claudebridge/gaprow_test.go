@@ -264,7 +264,7 @@ func TestTheStartWritesALastPromptRowOnlyWhereClaudeCodeWouldResumeBeforeTheLate
 const claudeWithdrawn = `{"type":"last-prompt","leafUuid":null,"explicit":true,"sessionId":"` + sessionID + `"}` + "\n"
 
 // timelessSendRow is Claude Code's user row of the later Send with no parent and no time that
-// parses: a resume from it holds no step back, so only its own time can end the resume.
+// parses.
 const timelessSendRow = `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 	`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend + `","timestamp":""}` + "\n"
 
@@ -273,8 +273,8 @@ const timelessSendRow = `{"parentUuid":null,"isSidechain":false,"userType":"exte
 // starts a fresh conversation, as after a person's own clear: the start writes no gap row and no
 // last-prompt row naming a row, and after the turn, whose rows would end that clear, Legion's
 // last-prompt row naming none. A file whose resume exits, as where the row Claude Code would resume
-// from has no time, or the later Send's row names a missing parent and has no time to step back
-// from, gets no row a resume reads: no gap row and no last-prompt row.
+// from has no time, whether its parent is missing or it has none, gets no row a resume reads: no
+// gap row and no last-prompt row.
 func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
 	for _, row := range []struct {
 		name, restored string
@@ -282,8 +282,8 @@ func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
 		want           resumeOutcome
 	}{
 		{"a fresh conversation", claudeRow(repairParent, "") + claudeWithdrawn, 1, resumesEmpty},
-		{"an exit from a row with no time past a missing parent", claudeRow(repairParent, "") + laterSendRow("") + claudeLastPrompt(laterSend), 2, resumeExits},
-		{"an exit from a row with no time", claudeRow(repairParent, "") + timelessSendRow + claudeLastPrompt(laterSend), 2, resumeExits},
+		{"an exit from a row with no time whose parent is missing", claudeRow(repairParent, "") + laterSendRow("") + claudeLastPrompt(laterSend), 2, resumeExits},
+		{"an exit from a row with no time and no parent", claudeRow(repairParent, "") + timelessSendRow + claudeLastPrompt(laterSend), 2, resumeExits},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), row.restored) })
@@ -314,6 +314,35 @@ func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
 			requireDone(t, r, dispatchUUID, observedAnswer)
 		})
 	}
+}
+
+// Claude Code's own closing row of a turn, neverPrinted here, names a parent the transcript lacks and
+// holds no time, and the later Send rests on it: Claude Code's resume walks from the later Send to
+// that row and stops there, since it steps back from no row with no time. The later Send is newer
+// than the turn the start writes back, so the start writes the turn and nothing that changes that
+// resume: no gap row before the row with no time, which no step could reach, and no last-prompt
+// row, which would drop the later Send.
+func TestTheStartLeavesAResumeThatStopsAtARowWithNoTime(t *testing.T) {
+	timeless := `{"parentUuid":"f9000000-0000-4000-8000-000000000001","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"system","subtype":"stop_hook_summary","uuid":"` + neverPrinted + `","timestamp":""}` + "\n"
+	restored := claudeRow(repairParent, "") + timeless + laterSendRow(laterPastStep) + claudeLastPrompt(laterSend)
+	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+	startedOn(r)
+	repairedTurn(t, lostRowsAt(t, rigTranscript(r)), 3, r.log.String())
+	lines := linesAt(t, rigTranscript(r))
+	if gaps, leaves := gapLines(lines), leafLines(lines); len(gaps) != 0 || len(leaves) != 0 {
+		t.Fatalf("the start wrote gap rows %+v and last-prompt rows %+v; the bridge logged:\n%s", gaps, leaves, r.log)
+	}
+	data, err := os.ReadFile(rigTranscript(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume := resumeOf(t, string(data))
+	leaf, outcome := resume.leaf()
+	if held := resume.walk(leaf); outcome != resumesRows || !slices.Equal(held, []string{laterSend, neverPrinted}) {
+		t.Fatalf("a resume of the repaired file resumes from %q holding %q with outcome %d, want the later Send down to row %s, which has no time; the bridge logged:\n%s", leaf, held, outcome, neverPrinted, r.log)
+	}
+	requireDone(t, r, dispatchUUID, observedAnswer)
 }
 
 // A crash after the start wrote the turn back with its gap row or its last-prompt row, before the

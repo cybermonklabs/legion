@@ -491,6 +491,8 @@ interface NativeRow extends RowRange {
   readonly digest: string
   /** The row's own time, absent where it has none (`claudeTimelineRow`). */
   readonly time: number | undefined
+  /** The row holds a time that does not parse, rather than none (`compareRank`). */
+  readonly timeUnparsed?: true
   /** The row takes a place by itself (`ClaudeTimelineRow`'s `takesPlace`). */
   readonly takesPlace: boolean
   /** The row this one rests on (`ClaudeTimelineRow`'s `parent`). */
@@ -706,7 +708,7 @@ function describeNativeRow(
   const timeline = claudeTimelineRow(data, options.sessionId)
   if (timeline === undefined) return undefined
   const { compaction, event: projected, parent, repair, takesPlace, time, type, uuid } = timeline
-  const { parentUuid } = data
+  const { parentUuid, timestamp } = data
   const row = {
     ...range,
     digest: rowDigest(body),
@@ -714,6 +716,9 @@ function describeNativeRow(
     ...(repair === "restored" && { restored: true as const }),
     takesPlace,
     time,
+    ...(time === undefined &&
+      typeof timestamp === "string" &&
+      timestamp !== "" && { timeUnparsed: true as const }),
     type,
     uuid,
   }
@@ -844,9 +849,16 @@ function reaches(rows: ReadonlyMap<string, NativeRow>, from: NativeRow, to: stri
   return false
 }
 
-/** Of the rows other than `of` whose parent links reach it, the newest: a row whose time does not
- *  parse ranks above every row whose time does, and of two of one rank or one time the later in the
- *  file wins; `of` where no row reaches it. */
+/** How `left` compares with `right` in Claude Code's passes for the newest row: a time that does not
+ *  parse ranks above every time, a time that parses by the time, and a missing time below every
+ *  time. */
+function compareRank(left: NativeRow, right: NativeRow): number {
+  const tier = (row: NativeRow) => (row.time !== undefined ? 1 : row.timeUnparsed === true ? 2 : 0)
+  return tier(left) - tier(right) || (left.time ?? 0) - (right.time ?? 0)
+}
+
+/** Of the rows other than `of` whose parent links reach it, the newest by `compareRank`, the later
+ *  in the file of two that rank alike; `of` where no row reaches it. */
 function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): NativeRow {
   const known = new Map<string, boolean>([[of.uuid, true]])
   const descends = (row: NativeRow): boolean => {
@@ -865,31 +877,19 @@ function newestDescendant(rows: ReadonlyMap<string, NativeRow>, of: NativeRow): 
     for (const each of path) known.set(each, found)
     return found
   }
-  let newest = of
-  let untimed = false
-  let latest = Number.NEGATIVE_INFINITY
+  let newest: NativeRow | undefined
   for (const row of rows.values()) {
-    if (row.uuid === of.uuid) continue
-    if (row.time === undefined) {
-      if (descends(row)) {
-        newest = row
-        untimed = true
-      }
-    } else if (!untimed && row.time >= latest && descends(row)) {
-      newest = row
-      latest = row.time
-    }
+    if (row.uuid === of.uuid || (newest !== undefined && compareRank(row, newest) < 0)) continue
+    if (descends(row)) newest = row
   }
-  return newest
+  return newest ?? of
 }
 
-/** The newest row: a row whose time does not parse ranks above every row whose time does, and of
- *  two of one rank or one time the earlier in the file wins. */
+/** The newest row by `compareRank`, the earlier in the file of two that rank alike. */
 function newestRow(rows: ReadonlyMap<string, NativeRow>): NativeRow | undefined {
   let newest: NativeRow | undefined
   for (const row of rows.values()) {
-    if (row.time === undefined) return row
-    if (newest?.time === undefined || row.time > newest.time) newest = row
+    if (newest === undefined || compareRank(row, newest) > 0) newest = row
   }
   return newest
 }
@@ -915,8 +915,8 @@ function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): Nat
  * - the checkpoint (`Checkpoint`'s `leaf`), where it names a row of the timeline, but the file's
  *   last row where parent links from it reach the checkpoint and the checkpoint is not explicit;
  * - with no such row, the file's last row, or where no `last-prompt` row was read and the newest
- *   row is another, the newest row whose parent links reach the last row (`newestDescendant`), a
- *   row whose time does not parse ranking newest;
+ *   row is another, the newest row whose parent links reach the last row (`newestDescendant`), as
+ *   `compareRank` ranks rows;
  * - from there, the nearest user or assistant row (`nearestTurn`), or none where that row has no
  *   time that parses: Claude Code then finds no conversation to resume, and exits.
  * So a stale checkpoint with the rows the Legion bridge's repair wrote back after it resumes the
@@ -987,12 +987,12 @@ function rowsAfterLeaf(
 const MISSING_PARENT_WINDOW_MS = 5_000
 
 /**
- * The row the active chain goes on from past a row of time `time` whose parent is missing from the
- * transcript or is a row the chain already walked, as Claude Code 2.1.310 and 2.1.311 build the
- * conversation they resume: of the rows the chain has not walked and that have a time, the one
- * closest before `time`, at most `MISSING_PARENT_WINDOW_MS` before it, the earlier in the file of
- * two of one time; none where no row is in that window. Claude Code passes over a row of another
- * chain than the stepping row's, and a side chain's row is not in this index. A write Claude Code
+ * The row the active chain goes on from where `row`'s parent is missing from the transcript or is
+ * a row the chain already walked, as Claude Code 2.1.310 and 2.1.311 build the conversation they
+ * resume: of the rows the chain has not walked and that have a time, the one closest before `row`
+ * in time, at most `MISSING_PARENT_WINDOW_MS` before it, the earlier in the file of two of one
+ * time; none where `row` has no time or no row is in that window. Claude Code passes over a row of
+ * another chain than `row`'s, and a side chain's row is not in this index. A write Claude Code
  * lost can take a row it never printed, such as a turn's closing `stop_hook_summary`, which the
  * Legion bridge's repair has no copy of, so a later row names a parent no source keeps: stepping
  * past it as Claude Code does draws the rows the resumed conversation holds, the repaired ones
@@ -1000,14 +1000,15 @@ const MISSING_PARENT_WINDOW_MS = 5_000
  */
 function rowBeforeMissingParent(
   native: JsonlIndex<NativeRow>,
-  time: number,
+  row: NativeRow,
   walked: ReadonlySet<string>,
 ): NativeRow | undefined {
+  if (row.time === undefined) return undefined
   let closest: NativeRow | undefined
   let gap = Number.POSITIVE_INFINITY
   for (const candidate of native.rows.values()) {
     if (walked.has(candidate.uuid) || candidate.time === undefined) continue
-    const before = time - candidate.time
+    const before = row.time - candidate.time
     if (before < 0 || before > MISSING_PARENT_WINDOW_MS || before >= gap) continue
     closest = candidate
     gap = before
@@ -1026,14 +1027,12 @@ function activeRows(
   if (leaf === undefined) return []
   const visited = new Set<string>()
   const chain = chainTo(native, leaf, visited, identityOf)
-  if (chain.length === 0) return []
   return chain.concat(rowsAfterLeaf(native, leaf, visited))
 }
 
 /** The chain that ends at `leaf`, by parent links and Claude Code's step past a missing parent
  *  (`rowBeforeMissingParent`), with the results of a parallel batch it continued from. `visited`
- *  takes each row walked. It is empty where that step would start from a row with no time: there
- *  Claude Code 2.1.310 and 2.1.311 find no conversation to resume, and exit. */
+ *  takes each row walked. */
 function chainTo(
   native: JsonlIndex<NativeRow>,
   leaf: NativeRow,
@@ -1049,13 +1048,10 @@ function chainTo(
     for (const result of step.append?.results ?? []) seenResults.add(result.toolCallId)
     if (step.parent === undefined) break
     const parent = native.rows.get(step.parent)
-    if (parent !== undefined && !visited.has(parent.uuid)) {
-      step = parent
-    } else if (step.time === undefined) {
-      return []
-    } else {
-      step = rowBeforeMissingParent(native, step.time, visited)
-    }
+    step =
+      parent === undefined || visited.has(parent.uuid)
+        ? rowBeforeMissingParent(native, step, visited)
+        : parent
   }
   // Only results the active chain continued from can close a parallel batch.
   const lastBatchResult = new Map<string, number>()

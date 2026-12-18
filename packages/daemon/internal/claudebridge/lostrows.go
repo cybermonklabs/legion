@@ -456,7 +456,7 @@ func (l *lostRows) continuity(logf func(string, ...any), f transcriptFileRows, t
 	}
 	switch _, outcome := newClaudeResume(f, nil).leaf(); {
 	case outcome == resumeExits:
-		logf("Claude Code's resume of %s finds no conversation and exits, since the row it would resume from, or a row its walk would step back from, has no time that parses, so the start writes no gap row and no last-prompt row, which only a resume reads", f.path)
+		logf("Claude Code's resume of %s finds no conversation and exits, since the row it would resume from has no time that parses, so the start writes no gap row and no last-prompt row, which only a resume reads", f.path)
 		return nil, nil
 	case outcome == resumesEmpty && len(planned) == 0:
 		return nil, nil
@@ -1178,8 +1178,8 @@ func (l *lostRows) reportUnanswered(b *bridge, targets []lostRowTarget) {
 
 // reportOrphans logs each row of Claude Code's own whose parent no file holds and no repair wrote:
 // a row Claude Code writes and never shows on its stdout, a reminder, an attachment, a notice or a
-// marker, was lost, and no source keeps it. A resume that reaches a row with no time holds no
-// conversation; past any other it goes on through the gap row a repair wrote before it, or to a
+// marker, was lost, and no source keeps it. A resume stops at a row with no time, which it cannot
+// step back from; past any other it goes on through the gap row a repair wrote before it, or to a
 // row at most claudeResumeStep before it, and otherwise stops there.
 func (l *lostRows) reportOrphans(b *bridge) {
 	for _, f := range l.files {
@@ -1200,7 +1200,7 @@ func (l *lostRows) reportOrphans(b *bridge) {
 			consequence := "a resume and the view stop at row " + r.UUID + " and lose the conversation before it"
 			switch {
 			case held && !c.timed[i]:
-				consequence = "row " + r.UUID + " holds no time to step back from, so a resume that reaches it holds no conversation: Claude Code exits, and the view draws none"
+				consequence = "row " + r.UUID + " holds no time to step back from, so a resume and the view stop at it and lose the conversation before it"
 			case gapped && gap.gap():
 				consequence = "the row is lost, and a resume and the view go on past it through Legion's gap row " + gap.UUID + " to row " + gap.parent()
 			case held:

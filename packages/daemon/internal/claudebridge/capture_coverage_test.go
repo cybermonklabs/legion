@@ -192,7 +192,8 @@ func coverageResumeCases() []coverageResumeCase {
 		{"missing child time", nil},
 		{"unreadable child time", nil},
 		{"leaf with no time", nil},
-		{"step from a row with no time", nil},
+		{"step from a row with no time", []string{"LOST", "LATER", "SEND"}},
+		{"step from a row with an unreadable time", []string{"LOST", "LATER", "SEND"}},
 		{"missing candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
 		{"unreadable candidate time", []string{"Q", "A", "LOST", "LATER", "SEND"}},
 		{"parent with no time", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
@@ -200,7 +201,9 @@ func coverageResumeCases() []coverageResumeCase {
 		{"no checkpoint", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"latest descendant", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"unreadable descendant time", nil},
-		{"missing descendant time", nil},
+		{"missing descendant time", []string{"Q", "A", "LOST", "SEND"}},
+		{"empty descendant time", []string{"Q", "A", "LOST", "SEND"}},
+		{"only missing-time descendants", nil},
 		{"unreadable time off the chain", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
@@ -293,6 +296,10 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 		lost["parentUuid"], later["parentUuid"] = ids["MISSING"], ids["LOST"]
 		delete(lost, "timestamp")
 		rows = []map[string]any{q, a, lost, later, checkpoint}
+	case "step from a row with an unreadable time":
+		lost["parentUuid"], later["parentUuid"] = ids["MISSING"], ids["LOST"]
+		lost["timestamp"] = "not-a-time"
+		rows = []map[string]any{q, a, lost, later, checkpoint}
 	case "missing candidate time":
 		delete(repaired, "timestamp")
 	case "unreadable candidate time":
@@ -312,10 +319,17 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 		repaired["timestamp"] = "not-a-time"
 		rows = []map[string]any{q, lost, repaired, a}
 	case "missing descendant time":
-		// Ranked lowest rather than newest, the missing time would leave LOST the newest row below A,
-		// and Claude Code would resume Q, A, LOST.
 		delete(repaired, "timestamp")
 		rows = []map[string]any{q, lost, repaired, a}
+	case "empty descendant time":
+		repaired["timestamp"] = ""
+		rows = []map[string]any{q, lost, repaired, a}
+	case "only missing-time descendants":
+		// TIE, newer than A and not below it, makes the pass for the newest row below A run. Ranked
+		// below every time, LOST is the only row below A, and Claude Code exits, as it has no time;
+		// left out of that pass, no row below A counts, and Claude Code resumes Q, A from A.
+		delete(lost, "timestamp")
+		rows = []map[string]any{q, row("TIE", "Q", "assistant", 5000), lost, a}
 	case "unreadable time off the chain":
 		tie := row("TIE", "A", "assistant", 0)
 		tie["timestamp"] = "not-a-time"
