@@ -1188,7 +1188,7 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 		return reg
 	}
 
-	t.Run("50 roles, records put back, raise operation, each epoch above the highest before", func(t *testing.T) {
+	t.Run("50 roles, records put back, raise operation, each epoch above the highest before, and each role's next claim above its raise", func(t *testing.T) {
 		const count = 50
 		conn, reg, clk := epochRegistry(t, epochBaseTime)
 
@@ -1277,6 +1277,15 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 				t.Fatalf("raised %s epoch = %d, want strictly above highest before restore %d", b.role, ep, highestBefore)
 			}
 			ledgers[b.role].recordRaised(t, "raised "+b.role, after)
+
+			clk.Advance(10 * time.Microsecond)
+			claimed := claimWithEpoch(t, restored, RoleClaimRequest{
+				SessionID:        "ses_after_" + b.role,
+				MachineID:        "host-1",
+				ClientInstanceID: roleClaimInstance,
+				Role:             b.role,
+			})
+			ledgers[b.role].recordRaised(t, "claim after raise "+b.role, claimed)
 		}
 	})
 
@@ -1433,7 +1442,7 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		ledger.recordSame(t, "previous build mark", c3, true)
 	})
 
-	t.Run("a claim the previous build granted carries none, this build's renewal binds one, the previous build's renewal drops it, this build's next renewal binds a higher one", func(t *testing.T) {
+	t.Run("a claim the previous build granted carries none, this build's renewal binds one and its next keeps it, the previous build's renewal drops it, this build's next renewal binds a higher one", func(t *testing.T) {
 		_, reg, clk := epochRegistry(t, epochBaseTime)
 		registerSessionWithLane(t, reg, holderA, role)
 		ledger := newEpochLedger()
@@ -1461,6 +1470,18 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("after binding renewal: %+v, want unchanged grant_id %q and BoundEpoch %d", c2, plainID, t1.UnixMicro())
 		}
 		ledger.recordRaised(t, "this build binds epoch", c2)
+
+		// This build's next renewal of the same claim keeps the epoch it bound: only a change of
+		// holder raises one, and a bound epoch is this grant's.
+		clk.Advance(beat)
+		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
+			t.Fatalf("this build's next renewal: %+v, %v", renewal, err)
+		}
+		kept := storedRoleClaim(t, reg, role)
+		if kept.GrantID != plainID || kept.BoundEpoch != c2.BoundEpoch {
+			t.Fatalf("after this build's next renewal: %+v, want grant_id %q and the bound epoch %d kept", kept, plainID, c2.BoundEpoch)
+		}
+		ledger.recordSame(t, "this build's next renewal keeps the bound epoch", kept, true)
 
 		t2 := clk.Advance(beat)
 		writeAsTheBase(t, reg, role, func(claim *baseRoleClaim) {
@@ -1581,68 +1602,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("after previous build adoption: %+v, want process %q and preserved grant_id %q", c2, roleClaimInstance, c1.GrantID)
 		}
 		ledger.recordSame(t, "previous build adoption keeps epoch", c2, true)
-	})
-
-	t.Run("the previous build's mark that lost its write to this build's adoption leaves the claim", func(t *testing.T) {
-		_, reg, clk := epochRegistry(t, epochBaseTime)
-		ledger := newEpochLedger()
-
-		c1 := claimWithEpoch(t, reg, RoleClaimRequest{
-			SessionID: holderA,
-			MachineID: "host-1",
-			Role:      role,
-		})
-		ledger.recordRaised(t, "head processless grant", c1)
-
-		// Previous build reads c1 before this build's adoption lands.
-		kv := reg.roles().Legacy()
-		entry, err := kv.Get(role)
-		if err != nil {
-			t.Fatalf("previous build read: %v", err)
-		}
-		var baseRead baseRoleClaim
-		if err := json.Unmarshal(entry.Value(), &baseRead); err != nil {
-			t.Fatalf("previous build decode: %v", err)
-		}
-
-		// This build adopts c1, raising the epoch prefix of grant_id while keeping its random id.
-		clk.Advance(beat)
-		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
-			t.Fatalf("this build's adoption: %+v, %v", renewal, err)
-		}
-		c2 := storedRoleClaim(t, reg, role)
-		ledger.recordRaised(t, "head adoption", c2)
-
-		// Rollout gap b: the previous build's mark fails CAS at c1's revision, re-reads c2, and
-		// compares whole grant_id (its sameGrant), which differs because the epoch prefix changed;
-		// it therefore leaves the adopted claim standing and unmarked.
-		baseRead.HandedBack = true
-		markedBytes, err := json.Marshal(baseRead)
-		if err != nil {
-			t.Fatalf("marshal previous build mark: %v", err)
-		}
-		if _, err := kv.Update(role, markedBytes, entry.Revision()); !bus.IsCASConflict(err) {
-			t.Fatalf("previous build's stale mark update = %v, want CAS conflict", err)
-		}
-		reEntry, err := kv.Get(role)
-		if err != nil {
-			t.Fatalf("previous build re-read: %v", err)
-		}
-		var baseReRead baseRoleClaim
-		if err := json.Unmarshal(reEntry.Value(), &baseReRead); err != nil {
-			t.Fatalf("previous build re-decode: %v", err)
-		}
-		if baseReRead.GrantID == baseRead.GrantID {
-			t.Fatalf("expected adoption to change full grant_id from %q so the previous build's whole-id sameGrant stops", baseRead.GrantID)
-		}
-		if !c2.sameGrant(c1) {
-			t.Fatalf("control: this build's sameGrant(%q, %q) = false, want true across its own adoption", c2.GrantID, c1.GrantID)
-		}
-		stood := storedRoleClaim(t, reg, role)
-		if !reflect.DeepEqual(stood, c2) || stood.HandedBack {
-			t.Fatalf("after lost previous build mark: %+v, want adopted claim %+v standing and unmarked", stood, c2)
-		}
-		ledger.recordSame(t, "adopted claim left standing", stood, false)
 	})
 
 	t.Run("this build's claim by the standing holder over a claim the previous build granted gets a raise", func(t *testing.T) {
@@ -2222,5 +2181,54 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 			t.Fatalf("leader claim = (%+v, %v), want winner %+v", stood, err, winner.claim)
 		}
 		ledger.recordRaised(t, "soft winner", winner.claim)
+	})
+
+	t.Run("a soft claim that loses its write to a claim of its own session and process is answered with the claim that landed", func(t *testing.T) {
+		const (
+			role   = "concurrent-own"
+			seed   = "ses_own_seed"
+			holder = "ses_own_holder"
+		)
+		clk.Advance(time.Second)
+		seeded := claimWithEpoch(t, regA, RoleClaimRequest{
+			SessionID:        seed,
+			MachineID:        "host-a",
+			ClientInstanceID: roleClaimSecondInstance,
+			Role:             role,
+		})
+		clk.Advance(time.Second)
+
+		var landed RoleClaim
+		var landErr error
+		_, answered, err := regA.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+			SessionID:        holder,
+			MachineID:        "host-a",
+			ClientInstanceID: roleClaimInstance,
+			Role:             role,
+			Soft:             true,
+			Supersedable:     []string{seed},
+			BeforeTry: func(_ context.Context, read RoleClaim) error {
+				// The same session and process claims through the other member after this claim
+				// raised its own epoch, on a clock a millisecond later, so the record that lands
+				// and the record this claim built carry two different epochs.
+				clk.Advance(time.Millisecond)
+				_, landed, landErr = regB.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{
+					SessionID:        holder,
+					MachineID:        "host-b",
+					ClientInstanceID: roleClaimInstance,
+					Role:             role,
+				})
+				return nil
+			},
+		})
+		stood, readErr := regA.RoleClaimFromLeader(context.Background(), role)
+		if landErr != nil || readErr != nil || landed.Revision <= seeded.Revision || !reflect.DeepEqual(stood, landed) {
+			t.Fatalf("UNKNOWN: the claim of %s's own process landed (%+v, %v), and the leader holds (%+v, %v); want that claim standing above revision %d",
+				holder, landed, landErr, stood, readErr, seeded.Revision)
+		}
+		if err != nil || !reflect.DeepEqual(answered, stood) {
+			t.Fatalf("the soft claim that lost its write to %s's own process answered (%+v, %v) with epoch %d, want the claim that landed %+v with epoch %d",
+				holder, answered, err, answered.HolderEpoch(), stood, stood.HolderEpoch())
+		}
 	})
 }

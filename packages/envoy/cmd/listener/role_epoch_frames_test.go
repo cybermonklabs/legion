@@ -23,12 +23,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+// rereadSessionCopyKV is a copy of the session bucket that answers key absent to a direct get, as a
+// copy behind key's registration does (absentSessionCopyKV), after running before: a row lands a
+// write at the moment a route reads key's record.
+type rereadSessionCopyKV struct {
+	nats.KeyValue
+	key    string
+	before func()
+}
+
+func (kv rereadSessionCopyKV) Get(key string) (nats.KeyValueEntry, error) {
+	if key == kv.key {
+		kv.before()
+		return nil, nats.ErrKeyNotFound
+	}
+	return kv.KeyValue.Get(key)
+}
 
 // epochFramePrincipal is the principal the rows' listeners take as Dispatch's own
 // (useDispatchPrincipal), whose sends alone may carry a role mark.
@@ -569,5 +587,61 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 			t.Fatalf("%s's own subject holds %d messages of %s, want none: the first pass's forward stored nothing", a, n, answer.EventID)
 		}
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 0)
+	})
+
+	// The setup of TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind
+	// (role_handoff_session_copy_behind_test.go): Dispatch's send marked with a role and a keep time
+	// to the role's holder, whose record the listener's copy of the session bucket answers absent.
+	// The route reads the claim, then the target's record, and on that miss reads the claim and the
+	// record again from the leaders (resolveMarkedKeepSend). Another process of the target's session
+	// claims the role while the route reads the record, so the leaders' read finds a raised epoch,
+	// and the send carries that epoch, not the one the route's first read found.
+	t.Run("I-F13 a marked send whose holder's claim changes before the leaders' read carries the epoch that read found", func(t *testing.T) {
+		t.Parallel()
+		const stopped, target = "ses_epoch_frame_reread_stopped", "ses_epoch_frame_reread_target"
+		taken := takeRoleThroughAnotherListener(t, stopped, target, false)
+		first := epochLeaderClaim(t, taken.observer.registry, taken.role)
+		requireClaimEpoch(t, first, target)
+		type claimed struct {
+			claim store.RoleClaim
+			err   error
+		}
+		landed := make(chan claimed, 1)
+		var once sync.Once
+		swapSessionBucket(t, taken.observer.consumers, taken.observer.sessions, func(kv nats.KeyValue) nats.KeyValue {
+			return rereadSessionCopyKV{KeyValue: kv, key: target, before: func() {
+				once.Do(func() {
+					_, claim, err := taken.observer.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{
+						SessionID: target, MachineID: "test-machine", ClientInstanceID: secondProcess, Role: taken.role,
+					})
+					landed <- claimed{claim, err}
+				})
+			}}
+		})
+		post := keepFrameRoutes(t, taken.observer)
+
+		response := post("send", map[string]any{
+			"role": taken.role, "target_session": target, "source": "dispatch",
+			"message": "a marked send read again from the leaders", "keep_for": "3h",
+		})
+
+		second := testwait.Receive(t, "the claim by another process of "+target+" during the route's read of its record", landed)
+		if second.err != nil || second.claim.HolderSessionID != target || second.claim.HolderEpoch() <= first.HolderEpoch() {
+			t.Fatalf("UNKNOWN: the claim by %s's process %s landed %+v, %v; want %s's claim above epoch %d, so the row cannot tell the two reads apart",
+				target, secondProcess, second.claim, second.err, target, first.HolderEpoch())
+		}
+		var answer listenerwire.SendResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK || answer.Recipient != target {
+			t.Fatalf("marked send to %s: status %d, body %s (%v); want 200 naming the live recipient", target, response.Code, response.Body.String(), err)
+		}
+		heard := testwait.Receive(t, target+" to receive the marked send "+answer.EventID, taken.heardNext)
+		var got uint64
+		if heard.HolderEpoch != nil {
+			got = uint64(*heard.HolderEpoch)
+		}
+		if heard.EventID != answer.EventID || got != second.claim.HolderEpoch() {
+			t.Fatalf("%s received %s with holder_epoch %d (0 for none), want %s carrying %d, the epoch of the claim the leaders' read found (the route's first read found %d)",
+				target, heard.EventID, got, answer.EventID, second.claim.HolderEpoch(), first.HolderEpoch())
+		}
 	})
 }
