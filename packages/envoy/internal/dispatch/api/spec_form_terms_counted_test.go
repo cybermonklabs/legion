@@ -212,20 +212,21 @@ const minCountedWork = 5 * packageNoise
 // judged by itself so that a quadratic in one package fails however much linear work the others
 // do: regexp holds nearly all of a judgment's statements, and beside it a pair loop of the API
 // grows the total by less than the bound. A package below packageNoise at the smaller size is
-// judged in the total alone. A total of none at the smaller size fails, since a growth from
-// nothing says nothing and a counter that sees nothing of the work passes any growth, and so does
-// a larger total below the smaller, which is a counter that wrapped.
+// judged in the total alone. A total under minCountedWork at the smaller size fails, since its
+// growth could be the process's noise and a counter that sees nothing of the work passes any
+// growth, and so does a larger total below the smaller, which is a counter that wrapped.
 func requireLinearCount(t *testing.T, what string, sizes []int, counts []countedWork) {
 	t.Helper()
-	if small, large := counts[0].total(), counts[1].total(); small == 0 || large < small {
-		t.Fatalf("%s of %d units counted %d statements and of %d counted %d, so their growth says nothing",
-			what, sizes[0], small, sizes[1], large)
-	}
-	if small := counts[0].total(); small < minCountedWork {
-		t.Fatalf("%s of %d units counted %d statements, under %d: the process beside the walk can add as much to a run (packageNoise), so its growth would be decided by that; give the row a larger n",
+	small, large := counts[0].total(), counts[1].total()
+	if small < minCountedWork {
+		t.Fatalf("%s of %d units counted %d statements, under minCountedWork (%d, five times packageNoise): too little to tell the walk's growth from the process's noise; give the row a larger n",
 			what, sizes[0], small, minCountedWork)
 	}
-	requireGrowth(t, what, sizes, counts[0].total(), counts[1].total())
+	if large < small {
+		t.Fatalf("%s of %d units counted %d statements and of %d counted %d, fewer: a counter that wrapped, so their growth says nothing",
+			what, sizes[0], small, sizes[1], large)
+	}
+	requireGrowth(t, what, sizes, small, large)
 	for _, pkg := range slices.Sorted(maps.Keys(counts[0])) {
 		if small := counts[0][pkg]; small >= packageNoise {
 			requireGrowth(t, what+" in "+pkg, sizes, small, counts[1][pkg])
