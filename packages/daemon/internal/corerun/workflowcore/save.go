@@ -190,6 +190,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if !ok || !l.planned {
 			continue
 		}
+		// The stale steps that run again in place at the merge are the core's alone (S3): written
+		// whenever the step changed them.
+		if !slices.Equal(task.Reruns, before.Reruns) {
+			if err := c.store.SetTaskReruns(ctx, tx, issue.Key, issue.Generation, task.ID, task.Reruns); err != nil {
+				return "", err
+			}
+		}
 		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
 			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
 				task.State == workflow.TaskAwaitingChildren); err != nil {

@@ -287,6 +287,25 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	return nil
 }
 
+// SetTaskReruns writes reruns, the places of task's steps that run again in place at its merge, in
+// line order (PlanTask.Reruns; INFRA-3570 S3), '{}' for none. A task the plan has no row of at
+// generation is refused, naming it.
+func (s *Postgres) SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64) error {
+	if reruns == nil {
+		reruns = []int64{}
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set reruns = $4 where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, reruns)
+	if err != nil {
+		return fmt.Errorf("write the reruns of task %s of %s at generation %d: %w", task, issue, generation, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("write the reruns of task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
 // KeepWaitedStart writes start as what the start of the step at the place of the running task of
 // the plan of issue at generation kept for after the wait of that step for its join or its agent
 // (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
