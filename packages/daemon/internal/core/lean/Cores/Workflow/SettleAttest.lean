@@ -146,7 +146,7 @@ theorem view_finished (s : State) (T : Task) : view (finished s T) = view T := b
 
 theorem incomplete_iff (s : State) (t : Task) :
     (!inputsDone s.tasks t || !joinedCurrent s.tasks t || !taskAttested s t.id || !attesterCovered s t ||
-      !containsAttestationHeads s t || !passedHeadCurrent t) = true ↔ ¬ AttestationComplete s t := by
+      !containsAttestationHeads s t || !passedHeadCurrent s t) = true ↔ ¬ AttestationComplete s t := by
   unfold AttestationComplete
   simp only [Bool.or_eq_true, Bool.not_eq_true']
   constructor
@@ -323,7 +323,7 @@ theorem reads_loop (s : State) : ∀ (L : List Task) (st : Stepping) (i : Nat),
       if (t.state != TaskPassed) = true then pure (ForInStep.yield (r.fst, r.snd + 1))
       else
         if (!inputsDone s.tasks t || !joinedCurrent s.tasks t || !taskAttested s t.id || !attesterCovered s t ||
-            !containsAttestationHeads s t || !passedHeadCurrent t) = true then
+            !containsAttestationHeads s t || !passedHeadCurrent s t) = true then
           pure (ForInStep.yield (queueAttestationRead r.fst s t, r.snd + 1))
         else
           pure (ForInStep.yield ({ queueAttestationRead r.fst s t with
@@ -500,7 +500,10 @@ theorem RowsOf.put {id : String} {a b : Stepping} {row : Row} (h : b.s.rows = pu
 
 theorem mergeAttested_rows (st : Stepping) (ti : Nat) : (mergeAttested st ti).2.s.rows = st.s.rows := by
   rw [mergeAttested_reads]
-  exact (rows_queue _ _ _).trans (finishAttested_rows_view st).1
+  dsimp only
+  split
+  · exact (finishAttested_rows_view st).1
+  · exact (rows_queue _ _ _).trans (finishAttested_rows_view st).1
 
 theorem waitAttestation_rows (st : Stepping) (j : Nat) : (waitAttestation st j).s.rows = st.s.rows := by
   obtain ⟨-, -, -, ⟨tasks, ra, L, O, hs⟩, -, -⟩ := waitAttestation_withdraws st j
@@ -1160,6 +1163,9 @@ theorem roundsFrame_mergeAttested (x : Stepping) (j : Nat) :
   have hF : RoundsFrame x (finishAttested x) ∧ (finishAttested x).s.tasks = finishedTasks x.s :=
     ⟨roundsFrame_finishAttested x, finishAttested_tasks x⟩
   rw [mergeAttested_reads]
+  dsimp only
+  split
+  · exact hF
   refine ⟨hF.1.trans (roundsFrame_queue _ _ _), ?_⟩
   show (queueAttestationRead (finishAttested x) (finishAttested x).s
     ((finishAttested x).s.tasks.getD j default)).s.tasks = _
@@ -1192,6 +1198,7 @@ theorem passAttested_held_eq (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j de
   rw [passAttested_eq, recordThen_eq, passRecorded_waiting x j hw]
   dsimp only
   rw [passGate_eq, put_self]
+  generalize mergeAttested x j = M
   split
   · split
     · intro _
@@ -1363,6 +1370,9 @@ theorem finishAttested_attests (st : Stepping) : (finishAttested st).s.attests =
 
 theorem mergeAttested_attests (st : Stepping) (ti : Nat) : (mergeAttested st ti).2.s.attests = st.s.attests := by
   rw [mergeAttested_reads]
+  dsimp only
+  split
+  · exact finishAttested_attests st
   show (queueAttestationRead (finishAttested st) (finishAttested st).s
     ((finishAttested st).s.tasks.getD ti default)).s.attests = st.s.attests
   rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
@@ -1719,6 +1729,9 @@ theorem getD_set_other {l : List Task} {i j : Nat} {x : Task} (h : j ≠ i) :
 theorem mergeAttested_tasks (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2.s.tasks = (finishAttested st).s.tasks := by
   rw [mergeAttested_reads]
+  dsimp only
+  split
+  · rfl
   show (queueAttestationRead (finishAttested st) (finishAttested st).s
     ((finishAttested st).s.tasks.getD ti default)).s.tasks = _
   rcases queue_state (finishAttested st) (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)
@@ -1739,6 +1752,7 @@ theorem passAttested_other (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j defa
   dsimp only
   rw [passGate_eq, put_self]
   have hM := mergeAttested_tasks x j
+  generalize mergeAttested x j = M at hM ⊢
   split
   · rename_i hc
     have hR : GateRead (x.s.tasks.getD j default) := by
@@ -1749,12 +1763,12 @@ theorem passAttested_other (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j defa
     right
     refine ⟨hR, ?_⟩
     split
-    · show (waitAttestation (mergeAttested x j).2 j).s.tasks.getD k default = _
+    · show (waitAttestation M.2 j).s.tasks.getD k default = _
       rw [waitAttestation_other _ hk, hM]
     · split
-      · show (putTask (mergeAttested x j).2.s.tasks j _).getD k default = _
+      · show (putTask M.2.s.tasks j _).getD k default = _
         rw [putTask, getD_set_other hk, hM]
-      · show (mergeAttested x j).2.s.tasks.getD k default = _
+      · show M.2.s.tasks.getD k default = _
         rw [hM]
   · left
     split
@@ -2230,7 +2244,7 @@ theorem grows_queue (x : Stepping) (s : State) (T : Task) : Grows x (queueAttest
 theorem queue_reads (x : Stepping) (s : State) (T : Task) (h : ReadDue s T) :
     AsksRead s T (queueAttestationRead x s T).effects := by
   obtain ⟨h1, h2, h3⟩ := h
-  have hc : (!inputsDone s.tasks T || ownHeadCovered T) = false := by
+  have hc : (!inputsDone s.tasks T || readStands s T) = false := by
     simp only [h1, h2, Bool.not_true, Bool.or_self]
   unfold queueAttestationRead
   simp only [hc, Bool.false_eq_true, ↓reduceIte]
@@ -2554,14 +2568,14 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   · rw [← hm]
     exact settle_reads st hN ha hlin j hj hp hd
 
-/-- An attesting plan with one task `x` that implements, passed at head `h` with its own head covered: its
-attestation is complete. -/
+/-- An attesting plan with one task `x` that implements, passed at head `h` with its own head covered, the read having
+compared the inputs `x` needs now (none): its attestation is complete. -/
 def completeCase : Stepping :=
   { s := { (default : State) with
       attests := true,
       tasks := [{ (default : Task) with
         id := "x", line := [dupStep], «at» := 1, state := TaskPassed, passedHead := "h", joinedHead := "h",
-        joinedInputs := [{ key := "head:x", head := "h" }] }] },
+        joinedInputs := [{ key := "head:x", head := "h" }], readComparedKnown := true }] },
     effects := [], «at» := 0 }
 
 /-- An attesting plan where `i` implements and passed at head `h1`, and `a` implements nothing, attests at its one
@@ -2597,7 +2611,7 @@ def gateOpenCase : Stepping :=
       tasks := [
         { (default : Task) with
           id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, passedHead := "h", joinedHead := "h",
-          joinedInputs := [{ key := "head:m", head := "h" }],
+          joinedInputs := [{ key := "head:m", head := "h" }], readComparedKnown := true,
           line := [dupStep, { (default : LineStep) with phase := Merging, role := Merger }] },
         { (default : Task) with id := "o", line := [dupStep], «at» := 1, state := TaskDone }],
       rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1 }] },

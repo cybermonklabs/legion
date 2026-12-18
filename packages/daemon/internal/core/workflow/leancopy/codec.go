@@ -501,8 +501,12 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	PutMergeForward(w, t.PullMergeForward)
 	w.Bool(t.PullMergedIntoIssueBase)
 	w.Bool(t.AgentHeldByChildren)
-	// The copy's passedHeadOnMain (Mark p+21), the ancestry fact the loader reads with each task: this Task
-	// has no field for it yet, so the state the Go holds says false, and no step of the copy writes it.
+	// The copy's fields after AgentHeldByChildren, which this Task does not hold yet, so the state the Go
+	// holds gives each its zero value: passedHeadOnMain (Mark p+21), the ancestry fact the loader reads with
+	// each task, which no step of the copy writes; readCompared and readComparedKnown (p+22, p+23), the
+	// inputs the read of the task's own head compared (main's #9982).
+	w.Bool(false)
+	leancodec.List(w, []workflow.Input(nil), PutInput)
 	w.Bool(false)
 }
 
@@ -515,7 +519,11 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool()}
-	r.Bool() // passedHeadOnMain, which this Task does not hold (PutTask)
+	// passedHeadOnMain, readCompared and readComparedKnown, which this Task does not hold (PutTask). A step of
+	// the copy that writes one differs from Go's encoding, so the comparison still fails on it.
+	r.Bool()
+	leancodec.ReadList(r, GetInput)
+	r.Bool()
 	return t
 }
 
@@ -1045,11 +1053,17 @@ func PutFailedInput(w *leancodec.Writer, f workflow.FailedInput) {
 	w.String(f.Head)
 	w.String(f.ReviewHead)
 	w.String(f.ReviewBody)
+	// The copy's lacking and unread (Mark p+7, p+8, main's #9982), which this FailedInput does not hold yet.
+	leancodec.List(w, []workflow.Input(nil), PutInput)
+	w.Bool(false)
 }
 
 func GetFailedInput(r *leancodec.Reader) workflow.FailedInput {
-	return workflow.FailedInput{Task: r.String(), Place: r.Int64(), Input: r.String(), Head: r.String(),
+	f := workflow.FailedInput{Task: r.String(), Place: r.Int64(), Input: r.String(), Head: r.String(),
 		ReviewHead: r.String(), ReviewBody: r.String()}
+	leancodec.ReadList(r, GetInput) // lacking, which this FailedInput does not hold (PutFailedInput)
+	r.Bool()                        // unread, likewise
+	return f
 }
 
 func MarkFailedInput(at int64, f workflow.FailedInput) workflow.FailedInput {

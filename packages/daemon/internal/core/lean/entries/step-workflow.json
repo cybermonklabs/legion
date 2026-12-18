@@ -5458,6 +5458,126 @@
       "name": "Workflow.Faults.MergedSentBack.copy_keeps_outside",
       "module": "Cores.Workflow.Faults.MergedSentBack",
       "test": "TestLean_Faults_MergedSentBack_copy_keeps_outside"
+    },
+    {
+      "name": "Workflow.UnreadRules.gate_attester_unread_rejoins",
+      "module": "Cores.Workflow.UnreadRules",
+      "test": "TestLean_UnreadRules_gate_attester_unread_rejoins"
+    },
+    {
+      "name": "Workflow.Main9982Rules.answers_only_compared",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_answers_only_compared"
+    },
+    {
+      "name": "Workflow.Main9982Rules.uncompared_read_due",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_uncompared_read_due"
+    },
+    {
+      "name": "Workflow.Main9982Rules.completion_reads_no_digest",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_completion_reads_no_digest"
+    },
+    {
+      "name": "Workflow.Main9982Rules.unread_waits_for_join",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_unread_waits_for_join"
+    },
+    {
+      "name": "Workflow.Main9982Rules.lackingInputs_mem",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_lackingInputs_mem"
+    },
+    {
+      "name": "Workflow.Main9982Rules.start_names_lacking",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_start_names_lacking"
+    },
+    {
+      "name": "Workflow.Main9982Rules.merged_gate_asks_no_read",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_merged_gate_asks_no_read"
+    },
+    {
+      "name": "Workflow.Main9982Rules.revoke_tells_off_main",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_revoke_tells_off_main"
+    },
+    {
+      "name": "Workflow.Main9982Rules.revoke_tells_name_off_main",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_revoke_tells_name_off_main"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.inputs_changed_is_read_again",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_inputs_changed_is_read_again"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.attestation_added_is_read_again",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_attestation_added_is_read_again"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.inputs_unchanged_read_stands",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_inputs_unchanged_read_stands"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.read_digest_is_no_input",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_read_digest_is_no_input"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_gate_attester_no_run_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.gate_attester_run_waits",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_gate_attester_run_waits"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.no_run_transitive_input_running_waits",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_no_run_transitive_input_running_waits"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.no_run_transitive_input_done_returns",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_no_run_transitive_input_done_returns"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.lacking_start_names_inputs",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_lacking_start_names_inputs"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.unread_start_says_no_run",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_unread_start_says_no_run"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.merged_gate_asks_no_read",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_merged_gate_asks_no_read"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.open_gate_asks_read",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_open_gate_asks_read"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.merged_input_told_to_nobody",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_merged_input_told_to_nobody"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.unmerged_input_told",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_unmerged_input_told"
     }
   ],
   "faults": [
@@ -7217,6 +7337,76 @@
       "test": "TestLean_Faults_MergedSentBack_outside_refuted",
       "valid": "Workflow.Faults.MergedSentBack.control",
       "valid_test": "TestLean_Faults_MergedSentBack_control"
+    },
+    {
+      "id": "read-answers-uncompared",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReadAnswersUncompared",
+      "refutes": "Workflow.Main9982Rules.answers_only_compared",
+      "witness": "Workflow.Faults.ReadAnswersUncompared.refutes",
+      "test": "TestLean_Faults_ReadAnswersUncompared_refutes",
+      "valid": "Workflow.Faults.ReadAnswersUncompared.control",
+      "valid_test": "TestLean_Faults_ReadAnswersUncompared_control"
+    },
+    {
+      "id": "read-digest-stale",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReadDigestStale",
+      "refutes": "Workflow.Main9982Rules.completion_reads_no_digest",
+      "witness": "Workflow.Faults.ReadDigestStale.refutes",
+      "test": "TestLean_Faults_ReadDigestStale_refutes",
+      "valid": "Workflow.Faults.ReadDigestStale.control",
+      "valid_test": "TestLean_Faults_ReadDigestStale_control"
+    },
+    {
+      "id": "gate-attester-unread-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.GateAttesterUnreadWaits",
+      "refutes": "Workflow.UnreadRules.gate_attester_unread_rejoins",
+      "witness": "Workflow.Faults.GateAttesterUnreadWaits.refutes",
+      "test": "TestLean_Faults_GateAttesterUnreadWaits_refutes",
+      "valid": "Workflow.Faults.GateAttesterUnreadWaits.control",
+      "valid_test": "TestLean_Faults_GateAttesterUnreadWaits_control"
+    },
+    {
+      "id": "unread-join-unready",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.UnreadJoinUnready",
+      "refutes": "Workflow.Main9982Rules.unread_waits_for_join",
+      "witness": "Workflow.Faults.UnreadJoinUnready.refutes",
+      "test": "TestLean_Faults_UnreadJoinUnready_refutes",
+      "valid": "Workflow.Faults.UnreadJoinUnready.control",
+      "valid_test": "TestLean_Faults_UnreadJoinUnready_control"
+    },
+    {
+      "id": "lacking-names-nothing",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LackingNamesNothing",
+      "refutes": "Workflow.Main9982Rules.start_names_lacking",
+      "witness": "Workflow.Faults.LackingNamesNothing.refutes",
+      "test": "TestLean_Faults_LackingNamesNothing_refutes",
+      "valid": "Workflow.Faults.LackingNamesNothing.control",
+      "valid_test": "TestLean_Faults_LackingNamesNothing_control"
+    },
+    {
+      "id": "merged-gate-reads",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedGateReads",
+      "refutes": "Workflow.Main9982Rules.merged_gate_asks_no_read",
+      "witness": "Workflow.Faults.MergedGateReads.refutes",
+      "test": "TestLean_Faults_MergedGateReads_refutes",
+      "valid": "Workflow.Faults.MergedGateReads.control",
+      "valid_test": "TestLean_Faults_MergedGateReads_control"
+    },
+    {
+      "id": "merged-input-told",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedInputTold",
+      "refutes": "Workflow.Main9982Rules.revoke_tells_off_main",
+      "witness": "Workflow.Faults.MergedInputTold.refutes",
+      "test": "TestLean_Faults_MergedInputTold_refutes",
+      "valid": "Workflow.Faults.MergedInputTold.control",
+      "valid_test": "TestLean_Faults_MergedInputTold_control"
     }
   ]
 }
