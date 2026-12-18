@@ -85,7 +85,7 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 			go func() {
 				defer close(swept)
 				for deadline := time.Now().Add(time.Minute); rig.replaceAsks() == 0 && time.Now().Before(deadline); {
-					claims, err := rig.sup.Claims(sweepCtx)
+					claims, err := rig.sup.EveryClaimOfProject(sweepCtx)
 					if err != nil {
 						return
 					}

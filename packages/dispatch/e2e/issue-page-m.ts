@@ -22,15 +22,18 @@ import { settledState } from "./settled";
  * history, the runs and the handoffs it holds, the facts of the focused row, and the way to them;
  * `putStepExperiment` and `putPlan`, the two writes of their seeds that `e2e/api.ts` has no
  * wrapper for; `referencesTo`, the read of what references a node that a seed waits on;
- * `daemonOf`, the Legion daemon of a project as their seed's writes name it; and
- * `expectDashboardDrawn`, the check that the new page stands with Dashboard drawn in it.
+ * `daemonOf`, the Legion daemon of a project as their seed's writes name it;
+ * `expectDashboardDrawn`, the check that the new page stands with Dashboard drawn in it; and
+ * `expectHandoffLanded`, the check that Details stands at the handoff a page address names.
  *
  * This file is those rows' own, and the reading list's drivers of Details' history
  * (`e2e/reading-conversation.e2e.ts`) take its `historyItem`, `historyPanel` and `daemonOf`, as
  * part L's rows of the box do its `daemonOf` (`e2e/issue-page-l.ts`'s `seedHistoryTurns`) and its
- * `historyItem` (`e2e/issue-page-l.e2e.ts`): it imports the readers of `e2e/issue-page.ts`,
- * `e2e/issue-page-g.ts` and `e2e/issue-page-i.ts`, `settledState` of `e2e/settled.ts`, and
- * `baseUrl`, `e2eAgentToken` and `getIssue` of `e2e/api.ts`, and copies none of them.
+ * `historyItem` (`e2e/issue-page-l.e2e.ts`), and Dashboard's press rows
+ * (`e2e/issue-page-dashboard.e2e.ts`) its `expectHandoffLanded` and `historyPanel`: it imports
+ * the readers of `e2e/issue-page.ts`, `e2e/issue-page-g.ts` and `e2e/issue-page-i.ts`,
+ * `settledState` of `e2e/settled.ts`, and `baseUrl`, `e2eAgentToken` and `getIssue` of
+ * `e2e/api.ts`, and copies none of them.
  *
  * The DOM a row reads, all of it inside Details (`[data-testid="desktop-margin-shell"]`):
  *
@@ -519,6 +522,38 @@ export function historyDaysNotOpen(page: Page): Promise<string[]> {
         : [];
     })
   );
+}
+
+/**
+ * Waits until the history at a handoff's page address has landed on handoff `id`, whose entry is
+ * `entry`: Details open, the entry marked, the handoff drawn open with its fields and its line
+ * wholly in Details' view, and no day of the history folded. `what` names the case.
+ */
+export async function expectHandoffLanded(
+  page: Page,
+  entry: string,
+  id: string,
+  what: string
+): Promise<void> {
+  await expect(marginShell(page), `${what}: the address did not open Details`).toBeVisible();
+  await expect(
+    historyPanel(page).locator(`[data-history-entry="${entry}"]`),
+    `${what}: the address did not mark the entry that holds the handoff`
+  ).toHaveAttribute("aria-current", "true");
+  await expect(
+    handoffFoldControl(page, id),
+    `${what}: the address left the handoff folded`
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    handoffFieldsOf(page, id).first(),
+    `${what}: the handoff's fields are not drawn`
+  ).toBeVisible();
+  await expect
+    .poll(() => whollyInHistoryView(handoffLineOf(page, id)), {
+      message: `${what}: the handoff is not in Details' view`,
+    })
+    .toBe(true);
+  expect(await historyDaysNotOpen(page), `${what}: a day of the history is folded`).toEqual([]);
 }
 
 /** The page's reads of one issue's steps, as `watchStepsReads` sees them, counted from 0 in the

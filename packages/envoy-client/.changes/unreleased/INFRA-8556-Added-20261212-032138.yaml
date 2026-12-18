@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A search answer marked `degraded: indexes_building`, which Dispatch gives while its search
+  indexes are still being built after a deploy, prints "Search indexes are still being built after
+  a deploy: keyword results may miss or misrank items." and carries the mark in its details. A
+  client released before this drops the mark and prints no notice.
+time: 2026-12-12T03:21:38Z
+custom:
+    Issue: INFRA-8556

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -33,6 +34,18 @@ type capturedRequest struct {
 // given status and body.
 func serveCapturing(t *testing.T, status int, response string) (*httptest.Server, *capturedRequest) {
 	t.Helper()
+	return serveCapturingAnswer(t, func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(response))
+	})
+}
+
+// serveCapturingAnswer is serveCapturing answering with what write writes: its status, its
+// headers and its body, such as the broker's own answer a test replays
+// (unreadablekeysettest.Answer.Write).
+func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httptest.Server, *capturedRequest) {
+	t.Helper()
 	captured := &capturedRequest{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -44,9 +57,7 @@ func serveCapturing(t *testing.T, status int, response string) (*httptest.Server
 		captured.Auth = r.Header.Get("Authorization")
 		captured.Body = body
 		captured.Browser = r.Header.Values(wire.HeaderApproverBrowser)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(response))
+		write(w)
 	}))
 	return server, captured
 }
@@ -249,6 +260,38 @@ func TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode(t *testing
 	}
 	if string(brokerErr.Body) != "not json at all" {
 		t.Fatalf("Body = %s, want the raw bytes preserved", brokerErr.Body)
+	}
+}
+
+// TestABrokerAnswerKeepsItsRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE, asking for a
+// wait, when it could not check Dispatch's own account token because the key set of that token's
+// issuer could not be read. The *Error keeps that Retry-After as the broker wrote it beside the
+// status, the code and the body, for the routes to forward with them, a wait past a minute
+// whole, since a route relays it to the page it serves. The stand-in replays the broker's own answer, captured from its server
+// (unreadablekeysettest).
+func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
+	for _, row := range []struct {
+		name, retryAfter string
+	}{
+		{"a 503 asking 5 s", "5"},
+		{"a 503 asking 90 s", "90"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			server, _ := serveCapturingAnswer(t, outage.Write)
+			defer server.Close()
+
+			_, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
+			var brokerErr *Error
+			if !errors.As(err, &brokerErr) {
+				t.Fatalf("err = %v (%T), want *Error", err, err)
+			}
+			if brokerErr.Status != http.StatusServiceUnavailable || brokerErr.Code != "ISSUER_UNAVAILABLE" || brokerErr.RetryAfter != row.retryAfter ||
+				string(brokerErr.Body) != string(outage.Body) {
+				t.Fatalf("Error = %d %q Retry-After %q %s, want 503 ISSUER_UNAVAILABLE Retry-After %q and the broker's body %s",
+					brokerErr.Status, brokerErr.Code, brokerErr.RetryAfter, brokerErr.Body, row.retryAfter, outage.Body)
+			}
+		})
 	}
 }
 

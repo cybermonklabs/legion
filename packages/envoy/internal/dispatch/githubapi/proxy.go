@@ -1,6 +1,3 @@
-// Package githubapi answers the web app's GitHub reads: a pull request's or issue's state, and a
-// commit's checks and the workflow runs that made them, read as the GitHub App installation that
-// covers the repository.
 package githubapi
 
 import (

@@ -7,21 +7,28 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/quality/internal/process"
 )
 
 // Run runs git with args in repo, stdin as its standard input (nil for none), until ctx ends, and
 // returns its standard output. A failure names the command, its error and its standard error.
 func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	var err error
+	if repo, err = filepath.Abs(repo); err != nil {
+		return nil, err
+	}
+	cmd := process.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	cmd.Dir = repo
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
 }
@@ -78,10 +85,11 @@ func AddWorktree(ctx context.Context, repo, rev, dir string) error {
 	return err
 }
 
-// RemoveWorktree removes the worktree at dir and its registration, whatever it holds. It runs
-// in a cleanup, after the report's deadline may have ended, so no context bounds it.
-func RemoveWorktree(repo, dir string) error {
-	_, err := Run(context.Background(), repo, nil, "worktree", "remove", "--force", dir)
+// RemoveWorktree removes the worktree at dir and its registration, whatever it holds, until ctx
+// ends. Deferred report cleanup follows the live report/root context, allowing one shared
+// removal grace after cancellation before the command helper's session and pipe bounds.
+func RemoveWorktree(ctx context.Context, repo, dir string) error {
+	_, err := Run(ctx, repo, nil, "worktree", "remove", "--force", dir)
 	return err
 }
 

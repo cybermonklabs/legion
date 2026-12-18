@@ -1,0 +1,12 @@
+{"Time":"2026-12-02T18:12:05.287317378Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/holdrecord"}
+{"Time":"2026-12-02T18:12:05.326522542Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestPlantedSkip"}
+{"Time":"2026-12-02T18:12:05.326577088Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestPlantedSkip","Output":"=== RUN   TestPlantedSkip\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:05.326608521Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestPlantedSkip","Output":"--- SKIP: TestPlantedSkip (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:05.326611137Z","Action":"skip","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestPlantedSkip","Elapsed":0}
+{"Time":"2026-12-02T18:12:05.326617377Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestNewRefusesAnIncompleteConfiguration"}
+{"Time":"2026-12-02T18:12:05.326619378Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestNewRefusesAnIncompleteConfiguration","Output":"=== RUN   TestNewRefusesAnIncompleteConfiguration\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:05.327558179Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestNewRefusesAnIncompleteConfiguration","Output":"--- PASS: TestNewRefusesAnIncompleteConfiguration (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:05.327570788Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestNewRefusesAnIncompleteConfiguration","Elapsed":0}
+{"Time":"2026-12-02T18:12:05.327573812Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:05.331013664Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Output":"ok  \tgithub.com/sjawhar/envoy/internal/holdrecord\t0.043s\n"}
+{"Time":"2026-12-02T18:12:05.331045225Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/holdrecord","Elapsed":0.044}

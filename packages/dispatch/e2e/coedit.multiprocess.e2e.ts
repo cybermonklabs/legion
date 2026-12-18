@@ -1,3 +1,6 @@
+/** @stack real two people edit one document, each page pinned to a different Dispatch process on
+ *  one Postgres, and each sees the other's text and cursor over its own live document socket within
+ *  a second */
 import { baseUrl, createIssue, createProject } from "./api";
 import {
   connectedDot,

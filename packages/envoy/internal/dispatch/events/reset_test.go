@@ -135,7 +135,7 @@ func (c cursorCheck) String() string {
 // read through it has answered, which is a reset committing in the middle of whatever read that
 // statement began.
 type resetAfterFirstStatement struct {
-	Queryer
+	store.Queryer
 	reset func()
 	fired bool
 }
@@ -179,7 +179,7 @@ func TestEventCursorCheckReadsOneLogWhenTheLogIsResetMidCheck(t *testing.T) {
 		{kind: "issue.updated", actor: liveUser, payload: `{}`, at: base.Add(2 * time.Minute)},
 	})
 	cursor := ids[1]
-	check := func(q Queryer) cursorCheck {
+	check := func(q store.Queryer) cursorCheck {
 		t.Helper()
 		maxID, cursorAt, err := EventCursorCheck(ctx, q, cursor)
 		if err != nil {

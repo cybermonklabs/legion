@@ -15,7 +15,9 @@ import (
 // hands out until the new log climbed back past it, and the events below it would never be read.
 // So the pass forgets a horizon that stands above the log's newest event and reads it again, as
 // the keyword fill does: its cursor stands in the new log, and the next pass reads the new log's
-// first event.
+// first event. The reset deletes issue_sessions with the log, so a pass after it reads no pair of
+// an old event as an issue's sessions, and once the new log's first event is read the table holds
+// that event's pair alone.
 func TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites(t *testing.T) {
 	run := newConsumer(t, 1)
 	run.pass(t)
@@ -23,16 +25,19 @@ func TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites(t *testing.T)
 	if old == 0 {
 		t.Fatalf("the first pass leaves the events cursor at 0, so the old log gives the horizon no id to stand above the new log's")
 	}
+	oldPairs := run.pairsBeforeTheReset(t)
 
 	run.exec(t, "reset the event log as e2e/seed.ts does", `
 		delete from events;
 		delete from session_titles;
+		delete from issue_sessions;
 		delete from issue_facts;
 		delete from issue_facts_cursor;
 		delete from issue_facts_computed;
 		delete from issue_filings;
 		alter sequence events_id_seq restart;
 	`)
+	run.requirePairsOfTheLog(t, "after the reset,", oldPairs)
 	run.at = run.at.Add(time.Minute)
 	run.pass(t)
 	if at, newest := run.cursors(t)[eventsCursor].position, run.head(t, `select coalesce(max(id), 0) from events`); at > newest {
@@ -46,4 +51,5 @@ func TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites(t *testing.T)
 	if at := run.cursors(t)[eventsCursor].position; at != written {
 		t.Errorf("the pass after the new log's first event %d leaves the events cursor at %d, so it never read that event (the old log's cursor stood at %d)", written, at, old)
 	}
+	run.requireTheNewLogsPairs(t, oldPairs)
 }

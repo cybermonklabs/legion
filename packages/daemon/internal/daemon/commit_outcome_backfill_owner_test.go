@@ -45,7 +45,7 @@ func newLaterRig(t *testing.T) *laterRig {
 	r := &laterRig{direct: direct, fault: fault, logs: logs}
 	r.w = &workflowRuntime{pool: faulted, records: projectRecords{Store: record.NewStore(), project: "LEGION"},
 		dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-REVIEW", ResolvedRepo: "acme/widgets"}}},
-		dispatchProject: "LEGION", stateDir: t.TempDir(), repositories: newRepositories("LEGION", ghrepo.Renames{}),
+		dispatchProject: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
 		heardWake:       make(chan struct{}, 1), liveWake: make(chan struct{}, 16), log: log,
 		setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {

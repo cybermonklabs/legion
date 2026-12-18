@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -204,7 +206,7 @@ func streamFakeListener(t *testing.T, roster *fakeRoster) string {
 		roster.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL
 }
 
@@ -347,7 +349,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 			})
 			setIssueStreamTestBlock(t, served)
 			ts := httptest.NewServer(handler)
-			t.Cleanup(ts.Close)
+			testcleanup.Add(t, ts.Close)
 
 			target := "/api/v1/issues?project=" + corpus.LargestProject
 			// Capture the buffered reference bytes once via the buffered seam.
@@ -376,7 +378,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 						}
 						return nil
 					})
-					t.Cleanup(func() {
+					testcleanup.Add(t, func() {
 						select {
 						case <-release:
 						default:
@@ -492,8 +494,9 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 // TestAStreamedListingReadsTheListOnce proves R6's first term (c-stream's fifth term) over
 // Scale(7558) and Scale(75580): every statement the streamed listing sends, run under
 // EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with its binds (the cursor's declared statement standing
-// for its fetches), accesses at most 1.2x the shared buffers of the base's unpaged listIssuesQuery;
-// the offset-pages control (listIssuesPageQuery at 250/page) exceeds 1.2x.
+// for its fetches), accesses at most 1.2x the shared buffers of the base's unpaged walking text
+// (listingTextsV1.walk.unpaged); the offset-pages control (listingTextsV1.walk.paged at 250/page)
+// exceeds 1.2x.
 //
 // Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
 // skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
@@ -579,20 +582,20 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 				t.Fatalf("no DECLARE listing statement found in trace")
 			}
 
-			baseBuffers := explainBuffers(listIssuesQuery, listArgs)
+			baseBuffers := explainBuffers(listingTextsV1.walk.unpaged, listArgs)
 			ratio := streamBuffers / baseBuffers
 			t.Logf("Scale(%d): stream=%.0f buffers, base=%.0f buffers, ratio=%.3fx (limit 1.20x)", n, streamBuffers, baseBuffers, ratio)
 			if ratio > 1.2 {
 				t.Errorf("Scale(%d): streamed listing read %.0f buffers vs base %.0f (%.3fx), want <= 1.20x", n, streamBuffers, baseBuffers, ratio)
 			}
 
-			// Control at 7,558: offset pages of listIssuesPageQuery at 250/page must exceed 1.2x.
+			// Control at 7,558: offset pages of listingTextsV1.walk.paged at 250/page must exceed 1.2x.
 			if n == 7558 {
 				var offsetBuffers float64
 				const pageSize = 250
 				for offset := 0; offset < n; offset += pageSize {
 					pageArgs := append(slices.Clone(listArgs), pageSize, offset)
-					offsetBuffers += explainBuffers(listIssuesPageQuery, pageArgs)
+					offsetBuffers += explainBuffers(listingTextsV1.walk.paged, pageArgs)
 				}
 				controlRatio := offsetBuffers / baseBuffers
 				t.Logf("Scale(%d) control (offset pages of %d): %.0f buffers vs base %.0f (%.2fx)", n, pageSize, offsetBuffers, baseBuffers, controlRatio)
@@ -690,7 +693,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		})
 		setIssueStreamTestBlock(t, served)
 		ts := httptest.NewServer(handler)
-		t.Cleanup(ts.Close)
+		testcleanup.Add(t, ts.Close)
 		rigs = append(rigs, scaleRig{
 			n:      n,
 			ts:     ts,
@@ -741,7 +744,7 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	logged := captureLog(t)
 
 	ts := httptest.NewServer(handler)
-	t.Cleanup(ts.Close)
+	testcleanup.Add(t, ts.Close)
 
 	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
 	if err != nil {
@@ -1762,8 +1765,10 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 // TestEveryUnpagedListingFormStreams is the inventory test over every query key declared on
 // issueListQuery (routes_shapes.go): it fails if any key of issueListQuery has no row, verifies
 // that every unpaged form at the present streams (writing its first block before its last fetch
-// over a list longer than one block), and verifies that paged forms, as_of reads, and judged
-// route_status states stay buffered.
+// over a list longer than one block), and verifies that paged forms, as_of reads, judged
+// route_status states, an after= this server cannot page (400 INVALID_QUERY) and an unpaged
+// listing of one priority's issues once the server sends that page its own statement
+// (priorityPageSource, after the fills of priority_members) stay buffered.
 //
 // Base verdict: fails at the base commit (no unpaged form streams at the base).
 func TestEveryUnpagedListingFormStreams(t *testing.T) {
@@ -1834,6 +1839,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	}
 	// Read a valid as_of cut slightly after seeding.
 	cut := time.Now().UTC().Format(time.RFC3339)
+	cursor := priorityPageCursorOf(model.IssueSummary{Key: parentKey, Status: "todo", Rank: "a", CreatedAt: time.Now().UTC()})
 
 	// Build the inventory table covering every query tag of issueListQuery.
 	type formRow struct {
@@ -1841,8 +1847,13 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		name       string
 		target     string
 		wantStream bool
+		// wantStatus is the answer's status, 200 where it is zero.
+		wantStatus int
 		// listenerDown disables the fake listener so route_status=unknown matches >= 3 rows.
 		listenerDown bool
+		// servedPage runs the fills of priority_members before the row, so the server sends a
+		// listing of one priority's issues that page's own statement; it is the last row's.
+		servedPage bool
 	}
 	rows := []formRow{
 		{key: "", name: "bare unpaged", target: "/api/v1/issues", wantStream: true},
@@ -1866,6 +1877,8 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		{key: "limit", name: "paged limit (buffered)", target: "/api/v1/issues?project=INV&limit=2", wantStream: false},
 		{key: "offset", name: "paged offset (buffered)", target: "/api/v1/issues?project=INV&offset=1", wantStream: false},
 		{key: "as_of", name: "as_of cut (buffered)", target: "/api/v1/issues?project=INV&as_of=" + url.QueryEscape(cut), wantStream: false},
+		{key: "after", name: "after while the server sends the listing's text (refused, buffered)", target: "/api/v1/issues?advances=" + prioID + "&after=" + url.QueryEscape(cursor), wantStream: false, wantStatus: http.StatusBadRequest},
+		{key: "", name: "advances=<id> once its page is served (buffered)", target: "/api/v1/issues?advances=" + prioID, wantStream: false, servedPage: true},
 	}
 
 	// Inventory check: every query tag declared on issueListQuery must appear in rows.
@@ -1896,6 +1909,13 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	logged := captureLog(t)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			if row.servedPage {
+				fillPriorityMembers(t, rawDB)
+				testwait.Until(t, "the server to send a priority's page its own statement", func() (struct{}, bool) {
+					_, served := served.priorityPageSource(ctx)
+					return struct{}{}, served
+				})
+			}
 			roster.down.Store(row.listenerDown)
 			served.rosters.ttl, served.rosters.silenceTTL = 0, 0
 
@@ -1922,8 +1942,8 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, row.target, nil)
 			req.Header.Set("X-Dispatch-User", "alice")
 			handler.ServeHTTP(sink, req)
-			if sink.Code != http.StatusOK {
-				t.Fatalf("GET %s: status=%d body=%s", row.target, sink.Code, sink.Body.String())
+			if want := cmp.Or(row.wantStatus, http.StatusOK); sink.Code != want {
+				t.Fatalf("GET %s: status=%d body=%s, want %d", row.target, sink.Code, sink.Body.String(), want)
 			}
 
 			stmts := sent.Statements()[before:]
@@ -1969,8 +1989,8 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 // TestEveryStreamedListingAnswersTheUnpagedStatementsBytes proves R6's fourth term (and R3) over
 // seedListCorpus with its component attachments and routed issues: every streamed form of the
 // inventory answers byte for byte the buffered answer of the same request (through the base path
-// readIssueListing + WriteJSON, including listPinnedIssuesQuery with the caller's login for
-// pinned=true), with and without Dispatch-Trees: 1, and for an empty list.
+// readIssueListing + WriteJSON, including the pinned listing text (listingTextsV1) with the
+// caller's login for pinned=true), with and without Dispatch-Trees: 1, and for an empty list.
 //
 // Base verdict: passes at the base commit (both sides run the buffered path when the buffered
 // seam is absent); at the head it proves the streamed path is byte-identical to the buffered path.
@@ -2005,26 +2025,30 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	}
 	largest := corpus.priorities[0]
 
+	// priorityPage is a listing of one priority's issues and nothing else, which priority_members
+	// answers in the listing's order once its fills are done (listPriorityPage), with no stream:
+	// R6 measures it to its last byte.
 	cases := []struct {
 		name         string
 		target       string
 		listenerDown bool
+		priorityPage bool
 	}{
-		{"project", "/api/v1/issues?project=PRD02", false},
-		{"status", "/api/v1/issues?project=PRD02&status=in_progress", false},
-		{"parent", "/api/v1/issues?parent=" + corpus.parents[0], false},
-		{"label", "/api/v1/issues?project=PRD02&label=alpha", false},
-		{"updated_since", "/api/v1/issues?project=PRD02&updated_since=" + moment(listCorpusIssues/2), false},
-		{"closed_since", "/api/v1/issues?project=PRD02&closed_since=" + moment(listCorpusIssues/3), false},
-		{"closed_before", "/api/v1/issues?project=PRD02&closed_before=" + moment(2*listCorpusIssues/3), false},
-		{"priority", "/api/v1/issues?project=PRD02&priority=1", false},
-		{"advances", "/api/v1/issues?advances=" + largest, false},
-		{"own", "/api/v1/issues?advances=" + largest + "&own=true", false},
-		{"moved", "/api/v1/issues?project=PRD02&moved=true&status=backlog", false},
-		{"open", "/api/v1/issues?project=PRD02&open=true", false},
-		{"pinned", "/api/v1/issues?pinned=true", false},
-		{"route_status=unknown", "/api/v1/issues?project=PRD02&route_status=unknown", true},
-		{"empty list", "/api/v1/issues?project=NO_SUCH_PROJECT", false},
+		{"project", "/api/v1/issues?project=PRD02", false, false},
+		{"status", "/api/v1/issues?project=PRD02&status=in_progress", false, false},
+		{"parent", "/api/v1/issues?parent=" + corpus.parents[0], false, false},
+		{"label", "/api/v1/issues?project=PRD02&label=alpha", false, false},
+		{"updated_since", "/api/v1/issues?project=PRD02&updated_since=" + moment(listCorpusIssues/2), false, false},
+		{"closed_since", "/api/v1/issues?project=PRD02&closed_since=" + moment(listCorpusIssues/3), false, false},
+		{"closed_before", "/api/v1/issues?project=PRD02&closed_before=" + moment(2*listCorpusIssues/3), false, false},
+		{"priority", "/api/v1/issues?project=PRD02&priority=1", false, false},
+		{"advances", "/api/v1/issues?advances=" + largest, false, true},
+		{"own", "/api/v1/issues?advances=" + largest + "&own=true", false, false},
+		{"moved", "/api/v1/issues?project=PRD02&moved=true&status=backlog", false, false},
+		{"open", "/api/v1/issues?project=PRD02&open=true", false, false},
+		{"pinned", "/api/v1/issues?pinned=true", false, false},
+		{"route_status=unknown", "/api/v1/issues?project=PRD02&route_status=unknown", true, false},
+		{"empty list", "/api/v1/issues?project=NO_SUCH_PROJECT", false, false},
 	}
 
 	read := func(target string, trees bool) *httptest.ResponseRecorder {
@@ -2060,10 +2084,11 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				if streamed.Code != http.StatusOK {
 					t.Fatalf("streamed GET %s (trees=%v): status=%d body=%.200s", tc.target, trees, streamed.Code, streamed.Body.String())
 				}
+				streams := stream && !tc.priorityPage
 				if lines := accesslogtest.Lines(logged.String()[mark:]); len(lines) != 1 {
 					t.Fatalf("the streamed read wrote %d request lines, want one", len(lines))
-				} else if _, streamedLine := horizontest.Field(lines[0], "stream_fetches"); streamedLine != (stream) {
-					t.Fatalf("GET %s (trees=%v) wrote a line with stream_fetches %v, want %v (the form %s a stream): %s", tc.target, trees, streamedLine, stream, map[bool]string{true: "is", false: "is not"}[stream], lines[0])
+				} else if _, streamedLine := horizontest.Field(lines[0], "stream_fetches"); streamedLine != streams {
+					t.Fatalf("GET %s (trees=%v) wrote a line with stream_fetches %v, want %v (the form %s a stream): %s", tc.target, trees, streamedLine, streams, map[bool]string{true: "is", false: "is not"}[streams], lines[0])
 				}
 
 				setIssueStreamBuffered(served, true)

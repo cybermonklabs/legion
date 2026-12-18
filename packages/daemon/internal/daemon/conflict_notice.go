@@ -38,7 +38,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: role,
+	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox conflict notice delivered",

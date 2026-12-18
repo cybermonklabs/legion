@@ -62,6 +62,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	c := cmp.Or[Clock](req.Clock, clock.Real())
 	end := c.Now().Add(req.Bounds.Time)
 	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, c, end)
+	if req.base != nil {
+		transport.base = req.base
+	}
 	model, options, err := languageModel(req, transport.client())
 	if err != nil {
 		return Result{}, err
@@ -124,7 +127,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
 			result.Fault, result.Detail = FaultTime, fmt.Sprintf("the run went past %s", req.Bounds.Time)
 		case stream.Err() != nil:
+			// The status is the transport's record of the call's final attempt, not the SDK's
+			// error: the Anthropic provider gives an error event in a stream the endpoint
+			// answered 200 a status of its own (a rate_limit_error reads 429).
 			result.Fault, result.Detail = FaultProviderError, shownFailure(req.Model.Endpoint.BaseURL, stream.Err()).Error()
+			result.Status = int(transport.refused.Load())
 		case len(result.Steps) == r.before:
 			result.Fault, result.Detail = FaultProviderError, "the model made no reply"
 		default:
@@ -285,7 +292,8 @@ func languageModel(req Request, client *http.Client) (provider.LanguageModel, pr
 		// endpoint's query parameters, so the client is given neither headers nor query
 		// parameters of its own: on this protocol the transport is the only thing that
 		// authorizes a call. (On azure-anthropic the provider's own credential
-		// middleware does it instead, and the transport reads no token.)
+		// middleware sets the first attempt's header, and the transport reads the token
+		// and sets the bearer only for the resend after a 401.)
 		// WithIncludeUsage asks the stream for its token counts, and
 		// WithStructuredOutputs lets a Final reply's schema ride as
 		// response_format.json_schema rather than being downgraded to a bare json_object.
@@ -562,6 +570,7 @@ func (r *run) stepFinished(state aisdk.OnStepFinishState) {
 		Blocks: blocksOf(state.Content, r.kind),
 		Usage:  priced(state.Usage, r.req.Model.Price),
 		Finish: string(state.FinishReason.Unified),
+		Model:  state.Response.ModelID,
 	}
 	r.mu.Lock()
 	r.steps = append(r.steps, step)

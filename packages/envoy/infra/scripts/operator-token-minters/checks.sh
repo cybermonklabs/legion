@@ -153,8 +153,19 @@ held() {
 # custom roles (step-code-iam.sh) name it so. The shell makes the name: a run asks for a role's
 # file about a hundred times, and a process for each would cost more than the describes do.
 role_file() { ROLE_FILE="$WORK/roles/${1//[^A-Za-z0-9._-]/_}"; }
+# role_perms_parse ROLE: parses $WORK/role.json into ROLE_FILE (role_file), setting ROLE_ERROR
+# and writing $ROLE_FILE.error on failure.
+role_perms_parse() {
+  if ! jq -r '[.includedPermissions[]?] | unique[]' "$WORK/role.json" >"$ROLE_FILE" 2>"$WORK/role.err"; then
+    ROLE_ERROR="gcloud iam roles describe $1 answered no JSON role: $(first_line "$WORK/role.err")"
+    rm -f "$ROLE_FILE"
+    printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
+    return 1
+  fi
+}
 # role_perms ROLE: sets ROLE_FILE (role_file) to a file listing the role's permissions, from the
-# previews' custom roles or `gcloud iam roles describe`, once a run; returns 1 with ROLE_ERROR.
+# previews' custom roles, role_perms_batch or `gcloud iam roles describe`, once a run; returns 1
+# with ROLE_ERROR.
 role_perms() {
   role_file "$1"
   ROLE_ERROR=""
@@ -166,15 +177,55 @@ role_perms() {
   if ! have gcloud; then
     ROLE_ERROR="gcloud is not on PATH, so the role $1 cannot be described"
   elif ! gcloud iam roles describe "$1" --format=json --quiet >"$WORK/role.json" 2>"$WORK/role.err"; then
-    ROLE_ERROR="gcloud iam roles describe $1 was refused (it needs iam.roles.get for a custom role): $(first_line "$WORK/role.err")"
-  elif ! jq -r '[.includedPermissions[]?] | unique[]' "$WORK/role.json" >"$ROLE_FILE" 2>"$WORK/role.err"; then
-    ROLE_ERROR="gcloud iam roles describe $1 answered no JSON role: $(first_line "$WORK/role.err")"
-    rm -f "$ROLE_FILE"
+    role_refused "$1"
+  else
+    role_perms_parse "$1"
+    return
   fi
-  if [ -n "$ROLE_ERROR" ]; then
-    printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
-    return 1
-  fi
+  printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
+  return 1
+}
+# role_perms_batch ROLE...: describes each unread ROLE in order with `gcloud iam roles describe`,
+# parses their answers in one jq into each role's ROLE_FILE, and falls back to role_perms_parse for
+# any role that jq cannot answer exactly, so role_perms finds each file or .error already written.
+role_perms_batch() {
+  have gcloud || return 0
+  local role json i batch_st=0
+  local -a ok_roles=() ok_files=() raw_args=() parts=()
+  local -A batch_seen=()
+  for role in "$@"; do
+    [ -z "${batch_seen[$role]:-}" ] || continue
+    batch_seen[$role]=1
+    role_file "$role"
+    [ ! -e "$ROLE_FILE.error" ] && [ ! -e "$ROLE_FILE" ] || continue
+    json="$WORK/role-batch-${#ok_roles[@]}.json"
+    if ! gcloud iam roles describe "$role" --format=json --quiet >"$json" 2>"$WORK/role.err"; then
+      role_refused "$role" || true
+      printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
+      continue
+    fi
+    raw_args+=(--rawfile "r${#ok_roles[@]}" "$json")
+    ok_roles+=("$role")
+    ok_files+=("$json")
+  done
+  [ "${#ok_roles[@]}" -gt 0 ] || return 0
+  # shellcheck disable=SC2016 # $n and $ARGS are jq variables
+  { jq -r -n --argjson n "${#ok_roles[@]}" "${raw_args[@]}" "$PART_JQ"'
+      (range($n) | $ARGS.named["r\(.)"]
+        | part(fromjson | [.includedPermissions[]?] | unique[]
+            | if type == "string" and (index("\n") | not) and (index("\u0000") | not) then . else error("-") end)),
+      ("" | halt_error('"$MERGED_OK"'))' >"$WORK/role-batch.out"; } 2>/dev/null || batch_st=$?
+  [ "$batch_st" -ne "$MERGED_OK" ] || mapfile -t parts <"$WORK/role-batch.out"
+  for ((i = 0; i < ${#ok_roles[@]}; i++)); do
+    role="${ok_roles[i]}"
+    role_file "$role"
+    if part_at parts "$i"; then
+      part_lines parts >"$ROLE_FILE"
+    else
+      cp "${ok_files[i]}" "$WORK/role.json"
+      role_perms_parse "$role" || true
+    fi
+  done
 }
 # role_listed PERMISSION: whether the role file ROLE_FILE (role_file, role_perms) lists PERMISSION.
 # Each role file is read into ROLE_LISTED once, every line of it, a last one no line break ends too,
@@ -205,3 +256,6 @@ role_granted() {
     ! role_listed "$permission" || GRANTED="${GRANTED:+$GRANTED,}$permission"
   done
 }
+# role_refused ROLE: sets ROLE_ERROR to why `gcloud iam roles describe ROLE` was refused, the first
+# line of its stderr ($WORK/role.err), for role_perms and role_perms_batch alike.
+role_refused() { ROLE_ERROR="gcloud iam roles describe $1 was refused (it needs iam.roles.get for a custom role): $(first_line "$WORK/role.err")"; }

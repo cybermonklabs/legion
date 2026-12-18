@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-image-build-inputs.sh`: every file a Bun build of an image stage reads must be
-# put in place by a COPY of that stage above the build, and the check must say what it read.
-#
-# Each fixture is a repository of its own: a package whose entry imports a file of another
-# directory, a Dockerfile whose stage builds it, and an image_build_entries.py that names the
-# step. Its check and path model are this tree's, linked in.
-#
-# Run from anywhere: .github/scripts/check-image-build-inputs.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -43,7 +34,6 @@ PY
   echo "$root"
 }
 
-# A stage that copies the package and the file it imports, then builds.
 write_dockerfile() {
   local root=$1
   cat > "$root/docker/app.Dockerfile" <<'DOCKERFILE'
@@ -83,8 +73,6 @@ check "names the step's line, the file and where it belongs" \
   "$(contains "$out" 'app.Dockerfile:5: .*which reads data/pages.json, and no COPY above line 5 puts it at /repo/data/pages.json')"
 
 echo "case: a COPY below the step counts for nothing"
-# The late COPY puts the file where the build reads it, so only its place below the step can make
-# it count for nothing.
 root=$(fixture copied-too-late)
 write_dockerfile "$root"
 sed -i '/data\/pages.json/d' "$root/docker/app.Dockerfile"

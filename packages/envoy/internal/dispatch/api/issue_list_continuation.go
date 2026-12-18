@@ -368,10 +368,10 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 	case !f.hasFilter():
 		with = issueContinuedPlainTerms(terms) + issueContinuedFiltered("issues i", pinnedJoin, columns, issueContinuedPlainFilters(f.ProjectScan, terms))
 	case terms.Priority || terms.Advances:
-		startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, true)
+		startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
 		with = startTerms + `, ` + issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, true, columns, "", terms.Priority, terms.Advances)
 	default:
-		startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam, false)
+		startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", false)
 		with = startTerms + `, ` + issueContinuedFiltered("candidates i", pinnedJoin, columns,
 			`where `+issueFilteredRowFilter(true)+issuePriorityTypeGuard+issueAdvancesTypeGuard)
 	}
@@ -387,18 +387,22 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 }
 
 // issueContinuedPlainTerms are the terms of the priority and advances filters that a key
-// statement of the plain list holds in the form terms, each followed by ", ": the advances
-// filter's relations (issueAdvancesStatedTerms) and, under own, the climb its own= arm reads
+// statement of the plain list holds in the form terms, each followed by ", ", each with the
+// reader's test of an issue ($19, issueSeenV2) as the plain list's own text reads them
+// (issueAdvancesFilterTermsV2, issuePriorityFilterTermsV2WithAccess): the advances filter's
+// relations (issueAdvancesStatedTerms) and, under own, the climb its own= arm reads
 // (issueAdvancesOriginatingTerms), else the descent its other arm reads (issueAdvancingTerms); and
-// the priority filter's (issuePriorityFilterTermsV2WithAccess). The form without either holds none.
+// the priority filter's descent (issuePriorityFilterTermsV2WithAccess). The form without either
+// holds none.
 func issueContinuedPlainTerms(terms v2IssueFilterTerms) string {
+	seen := issueSeenV2("$19")
 	with := ""
 	if terms.Advances {
-		with += issueAdvancesStatedTerms(issueLiveAdvancesJoin) + `, `
+		with += issueAdvancesStatedTerms(advancesLiveNow, seen) + `, `
 		if terms.Own {
-			with += issueAdvancesOriginatingTerms + `, `
+			with += issueAdvancesOriginatingTerms(seen, "advances_originating") + `, `
 		} else {
-			with += issueAdvancingTerms + `, `
+			with += issueAdvancingTerms(seen, "advancing") + `, `
 		}
 	}
 	if terms.Priority {

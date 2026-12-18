@@ -364,7 +364,7 @@ func TestTheLiveSocketUpgradesForACallerThatTakesGzip(t *testing.T) {
 	seedHubSettings(t, rig.database)
 	header := asUser("alice")
 	header.Set("Accept-Encoding", "gzip")
-	client := rig.dial(t, header)
+	client := rig.dialBuild(t, "dev", header)
 	client.send(t, deliverySubscribe("live", presetView(deliveryLiveTimeline, 7, "")))
 	client.snapshot(t, "live")
 }

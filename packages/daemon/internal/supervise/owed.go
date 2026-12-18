@@ -47,6 +47,8 @@ type owedClaimWrite struct {
 	// and leaves this (settleOwedWrite); only a retirement that lands, or a row that holds no
 	// delivery at all, clears it, and a row that holds another one refuses it (repairRetirement).
 	retire string
+	// completion is the success evidence the retirement must write with that delivery's delete.
+	completion PhaseCompletion
 	// after is what the decisions whose writes this mark owes do outside the machine once those
 	// writes are made (afterRecord): the stop of a process, a revocation, the stop of a
 	// registration, a forgotten session's report, a run of provider errors' notice. It holds them
@@ -116,15 +118,8 @@ const claimWriteAgainLine = "supervise: a claim write the bound cut short; makin
 // stands rather than one write per failure; method names the call that failed for the log line
 // alone, and each failure's line carries its own.
 //
-// It is split out of claimWriteFailed for the callers that owe a write without putting the
-// failure to the rule here. One is a caller that has already put it to the rule and keeps the
-// owed failure its own way (repair, retirePending, suspendOverADeadProcess). The other is a
-// retirement the store refused because it had already made it (retirePending), which knows from
-// the refusal itself that the claim write of that same transaction was rolled back with the
-// delete — a fact about the store's transaction rather than about the shape of the error. Asking
-// the rule there would be asking the wrong question, and would answer by accident: the sentinel
-// carries no SQLSTATE, so the rule owes it, but it would stop owing it the day the refusal is
-// spelled as a server error.
+// It is split out of claimWriteFailed for callers that put the failure to the rule and keep an
+// owed failure in their own way (repair, retirePending, suspendOverADeadProcess).
 //
 // A write the daemon's own stop cut short is logged at Info instead. The stop cancels the context
 // the machine was built with (supervision.halt in internal/daemon), and the context of each
@@ -175,12 +170,12 @@ func (m *Machine) claimWriteFailed(method string, err error) error {
 //
 // Its callers are the writes whose owed failure keeps a mark of their own or leaves memory as the
 // row holds it: a delivery written with memory's change made first keeps its unsaved mark (saved:
-// putPending, rewritePending, settle, takeBackPending, the failed send's record), and queue and
-// interrupted change memory only once the store has taken their write; a take-back the next claim
-// write must carry keeps that obligation (writeCarried, carryPending); and an admission (revive)
-// and a release of names (ReleaseNames) write a claim to which nothing of their decision has been
-// added yet, since each joins memory only once its transaction lands, so a write that failed owed
-// leaves memory as the row holds it and nothing to make again.
+// putPending, markDeliveryRan, rewritePending, settle, takeBackPending, the failed send's record),
+// and queue and interrupted change memory only once the store has taken their write; a take-back
+// the next claim write must carry keeps that obligation (writeCarried, carryPending); and an
+// admission (revive) and a release of names (ReleaseNames) write a claim to which nothing of their
+// decision has been added yet, since each joins memory only once its transaction lands, so a write
+// that failed owed leaves memory as the row holds it and nothing to make again.
 func (m *Machine) writeFailed(method string, err error) error {
 	if err != nil {
 		m.sortWriteFailure(method, err)
@@ -330,10 +325,8 @@ func (m *Machine) repairWrite(ctx context.Context) bool {
 // now, written with the delete of the delivery that retirement dropped from memory, in the
 // store's one transaction (Store.RetireDelivery), as retirePending would have written it.
 //
-// A row that holds no delivery at all has nothing left to delete: a retirement whose answer was
-// lost committed it (ErrNoSuchDelivery). The claim write that went with the delete was rolled back
-// with it, so the mark stays owed for that alone, and the claim is written now as every owed claim
-// write is (repairWrite).
+// A row holding no delivery has already committed a retirement (ErrNoSuchDelivery). The later
+// claim write remains owed and is made without overwriting the stored completion.
 //
 // A row that holds another delivery under the claim (ErrOtherDelivery) is a refusal of this very
 // retirement: the same RetireDelivery meets the same answer for as long as memory holds what it
@@ -342,9 +335,17 @@ func (m *Machine) repairWrite(ctx context.Context) bool {
 // rather than made again at every decision.
 func (m *Machine) repairRetirement(ctx context.Context) {
 	id, c := m.owedWrite.retire, m.stored()
+	if completion := m.owedWrite.completion; completion.Revision != 0 && completion.Revision == c.WorkRevision && completion.Session == c.Session {
+		c.CompletedPhase = completion
+		c.CompletionWrite = completion
+	}
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
+		m.confirmWork(c.WorkAdvance)
+		if c.CompletionWrite.Revision != 0 {
+			m.claim.CompletedPhase = c.CompletionWrite
+		}
 		m.retirementLanded(ctx, c.State)
 	case errors.Is(err, ErrNoSuchDelivery):
 		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
@@ -412,10 +413,10 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 		return
 	}
 	// The reports and the acts are taken before the mark goes, since the mark is what holds them.
-	reports, retire, after := m.owedWrite.reports, m.owedWrite.retire, m.owedWrite.after
+	reports, retire, completion, after := m.owedWrite.reports, m.owedWrite.retire, m.owedWrite.completion, m.owedWrite.after
 	m.owedWrite = nil
 	if retire != "" {
-		m.owedWrite = &owedClaimWrite{retire: retire}
+		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion}
 	}
 	m.log.Info(repairedWriteLine, "store", method)
 	m.act(ctx, after)
@@ -511,6 +512,8 @@ const (
 	RuleInt4Fit = "int4-fit"
 	// RuleJSONEncode is a value of a json or jsonb column that encoding/json does not encode.
 	RuleJSONEncode = "json-encode"
+	// RuleWorkRevision is a work operation or completion that no longer matches the stored revision.
+	RuleWorkRevision = "work-revision"
 	// RulePauseStop is a project pause's stop whose records the store does not take
 	// (Deps.PauseStopped): a stop that names no claim, a backstop of another issue or role, a
 	// lock of no issue key, a pause no row holds.
@@ -537,7 +540,7 @@ type WriteRefusal struct {
 	// Claim is the claim as memory held it at the refusal: the claim the write tried to record.
 	Claim Claim
 	// Store is the store call that was refused (PutClaim, PutDelivery, PutClaimAndDelivery,
-	// RetireDelivery, AdmitClaim, ReleaseHolds, PauseStopped).
+	// RetireDelivery, MarkDeliveryRan, AdmitClaim, ReleaseHolds, PauseStopped).
 	Store string
 	// Stored is the state the claim's row last held (Machine.rowState).
 	Stored ClaimState
@@ -556,9 +559,10 @@ type WriteRefusal struct {
 // failure can end while memory stays as it is, or refused, when the row memory holds is what
 // failed, so the same write would fail again for as long as memory holds it. A claim write is a
 // store call of a machine that writes the claim's row or its pending delivery: PutClaim,
-// PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim, ReleaseHolds and the pause's stop
-// (Deps.PauseStopped). A nil error is no failure, and sorts as the zero WriteFailure, which is
-// neither kind; every caller sorts an error it has, and sortWriteFailure is reached only with one.
+// PutDelivery, PutClaimAndDelivery, RetireDelivery, MarkDeliveryRan, AdmitClaim, ReleaseHolds and
+// the pause's stop (Deps.PauseStopped). A nil error is no failure, and sorts as the zero
+// WriteFailure, which is neither kind; every caller sorts an error it has, and sortWriteFailure is
+// reached only with one.
 //
 // This rule decides what is owed once Machine.write has stopped trying, not whether it tries again
 // first: write makes a deadline cut of a write the database was handed once more in the same

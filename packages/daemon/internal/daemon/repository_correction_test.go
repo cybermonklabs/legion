@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -542,7 +543,7 @@ func TestRepositoryCorrectionReadsTheDefaultBranchForARecordedIssueTheBootsListi
 		HandedOver: true, LastSeq: 1, ResolvedRepo: "acme/tools"}}
 	w.dispatch.(*repositoryDispatch).listed = listing
 	follows := w.followRequested.Load()
-	if _, err := w.reconcileListing(ctx, listing, nil, true); err != nil {
+	if _, _, err := w.reconcileListing(ctx, listing, nil, true); err != nil {
 		t.Fatalf("the boot's listing that moves %s to acme/tools: %v", correctionKey, err)
 	}
 	r.uncorrected()
@@ -593,7 +594,8 @@ func correctionConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
 	}
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
 		Project: correctionProject, Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
-		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(),
+		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "correctionConsumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "correctionConsumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

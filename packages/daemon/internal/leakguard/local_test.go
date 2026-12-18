@@ -23,6 +23,7 @@ func TestStaysLocalRunsNoGitOfAForeignExecPath(t *testing.T) {
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", repo)
 	execPath, log := t.TempDir(), filepath.Join(t.TempDir(), "runs")
 	logging(t, filepath.Join(execPath, "git"), log)
 	guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), "GIT_EXEC_PATH="+execPath, pathWith(execPath))})

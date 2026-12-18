@@ -33,8 +33,10 @@ set -euo pipefail
 # that the caller built, which this run execs instead of building them from this checkout (the
 # build below; run-server.sh's DISPATCH_E2E_SERVER_BIN is the precedent). Unset, this script
 # builds them, which is what a developer's machine and an issue pod do. Its one caller is CI:
-# the shard and alone jobs of .github/workflows/dispatch-browser.yaml run in a container with
-# no Go toolchain, and that file's binaries job builds the three for them.
+# the shard jobs of .github/workflows/dispatch-browser.yaml run in a container with no Go
+# toolchain, and that file's binaries job builds the three for them. The alone jobs run in such a
+# container too, but their projects select no row of e2e/broker-approval.e2e.ts, so they start no
+# run of this script (e2e/harness-real-broker.ts).
 #
 # It serves one directory only, packages/envoy/out/dispatch-e2e-broker under this checkout, and
 # the check below refuses every other one: e2e/real-broker.ts runs requestseed out of that path

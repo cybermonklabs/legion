@@ -34,9 +34,9 @@ func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 	record := []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.MaxPayload) + `"]}`)
 	write := func(key string) kvchunk.Written {
 		t.Helper()
-		written, err := kvchunk.Write(t.Context(), kv, key, record, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
+		written, err := kvchunk.Write(t.Context(), kv, key, record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 			return kv.Put(key, head)
-		}, time.Now, slog.Default(), "record")
+		}, time.Now, slog.Default(), "record", nil)
 		if err != nil || !written.Stored || !written.Layout.Chunked() {
 			t.Fatalf("write %s: %+v (%v), want a chunked record stored", key, written, err)
 		}
@@ -95,9 +95,9 @@ func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 	}
 	write := func(record []byte, replaced kvchunk.Layout) kvchunk.Written {
 		t.Helper()
-		written, err := kvchunk.Write(t.Context(), kv, "rewritten", record, nil, replaced, func(head []byte) (uint64, error) {
+		written, err := kvchunk.Write(t.Context(), kv, "rewritten", record, nil, replaced, func(_ context.Context, head []byte) (uint64, error) {
 			return kv.Put("rewritten", head)
-		}, time.Now, slog.Default(), "record")
+		}, time.Now, slog.Default(), "record", nil)
 		if err != nil || !written.Stored || !written.Layout.Chunked() {
 			t.Fatalf("write the record: %+v (%v), want a chunked record stored", written, err)
 		}

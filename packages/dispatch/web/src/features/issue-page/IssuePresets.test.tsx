@@ -8,11 +8,10 @@ import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { IssuePresets } from "./IssuePresets";
 import { presetPath } from "./issue-address";
-import { PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
+import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -33,13 +32,28 @@ function Address(): ReactNode {
   return <output aria-label="address">{useLocation().pathname}</output>;
 }
 
-function menuItem(preset: Preset): HTMLElement {
-  return screen.getByRole("menuitemradio", { name: new RegExp(`^${PRESET_NAMES[preset]}\\b`) });
+/** The one control's menu while it is open: the shared display menu's panel, a `dialog` named as
+ *  the row is; null while it is closed. */
+function viewMenu(): HTMLElement | null {
+  return screen.queryByRole("dialog", { name: CONTROL_LABELS.presets });
 }
 
-// Below 1280 px the row is one control that opens a menu of the five, and it announces a menu
-// button, so the keys are WAI-ARIA's menu button's (the tester's reading of part V at 390 px).
-test("the one control is a menu button: Enter, Space, Down and Up open it on the view that is on, the arrows, Home and End move in it, Escape gives the focus back, and Tab leaves it", async () => {
+function menuItem(preset: Preset): HTMLElement {
+  return screen.getByRole("radio", { name: new RegExp(`^${PRESET_NAMES[preset]}\\b`) });
+}
+
+/** The row of the menu's radio named `name`: its label, which draws the view's name and its
+ *  signal. */
+function menuChoice(name: RegExp | string): Element {
+  const radio = screen.getByRole("radio", { name });
+  return radio.closest("label") ?? radio;
+}
+
+// Below 1280 px the row is one control that opens the shared display menu of the seven. The
+// control keeps a menu button's keys to open it (the tester's reading of part V at 390 px), and
+// Enter in the menu presses the view it is on, as on a menu button's item; the views in it are a
+// radio group, in which an arrow chooses.
+test("the one control opens on the view that is on by Enter, Space, Down and Up, Enter in it presses that view, Down chooses the next view and Up the previous one, each with the focus back on the control, Escape gives the focus back, and Tab closes it on the control", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
@@ -54,54 +68,86 @@ test("the one control is a menu button: Enter, Space, Down and Up open it on the
     for (const key of ["{Enter}", " ", "{ArrowDown}", "{ArrowUp}"]) {
       chooser.focus();
       await user.keyboard(key);
-      expect(screen.queryByRole("menu"), `${key} did not open the menu`).not.toBeNull();
+      expect(viewMenu(), `${key} did not open the menu`).not.toBeNull();
       expect(document.activeElement, `${key} left the focus off the view that is on`).toBe(
         menuItem("spec")
       );
       await user.keyboard("{Escape}");
-      expect(screen.queryByRole("menu"), "Escape did not close the menu").toBeNull();
+      expect(viewMenu(), "Escape did not close the menu").toBeNull();
       expect(document.activeElement, "Escape left the focus off the control").toBe(chooser);
     }
 
-    // Down and Up move one view, wrapping at each end; Home and End go to the ends. The views are
-    // read in `PRESET_ORDER`, so the walk holds whichever view comes last.
-    const first = PRESET_ORDER[0];
-    const last = PRESET_ORDER[PRESET_ORDER.length - 1];
-    const beforeLast = PRESET_ORDER[PRESET_ORDER.length - 2];
-    await user.keyboard("{ArrowDown}");
+    // Down in the open menu chooses the view after the one on and Up the view before it, as a
+    // radio group does; each choice closes the menu and gives the focus back to the control. The
+    // views are read in `PRESET_ORDER`, so the walk holds whichever views stand beside Spec.
+    const at = PRESET_ORDER.indexOf("spec");
     for (const [key, to] of [
-      ...PRESET_ORDER.slice(PRESET_ORDER.indexOf("spec") + 1).map(
-        (preset) => ["{ArrowDown}", preset] as const
-      ),
-      ["{ArrowDown}", first],
-      ["{ArrowUp}", last],
-      ["{Home}", first],
-      ["{End}", last],
-      ["{ArrowUp}", beforeLast],
+      ["{ArrowDown}", PRESET_ORDER[at + 1]],
+      ["{ArrowUp}", PRESET_ORDER[at - 1]],
     ] as const) {
+      await user.keyboard("{ArrowDown}");
       await user.keyboard(key);
-      expect(document.activeElement, `${key} did not move to ${PRESET_NAMES[to]}`).toBe(
-        menuItem(to)
-      );
+      expect(viewMenu(), `${key} in the menu left it open`).toBeNull();
+      expect(
+        screen.getByRole("status", { name: "address" }).textContent,
+        `${key} in the menu did not choose ${PRESET_NAMES[to]}`
+      ).toBe(presetPath("CORE-1", to));
+      expect(document.activeElement, "a chosen view left the focus off the control").toBe(chooser);
     }
-    // Enter on a view chooses it and gives the focus back to the control.
+
+    // Enter on the view that is on presses it, which keeps it on: the menu closes, the address
+    // stays where it was, and the focus goes back to the control.
+    await user.keyboard("{ArrowDown}");
+    const before = screen.getByRole("status", { name: "address" }).textContent;
     await user.keyboard("{Enter}");
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.getByRole("status", { name: "address" }).textContent).toBe(
-      presetPath("CORE-1", beforeLast)
-    );
+    expect(viewMenu(), "Enter on the view that is on left the menu open").toBeNull();
+    expect(
+      screen.getByRole("status", { name: "address" }).textContent,
+      "Enter on the view that is on changed the address"
+    ).toBe(before);
     expect(document.activeElement, "a chosen view left the focus off the control").toBe(chooser);
 
-    // Tab closes the menu and moves on from the control, not through the five.
+    // Tab closes the menu with the focus on the control, and the next Tab moves on from the
+    // control, not through the seven.
     await user.keyboard("{ArrowDown}");
     await user.keyboard("{Tab}");
-    expect(screen.queryByRole("menu"), "Tab left the menu open").toBeNull();
+    expect(viewMenu(), "Tab left the menu open").toBeNull();
+    expect(document.activeElement, "Tab left the focus off the control").toBe(chooser);
+    await user.keyboard("{Tab}");
     expect(document.activeElement, "Tab did not move on from the control").toBe(
       screen.getByRole("button", { name: "after the row" })
     );
   } finally {
     view.unmount();
     restoreMatchMedia();
+  }
+
+  // Enter on Conversation, the view that is on, presses it again: from an address of the issue
+  // that is no view's, it goes to Conversation's own.
+  const restoreConversation = stubViewport(PHONE_WIDTH);
+  const conversation = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1/collaborators"]}>
+      <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
+      <Address />
+    </MemoryRouter>
+  );
+  try {
+    const chooser = screen.getByRole("button", { name: PRESET_NAMES.conversation });
+    chooser.focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement, "Enter left the focus off the view that is on").toBe(
+      menuItem("conversation")
+    );
+    await user.keyboard("{Enter}");
+    expect(viewMenu(), "Enter on Conversation left the menu open").toBeNull();
+    expect(
+      screen.getByRole("status", { name: "address" }).textContent,
+      "Enter on Conversation did not press it again"
+    ).toBe(presetPath("CORE-1", "conversation"));
+    expect(document.activeElement, "a chosen view left the focus off the control").toBe(chooser);
+  } finally {
+    conversation.unmount();
+    restoreConversation();
   }
 });
 
@@ -185,7 +231,7 @@ test("a press on the one control leaves the focus where it is, then opens its me
       row
     );
     await user.pointer({ keys: "[/MouseLeft]", target: chooser });
-    expect(screen.queryByRole("menu"), "the press did not open the menu").not.toBeNull();
+    expect(viewMenu(), "the press did not open the menu").not.toBeNull();
     expect(document.activeElement, "the menu opened with the focus off the view that is on").toBe(
       menuItem("spec")
     );
@@ -195,35 +241,36 @@ test("a press on the one control leaves the focus where it is, then opens its me
   }
 });
 
-/** A dialog over the row that `useDialog` holds open, opened by `?` as the list of keys is. It
- *  names itself no `aria-modal`, so only `useDialog`'s registry says that it is open. */
+/** A dialog over the row that `useDialog` holds open, opened by a press on its own control
+ *  outside the menu, as the Outline control opens the Outline sheet. It names itself no
+ *  `aria-modal`, so only `useDialog`'s registry says that it is open. */
 function DialogOverTheRow(): ReactNode {
   const [open, setOpen] = useState(false);
-  useKeymap("global", [
-    {
-      effect: "moves the reader",
-      id: "over-the-row",
-      keys: "?",
-      label: "A dialog over the row",
-      run: () => setOpen(true),
-    },
-  ]);
   const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
-  return open ? (
-    <div aria-label="Over the row" ref={dialog.containerRef} role="dialog">
-      <p>Words of the dialog</p>
-      <button type="button">in the dialog</button>
-    </div>
-  ) : null;
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Open over the row
+      </button>
+      {open ? (
+        <div aria-label="Over the row" ref={dialog.containerRef} role="dialog">
+          <p>Words of the dialog</p>
+          <button type="button">in the dialog</button>
+        </div>
+      ) : null}
+    </>
+  );
 }
 
-// Escape closes the innermost layer. A dialog open over the menu takes it wherever the focus is:
-// on the dialog itself in its first frame, or on the page after a press on the dialog's text.
-// In the second case the key's target is outside the dialog, and only whether a dialog is open
-// tells the menu to leave the key to it. That is `useDialog`'s registry's answer (`dialogOpen()`,
-// decision 318), the one that decides which dialog the key closes and that Details' drawer asks
-// too, so a dialog's markup does not change it.
-test("below 1280 px, Escape with a dialog open over the menu closes the dialog alone, wherever the focus is", async () => {
+// Escape closes the innermost layer. A dialog the reader opens while the menu is open is opened
+// by a press outside the menu, which closes the menu first, as a press outside every shared
+// panel does. The dialog then takes Escape wherever the focus is: on the dialog itself in its
+// first frame, or on the page after a press on the dialog's text. In the second case the key's
+// target is outside the dialog, and only whether a dialog is open tells the page's layers to
+// leave the key to it. That is `useDialog`'s registry's answer (`dialogOpen()`, decision 318),
+// the one that decides which dialog the key closes and that Details' drawer asks too, so a
+// dialog's markup does not change it. The menu, opened again, closes on the next Escape.
+test("below 1280 px, a dialog opened over the menu closes the menu first, and Escape then closes the dialog alone, wherever the focus is", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
@@ -236,6 +283,7 @@ test("below 1280 px, Escape with a dialog open over the menu closes the dialog a
   );
   try {
     const chooser = screen.getByRole("button", { name: /^Spec\b/ });
+    const opener = screen.getByRole("button", { name: "Open over the row" });
     chooser.focus();
     await user.keyboard("{Enter}");
     expect(document.activeElement, "Enter left the focus off the view that is on").toBe(
@@ -244,11 +292,12 @@ test("below 1280 px, Escape with a dialog open over the menu closes the dialog a
     const dialog = () => screen.queryByRole("dialog", { name: "Over the row" });
 
     // The dialog holds the focus itself until its control takes it a frame after it opens; with
-    // that frame held, the Escape lands on the dialog, not on the menu's item.
+    // that frame held, the Escape lands on the dialog.
     const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     try {
-      await user.keyboard("?");
-      expect(dialog(), "? drew no dialog").not.toBeNull();
+      await user.click(opener);
+      expect(dialog(), "the press drew no dialog").not.toBeNull();
+      expect(viewMenu(), "the menu stayed open under the dialog").toBeNull();
       expect(document.activeElement, "the dialog left the focus behind it as it opened").toBe(
         dialog()
       );
@@ -257,14 +306,15 @@ test("below 1280 px, Escape with a dialog open over the menu closes the dialog a
       frames.mockRestore();
     }
     expect(dialog(), "Escape in the dialog's first frame left it open").toBeNull();
-    expect(
-      screen.queryByRole("menu"),
-      "that Escape closed the menu under the dialog"
-    ).not.toBeNull();
+    expect(viewMenu(), "that Escape opened the menu again").toBeNull();
 
     // Once its frame has given the focus to its control, a press on the dialog's text puts the
     // focus on the page, and the Escape's target is no part of the dialog.
-    await user.keyboard("?");
+    chooser.focus();
+    await user.keyboard("{Enter}");
+    expect(viewMenu(), "Enter did not open the menu again").not.toBeNull();
+    await user.click(opener);
+    expect(viewMenu(), "the menu stayed open under the dialog").toBeNull();
     await waitFor(() =>
       expect(document.activeElement, "the dialog's frame gave its control no focus").toBe(
         screen.getByRole("button", { name: "in the dialog" })
@@ -276,13 +326,12 @@ test("below 1280 px, Escape with a dialog open over the menu closes the dialog a
     );
     await user.keyboard("{Escape}");
     expect(dialog(), "Escape with the focus on the page left the dialog open").toBeNull();
-    expect(
-      screen.queryByRole("menu"),
-      "that Escape closed the menu under the dialog"
-    ).not.toBeNull();
+    expect(viewMenu(), "that Escape opened the menu again").toBeNull();
 
+    chooser.focus();
+    await user.keyboard("{Enter}");
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu"), "the next Escape left the menu open").toBeNull();
+    expect(viewMenu(), "the next Escape left the menu open").toBeNull();
     expect(document.activeElement, "that Escape left the focus off the control").toBe(chooser);
   } finally {
     view.unmount();
@@ -290,12 +339,14 @@ test("below 1280 px, Escape with a dialog open over the menu closes the dialog a
   }
 });
 
-// The menu closes on a press or Tab, so it stays open as a key puts the focus in a field outside
-// it: `e` opens the title's editor by a click, which sends no press. A reader typing Chinese,
-// Japanese or Korean there drops a candidate with Escape: that Escape is the input method's,
+// The menu closes on a press or Tab, so it stays open while the focus moves to a field outside it
+// with no press, which the case does by script. A reader typing Chinese, Japanese or Korean there
+// drops a candidate with Escape: that Escape is the input method's,
 // marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as Safari
-// sends it (WebKit bug 165004), and the menu stays open. A plain Escape after it closes the menu.
-test("below 1280 px, an input method's Escape in a field leaves the menu open, and a plain Escape closes it", async () => {
+// sends it (WebKit bug 165004), and the menu stays open. A plain Escape there is the field's own
+// key, as beside every shared panel, which takes Escape only from inside it or from its control:
+// the menu stays open, and a plain Escape in the menu closes it.
+test("below 1280 px, an input method's Escape in a field leaves the menu open, as a plain Escape there does, and a plain Escape in the menu closes it", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
@@ -308,21 +359,21 @@ test("below 1280 px, an input method's Escape in a field leaves the menu open, a
     const chooser = screen.getByRole("button", { name: /^Spec\b/ });
     chooser.focus();
     await user.keyboard("{Enter}");
-    expect(screen.queryByRole("menu"), "Enter did not open the menu").not.toBeNull();
+    expect(viewMenu(), "Enter did not open the menu").not.toBeNull();
     const field = screen.getByRole("textbox", { name: "Issue title" });
     act(() => field.focus());
-    expect(screen.queryByRole("menu"), "the focus in the field closed the menu").not.toBeNull();
+    expect(viewMenu(), "the focus in the field closed the menu").not.toBeNull();
 
     expect(
       pressAsInputMethod(field, "Escape", {
         beforePlain: () =>
-          expect(
-            screen.queryByRole("menu"),
-            "an input method's Escape closed the menu"
-          ).not.toBeNull(),
+          expect(viewMenu(), "an input method's Escape closed the menu").not.toBeNull(),
       })
-    ).toEqual({ composing: true, plain: false, safari: true });
-    expect(screen.queryByRole("menu"), "the plain Escape left the menu open").toBeNull();
+    ).toEqual({ composing: true, plain: true, safari: true });
+    expect(viewMenu(), "the plain Escape in the field closed the menu").not.toBeNull();
+    act(() => menuItem("spec").focus());
+    await user.keyboard("{Escape}");
+    expect(viewMenu(), "the plain Escape left the menu open").toBeNull();
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -376,9 +427,10 @@ test("with no signals the row of six draws every view's control with its name al
   }
 });
 
-// The same below 1280 px, where the one control and each item of its menu are named by their
+// The same below 1280 px, where the one control and each choice of its menu are named by their
 // signal beside their name: with no signals, each is named by its name alone. The case draws it
-// at 390 px (`PHONE_WIDTH`), where the row is the one control.
+// at 390 px (`PHONE_WIDTH`), where the row is the one control. The menu is drawn in the
+// document's body, outside the row's container, so the case reads the whole body.
 test("with no signals the one control and its menu draw every view named alone, and no name points at a missing element", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -391,16 +443,16 @@ test("with no signals the one control and its menu draw every view named alone, 
     await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
     for (const preset of PRESET_ORDER) {
       expect(
-        screen.getByRole("menuitemradio", { name: PRESET_NAMES[preset] }),
+        screen.getByRole("radio", { name: PRESET_NAMES[preset] }),
         `the menu drew no item for ${PRESET_NAMES[preset]}`
       ).toBeInTheDocument();
     }
     expect(
-      view.container.querySelector("[data-preset-count]"),
+      view.baseElement.querySelector("[data-preset-count]"),
       "the one control or its menu drew a count with no signals"
     ).toBeNull();
     expect(
-      missingReferences(view.container),
+      missingReferences(view.baseElement),
       "the one control or an item of its menu points at an element that is not drawn"
     ).toEqual([]);
   } finally {
@@ -472,11 +524,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
               ["the one control", "spec", screen.getByRole("button", { name: named("spec") })],
               ...PRESET_ORDER.map(
                 (preset) =>
-                  [
-                    `the menu's ${PRESET_NAMES[preset]}`,
-                    preset,
-                    screen.getByRole("menuitemradio", { name: named(preset) }),
-                  ] as const
+                  [`the menu's ${PRESET_NAMES[preset]}`, preset, menuChoice(named(preset))] as const
               ),
             ];
       const classes = new Map<string, string>();
@@ -519,7 +567,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
           `${what}'s room does not draw its count once the counts arrive`
         ).toBe(String(SIGNALS[preset].count));
       }
-      expect(missingReferences(view.container), "a control names a missing element").toEqual([]);
+      expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
     } finally {
       view.unmount();
       restoreMatchMedia();
@@ -542,18 +590,18 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
       if (width === PHONE_WIDTH) {
         await user.click(conversation);
         expect(
-          screen.getByRole("menuitemradio", { name: PRESET_NAMES.conversation, checked: true })
+          screen.getByRole("radio", { name: PRESET_NAMES.conversation, checked: true })
         ).toBeInTheDocument();
       }
       expect(
-        view.container.querySelector('[data-preset-count="spec"]')?.textContent,
+        view.baseElement.querySelector('[data-preset-count="spec"]')?.textContent,
         "Spec did not draw its count"
       ).toBe(String(SIGNALS.spec.count));
       expect(
-        view.container.querySelector('[data-preset-count="conversation"]'),
+        view.baseElement.querySelector('[data-preset-count="conversation"]'),
         "Conversation drew a count"
       ).toBeNull();
-      expect(missingReferences(view.container), "a control names a missing element").toEqual([]);
+      expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
     } finally {
       view.unmount();
       restoreMatchMedia();
@@ -606,8 +654,8 @@ test("Dashboard is the first control, draws no count, and a press of it while it
   );
   try {
     await user.click(screen.getByRole("button", { name: PRESET_NAMES.dashboard }));
-    expect(screen.getAllByRole("menuitemradio")[0]?.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getAllByRole("menuitemradio")[0]).toBe(menuItem("dashboard"));
+    expect(screen.getAllByRole("radio")[0]).toBeChecked();
+    expect(screen.getAllByRole("radio")[0]).toBe(menuItem("dashboard"));
     await user.click(menuItem("conversation"));
     expect(screen.getByRole("status", { name: "address" }).textContent).toBe(
       presetPath("CORE-1", "conversation")

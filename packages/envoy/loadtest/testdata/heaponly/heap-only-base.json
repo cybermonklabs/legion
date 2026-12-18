@@ -1,0 +1,632 @@
+{
+  "run": "heap-only-base-1",
+  "side": "base",
+  "head_commit": "37796d387b4c8971d5298bee11ccda8bf441fb90",
+  "base_commit": "0e86f0fabf735b4a2fa51064d0cd3395b43ffd2a",
+  "dispatch_commit": "0e86f0fabf735b4a2fa51064d0cd3395b43ffd2a",
+  "postgres": "postgres (PostgreSQL) 18.6 (Debian 18.6-1.pgdg13+2)",
+  "cpus": {
+    "requested": 16,
+    "limit": 16
+  },
+  "runtime": "Linux 6.6.105+",
+  "snapshots": [
+    "2026-12-10T10:00:00.120000+00:00",
+    "2026-12-10T10:15:31.480000+00:00"
+  ],
+  "span_s": 931.36,
+  "write_requests": 19158,
+  "read_requests": 10211,
+  "wal": {
+    "from_lsn": "0/10000000",
+    "to_lsn": "0/69999999",
+    "by_resource_manager": [
+      {"resource_manager": "Btree", "count": 3054100},
+      {"resource_manager": "Heap", "count": 3065000},
+      {"resource_manager": "Heap2", "count": 505000},
+      {"resource_manager": "Standby", "count": 1800},
+      {"resource_manager": "Transaction", "count": 420000},
+      {"resource_manager": "XLOG", "count": 45043}
+    ],
+    "bytes": 1503238553,
+    "records": 7090943,
+    "full_page_images": 45043,
+    "bytes_per_write_request": 78465.31751748617,
+    "records_per_write_request": 370.1296064307339,
+    "by_record_type": [
+      {
+        "record_type": "Btree/INSERT_LEAF",
+        "count": 3050000,
+        "record_size": 195200000,
+        "fpi_size": 0,
+        "combined_size": 195200000
+      },
+      {
+        "record_type": "Btree/SPLIT_R",
+        "count": 4100,
+        "record_size": 15580000,
+        "fpi_size": 0,
+        "combined_size": 15580000
+      },
+      {
+        "record_type": "Heap/DELETE",
+        "count": 100000,
+        "record_size": 5400000,
+        "fpi_size": 0,
+        "combined_size": 5400000
+      },
+      {
+        "record_type": "Heap/HOT_UPDATE",
+        "count": 640000,
+        "record_size": 128000000,
+        "fpi_size": 0,
+        "combined_size": 128000000
+      },
+      {
+        "record_type": "Heap/INSERT",
+        "count": 2100000,
+        "record_size": 588000000,
+        "fpi_size": 0,
+        "combined_size": 588000000
+      },
+      {
+        "record_type": "Heap/LOCK",
+        "count": 15000,
+        "record_size": 810000,
+        "fpi_size": 0,
+        "combined_size": 810000
+      },
+      {
+        "record_type": "Heap/UPDATE",
+        "count": 210000,
+        "record_size": 46200000,
+        "fpi_size": 0,
+        "combined_size": 46200000
+      },
+      {
+        "record_type": "Heap2/MULTI_INSERT",
+        "count": 12000,
+        "record_size": 9600000,
+        "fpi_size": 0,
+        "combined_size": 9600000
+      },
+      {
+        "record_type": "Heap2/PRUNE_ON_ACCESS",
+        "count": 380000,
+        "record_size": 30400000,
+        "fpi_size": 0,
+        "combined_size": 30400000
+      },
+      {
+        "record_type": "Heap2/PRUNE_VACUUM_SCAN",
+        "count": 61000,
+        "record_size": 6100000,
+        "fpi_size": 0,
+        "combined_size": 6100000
+      },
+      {
+        "record_type": "Heap2/VISIBLE",
+        "count": 52000,
+        "record_size": 3120000,
+        "fpi_size": 0,
+        "combined_size": 3120000
+      },
+      {
+        "record_type": "Standby/RUNNING_XACTS",
+        "count": 1800,
+        "record_size": 90000,
+        "fpi_size": 0,
+        "combined_size": 90000
+      },
+      {
+        "record_type": "Transaction/COMMIT",
+        "count": 420000,
+        "record_size": 21000000,
+        "fpi_size": 0,
+        "combined_size": 21000000
+      },
+      {
+        "record_type": "XLOG/FPI",
+        "count": 4021,
+        "record_size": 205071,
+        "fpi_size": 30000000,
+        "combined_size": 30205071
+      },
+      {
+        "record_type": "XLOG/FPI_FOR_HINT",
+        "count": 41022,
+        "record_size": 2092122,
+        "fpi_size": 290000000,
+        "combined_size": 292092122
+      }
+    ]
+  },
+  "issues": {
+    "updates": 39874,
+    "hot_updates": 28040,
+    "hot_share": 0.7032151276521041,
+    "newpage_updates": 4210,
+    "autovacuum_runs": 0,
+    "autoanalyze_runs": 1,
+    "autovacuum_ms": 0,
+    "autoanalyze_ms": 412.5,
+    "heap_bytes": [
+      41000960,
+      45072384
+    ],
+    "indexes_bytes": [
+      2088960,
+      2310144
+    ],
+    "indexes": {
+      "issues_parent_key": [
+        450560,
+        499712
+      ],
+      "issues_pkey": [
+        901120,
+        983040
+      ],
+      "issues_project_key": [
+        622592,
+        704512
+      ],
+      "issues_repo": [
+        114688,
+        122880
+      ]
+    },
+    "index_definitions": {
+      "issues_parent_key": "CREATE INDEX issues_parent_key ON public.issues USING btree (parent_key)",
+      "issues_pkey": "CREATE UNIQUE INDEX issues_pkey ON public.issues USING btree (key)",
+      "issues_project_key": "CREATE INDEX issues_project_key ON public.issues USING btree (project_key, number)",
+      "issues_repo": "CREATE INDEX issues_repo ON public.issues USING btree (repo)"
+    }
+  },
+  "issue_last_event": null,
+  "kinds": {
+    "person": "person-0",
+    "writes": 200,
+    "gate": {
+      "every_s": 10,
+      "span_s": 30,
+      "bound_per_s": 5,
+      "limit_s": 600,
+      "readings": 4,
+      "waited_s": 30.12,
+      "last_span": {
+        "span_s": 30.05,
+        "records": 60,
+        "records_per_s": 1.9966722129783694
+      }
+    },
+    "quiet_s": 60,
+    "flush_s": 12,
+    "walinspect": true,
+    "autovacuum_off": [],
+    "quiet": {
+      "span_s": 60,
+      "records": 96,
+      "full_page_images": 2,
+      "bytes": 10240,
+      "lsn_bytes": 10400,
+      "wal_stats": [
+        {
+          "resource_manager": "Btree",
+          "count": 24,
+          "record_size": 1536,
+          "fpi_size": 0,
+          "combined_size": 1536
+        },
+        {
+          "resource_manager": "Heap",
+          "count": 36,
+          "record_size": 4320,
+          "fpi_size": 0,
+          "combined_size": 4320
+        },
+        {
+          "resource_manager": "Standby",
+          "count": 6,
+          "record_size": 300,
+          "fpi_size": 0,
+          "combined_size": 300
+        },
+        {
+          "resource_manager": "Transaction",
+          "count": 24,
+          "record_size": 1200,
+          "fpi_size": 0,
+          "combined_size": 1200
+        },
+        {
+          "resource_manager": "XLOG",
+          "count": 6,
+          "record_size": 306,
+          "fpi_size": 2578,
+          "combined_size": 2884
+        }
+      ],
+      "issues_autovacuum": 0,
+      "issues_autoanalyze": 0,
+      "issues_inserts": 0,
+      "issues_updates": 0,
+      "issues_hot_updates": 0,
+      "issue_last_event_rows": null,
+      "events_inserts": 0,
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16600, "database": "dispatch", "relation": "delivery_reconcile_progress", "relkind": "r", "table": "delivery_reconcile_progress", "record_type": "Heap/HOT_UPDATE", "records": 6, "block_refs": 6}
+      ]
+    },
+    "append": {
+      "from_lsn": "0/70010000",
+      "to_lsn": "0/70074D48",
+      "by_record_type": [
+        {"record_type": "Btree/INSERT_LEAF", "count": 600},
+        {"record_type": "Heap/HOT_UPDATE", "count": 400},
+        {"record_type": "Heap/INSERT", "count": 400},
+        {"record_type": "Heap2/PRUNE_ON_ACCESS", "count": 300},
+        {"record_type": "Standby/RUNNING_XACTS", "count": 20},
+        {"record_type": "Transaction/COMMIT", "count": 200},
+        {"record_type": "XLOG/FPI_FOR_HINT", "count": 80}
+      ],
+      "issues_autovacuum_ms": 0,
+      "issues_autoanalyze_ms": 0,
+      "issues_updates": 200,
+      "issues_hot_updates": 200,
+      "issues_updates_per_append": 1,
+      "issues_hot_updates_per_append": 1,
+      "issue_last_event_maintenance": null,
+      "request": "POST /api/v1/issues/P01-12/comments",
+      "issue": "P01-12",
+      "writes": 200,
+      "answers": {
+        "201": 200
+      },
+      "span_s": 30,
+      "wal": {
+        "records": 2000,
+        "full_page_images": 40,
+        "bytes": 412000,
+        "lsn_bytes": 413000
+      },
+      "per_write": {
+        "records": 10.0,
+        "full_page_images": 0.2,
+        "bytes": 2060.0
+      },
+      "corrected_per_write": {
+        "records": 9.76,
+        "full_page_images": 0.195,
+        "bytes": 2034.4
+      },
+      "wal_stats": [
+        {
+          "resource_manager": "Btree",
+          "count": 600,
+          "record_size": 38400,
+          "fpi_size": 0,
+          "combined_size": 38400
+        },
+        {
+          "resource_manager": "Heap",
+          "count": 800,
+          "record_size": 176000,
+          "fpi_size": 0,
+          "combined_size": 176000
+        },
+        {
+          "resource_manager": "Heap2",
+          "count": 300,
+          "record_size": 24000,
+          "fpi_size": 0,
+          "combined_size": 24000
+        },
+        {
+          "resource_manager": "Standby",
+          "count": 20,
+          "record_size": 1000,
+          "fpi_size": 0,
+          "combined_size": 1000
+        },
+        {
+          "resource_manager": "Transaction",
+          "count": 200,
+          "record_size": 10000,
+          "fpi_size": 0,
+          "combined_size": 10000
+        },
+        {
+          "resource_manager": "XLOG",
+          "count": 80,
+          "record_size": 4080,
+          "fpi_size": 158520,
+          "combined_size": 162600
+        }
+      ],
+      "issues_autovacuum": 0,
+      "issues_autoanalyze": 0,
+      "issues_inserts": 0,
+      "issue_last_event_rows": null,
+      "events_inserts": 200,
+      "row_readings": [
+        {"issues": [17502, 80240, 58662], "events": 230400, "issue_last_event": null, "at": "2026-12-10T11:59:51.100000+00:00", "after_stop_s": 12.1},
+        {"issues": [17502, 80240, 58662], "events": 230400, "issue_last_event": null, "at": "2026-12-10T11:59:56.200000+00:00", "after_stop_s": 17.2}
+      ],
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap/HOT_UPDATE", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap2/PRUNE_ON_ACCESS", "records": 150, "block_refs": 150},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16420, "database": "dispatch", "relation": "events", "relkind": "r", "table": "events", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16425, "database": "dispatch", "relation": "events_pkey", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16426, "database": "dispatch", "relation": "events_issue_key_seq_key", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200}
+      ]
+    },
+    "create": {
+      "request": "POST /api/v1/issues",
+      "project": "P01",
+      "writes": 200,
+      "answers": {
+        "201": 200
+      },
+      "span_s": 40,
+      "wal": {
+        "records": 3600,
+        "full_page_images": 60,
+        "bytes": 702000,
+        "lsn_bytes": 703000
+      },
+      "per_write": {
+        "records": 18.0,
+        "full_page_images": 0.3,
+        "bytes": 3510.0
+      },
+      "corrected_per_write": {
+        "records": 17.68,
+        "full_page_images": 0.29333333333333333,
+        "bytes": 3475.866666666667
+      },
+      "wal_stats": [
+        {
+          "resource_manager": "Btree",
+          "count": 1800,
+          "record_size": 115200,
+          "fpi_size": 0,
+          "combined_size": 115200
+        },
+        {
+          "resource_manager": "Heap",
+          "count": 1000,
+          "record_size": 260000,
+          "fpi_size": 0,
+          "combined_size": 260000
+        },
+        {
+          "resource_manager": "Heap2",
+          "count": 450,
+          "record_size": 36000,
+          "fpi_size": 0,
+          "combined_size": 36000
+        },
+        {
+          "resource_manager": "Standby",
+          "count": 30,
+          "record_size": 1500,
+          "fpi_size": 0,
+          "combined_size": 1500
+        },
+        {
+          "resource_manager": "Transaction",
+          "count": 200,
+          "record_size": 10000,
+          "fpi_size": 0,
+          "combined_size": 10000
+        },
+        {
+          "resource_manager": "XLOG",
+          "count": 120,
+          "record_size": 6120,
+          "fpi_size": 273180,
+          "combined_size": 279300
+        }
+      ],
+      "issues_autovacuum": 0,
+      "issues_autoanalyze": 0,
+      "issues_inserts": 200,
+      "issues_updates": 0,
+      "issues_hot_updates": 0,
+      "issue_last_event_rows": null,
+      "events_inserts": 200,
+      "row_readings": [
+        {"issues": [17702, 80240, 58662], "events": 230600, "issue_last_event": null, "at": "2026-12-10T12:00:59.100000+00:00", "after_stop_s": 12.1},
+        {"issues": [17702, 80240, 58662], "events": 230600, "issue_last_event": null, "at": "2026-12-10T12:01:04.200000+00:00", "after_stop_s": 17.2}
+      ],
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16405, "database": "dispatch", "relation": "issues_pkey", "relkind": "i", "table": "issues", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16406, "database": "dispatch", "relation": "issues_project_key", "relkind": "i", "table": "issues", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16407, "database": "dispatch", "relation": "issues_parent_key", "relkind": "i", "table": "issues", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16408, "database": "dispatch", "relation": "issues_repo", "relkind": "i", "table": "issues", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16420, "database": "dispatch", "relation": "events", "relkind": "r", "table": "events", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16425, "database": "dispatch", "relation": "events_pkey", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16426, "database": "dispatch", "relation": "events_issue_key_seq_key", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200}
+      ]
+    },
+    "status": {
+      "request": "PATCH /api/v1/issues/P01-3",
+      "statuses": [
+        "todo",
+        "backlog"
+      ],
+      "issue": "P01-3",
+      "writes": 200,
+      "answers": {
+        "200": 200
+      },
+      "span_s": 28,
+      "wal": {
+        "records": 1500,
+        "full_page_images": 30,
+        "bytes": 298000,
+        "lsn_bytes": 299000
+      },
+      "per_write": {
+        "records": 7.5,
+        "full_page_images": 0.15,
+        "bytes": 1490.0
+      },
+      "corrected_per_write": {
+        "records": 7.276,
+        "full_page_images": 0.14533333333333334,
+        "bytes": 1466.1066666666666
+      },
+      "wal_stats": [
+        {
+          "resource_manager": "Btree",
+          "count": 400,
+          "record_size": 25600,
+          "fpi_size": 0,
+          "combined_size": 25600
+        },
+        {
+          "resource_manager": "Heap",
+          "count": 400,
+          "record_size": 88000,
+          "fpi_size": 0,
+          "combined_size": 88000
+        },
+        {
+          "resource_manager": "Heap2",
+          "count": 380,
+          "record_size": 30400,
+          "fpi_size": 0,
+          "combined_size": 30400
+        },
+        {
+          "resource_manager": "Standby",
+          "count": 20,
+          "record_size": 1000,
+          "fpi_size": 0,
+          "combined_size": 1000
+        },
+        {
+          "resource_manager": "Transaction",
+          "count": 200,
+          "record_size": 10000,
+          "fpi_size": 0,
+          "combined_size": 10000
+        },
+        {
+          "resource_manager": "XLOG",
+          "count": 100,
+          "record_size": 5100,
+          "fpi_size": 137900,
+          "combined_size": 143000
+        }
+      ],
+      "issues_autovacuum": 0,
+      "issues_autoanalyze": 0,
+      "issues_inserts": 0,
+      "issues_updates": 200,
+      "issues_hot_updates": 200,
+      "issue_last_event_rows": null,
+      "events_inserts": 200,
+      "row_readings": [
+        {"issues": [17702, 80440, 58862], "events": 230800, "issue_last_event": null, "at": "2026-12-10T12:01:49.100000+00:00", "after_stop_s": 12.1},
+        {"issues": [17702, 80440, 58862], "events": 230800, "issue_last_event": null, "at": "2026-12-10T12:01:54.200000+00:00", "after_stop_s": 17.2}
+      ],
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap/HOT_UPDATE", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16420, "database": "dispatch", "relation": "events", "relkind": "r", "table": "events", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16425, "database": "dispatch", "relation": "events_pkey", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16426, "database": "dispatch", "relation": "events_issue_key_seq_key", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200}
+      ]
+    },
+    "rank": {
+      "request": "PATCH /api/v1/issues/P01-13",
+      "after_and_before": "P01-14",
+      "issue": "P01-13",
+      "writes": 200,
+      "answers": {
+        "200": 200
+      },
+      "span_s": 30,
+      "wal": {
+        "records": 1600,
+        "full_page_images": 30,
+        "bytes": 318000,
+        "lsn_bytes": 319000
+      },
+      "per_write": {
+        "records": 8.0,
+        "full_page_images": 0.15,
+        "bytes": 1590.0
+      },
+      "corrected_per_write": {
+        "records": 7.76,
+        "full_page_images": 0.145,
+        "bytes": 1564.4
+      },
+      "wal_stats": [
+        {
+          "resource_manager": "Btree",
+          "count": 500,
+          "record_size": 32000,
+          "fpi_size": 0,
+          "combined_size": 32000
+        },
+        {
+          "resource_manager": "Heap",
+          "count": 400,
+          "record_size": 88000,
+          "fpi_size": 0,
+          "combined_size": 88000
+        },
+        {
+          "resource_manager": "Heap2",
+          "count": 380,
+          "record_size": 30400,
+          "fpi_size": 0,
+          "combined_size": 30400
+        },
+        {
+          "resource_manager": "Standby",
+          "count": 20,
+          "record_size": 1000,
+          "fpi_size": 0,
+          "combined_size": 1000
+        },
+        {
+          "resource_manager": "Transaction",
+          "count": 200,
+          "record_size": 10000,
+          "fpi_size": 0,
+          "combined_size": 10000
+        },
+        {
+          "resource_manager": "XLOG",
+          "count": 100,
+          "record_size": 5100,
+          "fpi_size": 151500,
+          "combined_size": 156600
+        }
+      ],
+      "issues_autovacuum": 0,
+      "issues_autoanalyze": 0,
+      "issues_inserts": 0,
+      "issues_updates": 200,
+      "issues_hot_updates": 200,
+      "issue_last_event_rows": null,
+      "events_inserts": 200,
+      "row_readings": [
+        {"issues": [17702, 80640, 59062], "events": 231000, "issue_last_event": null, "at": "2026-12-10T12:02:41.100000+00:00", "after_stop_s": 12.1},
+        {"issues": [17702, 80640, 59062], "events": 231000, "issue_last_event": null, "at": "2026-12-10T12:02:46.200000+00:00", "after_stop_s": 17.2}
+      ],
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap/HOT_UPDATE", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16420, "database": "dispatch", "relation": "events", "relkind": "r", "table": "events", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16425, "database": "dispatch", "relation": "events_pkey", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16426, "database": "dispatch", "relation": "events_issue_key_seq_key", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200}
+      ]
+    }
+  }
+}

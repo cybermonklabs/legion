@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "bazel-cache_test",
+    srcs = [
+        "daily_test.go",
+        "follow_linux_test.go",
+        "follow_other_test.go",
+        "follow_test.go",
+        "harness_test.go",
+        "main_test.go",
+        "playwright_test.go",
+        "ran_diff_test.go",
+        "ran_test.go",
+        "verdict_test.go",
+    ],
+    data = [
+        # Captured invocation artifacts, native Bazel outputs and Playwright reports.
+        "//tools:bazelci_testdata",  # keep
+    ],
+    embed = [":bazel-cache_lib"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/execlog",
+        "//tools/internal/testcheckout",
+        "@com_github_klauspost_compress//zstd",
+        "@org_golang_google_protobuf//encoding/protowire",
+    ],
+)
+
+go_library(
+    name = "bazel-cache_lib",
+    srcs = [
+        "daily.go",
+        "follow.go",
+        "follow_linux.go",
+        "follow_other.go",
+        "invocation.go",
+        "main.go",
+        "playwright.go",
+        "ran.go",
+        "ran_diff.go",
+        "verdict.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-cache",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/execlog",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_binary(
+    name = "bazel-cache",
+    embed = [":bazel-cache_lib"],
+    visibility = ["//visibility:public"],
+)

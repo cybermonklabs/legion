@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The issue detail carries the open asks themselves, not a count: agents read them from here
@@ -751,7 +751,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	}
 
 	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+listIssuesQuery, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+listingTextsV1.walk.unpaged, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
 		t.Fatalf("explain list query: %v", err)
 	}
 
@@ -773,7 +773,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 // switches the underlying prepared statement from a per-execution custom plan (built for that
 // call's actual bound values) to a cached generic plan, which it automatically considers
 // starting on a statement's 6th execution. The open list picks the issue's asks by their node's
-// state (askNodeStateOf, R3), which no index of asks holds, so it reaches them through the
+// state (asks.NodeStateOf, R3), which no index of asks holds, so it reaches them through the
 // issue's own index, asks_issue_key (20261101182426), keyed on the issue the statement binds,
 // and filters each by its node: the partial index asks_open (0001) is keyed on the row's state,
 // which this read no longer tests. The test's name is from when it read asks_open; what it holds
@@ -1027,6 +1027,47 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if listed := listedKeys(t, handler, "project=CORE&label=legion"); !slices.Contains(listed, labelled.Key) || slices.Contains(listed, lookAlike.Key) {
 		t.Fatalf("issues matching legion = %v, want %s listed and %s not listed", listed, labelled.Key, lookAlike.Key)
 	}
+
+	// /api/v2's label arm (issueListLabelFilterV2) maps the labels' array text and reads it back as
+	// an array, whose text quotes or escapes a label with punctuation or white space and one that
+	// spells NULL: its plain text, and the text a key set starts from, list each issue the listing
+	// lists for the same labels, labels that need that quoting among them.
+	punctuated := create("Punctuated", []string{`say "hi"`, `back\slash`, "a,b", "{braced}", "Null", "two words"})
+	kelvin := create("Kelvin", []string{"\u212aelvin"})
+	keys := url.Values{}
+	for _, issue := range []model.Issue{first, second, third, umlaut, lookAlike, labelled, punctuated, kelvin} {
+		keys.Add("key", issue.Key)
+	}
+	listedV2 := func(query string) []string {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("list /api/v2/issues?%s: status=%d body=%s", query, response.Code, response.Body.String())
+		}
+		var listed []string
+		for _, item := range decodeV2IssueListPage(t, response).Items {
+			listed = append(listed, item.Key)
+		}
+		slices.Sort(listed)
+		return listed
+	}
+	for _, labels := range [][]string{
+		{`SAY "HI"`}, {`BACK\SLASH`}, {"A,B"}, {"{BRACED}"}, {"null"}, {"TWO WORDS"}, {"kelvin"},
+		{"a,b", "NULL"}, {"frontend", "docs"},
+	} {
+		filter := url.Values{"label": labels}
+		want := listedKeys(t, handler, "project=CORE&"+filter.Encode())
+		if len(want) == 0 {
+			t.Fatalf("the listing lists no issue labelled %q, so it holds /api/v2 to nothing", labels)
+		}
+		slices.Sort(want)
+		if got := listedV2("project=CORE&" + filter.Encode()); !slices.Equal(got, want) {
+			t.Errorf("/api/v2/issues labelled %q lists %v, want %v as the listing lists them", labels, got, want)
+		}
+		if got := listedV2(keys.Encode() + "&" + filter.Encode()); !slices.Equal(got, want) {
+			t.Errorf("/api/v2/issues of the corpus's keys labelled %q lists %v, want %v as the listing lists them", labels, got, want)
+		}
+	}
 }
 
 // Two builds of Dispatch serve one database while a release rolls out, so a body built for the
@@ -1082,7 +1123,7 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -1300,7 +1341,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the other issue's link: %v", err)
 	}
-	t.Cleanup(func() { _ = other.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
 	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
 		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
 	}

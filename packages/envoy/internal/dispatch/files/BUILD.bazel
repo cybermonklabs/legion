@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "files",
+    srcs = [
+        "backfill.go",
+        "gcs.go",
+        "open.go",
+        "s3.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/files",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/awsbody",
+        "//packages/envoy/internal/dispatch/duty",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_aws_sdk_go_v2_service_s3//:s3",
+        "@com_github_aws_aws_sdk_go_v2_service_s3//types",
+        "@com_github_aws_smithy_go//:smithy-go",
+        "@com_github_aws_smithy_go//logging",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//storage/v1:storage",
+    ],
+)
+
+go_test(
+    name = "files_test",
+    srcs = [
+        "backfill_test.go",
+        "bucket_name_length_test.go",
+        "gcs_test.go",
+        "parallel_rule_test.go",
+        "s3_server_test.go",
+        "s3_test.go",
+    ],
+    embed = [":files"],
+    # Its S3 tests start a SeaweedFS container through testcontainers (tests3).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/tests3",
+        "//packages/envoy/testparallel",
+    ],
+)

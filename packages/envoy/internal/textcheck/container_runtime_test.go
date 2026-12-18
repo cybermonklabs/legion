@@ -1,7 +1,5 @@
 package textcheck
 
-//ci:reads packages/envoy/**/*.go !packages/envoy/infra/** !packages/envoy/**/testdata/** containerImporters and dockerDriverFiles walk ../.. but infra, node_modules and testdata, and read every .go file they find, test files included (TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime)
-
 import (
 	"go/build"
 	"go/parser"

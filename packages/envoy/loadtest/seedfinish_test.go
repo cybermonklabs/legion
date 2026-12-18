@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,15 +21,18 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // fakeSeedDB answers seed-finish's queries: each count query its counts in turn (the last one
 // again once they run out), the block-index table check `indexed`, the request_keys table check
-// `keyed`. ran is every statement in order.
+// `keyed`, and each boot fill's table check whether `fills` holds it. ran is every statement in
+// order.
 type fakeSeedDB struct {
 	counts  map[string][]int64
 	indexed bool
 	keyed   bool
+	fills   map[string]bool
 	ran     []string
 }
 
@@ -56,6 +58,11 @@ func (db *fakeSeedDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row 
 	case sqlRequestKeysTable:
 		return fakeRow{db.keyed}
 	}
+	for _, fill := range seedFills {
+		if sql == sqlFillTable(fill) {
+			return fakeRow{db.fills[fill]}
+		}
+	}
 	seq := db.counts[sql]
 	if len(seq) > 1 {
 		db.counts[sql] = seq[1:]
@@ -69,7 +76,7 @@ func (db *fakeSeedDB) Exec(_ context.Context, sql string, _ ...any) (pgconn.Comm
 }
 
 // fakeFinisher is a seedFinisher on a fake clock that each sleep advances; it logs into logged.
-func fakeFinisher(timeout time.Duration, logged *bytes.Buffer) (*seedFinisher, *time.Time) {
+func fakeFinisher(timeout time.Duration, logged *logtest.Buffer) (*seedFinisher, *time.Time) {
 	clock := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	f := &seedFinisher{
 		timeout: timeout, poll: seedFinishPoll,
@@ -94,15 +101,18 @@ func count(ran []string, sql string) int {
 // TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigger: each wait polls
 // every 2 s until its count is 0, in the shell's order, and the phases are logged.
 func TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigger(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	f, clock := fakeFinisher(15*time.Minute, &logged)
 	start := *clock
 	db := &fakeSeedDB{indexed: true, keyed: true, counts: map[string][]int64{sqlUnpublishedEvents: {5, 3, 0}, sqlBlockIndexOwed: {7, 0}, sqlRequestKeysCount: {0}}}
 	if err := f.finish(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{sqlUnpublishedEvents, sqlUnpublishedEvents, sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlBlockIndexOwed,
-		sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL}
+	want := []string{sqlUnpublishedEvents, sqlUnpublishedEvents, sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlBlockIndexOwed}
+	for _, fill := range seedFills {
+		want = append(want, sqlFillTable(fill))
+	}
+	want = append(want, sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL)
 	if !slices.Equal(db.ran, want) {
 		t.Fatalf("statements run %q, want %q", db.ran, want)
 	}
@@ -119,7 +129,7 @@ func TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigg
 // TestSeedFinishSkipsTheBackfillWaitOnABuildWithoutItsTables: a build older than migration 0121 has
 // no block-index tables, so seed-finish never queries them.
 func TestSeedFinishSkipsTheBackfillWaitOnABuildWithoutItsTables(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	f, _ := fakeFinisher(15*time.Minute, &logged)
 	db := &fakeSeedDB{counts: map[string][]int64{sqlUnpublishedEvents: {0}}}
 	if err := f.finish(context.Background(), db); err != nil {
@@ -133,7 +143,7 @@ func TestSeedFinishSkipsTheBackfillWaitOnABuildWithoutItsTables(t *testing.T) {
 // TestSeedFinishRefusesATemplateThatStillHoldsIdempotencyKeys: keys left after the delete would
 // be swept inside a later step's window, so seed-finish fails before vacuum and the trigger.
 func TestSeedFinishRefusesATemplateThatStillHoldsIdempotencyKeys(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	f, _ := fakeFinisher(15*time.Minute, &logged)
 	db := &fakeSeedDB{keyed: true, counts: map[string][]int64{sqlUnpublishedEvents: {0}, sqlRequestKeysCount: {3}}}
 	err := f.finish(context.Background(), db)
@@ -155,11 +165,13 @@ func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 	}{
 		{map[string][]int64{sqlUnpublishedEvents: {4}}, "the outbox still holds 4 unpublished events after 10 s", sqlUnpublishedEvents},
 		{map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {9}}, "Dispatch still owes 9 block-index entries after 10 s", sqlBlockIndexOwed},
+		{map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {0}, sqlFillOwed("issue_resolved_fill"): {1}},
+			"Dispatch's issue_resolved_fill still holds 1 row not done after 10 s", sqlFillOwed("issue_resolved_fill")},
 	} {
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		f, clock := fakeFinisher(10*time.Second, &logged)
 		start := *clock
-		db := &fakeSeedDB{indexed: true, counts: c.counts}
+		db := &fakeSeedDB{indexed: true, fills: map[string]bool{"issue_resolved_fill": true}, counts: c.counts}
 		err := f.finish(context.Background(), db)
 		if err == nil || err.Error() != c.want {
 			t.Errorf("error %v, want %q", err, c.want)
@@ -173,6 +185,33 @@ func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 		}
 		if count(db.ran, sqlVacuumAnalyze)+count(db.ran, commitTriggerSQL) != 0 {
 			t.Errorf("%s: vacuum or the trigger ran after the wait failed: %q", c.want, db.ran)
+		}
+	}
+}
+
+// TestSeedFinishWaitsForEachBootFillToRecordItselfDone: the /api/v2 issue list reads priority= and
+// advances= from the stored membership only once its boot fills record themselves done, and every
+// step's reset clones the template, so seed-finish waits for each fill the build has, before the
+// vacuum, and passes over a fill whose table the build lacks.
+func TestSeedFinishWaitsForEachBootFillToRecordItselfDone(t *testing.T) {
+	var logged logtest.Buffer
+	f, _ := fakeFinisher(15*time.Minute, &logged)
+	db := &fakeSeedDB{fills: map[string]bool{"priority_members_fill": true, "issue_resolved_fill": true}, counts: map[string][]int64{
+		sqlUnpublishedEvents: {0}, sqlFillOwed("priority_members_fill"): {1, 1, 0}, sqlFillOwed("issue_resolved_fill"): {0}}}
+	if err := f.finish(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	for fill, want := range map[string]int{"priority_members_fill": 3, "issue_resolved_fill": 1, "priority_members_fields_fill": 0, "priority_members_order_fill": 0} {
+		if n := count(db.ran, sqlFillOwed(fill)); n != want {
+			t.Errorf("read %s's rows not done %d times, want %d: %q", fill, n, want, db.ran)
+		}
+	}
+	if last, vacuum := slices.Index(db.ran, sqlFillOwed("issue_resolved_fill")), slices.Index(db.ran, sqlVacuumAnalyze); last < 0 || vacuum < last {
+		t.Errorf("the vacuum ran at %d, before the last fill's wait at %d: %q", vacuum, last, db.ran)
+	}
+	for _, line := range []string{"waiting for Dispatch's priority_members_fill to record itself done", "no priority_members_order_fill table"} {
+		if !strings.Contains(logged.String(), line) {
+			t.Errorf("the log lacks %q:\n%s", line, logged.String())
 		}
 	}
 }
@@ -227,7 +266,7 @@ func coverageBody(kinds model.SearchCoverageKinds) model.SearchCoverage {
 
 // fakeEmbedFinisher is fakeFinisher with the embedding gate wired to cov, its record written to
 // path (empty writes none) and bound by timeout.
-func fakeEmbedFinisher(timeout time.Duration, cov coverageReader, path string, logged *bytes.Buffer) (*seedFinisher, *time.Time) {
+func fakeEmbedFinisher(timeout time.Duration, cov coverageReader, path string, logged *logtest.Buffer) (*seedFinisher, *time.Time) {
 	f, clock := fakeFinisher(15*time.Minute, logged)
 	f.embedTimeout, f.embedPoll, f.coverage, f.embedProgress = timeout, seedEmbedPoll, cov, path
 	return f, clock
@@ -251,7 +290,7 @@ func readCoverageRecord(t *testing.T, path string) coverageRecord {
 // seedEmbedPoll and returns at the first body where no kind lacks a vector; its record holds one
 // entry per poll, with the counts and the time of that poll.
 func TestSeedFinishEmbeddingGateReturnsOnceEveryKindIsCovered(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
 	cov := &fakeCoverage{steps: []coverageStep{
 		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(10, 5, 0, 120), CommentBlock: kindCounts(100, 20, 0, 300)})},
@@ -306,7 +345,7 @@ func TestSeedFinishEmbeddingGateReturnsOnceEveryKindIsCovered(t *testing.T) {
 // TestSeedFinishEmbeddingGateRefusesAKindTheQueueGaveUpOn: rows that failed for good never
 // become current, so the gate names the kind and the count and refuses at that poll.
 func TestSeedFinishEmbeddingGateRefusesAKindTheQueueGaveUpOn(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
 	cov := &fakeCoverage{steps: []coverageStep{
 		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(10, 0, 0, 0), CommentBlock: kindCounts(100, 4, 3, 90)})},
@@ -329,7 +368,7 @@ func TestSeedFinishEmbeddingGateRefusesAKindTheQueueGaveUpOn(t *testing.T) {
 // -embed-timeout the gate fails, naming every kind still lacking vectors, how many and how long
 // its oldest has waited; it logs its progress at an interval, not once a poll.
 func TestSeedFinishEmbeddingGateRefusesTheBoundNamingEachLackingKind(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
 	cov := &fakeCoverage{steps: []coverageStep{
 		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(80, 12, 0, 900), CommentBlock: kindCounts(500, 4, 0, 60)})},
@@ -363,7 +402,7 @@ func TestSeedFinishEmbeddingGateRefusesTheBoundNamingEachLackingKind(t *testing.
 // model answered null means nothing is ever embedded, so the gate refuses at once rather than
 // waiting out its bound.
 func TestSeedFinishEmbeddingGateRefusesADeploymentWithNoEmbedderAtTheFirstPoll(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	cov := &fakeCoverage{steps: []coverageStep{{body: model.SearchCoverage{}}}}
 	f, clock := fakeEmbedFinisher(8*time.Hour, cov, "", &logged)
 	start := *clock
@@ -385,7 +424,7 @@ func TestSeedFinishEmbeddingGateRefusesADeploymentWithNoEmbedderAtTheFirstPoll(t
 // issue before the gate reports coverage of the seed; a kind the seed left empty is no refusal,
 // which the covered run above reads over a body of issues and comment blocks alone.
 func TestSeedFinishEmbeddingGateRefusesADatabaseHoldingNoneOfTheSeed(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
 	cov := &fakeCoverage{steps: []coverageStep{{body: coverageBody(model.SearchCoverageKinds{})}}}
 	f, clock := fakeEmbedFinisher(8*time.Hour, cov, path, &logged)
@@ -409,7 +448,7 @@ func TestSeedFinishEmbeddingGateRefusesADatabaseHoldingNoneOfTheSeed(t *testing.
 // a non-200 or a body that does not decode; neither fails the seed, and the record keeps both
 // polls with no counts.
 func TestSeedFinishEmbeddingGateRetriesAnAnswerItCannotRead(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
 	cov := &fakeCoverage{steps: []coverageStep{
 		{err: errors.New("GET /api/v1/search/coverage: HTTP 502 bad gateway")},
@@ -448,7 +487,7 @@ func TestSeedFinishEmbeddingGateRetriesAnAnswerItCannotRead(t *testing.T) {
 // block-index wait and the work that ends the seed, so a deployment whose queue gave up is
 // refused before the idempotency keys are deleted, the vacuum runs or the trigger is installed.
 func TestSeedFinishRunsTheEmbeddingGateAfterTheBackfillAndBeforeTheVacuum(t *testing.T) {
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	cov := &fakeCoverage{steps: []coverageStep{
 		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(5, 0, 2, 0)})},
 	}}

@@ -10,9 +10,15 @@ import {
   DispatchWriteLandedError,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
-import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
+import {
+  type CommandContext,
+  type DispatchToolResult,
+  defined,
+  optionalNumber,
+  stringArg,
+} from "./context";
 import { type ClosingNote, closeAccount, refusalWithCode, withAccount } from "./failures";
-import { notSubscribed } from "./results";
+import { notSubscribed, withWriteRecipients } from "./results";
 
 type IssueStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
 
@@ -95,6 +101,8 @@ export async function statusChangeCommand(
       ...(options.includes("include_children") ? { include_children: true } : {}),
       ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
       ...(options.includes("include_parent") ? { include_parent: true } : {}),
+      // The caller's own read of the issue, as on the PATCH (`issueUpdateCommand`).
+      ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
       actor,
     });
   } catch (error) {
@@ -126,14 +134,18 @@ export async function statusChangeCommand(
   );
   if (!changed.some((entry) => entry.key === before.key))
     lines.push(namedLine(answer.issue.status));
-  return {
-    text: lines.join("\n"),
-    details: {
-      issue: before.key,
-      status: answer.issue.status,
-      external_links: (answer.issue.external_links ?? []).map((link) => link.url),
-      changed: changed.map(({ key, status, parent }) => ({ key, status, parent })),
-      ...(closingNote === undefined ? {} : { message: closingNote.id }),
+  return withWriteRecipients(
+    {
+      text: lines.join("\n"),
+      details: {
+        issue: before.key,
+        status: answer.issue.status,
+        external_links: (answer.issue.external_links ?? []).map((link) => link.url),
+        changed: changed.map(({ key, status, parent }) => ({ key, status, parent })),
+        ...(closingNote === undefined ? {} : { message: closingNote.id }),
+      },
     },
-  };
+    answer,
+    { additional: closingNote === undefined ? [] : [closingNote.answer] }
+  );
 }

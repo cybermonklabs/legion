@@ -33,14 +33,18 @@ import (
 // the review's author, matched without case, is no write access either. An account GitHub does not
 // know on the repository (404) has none, and nor does one the installation may not read (a 403 that
 // is not a rate limit), which is logged at error naming the installation, since it holds for every
-// author. A rate limit is returned with the wait GitHub names, so intake waits it out before the
-// review is read again; any other failure is returned too, so intake retries the review rather than
-// applying it with a permission nobody read. The review App's own login, and a review on a pull
-// request the daemon does not record, are answered without a GitHub call.
+// author. A rate limit is returned with the wait GitHub names, read at the runtime's clock, so
+// intake waits it out before the review is read again; any other failure is returned too, so
+// intake retries the review rather than applying it with a permission nobody read. The review
+// App's own login, and a review on a pull request the daemon does not record, are answered without
+// a GitHub call.
 func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
-	reset := strconv.FormatInt(time.Now().Add(90*time.Second).Unix(), 10)
+	// start is the runtime's clock in every subtest, read once to the second, so the reset epoch
+	// names a whole 90 s after it.
+	start := time.Now().Truncate(time.Second)
+	reset := strconv.FormatInt(start.Add(90*time.Second).Unix(), 10)
 	for _, tc := range []struct {
 		name       string
 		login      string
@@ -57,6 +61,8 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		wantWait  time.Duration
 		wantLog   string
 		wantCalls int
+		// exact checks wantWait with no tolerance: the wait is read from the reset at start.
+		exact bool
 	}{
 		{name: "an admin", login: "an-admin", permission: "admin", want: true, wantCalls: 1},
 		{name: "a writer", login: "a-writer", permission: "write", want: true, wantCalls: 1},
@@ -71,7 +77,7 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		{name: "a 401 for the review App's token, retried with a fresh one", login: "a-writer", status: http.StatusUnauthorized,
 			wantErr: "401", wantWait: tokenRefusedWait, wantCalls: 1},
 		{name: "a 403 out of rate limit", login: "a-writer", status: http.StatusForbidden, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset},
-			wantErr: "403", wantWait: 90 * time.Second, wantCalls: 1},
+			wantErr: "403", wantWait: 90 * time.Second, exact: true, wantCalls: 1},
 		{name: "a 403 with retry-after", login: "a-writer", status: http.StatusForbidden, header: map[string]string{"Retry-After": "120"},
 			wantErr: "403", wantWait: 120 * time.Second, wantCalls: 1},
 		{name: "a 403 for a secondary rate limit named only by its message", login: "a-writer", status: http.StatusForbidden,
@@ -109,6 +115,7 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 			defer server.Close()
 			var logs bytes.Buffer
 			w := reviewPermissionRuntime(pool, server.URL, slog.New(slog.NewTextHandler(&logs, nil)))
+			w.now = func() time.Time { return start }
 			number := tc.number
 			if number == 0 {
 				number = 42
@@ -127,6 +134,8 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 				t.Fatalf("%s's permission = %v; want no wait named", tc.login, err)
 			case tc.wantWait != 0 && !errors.As(err, &later):
 				t.Fatalf("%s's permission = %v; want the %s wait GitHub named", tc.login, err, tc.wantWait)
+			case tc.exact && later.After != tc.wantWait:
+				t.Fatalf("%s's permission names a %s wait, want exactly %s", tc.login, later.After, tc.wantWait)
 			case tc.wantWait != 0 && (later.After > tc.wantWait || later.After < tc.wantWait-5*time.Second):
 				t.Fatalf("%s's permission names a %s wait, want %s", tc.login, later.After, tc.wantWait)
 			}
@@ -589,7 +598,7 @@ func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 // round, and the review App's own, whose body is read fresh for the footer. With no pair
 // configured the mint is made for the owner the review names and refused, which is the failure
 // the pair exists to prevent: a permission read refused decides nothing, and a body read refused
-// is naked and redelivered.
+// is returned as an error, which intake negatively acknowledges and delivers again.
 func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderNow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionTransferredPool(t)

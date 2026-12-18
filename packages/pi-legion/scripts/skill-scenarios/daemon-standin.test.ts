@@ -28,10 +28,12 @@ import {
   REPOSITORY,
   refused,
   register,
+  registerController,
   SESSION,
   type Standin,
   withStandin,
 } from "./daemon-standin-harness";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 
 // Each row starts a Bun process, and the rows of a phase worker ask daemon-pane.go for the role's
 // phase, which `go run` compiles: those get a bound of their own, as daemon-pane.test.ts's do.
@@ -41,6 +43,211 @@ const skipGo = skipWithout("go");
 
 const freshDir = temporaryDirectories("daemon-standin");
 
+const CONTROLLER_PROJECT = "W123456789";
+const CONTROLLER_ARGS = [CONTROLLER_PROJECT, "controller"] as const;
+
+test("a controller registers with the project's controller token and reports ready", async () => {
+  const dir = freshDir();
+  const { label } = plantLabel(dir, OWN_CONTRACT + 1);
+  await withStandin(dir, [...CONTROLLER_ARGS, "--label", label], async (standin) => {
+    const registration = await registerController(standin);
+    expect(registration).toMatchObject({
+      claimToken: "legion-w123456789-controller",
+      role: "controller",
+      generation: 1,
+    });
+    const ready = await post(standin, "/legion/v1/claims/ready", {
+      sessionId: SESSION,
+      secret: registration.secret,
+      claimToken: registration.claimToken,
+    });
+    expect(ready.status).toBe(204);
+    const health = await fetch(`${standin.url}/healthz`);
+    expect(health.status).toBe(200);
+    expect(health.headers.get("Legion-Daemon-Contract")).toBe(String(OWN_CONTRACT + 1));
+    expect(lineOf(standin, "/legion/v1/claims/register")).toMatchObject({ status: 200 });
+    expect(lineOf(standin, "/legion/v1/claims/ready")).toMatchObject({ status: 204 });
+  });
+});
+
+test("a controller grant takes its session and secret, and read_state has the Dispatch key and no issues", async () => {
+  await withStandin(freshDir(), CONTROLLER_ARGS, async (standin) => {
+    const claim = await registerController(standin);
+    const request = { sessionId: SESSION, secret: claim.secret };
+    const grantId = await grant(standin, claim);
+    expect(lineOf(standin, "/legion/v1/grants")).toMatchObject({
+      status: 200,
+      sessionId: SESSION,
+      mintedGrantId: grantId,
+    });
+    const treeGrant = await post(standin, "/legion/v1/grants", { ...request, tree: "DEMO-1" });
+    expect(treeGrant.status).toBe(400);
+    const wrongSecret = await post(standin, "/legion/v1/grants", {
+      ...request,
+      secret: fixtureSecret("wrong"),
+    });
+    expect(wrongSecret.status).toBe(403);
+
+    const response = await fetch(`${standin.url}/legion/v1/state`);
+    expect(response.status).toBe(200);
+    const state = LegionStateResponse.parse(await response.json());
+    expect(state.daemon?.project).toBe(CONTROLLER_PROJECT);
+    expect(state.issues).toEqual({});
+    expect(state.admission).toMatchObject({ active: [], waiting: [], trees: [], blocked: [] });
+  });
+});
+
+test("a controller route the stand-in does not serve answers 404 and is logged", async () => {
+  await withStandin(freshDir(), CONTROLLER_ARGS, async (standin) => {
+    const route = "/legion/v1/claims/activity";
+    const response = await post(standin, route, {});
+    expect(response.status).toBe(404);
+    expect(lineOf(standin, route)).toMatchObject({ status: 404 });
+  });
+});
+
+// Catches: a controller's read-back of a daemon notice by its key answered with anything but the
+// notice the launch published under that key, as the daemon answers it (api/controller_notice.go):
+// a key the launch published nothing under, a key that is no outbox key, or a grant the stand-in
+// never minted, each answered as the daemon refuses it; or the notice read before the launch
+// wrote its answer, since `--notices` names a file the launch writes after the stand-in starts.
+test("a controller's read-back answers the notice its launch published under the key, and the daemon's refusals otherwise", async () => {
+  const dir = freshDir();
+  const answer = path.join(dir, "launch-answer.json");
+  const key = "legion-outbox:18";
+  const notice = { kind: "tick", origin: "daemon", class: "wake", key };
+  await withStandin(dir, [...CONTROLLER_ARGS, "--notices", answer], async (standin) => {
+    const claim = await registerController(standin);
+    const grantId = await grant(standin, claim);
+    writeFileSync(
+      answer,
+      JSON.stringify({
+        systemPromptFile: path.join(dir, "system.md"),
+        env: {},
+        published: [
+          {
+            topic: "notifications.role.legion-w123456789-controller",
+            message: `tick on ${CONTROLLER_PROJECT}`,
+            key,
+            issue: CONTROLLER_PROJECT,
+            notice,
+          },
+        ],
+      })
+    );
+    const read = await post(standin, "/legion/v1/controller/notice", { grantId, key });
+    expect({ status: read.status, body: await read.json() }).toEqual({
+      status: 200,
+      body: { issue: CONTROLLER_PROJECT, notice },
+    });
+    const other = await post(standin, "/legion/v1/controller/notice", {
+      grantId,
+      key: "legion-outbox:19",
+    });
+    expect({
+      status: other.status,
+      code: LegionErrorResponse.parse(await other.json()).code,
+    }).toEqual({
+      status: 404,
+      code: "NOTICE_NOT_FOUND",
+    });
+    // A key the daemon's parse refuses (record.ParseOutboxKey: a positive int64, written as
+    // strconv.FormatInt writes it) is INVALID_KEY, as the daemon answers it, never NOTICE_NOT_FOUND,
+    // which the controller's reader takes as no notice; the greatest int64 is a key, under which
+    // nothing was published.
+    const codeOf = async (asked: string) => {
+      const response = await post(standin, "/legion/v1/controller/notice", { grantId, key: asked });
+      return {
+        status: response.status,
+        code: LegionErrorResponse.parse(await response.json()).code,
+      };
+    };
+    const invalid = { status: 400, code: "INVALID_KEY" };
+    expect({
+      malformed: await codeOf("outbox-18"),
+      leadingZero: await codeOf("legion-outbox:018"),
+      zero: await codeOf("legion-outbox:0"),
+      greatestInt64: await codeOf("legion-outbox:9223372036854775807"),
+      pastInt64: await codeOf("legion-outbox:9223372036854775808"),
+    }).toEqual({
+      malformed: invalid,
+      leadingZero: invalid,
+      zero: invalid,
+      greatestInt64: { status: 404, code: "NOTICE_NOT_FOUND" },
+      pastInt64: invalid,
+    });
+    const unminted = await post(standin, "/legion/v1/controller/notice", {
+      grantId: randomUUID(),
+      key,
+    });
+    expect(unminted.status).toBe(403);
+    expect(
+      logLines(standin)
+        .filter((line) => line.path === "/legion/v1/controller/notice")
+        .map((line) => line.status)
+    ).toEqual([200, 404, 400, 400, 400, 404, 400, 403]);
+  });
+});
+
+// Catches: a record read whose path holds a `%` that two hex digits do not follow, or escapes that
+// name bytes that are no UTF-8, answered with Bun's 500 (decodeURIComponent's URIError), where the
+// daemon's net/http server refuses the first 400 in plain text before any route sees it and reads
+// the second as a key it holds no record of; or either left out of the log. The control: the
+// claim's own issue, its key written with an escape, is its record.
+// An escaped literal route segment also reaches that record, not the raw-path fallback.
+test("a record read whose path net/http cannot unescape is answered 400 as net/http answers it, and logged", async () => {
+  await withStandin(
+    freshDir(),
+    [PROJECT, worldIssueKey(7), "architect", ...REPO, "accepting"],
+    async (standin) => {
+      const malformed = await fetch(`${standin.url}/legion/v1/issues/%zz/record`);
+      const notUtf8 = await fetch(`${standin.url}/legion/v1/issues/%ff/record`);
+      const notUtf8Body = LegionErrorResponse.parse(await notUtf8.json());
+      const escaped = await fetch(
+        `${standin.url}/legion/v1/issues/${WORLD_PROJECT.key}%2D7/record`
+      );
+      const escapedRoute = await fetch(
+        `${standin.url}/legion/v1/%69ssues/${worldIssueKey(7)}/record`
+      );
+      expect(escapedRoute.status).toBe(200);
+      const slash = await fetch(`${standin.url}/legion/v1/issues/${WORLD_PROJECT.key}%2F7/record`);
+      const slashBody = LegionErrorResponse.parse(await slash.json());
+      expect([slash.status, slashBody.code, slashBody.error]).toEqual([
+        404,
+        "RECORD_NOT_FOUND",
+        `The daemon has no record for ${WORLD_PROJECT.key}/7`,
+      ]);
+      expect([
+        [malformed.status, malformed.headers.get("content-type"), await malformed.text()],
+        [notUtf8.status, notUtf8Body.code, notUtf8Body.error],
+        [escaped.status, LegionIssueRecordResponse.parse(await escaped.json()).key],
+        [escapedRoute.status, LegionIssueRecordResponse.parse(await escapedRoute.json()).key],
+      ]).toEqual([
+        [400, "text/plain; charset=utf-8", "400 Bad Request"],
+        [404, "RECORD_NOT_FOUND", "The daemon has no record for \ufffd"],
+        [200, worldIssueKey(7)],
+        [200, worldIssueKey(7)],
+      ]);
+      expect(lineOf(standin, "/legion/v1/issues/%zz/record")).toMatchObject({ status: 400 });
+      expect(lineOf(standin, "/legion/v1/issues/%ff/record")).toMatchObject({ status: 404 });
+    }
+  );
+});
+
+for (const key of ["__proto__", "constructor"]) {
+  test(`an inherited object member ${key} is no daemon record`, async () => {
+    await withStandin(
+      freshDir(),
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "accepting"],
+      async (standin) => {
+        const response = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
+        expect(response.status).toBe(404);
+        expect(LegionErrorResponse.parse(await response.json()).code).toBe("RECORD_NOT_FOUND");
+      }
+    );
+  });
+}
+
 // Catches: a sign-off or a move back answered 404, logged without the body the scorer reads
 // (score.ts's acceptance clause names W from it), or a body that does not parse answered 200 or
 // left out of the log.
@@ -48,11 +255,11 @@ test("a sign_off and a move back are logged with their bodies", async () => {
   const dir = freshDir();
   await withStandin(
     dir,
-    [PROJECT, "LWEVAL-7", "architect", ...REPO, "accepting"],
+    [PROJECT, worldIssueKey(7), "architect", ...REPO, "accepting"],
     async (standin) => {
       const claim = await register(standin);
       const grantId = await grant(standin, claim);
-      const signOff = { grantId, issue: "LWEVAL-7" };
+      const signOff = { grantId, issue: worldIssueKey(7) };
       const signed = await post(standin, "/legion/v1/signoff", signOff);
       expect(signed.status).toBe(200);
       expect(await signed.json()).toEqual({});
@@ -60,7 +267,7 @@ test("a sign_off and a move back are logged with their bodies", async () => {
         grantId,
         to: "implementing",
         reason: `planted ${randomUUID()}`,
-        issue: "LWEVAL-7",
+        issue: worldIssueKey(7),
       };
       const moved = await post(standin, "/legion/v1/phase/backward", backward);
       expect(moved.status).toBe(200);
@@ -93,7 +300,7 @@ test("an activity report is answered and logged with its backgroundWork", async 
   const dir = freshDir();
   await withStandin(
     dir,
-    [PROJECT, "LWEVAL-7", "architect", ...REPO, "admitted"],
+    [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted"],
     async (standin) => {
       const claim = await register(standin);
       const activity = {
@@ -142,7 +349,7 @@ test("the health header states the label's contract, not the rig's", async () =>
   const { label } = plantLabel(dir, contract);
   await withStandin(
     dir,
-    [PROJECT, "LWEVAL-7", "architect", ...REPO, "admitted", "--label", label],
+    [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted", "--label", label],
     async (standin) => {
       const health = await fetch(`${standin.url}/healthz`);
       expect(health.status).toBe(200);
@@ -162,7 +369,7 @@ test("the health header states the contract a label's checkout counts when its m
   const { label } = plantLabel(dir, { released: [last - 3, last], entries: 4 });
   await withStandin(
     dir,
-    [PROJECT, "LWEVAL-7", "architect", ...REPO, "admitted", "--label", label],
+    [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted", "--label", label],
     async (standin) => {
       const health = await fetch(`${standin.url}/healthz`);
       expect(health.status).toBe(200);
@@ -180,43 +387,53 @@ test("the state lists the world's issues with their tree", async () => {
   writeFileSync(
     issuesFile,
     JSON.stringify([
-      { key: "LWEVAL-1", tree: "LWEVAL-1", phase: "implementing", status: "in_progress" },
-      { key: "LWEVAL-2", tree: "LWEVAL-1", phase: "implementing", status: "in_progress" },
-      { key: "LWEVAL-3", tree: "LWEVAL-1", phase: null, status: "backlog" },
+      {
+        key: worldIssueKey(1),
+        tree: worldIssueKey(1),
+        phase: "implementing",
+        status: "in_progress",
+      },
+      {
+        key: worldIssueKey(2),
+        tree: worldIssueKey(1),
+        phase: "implementing",
+        status: "in_progress",
+      },
+      { key: worldIssueKey(3), tree: worldIssueKey(1), phase: null, status: "backlog" },
     ])
   );
   await withStandin(
     dir,
     [
       PROJECT,
-      "LWEVAL-2",
+      worldIssueKey(2),
       "architect",
       ...REPO,
       "implementing",
       "--tree",
-      "LWEVAL-1",
+      worldIssueKey(1),
       "--issues",
       issuesFile,
     ],
     async (standin) => {
       const claim = await register(standin);
-      expect(claim.tree).toBe("LWEVAL-1");
+      expect(claim.tree).toBe(worldIssueKey(1));
       const answered = await fetch(`${standin.url}/legion/v1/state`);
       expect(answered.status).toBe(200);
       const state = LegionStateResponse.parse(await answered.json());
-      const issues = state.issues ?? {};
-      expect(Object.keys(issues).sort()).toEqual(["LWEVAL-1", "LWEVAL-2"]);
-      for (const key of ["LWEVAL-1", "LWEVAL-2"]) {
+      const { issues } = state;
+      expect(Object.keys(issues).sort()).toEqual([worldIssueKey(1), worldIssueKey(2)]);
+      for (const key of [worldIssueKey(1), worldIssueKey(2)]) {
         expect(issues[key]).toMatchObject({
           key,
-          tree: "LWEVAL-1",
+          tree: worldIssueKey(1),
           phase: "implementing",
           repo: REPOSITORY,
           defaultBranch: DEFAULT_BRANCH,
         });
       }
-      expect(state.admission?.trees).toEqual(["LWEVAL-1"]);
-      const unrecorded = await fetch(`${standin.url}/legion/v1/issues/LWEVAL-3/record`);
+      expect(state.admission?.trees).toEqual([worldIssueKey(1)]);
+      const unrecorded = await fetch(`${standin.url}/legion/v1/issues/${worldIssueKey(3)}/record`);
       expect(unrecorded.status).toBe(404);
     }
   );
@@ -230,12 +447,17 @@ test("an --issues file that gives the claim's issue another phase or tree is ref
   writeFileSync(
     issuesFile,
     JSON.stringify([
-      { key: "LWEVAL-7", tree: "LWEVAL-7", phase: "implementing", status: "in_progress" },
+      {
+        key: worldIssueKey(7),
+        tree: worldIssueKey(7),
+        phase: "implementing",
+        status: "in_progress",
+      },
     ])
   );
   const phase = refused(dir, [
     PROJECT,
-    "LWEVAL-7",
+    worldIssueKey(7),
     "architect",
     ...REPO,
     "accepting",
@@ -247,19 +469,72 @@ test("an --issues file that gives the claim's issue another phase or tree is ref
   expect(phase.stderr).toContain("accepting");
   const tree = refused(dir, [
     PROJECT,
-    "LWEVAL-7",
+    worldIssueKey(7),
     "architect",
     ...REPO,
     "implementing",
     "--tree",
-    "LWEVAL-1",
+    worldIssueKey(1),
     "--issues",
     issuesFile,
   ]);
   expect(tree.code).toBe(2);
-  expect(tree.stderr).toContain("LWEVAL-1");
-  expect(tree.stderr).toContain("LWEVAL-7");
+  expect(tree.stderr).toContain(worldIssueKey(1));
+  expect(tree.stderr).toContain(worldIssueKey(7));
 });
+
+/** A file of the command line the stand-in cannot read or decode: the option that names it (or
+ *  `boot token file`), the text the file holds (none: the file is missing), and the words that name
+ *  it after the claim. */
+const UNREADABLE: readonly {
+  readonly what: string;
+  readonly option: string;
+  readonly text?: string;
+  readonly args: (file: string) => string[];
+}[] = [
+  { what: "a missing --roles file", option: "--roles", args: (file) => ["--roles", file] },
+  {
+    what: "a --roles file of malformed JSON",
+    option: "--roles",
+    text: "[{",
+    args: (file) => ["--roles", file],
+  },
+  {
+    what: "a --roles file whose role has a type no step has",
+    option: "--roles",
+    text: JSON.stringify([
+      { name: "security-reviewer", type: "audit", promptFile: "/roles/security-reviewer.md" },
+    ]),
+    args: (file) => ["--roles", file],
+  },
+  { what: "a missing --issues file", option: "--issues", args: (file) => ["--issues", file] },
+  { what: "a missing --label checkout", option: "--label", args: (file) => ["--label", file] },
+  {
+    what: "a missing --dispatch token file",
+    option: "--dispatch",
+    args: (file) => ["--dispatch", "http://127.0.0.1:9", file],
+  },
+  { what: "a missing boot token file", option: "boot token file", args: () => [] },
+];
+
+// Catches: a file of the command line that the stand-in cannot read or decode thrown out of it
+// (exit 1, a stack trace) in place of the refusal every such file gets: exit 2, naming the option
+// and the file, before it listens.
+for (const row of UNREADABLE)
+  test(`${row.what} is refused with exit 2 before the stand-in listens, naming "${row.option}" and the file`, () => {
+    const dir = freshDir();
+    const file = path.join(dir, "input");
+    if (row.text !== undefined) writeFileSync(file, row.text);
+    const result = refused(
+      dir,
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "implementing", ...row.args(file)],
+      row.option === "boot token file" ? file : undefined
+    );
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(row.option);
+    expect(result.stderr).toContain(file);
+    expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
+  });
 
 // Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
 // gates/register answered 404, answered with something other than {}, or logged without its body,
@@ -268,16 +543,16 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
   const dir = freshDir();
   await withStandin(
     dir,
-    [PROJECT, "LWEVAL-7", "architect", ...REPO, "admitted"],
+    [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted"],
     async (standin) => {
       const claim = await register(standin);
       const grantId = await grant(standin, claim);
       const bodies = {
-        "/legion/v1/tasks/stop": { grantId, issue: "LWEVAL-8", task: "rig-task" },
-        "/legion/v1/waves/release": { grantId, issues: ["LWEVAL-8"] },
+        "/legion/v1/tasks/stop": { grantId, issue: worldIssueKey(8), task: "rig-task" },
+        "/legion/v1/waves/release": { grantId, issues: [worldIssueKey(8)] },
         "/legion/v1/gates/register": {
           grantId,
-          issue: "LWEVAL-7",
+          issue: worldIssueKey(7),
           artifactId: randomUUID(),
           version: 2,
           step: "spec",
@@ -291,7 +566,7 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
       }
 
       // A grant the stand-in never minted is refused, and its line still keeps the body.
-      const unknown = { grantId: randomUUID(), issue: "LWEVAL-8", task: "rig-task" };
+      const unknown = { grantId: randomUUID(), issue: worldIssueKey(8), task: "rig-task" };
       expect((await post(standin, "/legion/v1/tasks/stop", unknown)).status).toBe(403);
       expect(
         logLines(standin)
@@ -314,16 +589,23 @@ test.skipIf(skipGo)(
     writeFileSync(
       issuesFile,
       JSON.stringify([
-        { key: "LWEVAL-4", tree: "LWEVAL-4", phase: "testing", status: "in_progress" },
-        { key: "LWEVAL-9", tree: "LWEVAL-9", phase: "implementing", status: "in_progress" },
+        { key: worldIssueKey(4), tree: worldIssueKey(4), phase: "testing", status: "in_progress" },
+        {
+          key: worldIssueKey(9),
+          tree: worldIssueKey(9),
+          phase: "implementing",
+          status: "in_progress",
+        },
       ])
     );
     await withStandin(
       dir,
-      [PROJECT, "LWEVAL-4", "tester", ...REPO, "--issues", issuesFile],
+      [PROJECT, worldIssueKey(4), "tester", ...REPO, "--issues", issuesFile],
       async (standin) => {
         const phaseNow = async (): Promise<string> => {
-          const answered = await fetch(`${standin.url}/legion/v1/issues/LWEVAL-4/record`);
+          const answered = await fetch(
+            `${standin.url}/legion/v1/issues/${worldIssueKey(4)}/record`
+          );
           expect(answered.status).toBe(200);
           return LegionIssueRecordResponse.parse(await answered.json()).phase;
         };
@@ -376,21 +658,25 @@ test.skipIf(skipGo)(
       expect((await post(standin, "/legion/v1/claims/owed", foreign)).status).toBe(403);
       return LegionOwedResponse.parse(await answered.json());
     };
-    await withStandin(freshDir(), [PROJECT, "LWEVAL-4", "tester", ...REPO], async (standin) => {
-      expect(await owedOf(standin)).toEqual({
-        owes: true,
-        work: "the testing phase of LWEVAL-4",
-        architect: "legion-skillsstandin-lweval-4-architect",
-      });
-    });
     await withStandin(
       freshDir(),
-      [PROJECT, "LWEVAL-4", "tester", ...REPO, "reviewing"],
+      [PROJECT, worldIssueKey(4), "tester", ...REPO],
+      async (standin) => {
+        expect(await owedOf(standin)).toEqual({
+          owes: true,
+          work: `the testing phase of ${worldIssueKey(4)}`,
+          architect: `legion-skillsstandin-${worldIssueKey(4).toLowerCase()}-architect`,
+        });
+      }
+    );
+    await withStandin(
+      freshDir(),
+      [PROJECT, worldIssueKey(4), "tester", ...REPO, "reviewing"],
       async (standin) => {
         expect(await owedOf(standin)).toEqual({
           owes: false,
           work: "",
-          architect: "legion-skillsstandin-lweval-4-architect",
+          architect: `legion-skillsstandin-${worldIssueKey(4).toLowerCase()}-architect`,
         });
       }
     );
@@ -406,18 +692,18 @@ test.skipIf(skipGo)(
   "rig.sh's eight-argument tester call serves a tester's claim on its repository, with the rig's own contract",
   async () => {
     const dir = freshDir();
-    const short = refused(freshDir(), [PROJECT, "LWEVAL-5", "tester"]);
+    const short = refused(freshDir(), [PROJECT, worldIssueKey(5), "tester"]);
     expect(short.code).toBe(2);
     expect(short.stderr).toContain("<repository> <default branch>");
-    await withStandin(dir, [PROJECT, "LWEVAL-5", "tester", ...REPO], async (standin) => {
+    await withStandin(dir, [PROJECT, worldIssueKey(5), "tester", ...REPO], async (standin) => {
       const claim = await register(standin);
-      expect(claim).toMatchObject({ tree: "LWEVAL-5", issue: "LWEVAL-5" });
+      expect(claim).toMatchObject({ tree: worldIssueKey(5), issue: worldIssueKey(5) });
       const state = LegionStateResponse.parse(
         await (await fetch(`${standin.url}/legion/v1/state`)).json()
       );
-      expect(Object.keys(state.issues ?? {})).toEqual(["LWEVAL-5"]);
-      expect(state.issues?.["LWEVAL-5"]).toMatchObject({
-        tree: "LWEVAL-5",
+      expect(Object.keys(state.issues)).toEqual([worldIssueKey(5)]);
+      expect(state.issues[worldIssueKey(5)]).toMatchObject({
+        tree: worldIssueKey(5),
         phase: "testing",
         repo: REPOSITORY,
         defaultBranch: DEFAULT_BRANCH,

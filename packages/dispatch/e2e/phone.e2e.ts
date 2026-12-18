@@ -1,3 +1,5 @@
+/** @stack real the trap is asserted while a send is out; asserts the project document's live editor
+ *  content */
 import { setLiveSessions } from "./agents";
 
 import {
@@ -287,10 +289,10 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
   }
 });
 
-// The wrap's other end. While the comment composer holds a send, Shift+Tab from the sheet's
-// first control wraps to its last control. The send holds the composer's controls by
-// `aria-disabled` and disables none of them, so each keeps its Tab stop in the sheet's cycle.
-test("a phone sheet trap wraps Shift+Tab from its first control past a held composer @phone", async ({
+// The wrap's other end. While the comment composer holds a send, Shift+Tab from the margin
+// sheet's first control wraps to the sheet's last control. The composer keeps the draft, and
+// keeps it once the send is refused.
+test("a phone sheet trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -772,12 +774,12 @@ test("an inline link keeps its line and grows its hit box without covering its n
     //    second.
     expect(measured.onFirstLowerEdge).toBe("First choice");
     expect(measured.firstBottom).toBeLessThanOrEqual(measured.secondTop);
-    // 5. Two choices a hard break puts on consecutive lines of the card's 15px text on 24.375px
-    //    lines (`text-[15px] leading-relaxed`): the lower one's padded box starts at or below
-    //    the upper one's own text.
+    // 5. Two choices a hard break puts on consecutive lines of a paragraph after the question's
+    //    first, which the card sets at 14px on 24px lines (`askQuestionProse`'s `text-sm
+    //    leading-6`): the lower one's padded box starts at or below the upper one's own text.
     await expectConsecutiveLinksClear(card, "Upper choice", "Lower choice", {
-      fontSize: 15,
-      lineHeight: 24.375,
+      fontSize: 14,
+      lineHeight: 24,
     });
   } finally {
     await context.close();

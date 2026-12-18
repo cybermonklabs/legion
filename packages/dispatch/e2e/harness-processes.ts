@@ -23,8 +23,17 @@ export type DispatchProcess = "a" | "b";
 
 export const dispatchProcesses: readonly DispatchProcess[] = ["a", "b"];
 
+/** Whether `value` names one of the two processes, as a route or a pin names it. */
+export function isDispatchProcess(value: string): value is DispatchProcess {
+  return (dispatchProcesses as readonly string[]).includes(value);
+}
+
 /** The request header that sends one request to one process, whatever the cookie says. */
 export const processPinHeader = "X-Dispatch-E2E-Process";
+
+/** The test proxy's attribution of a relayed response: process, upstream origin and request id.
+ *  Production servers do not set it; its id also appears in `/_proxy/requests`. */
+export const responseAttributionHeader = "X-Dispatch-E2E-Response";
 
 /** The cookie that sends every request of a browser context to one process, websocket upgrades
  *  included, which carry no header a page can set. */
@@ -73,10 +82,16 @@ export function webDistOf(target: DispatchProcess): string {
  *  build loads itself from, and the one thing in the page that names the build it came from. */
 export function entryChunkOf(dist: string): string {
   const page = join(dist, "index.html");
+  return entryChunkIn(readFileSync(page, "utf8"), page);
+}
+
+/** The entry chunk the markup `html` of the `index.html` at `source` names, as `entryChunkOf`
+ *  reads it, for a caller that has read the page already. */
+export function entryChunkIn(html: string, source: string): string {
   const entry = /<script type="module" crossorigin src="(\/assets\/[^"]+\.js)"><\/script>/.exec(
-    readFileSync(page, "utf8")
+    html
   )?.[1];
-  if (entry === undefined) throw new Error(`${page} names no entry chunk`);
+  if (entry === undefined) throw new Error(`${source} names no entry chunk`);
   return entry;
 }
 

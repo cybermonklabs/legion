@@ -27,7 +27,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
@@ -131,7 +135,7 @@ var issueListFixedPeople = map[string]string{"v1-pinned": issuelistseed.Login(0)
 // issues person-0 pins.
 func testIssueListCorpus() issuelistseed.Corpus {
 	c := issuelistseed.Corpus{
-		Profile: "production", Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 7558}},
+		Profile: "production", Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 7558}, {Key: "P24", Issues: 1, Open: 1}, {Key: "P25"}},
 		LargestProject: "P01", ProjectOf2243: "P04", ProjectOf108: "P07", ProjectOf12To49: "P08", OneIssueProject: "P23",
 		Subtree869: "P02-17", LargestSubtree: "P01-2", ParentOf20: "P03-5", Leaf: "P01-7000",
 		Priorities:       []issuelistseed.PriorityList{{ID: "priority-01", Issues: 3865, Open: 1086}},
@@ -349,17 +353,32 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"ref", "ref={il_leaf}"},
 }
 
+// issueListV2ThreeReaderFilters are the filters whose forms c-v2-tenfold runs as each of its three
+// readers (v2Reader), by their names in issueListV2TenfoldFilters.
+var issueListV2ThreeReaderFilters = []string{"priority", "advances", "advances-own", "changed-after"}
+
 // TestTheV2TenfoldMixNamesEveryFormAtOneASecond holds routes-INFRA-7548-v2-tenfold.txt to
 // c-v2-tenfold's forms: GET /api/v2/issues and GET /api/v2/projects/{il_big_project}/issues, each
 // with no filter and with each filter c-v2-tenfold names (issueListV2TenfoldFilters), each at
-// limit=250 and 1 a second, in identity encoding with no trees header, read with a person's token
-// but for the pinned forms, which read as the corpus's pinner (person:person-0); each form pages
-// through its whole answer, by offset= ({il_page_offset}, a pager from offset 0) and the
-// changed_after forms by their cursor ({il_page_cursor}, a pager from the corpus's cursor); the mix
-// holds nothing else, and every issue-list mix's checks hold it (checkIssueListMix).
+// limit=250 and 1 a second, in identity encoding with no trees header, read as the reader who sees
+// every project but the private one (v2OutsideReader, a person's token) but for the pinned forms,
+// which read as the corpus's pinner (person:person-0); and the changed_after, priority, advances and
+// advances with own forms (issueListV2ThreeReaderFilters) twice more, each at 1 a second too: as
+// the reader who sees every project (v2EveryProjectReader, person:person-7) on both routes, and as
+// the reader who sees one small project (v2RestrictedReader, person:person-10) on GET
+// /api/v2/issues and on that project's GET /api/v2/projects/{il_restricted_project}/issues, each
+// reader's forms named with its mark after the route's prefix. Each form pages through its whole
+// answer, by offset= ({il_page_offset}, a pager from offset 0) and the changed_after forms by their
+// cursor ({il_page_cursor}, a pager from the corpus's cursor); the mix holds nothing else, and every
+// issue-list mix's checks hold it (checkIssueListMix).
 func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 	mix := checkIssueListMix(t, issueListV2TenfoldMixName)
-	want := map[string]string{}
+	type line struct {
+		template string
+		reader   v2Reader
+	}
+	pinner := v2Reader{identity: identityPerson, person: issuelistseed.Login(0)}
+	want := map[string]line{}
 	for _, f := range issueListV2TenfoldFilters {
 		query := "limit=250&offset={il_page_offset}"
 		if f.name == "changed-after" {
@@ -368,25 +387,35 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 		if f.query != "" {
 			query = f.query + "&" + query
 		}
-		want["v2-"+f.name] = "/api/v2/issues?" + query
-		if f.name != "ref" {
-			want["v2-project-"+f.name] = "/api/v2/projects/{il_big_project}/issues?" + query
+		reader := v2OutsideReader
+		if f.name == "pinned" {
+			reader = pinner
 		}
+		want["v2-"+f.name] = line{"/api/v2/issues?" + query, reader}
+		if f.name != "ref" {
+			want["v2-project-"+f.name] = line{"/api/v2/projects/{il_big_project}/issues?" + query, reader}
+		}
+		if !slices.Contains(issueListV2ThreeReaderFilters, f.name) {
+			continue
+		}
+		for reader, project := range map[v2Reader]string{v2EveryProjectReader: "{il_big_project}", v2RestrictedReader: "{il_restricted_project}"} {
+			want["v2-"+reader.mark+f.name] = line{"/api/v2/issues?" + query, reader}
+			want["v2-project-"+reader.mark+f.name] = line{"/api/v2/projects/" + project + "/issues?" + query, reader}
+		}
+	}
+	if len(want) != 49 {
+		t.Fatalf("c-v2-tenfold names %d forms, want 33 of the reader who sees every project but the private one and 8 of each other reader", len(want))
 	}
 	corpus := testIssueListCorpus()
 	for _, rt := range mix.Routes {
-		template, ok := want[rt.Caller]
+		w, ok := want[rt.Caller]
 		if !ok {
 			t.Errorf("the mix holds %s, which c-v2-tenfold does not name", rt.Name)
 			continue
 		}
 		delete(want, rt.Caller)
-		ident, person := identityToken, ""
-		if strings.Contains(template, "pinned=true") {
-			ident, person = identityPerson, issuelistseed.Login(0)
-		}
-		if rt.Template != template || rt.Identity != ident || rt.person != person || rt.Weight != 1 {
-			t.Errorf("%s is %s as %s (the fixed person %q) at %g a second, want %s as %s (%q) at 1", rt.Caller, rt.Template, rt.Identity, rt.person, rt.Weight, template, ident, person)
+		if rt.Template != w.template || rt.Identity != w.reader.identity || rt.person != w.reader.person || rt.Weight != 1 {
+			t.Errorf("%s is %s as %s (the fixed person %q) at %g a second, want %s as %s (%q) at 1", rt.Caller, rt.Template, rt.Identity, rt.person, rt.Weight, w.template, w.reader.identity, w.reader.person)
 		}
 		if rt.form != nil && (rt.form.gzip || rt.form.trees) {
 			t.Errorf("%s sends gzip %t and trees %t, want identity encoding and no trees header", rt.Caller, rt.form.gzip, rt.form.trees)
@@ -401,6 +430,31 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 	}
 	for name := range want {
 		t.Errorf("the mix holds no line of the form %s", name)
+	}
+}
+
+// TestTheRestrictedReadersProjectIsTheLastThatHoldsAnIssue: the one project the restricted reader
+// sees (restrictedReaderProject), {il_restricted_project} in a mix, is the last of the corpus's
+// projects that holds an issue, the smallest such, since the corpus lists its projects largest
+// first, and not a project with none, whose changed_after reads would answer nothing ever. A corpus
+// none of whose projects holds an issue gives none, and a line that reads it is refused, naming
+// it.
+func TestTheRestrictedReadersProjectIsTheLastThatHoldsAnIssue(t *testing.T) {
+	corpus := testIssueListCorpus()
+	corpus.Projects = []issuelistseed.ProjectSize{{Key: "P01", Issues: 75580, Open: 20000}, {Key: "P23", Issues: 9, Open: 3}, {Key: "P24", Issues: 9, Open: 2}, {Key: "P25"}}
+	if got := restrictedReaderProject(corpus); got != corpus.Projects[2] {
+		t.Errorf("the restricted reader's project is %+v, want P24's %+v", got, corpus.Projects[2])
+	}
+	if got := issueListValues(corpus)["il_restricted_project"]; got != "P24" {
+		t.Errorf("{il_restricted_project} renders %q, want P24", got)
+	}
+	corpus.Projects = []issuelistseed.ProjectSize{{Key: "P25"}}
+	if got := restrictedReaderProject(corpus); got != (issuelistseed.ProjectSize{}) {
+		t.Errorf("a corpus with no issue gives the restricted reader %+v, want no project", got)
+	}
+	mix := mustMix(t, "1 v2-project-restricted-changed-after person:"+issueListRestrictedReader+" GET /api/v2/projects/{il_restricted_project}/issues?changed_after={il_page_cursor}&limit=250 identity\n")
+	if err := bindIssueList(corpus, "corpus.json", mix); err == nil || !strings.Contains(err.Error(), "{il_restricted_project}") {
+		t.Errorf("a corpus with no issue was bound with %v, want a refusal naming {il_restricted_project}", err)
 	}
 }
 
@@ -485,7 +539,7 @@ func TestTheV2PagerPagesByOffsetThroughTheWholeAnswer(t *testing.T) {
 			if sent := server.sent(); !slices.Equal(sent, c.want) {
 				t.Fatalf("the line sent offset %v, want %v", sent, c.want)
 			}
-			if rs := summarizeRequests(recs, 0, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != c.sum {
+			if rs := summarizeRequests(recs, 0, nil, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != c.sum {
 				t.Fatalf("the line's summary counts %+v, want %+v", rs.Cursor, c.sum)
 			}
 		})
@@ -575,7 +629,7 @@ func TestTheV2PagerPagesByChangedThroughToChangedComplete(t *testing.T) {
 	if sent, _ := server.sent(); !slices.Equal(sent, want) {
 		t.Fatalf("the line sent changed_after %v, want %v: the corpus's cursor, each incomplete page's changed_through, and the corpus's cursor after the complete page and after the refusal", sent, want)
 	}
-	if rs := summarizeRequests(recs, 0, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: 3, LastPages: 1, Refusals: 1}) {
+	if rs := summarizeRequests(recs, 0, nil, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: 3, LastPages: 1, Refusals: 1}) {
 		t.Fatalf("the line's summary counts %+v, want 3 pages, 1 last page and 1 refusal", rs.Cursor)
 	}
 }
@@ -585,17 +639,17 @@ func TestTheV2PagerPagesByChangedThroughToChangedComplete(t *testing.T) {
 const v2TenfoldCountsName = "routes-INFRA-7548-v2-tenfold.counts.sql"
 
 // v2TenfoldCountVariables are the psql variables v2_totals sets for the counts file: from the
-// corpus, each as the load client's placeholder renders it, and from the listener's roster
-// (v2TenfoldCountValues).
+// corpus, each as the load client's placeholder renders it, the private project's key, and from
+// the listener's roster (v2TenfoldCountValues).
 var v2TenfoldCountVariables = []string{"big_project", "parent_20", "leaf", "largest_subtree", "largest_priority",
-	"updated_from", "updated_to", "closed_from", "closed_to", "pinned_by", "keys", "reached_sessions", "held_roles"}
+	"updated_from", "updated_to", "closed_from", "closed_to", "pinned_by", "private_project", "keys", "reached_sessions", "held_roles"}
 
 // countStatement is one statement of the counts file: the row it names, a form of the mix or a
 // check of the readers (check:<what>), and its text.
 type countStatement struct{ name, text string }
 
 var (
-	countRowPattern     = regexp.MustCompile(`select '([a-z0-9:-]+)' as form, `)
+	countRowPattern     = regexp.MustCompile(`select '([a-z0-9:-]+)' as form,\s`)
 	psqlVariablePattern = regexp.MustCompile(`:'([a-z0-9_]+)'`)
 )
 
@@ -629,13 +683,16 @@ func readCountStatements(t *testing.T) []countStatement {
 
 // v2TenfoldCountValues are the counts file's psql variables over corpus, as v2_totals sets them:
 // each corpus value as the load client's placeholder renders it (issueListValues) before its URL
-// escape, the pins' person, and the 100 keys as one text[] literal; and the roster of a listener
-// that lists no session, no session reached and no role held.
+// escape, the pins' person, the private project, and the 100 keys as one text[] literal; and the
+// roster of a listener that lists no session, no session reached and no role held.
 func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]string {
 	t.Helper()
+	if corpus.PrivateProject == "" {
+		t.Fatal("the corpus names no private project, which the counts' check of the private projects reads")
+	}
 	rendered := issueListValues(corpus)
-	values := map[string]string{"pinned_by": corpus.PinnedBy, "keys": "{" + strings.Join(corpus.Keys, ",") + "}",
-		"reached_sessions": "{}", "held_roles": "{}"}
+	values := map[string]string{"pinned_by": corpus.PinnedBy, "private_project": corpus.PrivateProject,
+		"keys": "{" + strings.Join(corpus.Keys, ",") + "}", "reached_sessions": "{}", "held_roles": "{}"}
 	for name, hole := range map[string]string{
 		"big_project": "il_big_project", "parent_20": "il_parent_20", "leaf": "il_leaf", "largest_subtree": "il_largest_subtree",
 		"largest_priority": largestPriorityHole, "updated_from": "il_updated_from", "updated_to": "il_updated_to",
@@ -653,17 +710,34 @@ func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]
 	return values
 }
 
+// v2TenfoldCountChecks are the counts file's checks of the readers, in its order: one private
+// project, the private_project the corpus names; the people's tokens each a full member on no list
+// of a private project; person-0 and person-7 each seeing every project; and person-10 a
+// restricted member who reads one project.
+var v2TenfoldCountChecks = []string{"check:private-projects", "check:token-readers-see-all-but-the-private-project",
+	"check:every-project-readers-see-every-project", "check:restricted-reader-reads-one-project"}
+
 // TestTheV2TenfoldCountsHoldOneStatementForEachForm holds routes-INFRA-7548-v2-tenfold.counts.sql to
 // its mix: one statement for each form of routes-INFRA-7548-v2-tenfold.txt, which names its row as
-// the form, and no other but the two checks of the readers, a private project and a restricted
-// member; no psql variable but those v2_totals sets; a null row for each changed_after form and
-// for no other; and each form of the project's route held to its project, which no form of
-// GET /api/v2/issues is.
+// the form, and no other but the checks of the readers (v2TenfoldCountChecks); no psql variable but
+// those v2_totals sets; a null row for each changed_after form and for no other; each statement
+// its own reader's (v2Reader): the public projects for the reader who sees every project but the
+// private one, no rule for the reader who sees every project (the listed forms and, as person-0,
+// who owns every project, the pinned forms), and the projects person-10 owns or is listed on for
+// the restricted reader; and each form of the project's route held to its project, the largest
+// for every reader but the restricted reader, who reads its one project, which no form of GET
+// /api/v2/issues is.
 func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 	mix, err := loadRouteMix(issueListV2TenfoldMixName)
 	if err != nil {
 		t.Fatal(err)
 	}
+	const (
+		outsideRule    = "select p.key from projects p where p.visibility = 'public'"
+		bigProject     = "i.project_key = :'big_project'"
+		readersProject = "i.project_key = (select r.key from readable r)"
+	)
+	restrictedRule := "a.principal = '" + v2RestrictedReader.person + "'"
 	forms := map[string]int{}
 	var checks []string
 	for _, s := range readCountStatements(t) {
@@ -681,9 +755,31 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 		if null := strings.Contains(s.text, "null::bigint as total"); null != changed {
 			t.Errorf("%s's statement answers a null total %t, want %t (a changed_after form's alone)", s.name, null, changed)
 		}
-		held := strings.Contains(s.text, "i.project_key = :'big_project'")
-		if project := strings.HasPrefix(s.name, "v2-project-"); held != (project && !changed) {
-			t.Errorf("%s's statement holds its issues to the project %t, want %t", s.name, held, project && !changed)
+		if changed {
+			continue
+		}
+		restricted := strings.Contains(s.name, "-"+v2RestrictedReader.mark)
+		every := strings.Contains(s.name, "-"+v2EveryProjectReader.mark) || strings.HasSuffix(s.name, "-pinned")
+		outside, readable := strings.Contains(s.text, outsideRule), strings.Contains(s.text, "readable")
+		switch {
+		case restricted && (!readable || !strings.Contains(s.text, restrictedRule) || outside):
+			t.Errorf("%s's statement reads as %s, want the projects %s owns or is listed on", s.name, s.text, v2RestrictedReader.person)
+		case every && readable:
+			t.Errorf("%s's statement reads as %s, want every project, with no readable projects", s.name, s.text)
+		case !restricted && !every && (!outside || strings.Contains(s.text, restrictedRule)):
+			t.Errorf("%s's statement reads as %s, want the public projects (%s)", s.name, s.text, outsideRule)
+		}
+		want := ""
+		switch {
+		case strings.HasPrefix(s.name, "v2-project-") && restricted:
+			want = readersProject
+		case strings.HasPrefix(s.name, "v2-project-"):
+			want = bigProject
+		}
+		for _, held := range []string{bigProject, readersProject} {
+			if strings.Contains(s.text, held) != (held == want) {
+				t.Errorf("%s's statement holds its issues to %q %t, want %t", s.name, held, strings.Contains(s.text, held), held == want)
+			}
 		}
 	}
 	for _, rt := range mix.Routes {
@@ -695,27 +791,38 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 	for name := range forms {
 		t.Errorf("%s counts %s, which is no form of %s", v2TenfoldCountsName, name, issueListV2TenfoldMixName)
 	}
-	if !slices.Equal(checks, []string{"check:private-projects", "check:restricted-people"}) {
-		t.Errorf("%s checks %v, want the private projects and the restricted people", v2TenfoldCountsName, checks)
+	if !slices.Equal(checks, v2TenfoldCountChecks) {
+		t.Errorf("%s checks %v, want %v", v2TenfoldCountsName, checks, v2TenfoldCountChecks)
 	}
 }
 
 // TestTheV2TenfoldCountsCountWhatTheFormsKeep runs routes-INFRA-7548-v2-tenfold.counts.sql on
-// Production's corpus (issuelistseed.Production) in a database of its own, with nothing started,
-// its variables as v2_totals sets them (v2TenfoldCountValues): each statement runs and answers its
-// row, both checks of the readers 0, the changed_after forms null and every other form a count.
-// Three forms' counts equal a count made another way, and so do four more that the corpus counted
-// as its layout made them: the plain list's and the project's, the corpus's own sizes as its layout
-// counted them in Go; status=in_progress's, the issues whose newest event that carries a status
-// says in_progress, read from the event log rather than the issues' rows; and ancestor='s on both
-// routes, the corpus's subtree size and the issues whose parent chain climbs to the anchor within
-// 32 links, a walk up from each issue in place of the statement's walk down. Beside them open=
-// (the corpus's open issues, of each route), advances= (its largest priority's list), pinned=
-// (its pins, each of an open issue) and key= (its 100 keys). route_status=no_holder's statement
-// takes the listener's roster: with none, every open issue with a route; with the role its routes
-// name held, the open issues routed to a session; with that role held and every session its routes
-// name reached, none. The Job's v2-tenfold run proves the other statements first-hand, against the
-// totals the server answers.
+// Production's corpus (issuelistseed.Production) in a database of its own, beside the restricted
+// reader and the private project as the Tenfold seed writes them (writeRestrictedReader,
+// writePrivateProject), its variables as v2_totals sets them (v2TenfoldCountValues): each
+// statement runs and answers its row, every check of the readers 0, the changed_after forms null
+// and every other form a count.
+// Ten forms' counts equal a count made another way: the plain list's and the project's, the
+// corpus's own sizes as its layout counted them in Go, the private project's issues left out of
+// the list's; status=in_progress's, the public projects' issues whose newest event that carries a
+// status says in_progress, read from the event log rather than the issues' rows; ancestor='s on
+// both routes, the issues whose parent chain climbs to the anchor within 32 links through public
+// projects' issues alone, a walk up from each issue in place of the statement's walk down; open=
+// (the corpus's open issues of each route, the private project's left out of the list's);
+// advances= as person-7 (its largest priority's list); pinned= as person-0 (its pins); and key=
+// (its 100 keys less the private project's). route_status=no_holder's statement takes the
+// listener's roster: with none, every open issue with a route of a public project; with the role
+// its routes name held, those routed to a session; with that role held and every session its
+// routes name reached, none.
+// The cut: priority= and advances= of the token reader, on both routes, count fewer issues than the
+// same filters count over the public projects' issues with their whole stored chains, since issues
+// of the largest project hang under the private project's (privateProjectStatement). Each check
+// fails as its control: person-1 on the private project's list, person-7 off it, the largest
+// project private as well, and person-10 on the largest project's list each make their check 1.
+// Then a Dispatch built from this tree, started on the database, answers the first page of each
+// form of the mix but the changed_after and route_status forms, sent as the load client sends it
+// as its reader (a token line with person-0's own token, as v2_totals reads it), with a total
+// equal to the form's count. The Job's v2-tenfold run proves the route_status forms first-hand.
 func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	ctx := context.Background()
 	db := storetest.Open(t)
@@ -723,28 +830,38 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := writeRestrictedReader(ctx, db.Pool, corpus); err != nil {
+		t.Fatal(err)
+	}
+	private, err := writePrivateProject(ctx, db.Pool, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corpus.PrivateProject = private.Key
+	t.Logf("the private project: %s, %d issues (%d open)", private.Key, private.Issues, private.Open)
 	values := v2TenfoldCountValues(t, corpus)
-	// run runs statement s with the variables of values, and answers the row it names and its total.
-	run := func(s countStatement, values map[string]string) (string, *int64) {
+	type rowQuerier interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}
+	// run runs statement s on q with the variables of values, and answers the row it names and its
+	// total.
+	run := func(q rowQuerier, s countStatement, values map[string]string) (string, *int64) {
 		t.Helper()
 		text := psqlVariablePattern.ReplaceAllStringFunc(s.text, func(m string) string {
 			return "'" + strings.ReplaceAll(values[psqlVariablePattern.FindStringSubmatch(m)[1]], "'", "''") + "'"
 		})
 		var row string
 		var total *int64
-		if err := db.Pool.QueryRow(ctx, text).Scan(&row, &total); err != nil {
+		if err := q.QueryRow(ctx, text).Scan(&row, &total); err != nil {
 			t.Fatalf("the statement of %s: %v\n%s", s.name, err, text)
 		}
 		return row, total
 	}
 	got := map[string]*int64{}
-	var routeStatus countStatement
+	statements := map[string]countStatement{}
 	for _, s := range readCountStatements(t) {
-		row, total := run(s, values)
-		got[row] = total
-		if row == "v2-route-status" {
-			routeStatus = s
-		}
+		row, total := run(db.Pool, s, values)
+		got[row], statements[row] = total, s
 		switch {
 		case strings.HasPrefix(row, "check:") && (total == nil || *total != 0):
 			t.Errorf("%s answers %v over Production's corpus, want 0", row, total)
@@ -765,25 +882,33 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		}
 		return n
 	}
-	byEvents := other("the issues whose newest status event says in_progress", `
+	byEvents := other("the public projects' issues whose newest status event says in_progress", `
 		select count(*) from (
 			select distinct on (e.issue_key) e.payload->>'status' as status
-			from events e
-			where e.payload ? 'status'
+			from events e join issues i on i.key = e.issue_key join projects p on p.key = i.project_key
+			where e.payload ? 'status' and p.visibility = 'public'
 			order by e.issue_key, e.seq desc
 		) newest
 		where newest.status = 'in_progress'`)
 	climbs := func(project string) int64 {
-		return other("the issues whose chain climbs to "+corpus.LargestSubtree, `
+		return other("the issues whose chain climbs to "+corpus.LargestSubtree+" through public projects", `
 			with recursive up as (
-				select i.key as start, i.parent_key as above, 1 as depth from issues i
-				where i.parent_key is not null and ($2 = '' or i.project_key = $2)
+				select i.key as start, i.parent_key as above, 1 as depth
+				from issues i join projects ip on ip.key = i.project_key
+				where ip.visibility = 'public' and i.parent_key is not null and ($2 = '' or i.project_key = $2)
 				union all
 				select u.start, p.parent_key, u.depth + 1
-				from up u join issues p on p.key = u.above
-				where p.parent_key is not null and u.depth < 32
+				from up u join issues p on p.key = u.above join projects pp on pp.key = p.project_key
+				where pp.visibility = 'public' and p.parent_key is not null and u.depth < 32
 			)
-			select count(distinct start) from up where above = $1`, corpus.LargestSubtree, project)
+			select count(distinct u.start) from up u join issues a on a.key = u.above join projects ap on ap.key = a.project_key
+			where u.above = $1 and ap.visibility = 'public'`, corpus.LargestSubtree, project)
+	}
+	keysRead := 0
+	for _, key := range corpus.Keys {
+		if !strings.HasPrefix(key, private.Key+"-") {
+			keysRead++
+		}
 	}
 	count := func(row string) int64 {
 		if got[row] == nil {
@@ -793,23 +918,21 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	}
 	for _, c := range []struct {
 		row  string
-		want []int64
+		want int64
 	}{
-		{"v2-plain", []int64{int64(corpus.Issues)}},
-		{"v2-project-plain", []int64{int64(corpus.Projects[0].Issues)}},
-		{"v2-status", []int64{byEvents}},
-		{"v2-ancestor", []int64{int64(corpus.LargestSubtreeIssues), climbs("")}},
-		{"v2-project-ancestor", []int64{climbs(corpus.LargestProject)}},
-		{"v2-open", []int64{int64(corpus.Open)}},
-		{"v2-project-open", []int64{int64(corpus.Projects[0].Open)}},
-		{"v2-advances", []int64{int64(corpus.Priorities[0].Issues)}},
-		{"v2-pinned", []int64{int64(corpus.Pinned)}},
-		{"v2-keys", []int64{int64(len(corpus.Keys))}},
+		{"v2-plain", int64(corpus.Issues - private.Issues)},
+		{"v2-project-plain", int64(corpus.Projects[0].Issues)},
+		{"v2-status", byEvents},
+		{"v2-ancestor", climbs("")},
+		{"v2-project-ancestor", climbs(corpus.LargestProject)},
+		{"v2-open", int64(corpus.Open - private.Open)},
+		{"v2-project-open", int64(corpus.Projects[0].Open)},
+		{"v2-listed-advances", int64(corpus.Priorities[0].Issues)},
+		{"v2-pinned", int64(corpus.Pinned)},
+		{"v2-keys", int64(keysRead)},
 	} {
-		for _, want := range c.want {
-			if n := count(c.row); n != want || n == 0 {
-				t.Errorf("%s counts %d, and another way counts %d", c.row, n, want)
-			}
+		if n := count(c.row); n != c.want || n == 0 {
+			t.Errorf("%s counts %d, and another way counts %d", c.row, n, c.want)
 		}
 	}
 
@@ -826,7 +949,9 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		t.Fatalf("the corpus routes to the roles %v and %d sessions, want one role and some sessions", roles, len(sessions))
 	}
 	routed := func(prefix string) int64 {
-		return other("the open issues routed "+prefix, `select count(*) from issues where closed_at is null and route like $1 || '%'`, prefix)
+		return other("the public projects' open issues routed "+prefix, `
+			select count(*) from issues i join projects p on p.key = i.project_key
+			where p.visibility = 'public' and i.closed_at is null and i.route like $1 || '%'`, prefix)
 	}
 	held := maps.Clone(values)
 	held["held_roles"] = "{" + roles[0] + "}"
@@ -841,12 +966,108 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		{"role " + roles[0] + " held", held, routed("session:")},
 		{"role " + roles[0] + " held and every session reached", reached, 0},
 	} {
-		if _, n := run(routeStatus, c.values); n == nil || *n != c.want {
+		if _, n := run(db.Pool, statements["v2-route-status"], c.values); n == nil || *n != c.want {
 			t.Errorf("route_status=no_holder over %s counts %v, want %d", c.what, n, c.want)
 		}
 	}
 	if routed("") == 0 || routed("session:") == 0 || routed("session:") == routed("") {
 		t.Errorf("the corpus's open routed issues are %d, %d of them to a session: the roster's three cases do not differ", routed(""), routed("session:"))
+	}
+
+	// The cut: each filter over the public projects' issues with their whole stored chains, the
+	// count that ignores the cut.
+	uncut := map[string]int64{}
+	for _, project := range []string{"", corpus.LargestProject} {
+		route := "v2-"
+		if project != "" {
+			route = "v2-project-"
+		}
+		uncut[route+"priority"] = other("priority=0 with whole chains", `
+			with recursive climb as (
+				select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
+				union all
+				select c.start, p.parent_key, p.priority, c.depth + 1
+				from climb c join issues p on p.key = c.parent_key
+				where c.priority is null and c.depth < 32
+			)
+			select count(*) from issues i join projects p on p.key = i.project_key
+			where p.visibility = 'public' and ($1 = '' or i.project_key = $1) and i.key in (select start from climb where priority = 0)`, project)
+		uncut[route+"advances"] = other("advances= with whole chains", `
+			with recursive stated as (
+				select distinct on (t.from_id) t.from_id as key, t.asserted
+				from priority_tuples t
+				where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = $2
+				order by t.from_id, t.seq desc
+			), below as (
+				select s.key, 0 as depth from stated s where s.asserted
+				union all
+				select c.key, b.depth + 1 from below b join issues c on c.parent_key = b.key where b.depth < 32
+			)
+			select count(*) from issues i join projects p on p.key = i.project_key
+			where p.visibility = 'public' and ($1 = '' or i.project_key = $1) and i.key in (select key from below)`, project, corpus.Priorities[0].ID)
+	}
+	for row, whole := range uncut {
+		if n := count(row); whole <= n {
+			t.Errorf("%s counts %d, and %d with whole chains: no chain of its issues crosses the private project %s, so the count does not show the cut", row, n, whole, private.Key)
+		}
+	}
+
+	for _, c := range []struct{ what, change, row string }{
+		{"person-1 on the private project's list", `insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('` + private.Key + `', 'person', 'person-1', '{"kind": "user", "id": "person-0"}')`, "check:token-readers-see-all-but-the-private-project"},
+		{"person-7 off the private project's list", `delete from project_access where project_key = '` + private.Key + `' and principal = 'person-7'`,
+			"check:every-project-readers-see-every-project"},
+		{corpus.LargestProject + " private as well", `update projects set visibility = 'private' where key = '` + corpus.LargestProject + `'`, "check:private-projects"},
+		{"person-10 on " + corpus.LargestProject + "'s list", `insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('` + corpus.LargestProject + `', 'person', 'person-10', '{"kind": "user", "id": "person-0"}')`, "check:restricted-reader-reads-one-project"},
+	} {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, c.change); err != nil {
+			t.Fatalf("%s: %v", c.what, err)
+		}
+		if _, n := run(tx, statements[c.row], values); n == nil || *n != 1 {
+			t.Errorf("%s with %s answers %v, want 1", c.row, c.what, n)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindIssueList(corpus, "the test's corpus", mix); err != nil {
+		t.Fatal(err)
+	}
+	a := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, 4)
+	tokens, err := mintTokens(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rt := range mix.Routes {
+		if strings.HasSuffix(rt.Caller, "-changed-after") || strings.Contains(rt.Template, "route_status=") {
+			continue
+		}
+		as := who{person: rt.person}
+		if rt.Identity == identityToken {
+			as = who{token: tokens[issuelistseed.Login(0)]}
+		}
+		path := rt.render(seedIssue{}, "", "")
+		res := a.callForm(ctx, path, as, rt.form)
+		var page struct {
+			Total *int64 `json:"total"`
+		}
+		if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
+			t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
+			continue
+		}
+		if want := count(rt.Caller); *page.Total != want {
+			t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
+		}
 	}
 }
 
@@ -1096,7 +1317,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		t.Errorf("a route that is no form kept %d of the %d decoded bytes (%d counted, %v), want its answer decoded and kept as always", len(res.body), len(listing), res.bytes, res.err)
 	}
 
-	summary := summarizeRequests(recs, 0, 0, 0)
+	summary := summarizeRequests(recs, 0, nil, 0, 0)
 	for _, c := range []struct {
 		caller                         string
 		earlyEnds, transport, failures int
@@ -1272,7 +1493,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 		if !slices.Equal(sent, want) {
 			t.Fatalf("the line sent changed_after %v, want %v: each page's changed_through, the seed cursor first and after the refusal", sent, want)
 		}
-		rs := summarizeRequests(recs, 0, 0, 0).Routes[rt.Name]
+		rs := summarizeRequests(recs, 0, nil, 0, 0).Routes[rt.Name]
 		if rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: 6, Refusals: 1}) || rs.Codes["400 QUERY_KEY_UNKNOWN"] != 1 || rs.TransportErrors != 0 || rs.EarlyEnds != 0 {
 			t.Fatalf("the line's summary is %+v (cursor %+v), want 6 pages, the one refusal of 400 QUERY_KEY_UNKNOWN and no fault", rs, rs.Cursor)
 		}
@@ -1344,7 +1565,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 				t.Errorf("request %d came at the next slot or after it, %v past its own", k, at[k].Sub(slot))
 			}
 		}
-		rs := summarizeRequests(p.reqs.recs.snapshot(), 0, 0, 0).Routes[mix.Routes[0].Name]
+		rs := summarizeRequests(p.reqs.recs.snapshot(), 0, nil, 0, 0).Routes[mix.Routes[0].Name]
 		if rs.Count != len(slots) || rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: len(slots)}) {
 			t.Fatalf("the window recorded %d requests (cursor %+v), want all %d, each a page", rs.Count, rs.Cursor, len(slots))
 		}
@@ -1544,4 +1765,302 @@ func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
 	if read.Profile != "production-at(8751)" || read.Issues != issues || !slices.Equal(read.Projects, corpus.Projects) {
 		t.Errorf("the corpus file names the profile %q of %d issues in %+v, want production-at(8751) of %d in the corpus's %+v", read.Profile, read.Issues, read.Projects, issues, corpus.Projects)
 	}
+}
+
+// TestTheRestrictedReaderSeesItsOneProjectAlone writes the restricted reader (writeRestrictedReader)
+// in a database of its own over three public projects, P01 of 100 issues, P02 of 5 and P03 of
+// none, which a full member, person-0, sees all of, and resolves each person as Dispatch resolves
+// a request in its identity header (access.Resolve of a person and no agent): the reader is a
+// restricted member who sees P02, the smallest project that holds an issue, and no other, while
+// person-0 still sees all three. A reader whose people row is a full member's already, and one
+// whom P01's list names already, each sees more than its project, and is refused, naming what it
+// sees, with nothing written.
+func TestTheRestrictedReaderSeesItsOneProjectAlone(t *testing.T) {
+	ctx := context.Background()
+	db := storetest.Open(t)
+	write := func(statement string) {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	write(`insert into people (email) values ('person-0')`)
+	write(`insert into projects (key, name, default_assignee) values ('P01', 'P01', 'person-0'), ('P02', 'P02', 'person-0'), ('P03', 'P03', 'person-0')`)
+	corpus := issuelistseed.Corpus{Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 100}, {Key: "P02", Issues: 5}, {Key: "P03"}}}
+	sees := func(login string) model.Viewer {
+		t.Helper()
+		viewer, err := access.Resolve(ctx, db.Pool, model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return viewer
+	}
+	written := func() int {
+		t.Helper()
+		var n int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from project_access where principal = $1`, issueListRestrictedReader).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	for _, c := range []struct{ what, before, undo, sees string }{
+		{"a full member's row", `insert into people (email) values ('` + issueListRestrictedReader + `')`,
+			`delete from people where email = '` + issueListRestrictedReader + `'`, "P01, P02, P03"},
+		{"P01's list", `insert into project_access (project_key, principal_kind, principal, added_by) values ('P01', 'person', '` + issueListRestrictedReader + `', '{"kind": "user", "id": "person-0"}')`,
+			`delete from project_access where principal = '` + issueListRestrictedReader + `'`, "P01, P02"},
+	} {
+		write(c.before)
+		listed := written()
+		if _, err := writeRestrictedReader(ctx, db.Pool, corpus); err == nil || !strings.Contains(err.Error(), "sees "+c.sees+",") {
+			t.Errorf("the restricted reader beside %s was written with %v, want a refusal naming %s", c.what, err, c.sees)
+		}
+		if got := written(); got != listed {
+			t.Errorf("the refused write beside %s left %d rows of the reader's on access lists, want %d", c.what, got, listed)
+		}
+		write(c.undo)
+	}
+
+	project, err := writeRestrictedReader(ctx, db.Pool, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project != corpus.Projects[1] {
+		t.Errorf("the restricted reader was given %+v, want P02's %+v", project, corpus.Projects[1])
+	}
+	if reader := sees(issueListRestrictedReader); !reader.Restricted || !slices.Equal(reader.Sees, []string{"P02"}) {
+		t.Errorf("%s resolves as restricted %t seeing %v, want a restricted member seeing P02 alone", issueListRestrictedReader, reader.Restricted, reader.Sees)
+	}
+	if full := sees("person-0"); full.Restricted || !slices.Equal(full.Sees, []string{"P01", "P02", "P03"}) {
+		t.Errorf("person-0 resolves as restricted %t seeing %v, want a full member seeing every project", full.Restricted, full.Sees)
+	}
+}
+
+// TestThePrivateProjectHidesItselfFromTheTokensAlone writes the private project
+// (writePrivateProject) in a database of its own over five public projects, which person-0 owns:
+// P01, the largest, of 4 issues; P02 of 3, P03 of 2 and P04 of 1, each with a root of priority 0
+// that states priority-01; and P05 of 1, alike, the restricted reader's, the last that holds an
+// issue. An issue of P01 with no priority of its own hangs under the root of P02, of P03 and of
+// P05, and none under P04's. The project made private is P03, the smallest under whose issue an
+// issue of P01 both advances priority-01 and resolves priority 0 through it: P04 holds none such,
+// and P05 is the restricted reader's. With P03 private, each of the people's own tokens (an agent
+// credential of person-0 to person-6 that lists no project, as access.Resolve resolves it) sees
+// every project but P03, and person-0, who owns P03, and person-7, alone on its list, each in the
+// identity header, see every project. Each control is refused, naming what its reader sees, with
+// nothing written: person-7 a restricted member, who then sees P03 alone; person-3 a restricted
+// member, whose token then sees nothing; and a corpus whose largest project, P04, hangs under no
+// other project's issue.
+func TestThePrivateProjectHidesItselfFromTheTokensAlone(t *testing.T) {
+	ctx := context.Background()
+	db := storetest.Open(t)
+	write := func(statement string) {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	write(`insert into people (email) select 'person-' || n from generate_series(0, 7) n`)
+	write(`insert into projects (key, name, default_assignee) values ('P01', 'P01', 'person-0'), ('P02', 'P02', 'person-0'),
+		('P03', 'P03', 'person-0'), ('P04', 'P04', 'person-0'), ('P05', 'P05', 'person-0')`)
+	write(`insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('priority', 'priority-01', 'priority', 'project', 'live',
+			'{"description": "What priority-01 is for.", "owner": "person-0", "rank": "s01", "title": "Priority 01"}',
+			now(), '{"kind": "user", "id": "person-0"}', 0)`)
+	write(`insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, priority)
+		select v.key, split_part(v.key, '-', 1), split_part(v.key, '-', 2)::int, 'Issue ' || v.key, 'todo',
+			'{"kind": "user", "id": "person-0"}', 'r' || split_part(v.key, '-', 2), v.parent, v.priority
+		from (values ('P02-1', null, 0), ('P02-2', null, null), ('P02-3', null, null), ('P03-1', null, 0), ('P03-2', null, null),
+			('P04-1', null, 0), ('P05-1', null, 0), ('P01-1', 'P02-1', null), ('P01-2', 'P03-1', null), ('P01-3', 'P05-1', null),
+			('P01-4', null, null)) v (key, parent, priority)`)
+	write(`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'issue', s.key, 'advances', 'priority', 'priority-01', now(), '{"kind": "user", "id": "person-0"}', 0, true
+		from unnest(array['P02-1', 'P03-1', 'P04-1', 'P05-1']) as s (key)`)
+	corpus := issuelistseed.Corpus{
+		Projects:       []issuelistseed.ProjectSize{{Key: "P01", Issues: 4}, {Key: "P02", Issues: 3}, {Key: "P03", Issues: 2}, {Key: "P04", Issues: 1}, {Key: "P05", Issues: 1}},
+		LargestProject: "P01",
+		Priorities:     []issuelistseed.PriorityList{{ID: "priority-01"}},
+		PinnedBy:       issuelistseed.Login(0),
+	}
+	sees := func(actor model.Actor) []string {
+		t.Helper()
+		viewer, err := access.Resolve(ctx, db.Pool, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return viewer.Sees
+	}
+	nothingWritten := func(what string) {
+		t.Helper()
+		var private, listed int
+		if err := db.Pool.QueryRow(ctx, `select (select count(*) from projects where visibility <> 'public'), (select count(*) from project_access)`).
+			Scan(&private, &listed); err != nil {
+			t.Fatal(err)
+		}
+		if private != 0 || listed != 0 {
+			t.Errorf("the refused write beside %s left %d private projects and %d access list rows, want none", what, private, listed)
+		}
+	}
+
+	for _, c := range []struct{ what, before, undo, sees string }{
+		{"person-7 a restricted member", `update people set member_kind = 'restricted' where email = 'person-7'`,
+			`update people set member_kind = 'full' where email = 'person-7'`, "person-7 in the identity header sees P03,"},
+		{"person-3 a restricted member", `update people set member_kind = 'restricted' where email = 'person-3'`,
+			`update people set member_kind = 'full' where email = 'person-3'`, "person-3's own token sees ,"},
+	} {
+		write(c.before)
+		if _, err := writePrivateProject(ctx, db.Pool, corpus); err == nil || !strings.Contains(err.Error(), c.sees) {
+			t.Errorf("the private project beside %s was written with %v, want a refusal naming %q", c.what, err, c.sees)
+		}
+		nothingWritten(c.what)
+		write(c.undo)
+	}
+	under := corpus
+	under.LargestProject = "P04"
+	if _, err := writePrivateProject(ctx, db.Pool, under); err == nil || !strings.Contains(err.Error(), "an issue of P04") {
+		t.Errorf("a private project over a largest project under no other's issue was written with %v, want a refusal naming P04", err)
+	}
+	nothingWritten("a largest project under no other's issue")
+
+	project, err := writePrivateProject(ctx, db.Pool, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project != corpus.Projects[2] {
+		t.Errorf("the private project is %+v, want P03's %+v", project, corpus.Projects[2])
+	}
+	every, others := []string{"P01", "P02", "P03", "P04", "P05"}, []string{"P01", "P02", "P04", "P05"}
+	for n := range routePeople {
+		owner := routePerson(n)
+		if got := sees(model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{}}); !slices.Equal(got, others) {
+			t.Errorf("%s's own token sees %v, want every project but P03, %v", owner, got, others)
+		}
+	}
+	for _, login := range []string{issuelistseed.Login(0), v2EveryProjectReader.person} {
+		if got := sees(model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}}); !slices.Equal(got, every) {
+			t.Errorf("%s in the identity header sees %v, want every project, %v", login, got, every)
+		}
+	}
+	var listed []string
+	if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(principal order by principal), '{}') from project_access where project_key = 'P03'`).Scan(&listed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(listed, []string{v2EveryProjectReader.person}) {
+		t.Errorf("P03's list names %v, want %s alone", listed, v2EveryProjectReader.person)
+	}
+}
+
+// TestTheV2TotalsCompareEachPagesTotalWithItsFormsCount holds the totals after c-v2-tenfold's
+// window (loadgen issue-list-totals over the pages that job/issue-list-run.sh's v2_totals read): a
+// page is equal where it answered 200 with a total that is its form's count by SQL, null for a
+// changed_after form, whose count is null; a form passes when it read a page and the first page past
+// its end, and every page it read is equal. The control, a form of 1,234 issues whose three pages
+// and the page past its end (offset 1,250) each answered 1,234, and a changed_after form whose
+// pages and the page past its end each answered a null total, passes. A form one of whose pages
+// answered 1,000 (the count-cap build's total), a page answered 500, a page that gave no total, a
+// changed_after page that answered a number, a page past the end that gave no total, a form that
+// did not read the page past its end and a form that read no page each fail, and the table names
+// the totals and statuses each form answered and whether it read the page past its end.
+func TestTheV2TotalsCompareEachPagesTotalWithItsFormsCount(t *testing.T) {
+	page := func(form string, k, offset int, pastEnd bool, status int, count string, total string) string {
+		line := fmt.Sprintf(`{"form": %q, "page": %d, "position": "%d", "path": "/api/v2/issues?limit=250&offset=%d", "past_end": %t, "status": %d, "count": %s, "items": 250, "changed_through": null, "changed_complete": null, "error_code": null`,
+			form, k, offset, offset, pastEnd, status, count)
+		if total != "" {
+			line += `, "has_total": true, "total": ` + total
+		} else {
+			line += `, "has_total": false, "total": null`
+		}
+		return line + "}"
+	}
+	control := []string{
+		page("v2-plain", 0, 0, false, 200, "1234", "1234"), page("v2-plain", 1, 250, false, 200, "1234", "1234"), page("v2-plain", 2, 1000, false, 200, "1234", "1234"),
+		page("v2-plain", 3, 1250, true, 200, "1234", "1234"),
+		page("v2-changed-after", 0, 0, false, 200, "null", "null"), page("v2-changed-after", 1, 250, false, 200, "null", "null"),
+		page("v2-changed-after", 2, 500, true, 200, "null", "null"),
+	}
+	forms := []string{"v2-plain", "v2-changed-after"}
+	totalsOf := func(t *testing.T, forms []string, pages []string) ([]formTotals, string) {
+		t.Helper()
+		dir := t.TempDir()
+		var formLines []string
+		for _, f := range forms {
+			formLines = append(formLines, fmt.Sprintf(`{"form": %q, "rate": 1, "path": "/api/v2/issues?limit=250"}`, f))
+		}
+		formsPath, pagesPath := filepath.Join(dir, "forms.jsonl"), filepath.Join(dir, "pages.jsonl")
+		for path, lines := range map[string][]string{formsPath: formLines, pagesPath: pages} {
+			if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		totals, err := issueListTotals(formsPath, pagesPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var md markdown
+		writeIssueListTotals(&md, totals)
+		return totals, md.String()
+	}
+	t.Run("the control: every page's total its form's count", func(t *testing.T) {
+		totals, table := totalsOf(t, forms, control)
+		if len(totals) != 2 || totals[0].Form != "v2-plain" || totals[1].Form != "v2-changed-after" {
+			t.Fatalf("the totals are %+v, want v2-plain and v2-changed-after in the mix's order", totals)
+		}
+		for _, f := range totals {
+			if !f.Pass || f.PagesRead != f.PagesEqual || f.PagesRead == 0 || !f.PastEnd {
+				t.Errorf("the form %s read %d pages, %d equal, the page past its end %v, pass %v, want every page equal, that page read and a pass", f.Form, f.PagesRead, f.PagesEqual, f.PastEnd, f.Pass)
+			}
+		}
+		for _, want := range []string{"| v2-plain | 1234 | 4 | 4 | read | 1234 | 200 | pass |", "| v2-changed-after | null | 3 | 3 | read | null | 200 | pass |"} {
+			if !strings.Contains(table, want) {
+				t.Errorf("the table lacks %q:\n%s", want, table)
+			}
+		}
+	})
+	for _, c := range []struct {
+		name, form string
+		k          int
+		page       string
+		row        string
+	}{
+		{"a page whose total is capped at 1,000", "v2-plain", 1, page("v2-plain", 1, 250, false, 200, "1234", "1000"), "| v2-plain | 1234 | 4 | 3 | read | 1000, 1234 | 200 | FAIL |"},
+		{"a page answered 500", "v2-plain", 1, page("v2-plain", 1, 250, false, 500, "1234", ""), "| v2-plain | 1234 | 4 | 3 | read | null, 1234 | 200, 500 | FAIL |"},
+		{"a page with no total", "v2-plain", 1, page("v2-plain", 1, 250, false, 200, "1234", ""), "| v2-plain | 1234 | 4 | 3 | read | null, 1234 | 200 | FAIL |"},
+		{"a changed_after page with a total", "v2-changed-after", 1, page("v2-changed-after", 1, 250, false, 200, "null", "17"), "| v2-changed-after | null | 3 | 2 | read | null, 17 | 200 | FAIL |"},
+		{"the page past the end with no total", "v2-plain", 3, page("v2-plain", 3, 1250, true, 200, "1234", ""), "| v2-plain | 1234 | 4 | 3 | read | null, 1234 | 200 | FAIL |"},
+		{"no page past the end", "v2-plain", 3, page("v2-plain", 3, 750, false, 200, "1234", "1234"), "| v2-plain | 1234 | 4 | 4 | not read | 1234 | 200 | FAIL |"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var pages []string
+			for _, p := range control {
+				var k struct {
+					Form string `json:"form"`
+					Page int    `json:"page"`
+				}
+				if err := json.Unmarshal([]byte(p), &k); err != nil {
+					t.Fatal(err)
+				}
+				if k.Form == c.form && k.Page == c.k {
+					p = c.page
+				}
+				pages = append(pages, p)
+			}
+			totals, table := totalsOf(t, forms, pages)
+			for _, f := range totals {
+				if f.Pass == (f.Form == c.form) {
+					t.Errorf("the form %s passes %v, want only %s failing", f.Form, f.Pass, c.form)
+				}
+			}
+			if !strings.Contains(table, c.row) {
+				t.Errorf("the table lacks %q:\n%s", c.row, table)
+			}
+		})
+	}
+	t.Run("a form that read no page", func(t *testing.T) {
+		totals, table := totalsOf(t, append(slices.Clone(forms), "v2-status"), control)
+		if f := totals[2]; f.Form != "v2-status" || f.Pass || f.PagesRead != 0 {
+			t.Errorf("the form v2-status is %+v, want no page read and no pass", f)
+		}
+		if want := "| v2-status | null | 0 | 0 | not read |  |  | FAIL |"; !strings.Contains(table, want) {
+			t.Errorf("the table lacks %q:\n%s", want, table)
+		}
+	})
 }

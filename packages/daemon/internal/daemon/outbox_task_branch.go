@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -34,21 +35,11 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 	return github, repo, nil
 }
 
-// taskBranch makes the GitHub branch of the row's task (record.PlanTask.BranchOf) start from the
-// work of the tasks it needs. A task that needs none starts at the default branch the issue's
-// record names; one that needs some starts at the head of its first need's branch, in the order of
-// its needs. Each need is then merged into the branch in that order (ghbranch.Merge), whether the
-// row created the branch or GitHub had it: a branch GitHub has keeps its head, so the row joins
-// each need whose head the branch does not hold, a need a later version gave the task among them,
-// and GitHub answers a need the branch holds with nothing to merge, which moves no ref, so a row
-// that runs again changes nothing. A merge GitHub refuses as a conflict is no refusal: the branch
-// stands on the needs that joined, and the id of each need that conflicted is written on the
-// task's row (record.Store.SetJoinConflicts), in place of what an earlier row wrote, once the task
-// is judged again as the row read it (writeJoinConflicts). Every other answer GitHub gives fails
-// the row, which runs again on its backoff: a need whose branch GitHub does not have among them.
-// No start waits for the row (record.TaskBranch). A row of a task its plan no longer holds, of a
-// generation the issue has left, or of a tree that lingers finishes without acting, as
-// issueBranch's does.
+// taskBranch creates the task's branch from the default branch or its needs.
+// Two or more needs are joined on a separate branch so the task's own work
+// stays out of the join. An existing task branch keeps its own commits.
+// The row records the needs that conflicted and retries other GitHub errors.
+// Rows for earlier generations, removed tasks or lingering trees do nothing.
 func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -160,13 +151,9 @@ func sameJoin(now, joined record.PlanTask) bool {
 	return now.Branch == joined.Branch && now.PlanVersion == joined.PlanVersion && slices.Equal(now.Needs, joined.Needs)
 }
 
-// joinBranch makes branch of issue on GitHub at the head of the first of needs, or at the issue's
-// default branch where it needs none, unless GitHub has it, and merges each of needs into it in
-// order, with the message `<KEY>: join the work of task <id>`, as branchClient makes each write of
-// a branch, within branchRowTimeout. The create passes the ref name, and each merge its message,
-// through the deployment's private-name rules first (privateNameRules), as the issue branch's
-// create does (createBranch). It answers the id of each need whose merge GitHub refused as a
-// conflict, nil for none.
+// joinBranch joins needs onto branch, or onto a join branch (<branch><JoinBranchSuffix>) when two
+// or more needs are joined, and incorporates that join branch into branch. A need's merge conflict
+// is returned by task ID.
 func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
@@ -174,22 +161,38 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 	if err != nil {
 		return nil, err
 	}
+	onto := branch
+	if len(needs) > 1 {
+		onto += claim.JoinBranchSuffix
+	}
 	base := issue.DefaultBranch
 	if len(needs) > 0 {
 		base = needs[0].BranchOf(issue.Key)
 	}
-	if err := ghbranch.Create(ctx, github, repo, branch, base, r.privateNameRules); err != nil {
+	if err := ghbranch.Create(ctx, github, repo, onto, base, r.privateNameRules); err != nil {
 		return nil, err
 	}
 	var conflicts []string
 	for _, need := range needs {
 		message := fmt.Sprintf("%s: join the work of task %s", issue.Key, need.Task)
-		joined, err := ghbranch.Merge(ctx, github, repo, branch, need.BranchOf(issue.Key), message, r.privateNameRules)
+		joined, err := ghbranch.Merge(ctx, github, repo, onto, need.BranchOf(issue.Key), message, r.privateNameRules)
 		if err != nil {
 			return nil, err
 		}
 		if joined == ghbranch.MergeConflict {
 			conflicts = append(conflicts, need.Task)
+		}
+	}
+	if onto != branch {
+		if err := ghbranch.Create(ctx, github, repo, branch, onto, r.privateNameRules); err != nil {
+			return nil, err
+		}
+		result, err := ghbranch.Merge(ctx, github, repo, branch, onto, fmt.Sprintf("%s: merge the joined needs", issue.Key), r.privateNameRules)
+		if err != nil {
+			return nil, err
+		}
+		if result == ghbranch.MergeConflict {
+			return nil, fmt.Errorf("merge the join branch %s into %s: GitHub reported a conflict", onto, branch)
 		}
 	}
 	return conflicts, nil

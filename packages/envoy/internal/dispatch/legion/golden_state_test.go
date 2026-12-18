@@ -1,9 +1,5 @@
 package legion
 
-//ci:reads packages/contracts/fixtures/daemon-api/state.json os.ReadFile (daemonAPIFixture, ../../../../contracts/fixtures/daemon-api): the state document the daemon's own internal/daemon/state_fixtures_test.go writes, which a whole read's decode must read
-//ci:reads packages/contracts/fixtures/daemon-api/observed-state.json os.ReadFile (daemonAPIFixture, ../../../../contracts/fixtures/daemon-api): the observed view the daemon's own internal/api/state_golden_test.go writes from state.json, which a whole read's decode must read
-//ci:reads packages/contracts/fixtures/daemon-api/state-narrowed-repositories.json TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders os.ReadFile (narrowedStatePath, ../../../../contracts/fixtures/daemon-api): the state the daemon's own internal/api/state_golden_test.go writes for a caller below the P0 start's entry, which a whole read's decode must read to no number of P0 holders
-
 import (
 	"encoding/json"
 	"os"
@@ -71,8 +67,10 @@ func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 // not measured, a board card carries no CI verdict, and no reader is left for the pull request's
 // state.
 func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
+	t.Parallel()
 	for _, golden := range []string{"state.json", "observed-state.json"} {
 		t.Run(golden, func(t *testing.T) {
+			t.Parallel()
 			body, err := os.ReadFile(daemonAPIFixture(golden))
 			if err != nil {
 				t.Fatalf("read the daemon's state golden: %v", err)
@@ -131,6 +129,10 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			fields := map[string]int{}
 			for _, observation := range state.Observations() {
 				fields[observation.Field]++
+				if observation.Field == FieldAdmission {
+					got := goldenAdmission(t, []byte(`{"admission":`+string(observation.Value)+`}`))
+					assertAdmissionRankJSON(t, got["rank"], goldenAdmission(t, body)["rank"])
+				}
 			}
 			for _, field := range []string{FieldAdmission, FieldSettings} {
 				if fields[field] != 1 {
@@ -172,6 +174,7 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 // board's header gives null for it (dispatch://INFRA-5636). The rest of the block still decodes,
 // so what is absent is the number alone.
 func TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders(t *testing.T) {
+	t.Parallel()
 	body, err := os.ReadFile(narrowedStatePath())
 	if err != nil {
 		t.Fatalf("read the daemon's narrowed state golden: %v", err)

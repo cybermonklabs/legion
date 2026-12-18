@@ -1,17 +1,22 @@
 /** What the rows of Dashboard on both pages read it by - today's page
  *  (`e2e/issue-dashboard-today.e2e.ts`) and the new one (`e2e/issue-page-dashboard.e2e.ts`): the
- *  words of its parts, which main the server is, the locators of what waits on the reader, and
- *  the reads R8 names for its first load, told apart from the shell's own. */
+ *  words of its parts, which main the server is, the locators of what waits on the reader, the
+ *  reads R8 names for its first load, told apart from the shell's own, and what the rows that
+ *  press the phase track read before the press. */
 
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   type DashboardSeed,
+  type HandoffPhase,
   type MainHolds,
   mainHolds,
   ROUNDS,
+  type RoundIds,
+  roundSummary,
   type WaitingItem,
 } from "./dashboard-seed";
 import { expect, type Locator, test } from "./test";
-import type { ApiRequest, ApiRequests } from "./traffic";
+import { type ApiRequest, type ApiRequests, expectLoadSettled } from "./traffic";
 
 /** The eight steps of the track, in order (R3). */
 export const STEPS = [
@@ -25,20 +30,33 @@ export const STEPS = [
   "Merging",
 ] as const;
 
-/** The rounds each counted step carries: the seed's handoffs of its phase (R3). */
-const STEP_ROUNDS: Readonly<Partial<Record<(typeof STEPS)[number], number>>> = {
-  Implementing: ROUNDS.implement,
-  Planning: ROUNDS.plan,
-  Reviewing: ROUNDS.review,
-  Testing: ROUNDS.test,
+export type Step = (typeof STEPS)[number];
+
+/** The phase whose handoffs each counted step counts (R3). */
+const STEP_PHASES: Readonly<Partial<Record<Step, HandoffPhase>>> = {
+  Implementing: "implement",
+  Planning: "plan",
+  Reviewing: "review",
+  Testing: "test",
 };
+
+/** The rounds each step carries: the seed's handoffs of its phase (R3), none for a step that
+ *  takes no handoff. */
+function roundsOf(step: Step): number {
+  const phase = STEP_PHASES[step];
+  return phase === undefined ? 0 : ROUNDS[phase];
+}
 
 /** Each step of the track as it reads over the seed's rounds (`writeRounds`): its name, and the
  *  count of its rounds where it has any. */
 export const STEP_ROWS: readonly RegExp[] = STEPS.map((step) => {
-  const rounds = STEP_ROUNDS[step] ?? 0;
+  const rounds = roundsOf(step);
   return new RegExp(rounds === 0 ? `^${step}$` : `^${step}\\s*${rounds}$`);
 });
+
+/** The steps the seed's rounds make links, in the track's order: each counted step with a round,
+ *  which leaves Reviewing out. */
+export const LINKED_STEPS: readonly Step[] = STEPS.filter((step) => roundsOf(step) > 0);
 
 /** The role words of each claim state (R7): any other state reads "in another state", and a
  *  `retired` claim is not listed. */
@@ -123,7 +141,7 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
  *  its open asks, its handoffs, its Legion state, the reader's unread replies of the issue with
  *  no `limit`, the own route of each thread drawn, the decisions and the Changes' comments of
  *  the decisions document, the results and the coverage, the batched reference targets, and a
- *  picture's version with the summary. Where dispatch://INFRA-1253 is on main, its tree read. R8
+ *  picture's version with the summary. Where main holds the tree read, the issue's tree. R8
  *  names one set of reads for both pages. */
 export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boolean {
   if (method !== "GET") return false;
@@ -186,4 +204,166 @@ export function beyondShell(
   return requests.filter(
     (sent) => !shellRoutes.has(routeOf(sent)) && !shellPolls.has(routeOf(sent))
   );
+}
+
+/** The link of `step` in the phase track `track`, by its name, which its count follows. */
+export function phaseLink(track: Locator, step: Step): Locator {
+  return track.getByRole("link", { name: new RegExp(`^${step}\\b`) });
+}
+
+/** The phase track's region inside `view`, Dashboard's own view or the page that holds it, once
+ *  it draws the eight steps with the seed's rounds (`STEP_ROWS`), failing the row where Dashboard
+ *  draws no track. */
+export async function roundsTrack(view: Locator): Promise<Locator> {
+  const track = view.getByRole("region", { exact: true, name: "Phase" });
+  await expect(track, "Dashboard draws no phase track").toBeVisible();
+  await expect(track.getByRole("listitem")).toHaveText(STEP_ROWS);
+  return track;
+}
+
+/** The handoffs `rounds` holds of `step`'s phase, oldest first: none for a step that takes no
+ *  handoff. */
+function idsOf(rounds: RoundIds, step: Step): readonly string[] {
+  const phase = STEP_PHASES[step];
+  return phase === undefined ? [] : rounds[phase];
+}
+
+/** The newest of the handoffs `rounds` holds of `step`'s phase: the last `writeRounds` wrote. */
+export function newestOf(rounds: RoundIds, step: Step): string {
+  const id = idsOf(rounds, step).at(-1);
+  if (id === undefined) throw new Error(`the seed wrote no handoff of ${step}`);
+  return id;
+}
+
+/** Every handoff `rounds` holds of `step`'s phase but the newest, oldest first. */
+export function olderOf(rounds: RoundIds, step: Step): readonly string[] {
+  return idsOf(rounds, step).slice(0, -1);
+}
+
+/** Fails unless `reads`, watched from the navigation until the load settled, sent each read of
+ *  issue `key` - `/api/v1/issues/<key>` and every address under it - exactly once, counted by
+ *  method and by path with its query, and unless the read of the issue's handoffs is among them.
+ *  It counts HTTP requests alone: a frame of the live socket is no request. */
+function expectIssueReadsOnce(reads: ApiRequests, key: string): void {
+  const issue = `/api/v1/issues/${key}`;
+  const sent = new Map<string, number>();
+  for (const read of reads.requests) {
+    const { pathname } = new URL(read.path, "http://dashboard");
+    if (pathname !== issue && !pathname.startsWith(`${issue}/`)) continue;
+    const group = `${read.method} ${read.path}`;
+    sent.set(group, (sent.get(group) ?? 0) + 1);
+  }
+  for (const [group, count] of sent) {
+    expect(count, `${group} was sent ${count} times, not once`).toBe(1);
+  }
+  expect([...sent.keys()], `GET ${issue}/handoffs was not sent`).toContain(`GET ${issue}/handoffs`);
+}
+
+/** Fails unless `view`, Dashboard's own view, shows the handoffs of `rounds` only as the counts
+ *  and the links of its phase track `track`: it draws no seeded handoff's summary
+ *  (`roundSummary`), each of its links to a handoff's address is a link of the track, and its
+ *  HTML, read with the `href` of each of the track's links left out, names no handoff but the
+ *  newest of each phase. The track's addresses are `expectPhaseLinks`' to read. */
+async function expectNoHandoffList(
+  view: Locator,
+  track: Locator,
+  key: string,
+  rounds: RoundIds
+): Promise<void> {
+  for (const phase of (Object.keys(rounds) as HandoffPhase[]).filter(
+    (phase) => rounds[phase].length > 0
+  )) {
+    await expect(view, `Dashboard draws the summary of a ${phase} handoff`).not.toContainText(
+      roundSummary(key, phase)
+    );
+  }
+  const region = await track.elementHandle();
+  const read = await view.evaluate((root, phaseTrack) => {
+    const links = [...root.querySelectorAll("a")];
+    const copy = root.cloneNode(true) as Element;
+    const copies = [...copy.querySelectorAll("a")];
+    for (const [index, link] of links.entries()) {
+      if (phaseTrack.contains(link)) copies[index]?.removeAttribute("href");
+    }
+    return {
+      html: copy.outerHTML,
+      outside: links
+        .filter((link) => link.matches('[href*="/handoffs/"]') && !phaseTrack.contains(link))
+        .map((link) => link.getAttribute("href") ?? ""),
+    };
+  }, region);
+  expect(read.outside, "Dashboard links a handoff outside the phase track").toEqual([]);
+  expect(
+    STEPS.flatMap((step) => olderOf(rounds, step)).filter((id) => read.html.includes(id)),
+    "Dashboard names a handoff older than its phase's newest"
+  ).toEqual([]);
+}
+
+/** Fails unless each step of `LINKED_STEPS` - Planning, Implementing and Testing - is a link of
+ *  the phase track `track`, in that order, each failure naming its step: a track that draws no
+ *  link fails on Planning. */
+export async function expectLinkedSteps(track: Locator): Promise<void> {
+  for (const step of LINKED_STEPS) {
+    await expect(phaseLink(track, step), `${step} is no link to its newest handoff`).toHaveCount(1);
+  }
+}
+
+/**
+ * Fails unless the phase track `track` links each step of `LINKED_STEPS` to the newest handoff
+ * `rounds` holds of its phase, `/issues/<key>/handoffs/<id>` with `search` after it, and nothing
+ * else: Reviewing, which has no round, and the four steps that take no handoff are neither a link
+ * nor a button, and the track holds no other link. It reads, in order, that each step is a link
+ * (`expectLinkedSteps`), then each link's address, Implementing's first: its phase has the most
+ * rounds of the three, so a link to any of its handoffs but the newest fails there.
+ */
+async function expectPhaseLinks(
+  track: Locator,
+  key: string,
+  rounds: RoundIds,
+  search = ""
+): Promise<void> {
+  await expectLinkedSteps(track);
+  const mostRoundsFirst = [...LINKED_STEPS].sort(
+    (one, other) => idsOf(rounds, other).length - idsOf(rounds, one).length
+  );
+  for (const step of mostRoundsFirst) {
+    await expect(
+      phaseLink(track, step),
+      `${step}'s link is not the address of its newest handoff`
+    ).toHaveAttribute(
+      "href",
+      `${buildIssuePath({ handoffId: newestOf(rounds, step), key, kind: "handoff" })}${search}`
+    );
+  }
+  for (const step of STEPS.filter((one) => !LINKED_STEPS.includes(one))) {
+    const item = track.getByRole("listitem").filter({ hasText: new RegExp(`^${step}\\b`) });
+    await expect(item, `the phase track draws no ${step}`).toHaveCount(1);
+    await expect(item.getByRole("link"), `${step} is a link`).toHaveCount(0);
+    await expect(item.getByRole("button"), `${step} is a button`).toHaveCount(0);
+  }
+  await expect(
+    track.getByRole("link"),
+    "the phase track holds a link beside Planning's, Implementing's and Testing's"
+  ).toHaveCount(LINKED_STEPS.length);
+}
+
+/** The phase track of `view`, Dashboard's own view, once a row that presses it has read what it
+ *  reads before the press, in this order: the track drawn with the seed's rounds
+ *  (`roundsTrack`), the load settled (`expectLoadSettled`), each read of issue `key` sent once
+ *  (`expectIssueReadsOnce`), the handoffs of `rounds` shown only as the track's counts and links
+ *  (`expectNoHandoffList`), and each link the address of its phase's newest handoff with `search`
+ *  after it (`expectPhaseLinks`). */
+export async function trackBeforePress(
+  view: Locator,
+  reads: ApiRequests,
+  key: string,
+  rounds: RoundIds,
+  search = ""
+): Promise<Locator> {
+  const track = await roundsTrack(view);
+  await expectLoadSettled(reads);
+  expectIssueReadsOnce(reads, key);
+  await expectNoHandoffList(view, track, key, rounds);
+  await expectPhaseLinks(track, key, rounds, search);
+  return track;
 }

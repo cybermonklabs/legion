@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -437,19 +438,21 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 	}
 }
 
-// AccessTree holds its tree of 900 issues 6 levels deep under one root, part of it in the private
-// project, a visible issue under a hidden one, a chain of refs.IssueDepthCap links and no deeper,
-// a leaf and an issue with no event, and its private project's access as the access package
-// stores it.
+// AccessTree holds its tree of 903 issues 6 levels deep under one root, part of it in the private
+// project, a visible issue under a hidden one, the two chains through the private project with
+// the priorities its corpus names, the stating child under the hidden middle with its own priority
+// and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
+// links and no deeper, the two roots blocked across into the private project, a leaf and an issue
+// with no event, and its private project's access as the access package stores it.
 //
 // Not parallel: it logs how long the seed took, as Production's test does.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	database, corpus := seeded(t, AccessTree)
 	projects := corpus.ProjectKeys()
-	if got, depth := below(t, database, corpus.Root); got != 900 || depth != 6 {
-		t.Errorf("%s has %d issues below it, the deepest %d levels down, want 900 and 6", corpus.Root, got, depth)
+	if got, depth := below(t, database, corpus.Root); got != accessTreeIssues+3 || depth != 6 {
+		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and 6", corpus.Root, got, depth, accessTreeIssues+3)
 	}
-	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < 100 || inPrivate >= 900 {
+	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < 100 || inPrivate >= accessTreeIssues {
 		t.Errorf("%d of the tree's issues are in %s, want a part of it", inPrivate, corpus.PrivateProject)
 	}
 	var visibility, owner string
@@ -483,6 +486,81 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 		where m.key = $1 and c.key = $2 and m.project_key = $3 and p.project_key = $4 and c.project_key = $4`,
 		corpus.HiddenMiddle, corpus.VisibleChild, corpus.PrivateProject, corpus.PublicProject); hidden != 1 {
 		t.Errorf("%s is not an issue of %s between a parent and a child %s of %s", corpus.HiddenMiddle, corpus.PrivateProject, corpus.VisibleChild, corpus.PublicProject)
+	}
+	for _, link := range []struct {
+		key, parent, project string
+		priority             *int16
+	}{
+		{corpus.HiddenMiddle, corpus.AboveHidden, corpus.PrivateProject, new(accessHiddenMiddlePriority)},
+		{corpus.VisibleChild, corpus.HiddenMiddle, corpus.PublicProject, nil},
+		{corpus.VisibleGrandchild, corpus.VisibleChild, corpus.PublicProject, nil},
+		{corpus.HiddenLink, corpus.PriorityTop, corpus.PrivateProject, nil},
+		{corpus.BelowHiddenLink, corpus.HiddenLink, corpus.PublicProject, nil},
+		{corpus.UnderBelowHiddenLink, corpus.BelowHiddenLink, corpus.PublicProject, nil},
+		{corpus.StatingChild, corpus.HiddenMiddle, corpus.PublicProject, new(accessStatingChildPriority)},
+		{corpus.BelowStatingChild, corpus.StatingChild, corpus.PublicProject, nil},
+		{corpus.RestatingChild, corpus.HiddenLink, corpus.PublicProject, nil},
+	} {
+		var parent, project string
+		var priority *int16
+		if err := database.Pool.QueryRow(context.Background(), `select parent_key, project_key, priority from issues where key = $1`, link.key).Scan(&parent, &project, &priority); err != nil {
+			t.Fatalf("read %s: %v", link.key, err)
+		}
+		if parent != link.parent || project != link.project || (priority == nil) != (link.priority == nil) || (priority != nil && *priority != *link.priority) {
+			t.Errorf("%s is under %s in %s with priority %v, want under %s in %s with %v", link.key, parent, project, priority, link.parent, link.project, link.priority)
+		}
+	}
+	if top := number(t, database, "the priority top's own priority", `select count(*) from issues where key = $1 and project_key = $2 and priority = $3`,
+		corpus.PriorityTop, corpus.PublicProject, accessPriorityTopPriority); top != 1 {
+		t.Errorf("%s is not an issue of %s with priority %d of its own", corpus.PriorityTop, corpus.PublicProject, accessPriorityTopPriority)
+	}
+	for _, stated := range []struct {
+		key      string
+		priority []string
+	}{
+		{corpus.Root, nil},
+		{corpus.AboveHidden, []string{"access-01"}},
+		{corpus.PriorityTop, []string{"access-01"}},
+		{corpus.HiddenMiddle, nil},
+		{corpus.HiddenLink, []string{"access-03"}},
+		{corpus.VisibleChild, nil},
+		{corpus.BelowHiddenLink, nil},
+		{corpus.StatingChild, []string{"access-02"}},
+		{corpus.BelowStatingChild, nil},
+		{corpus.RestatingChild, []string{"access-01"}},
+	} {
+		var priorities []string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(array_agg(to_id order by to_id), '{}') from priority_tuples
+			where from_kind = 'issue' and from_id = $1 and kind = 'advances' and asserted`, stated.key).Scan(&priorities); err != nil {
+			t.Fatalf("read the advances relations of %s: %v", stated.key, err)
+		}
+		if !slices.Equal(priorities, stated.priority) {
+			t.Errorf("%s states advances %v, want %v", stated.key, priorities, stated.priority)
+		}
+	}
+	for _, blocked := range []struct {
+		key      string
+		blockers []string
+	}{
+		{corpus.BlockedByHidden, []string{corpus.HiddenMiddle}},
+		{corpus.BlockedThrice, []string{corpus.HiddenMiddle, corpus.AboveHidden, corpus.PriorityTop}},
+	} {
+		var blockers []string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(array_agg(l.target_key order by l.target_key), '{}') from issue_links l where l.issue_key = $1 and l.kind = 'blocked_by'`,
+			blocked.key).Scan(&blockers); err != nil {
+			t.Fatalf("read the blockers of %s: %v", blocked.key, err)
+		}
+		want := slices.Sorted(slices.Values(blocked.blockers))
+		if !slices.Equal(blockers, want) {
+			t.Errorf("%s is blocked by %v, want %v", blocked.key, blockers, want)
+		}
+		if root := number(t, database, "the blocked root", `
+			select count(*) from issues i where i.key = $1 and i.project_key = $2 and i.parent_key is null
+			  and not exists (select 1 from issues c where c.parent_key = i.key)`, blocked.key, corpus.PublicProject); root != 1 {
+			t.Errorf("%s is not a root of %s with no child", blocked.key, corpus.PublicProject)
+		}
 	}
 	if depth, top := above(t, database, corpus.ThreeBelowRoot); depth != 3 || top != corpus.Root {
 		t.Errorf("%s is %d levels below %s, want 3 below %s", corpus.ThreeBelowRoot, depth, top, corpus.Root)
@@ -543,5 +621,22 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 	if _, err := Seed(context.Background(), database.Pool, Scale(maxRankedNumber+1)); err == nil {
 		t.Errorf("Seed wrote Scale(%d), whose ranks would not keep their numbers' order", maxRankedNumber+1)
+	}
+}
+
+// The seed leaves no task progress for Dispatch's boot to write. The boot's reconciliation
+// (docs.Service.RunTaskProgressReconciliation) counts again and writes every issue its drift
+// predicate (docs.TaskProgressDrift) takes, and after Seed of AccessTree that predicate takes none
+// of the corpus's issues, as on a deployment that has booted once. With the three columns left
+// null, every issue drifted, and every boot of a fresh copy of the corpus wrote every issue again.
+//
+// Not parallel: seeded logs how long the seed took, as for each profile's test.
+func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
+	database, corpus := seeded(t, AccessTree)
+	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
+		t.Fatalf("the database holds %d issues, the corpus says %d, so the count below decides nothing", issues, corpus.Issues)
+	}
+	if drifted := number(t, database, "the issues whose task progress drifts", `select count(*) from issues i where `+docs.TaskProgressDrift); drifted != 0 {
+		t.Errorf("%d of the corpus's %d issues hold task progress the boot's reconciliation writes again, want none", drifted, corpus.Issues)
 	}
 }

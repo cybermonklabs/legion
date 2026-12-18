@@ -80,8 +80,9 @@ func (r *issueListRowV2) targets(leading ...any) []any {
 	return append(r.issueSummaryRow.targets(leading...), &r.lastEventID)
 }
 
-func (r *issueListRowV2) resolve() (issueListItemV2, error) {
-	summary, err := r.issueSummaryRow.resolve()
+// resolve answers the row as an item, decoding each actor through actors, the page's cache.
+func (r *issueListRowV2) resolve(actors actorDecodeCache) (issueListItemV2, error) {
+	summary, err := r.resolveWith(actors)
 	if err != nil {
 		return issueListItemV2{}, err
 	}
@@ -174,15 +175,18 @@ func v2IssueFilterTermsForms(filtered bool) []v2IssueFilterTerms {
 // order. A plain set's other texts are the page's keys (keys) and their count (count), and index
 // marks the two of them (issuePlainIndexListingV2Query), and the index form of a plain first page's
 // key statement (issuePlainIndexContinuedV2Query), that read only the columns the list's order
-// indexes hold; a filtered set's other text is its page (paged). continued is the key statement of
-// a first page with continuation=true (dispatch://INFRA-7641), which reads the list's keys once:
-// for the plain set across every project and over one project (ProjectScan), the index form plus
-// each form of the filter terms (terms, v2IssueFilterTermsForms), pinned or not, and for each set
-// with ancestor= or key= each form of the filter terms, pinned or not, each answering the page's
-// keys and the count and keeping the list where more keys stand than the page takes; and with
-// routes its routes form, which reads the keys and routes of a route_status read's candidates and
-// writes nothing (issueContinuedListingV2Query). keptKeys is the statement that keeps the keys a
-// route_status read's roster chose (issueRouteStatusContinuedV2Query).
+// indexes hold; a filtered set's other text is its page (paged). stored marks the plain keys and
+// count that read priority= and advances= from priority_members and issue_resolved
+// (issueChainFilterTermsV2Stored), and counted the plain keys that count every issue the filters
+// keep beside the page. continued is the key statement of a first page with continuation=true
+// (dispatch://INFRA-7641), which reads the list's keys once: for the plain set across every
+// project and over one project (ProjectScan), the index form plus each form of the filter terms
+// (terms, v2IssueFilterTermsForms), pinned or not, and for each set with ancestor= or key= each
+// form of the filter terms, pinned or not, each answering the page's keys and the count and
+// keeping the list where more keys stand than the page takes; and with routes its routes form,
+// which reads the keys and routes of a route_status read's candidates and writes nothing
+// (issueContinuedListingV2Query). keptKeys is the statement that keeps the keys a route_status
+// read's roster chose (issueRouteStatusContinuedV2Query).
 type v2IssueListTextKey struct {
 	filters   v2IssueFilterSet
 	pinned    bool
@@ -190,6 +194,8 @@ type v2IssueListTextKey struct {
 	examined  bool
 	count     bool
 	index     bool
+	stored    bool
+	counted   bool
 	continued bool
 	terms     v2IssueFilterTerms
 	keptKeys  bool
@@ -208,6 +214,12 @@ func (k v2IssueListTextKey) name() string {
 	}
 	if k.index {
 		name += "_index"
+	}
+	if k.stored {
+		name += "_stored"
+	}
+	if k.counted {
+		name += "_counted"
 	}
 	switch {
 	case k.continued:
@@ -237,12 +249,191 @@ func (k v2IssueListTextKey) name() string {
 // access.VisibilityArgument(viewer), the parameter after the filters' (issuePlainFiltersV2).
 var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$19")
 
-// issuePriorityFilterTermsV2WithAccess are the plain /api/v2 texts' priority terms: the priority
-// filter's terms over the /api/v2 project arm, with the reader's access (issueListAccessFilterV2,
-// $19).
-var issuePriorityFilterTermsV2WithAccess = issuePriorityFilterTermsOver(
-	issueListProjectFilterV2 + ` and ` + issueListAccessFilterV2,
+// issueSeenV2 is the reader's test of the issue a /api/v2 listing text names as alias:
+// access.ProjectClause over viewerParam, the viewer the text binds. A reader's view of a parent
+// chain ends at the first issue this test rejects. The ancestor= walk stops there
+// (issueFilteredStartTerms), a row whose parent it rejects answers no parent and reads as a root
+// (parent_seen, issueKeyedSummaryTerms), a priority taken from that issue or from one above it
+// reads as none, on each row and in the priority filter alike (refs.IssuePrioritySeenOpen,
+// issuePriorityFilterTermsV2WithAccess), and parent= of it keeps nothing
+// (issueListParentFilterV2).
+func issueSeenV2(viewerParam string) func(alias string) string {
+	return func(alias string) string { return access.ProjectClause(alias+".project_key", viewerParam) }
+}
+
+// issuePriorityFilterTermsV2WithAccess are the plain /api/v2 texts' priority terms, read top-down:
+// `priority_descent` starts at each issue the reader may read whose own priority is a level the
+// request named ($7), or any priority where it asked for none ($8), and steps into each child with
+// no priority of its own that the reader may read (refs.IssueInheritingDescentSeen over $19).
+// `priority_inherited` is its rows below a start, each with that start's priority: the issues with
+// no priority of their own that resolve one for this reader, which the filter's arms test
+// (issueListFilterTermsAfterParent), so priority= reads each row's priority as the row answers it.
+// A level reads only the issues that resolve to it, where a climb from every issue with none of
+// its own read every such issue of the projects named; none starts at every priority, since its
+// arm keeps the issues with none of their own that no descent reaches. The read is gated on the
+// request naming a priority at all: the clause holds no column, so a request that names none walks
+// nothing. The descent passes into every project, since an issue takes the priority of an issue of
+// another project above it, and the text's project arm keeps the rows of the projects named.
+var issuePriorityFilterTermsV2WithAccess = refs.IssueInheritingDescentSeen("priority_descent", issueSeenV2("$19"), issuePriorityDescentSeedV2) + `, priority_inherited as (
+		select key, level as priority from priority_descent where depth > 0
+	)`
+
+// issuePriorityDescentSeedV2 is the test of a seed of priority_descent: an issue whose own priority
+// is a level the request named ($7), or any priority where it asked for none ($8).
+const issuePriorityDescentSeedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and c.priority is not null and (c.priority = any($7::smallint[]) or $8::boolean)`
+
+// The three readers the stored texts tell apart (issueChainFilterTermsV2Stored), each decided once
+// for the statement in its own snapshot by a subquery that names no column of its rows:
+// v2ReaderSeesEveryProject, a reader who sees every project (access.EveryProjectClause), whose
+// view of a chain is the whole chain; v2ReaderCutsTheStored, a reader who may not read some project
+// and whose hidden projects number fewer issues than its readable ones (projects.next_number, the
+// count of the issues each project has numbered); and v2ReaderWalks, a reader who may read fewer
+// issues than it may not. The size decides only which read is cheaper, since each reads the cut
+// chain exactly: the hidden issues a stored read must undo, or the readable ones a walk reaches.
+var (
+	v2ReaderSeesEveryProject = access.EveryProjectClause("$19")
+	v2ReaderHidesTheLesser   = `(select coalesce(sum(p.next_number) filter (where not ` + access.ProjectClause("p.key", "$19") + `), 0)
+			<= coalesce(sum(p.next_number) filter (where ` + access.ProjectClause("p.key", "$19") + `), 0) from projects p)`
+	v2ReaderCutsTheStored = `not (` + v2ReaderSeesEveryProject + `) and ` + v2ReaderHidesTheLesser
+	v2ReaderWalks         = `not (` + v2ReaderSeesEveryProject + `) and not ` + v2ReaderHidesTheLesser
 )
+
+// v2ProjectsOfReader is the array of the projects the reader ($19) may read, or of those it may not
+// where seen is false, which a statement reads once: an issue's project_key compared with it by
+// `= any` is a key the planner can read issues_project_rank by.
+func v2ProjectsOfReader(seen bool) string {
+	test := access.ProjectClause("p.key", "$19")
+	if !seen {
+		test = `not ` + test
+	}
+	return `array(select p.key from projects p where ` + test + `)`
+}
+
+// issueAdvancesAskedV2 is the test of a row of priority_members aliased m that advances= reads: a
+// priority the request named ($11), or any where it asked for none ($12) or any ($13), and only
+// where it asked for one at all. issueAdvancesOwnAskedV2 is own=true's ($15): the row's own
+// relation to a priority it named, or to any where it asked for any.
+const (
+	issueAdvancesAskedV2    = `(cardinality($11::text[]) > 0 or $12::boolean or $13::boolean) and (m.priority_id = any($11::text[]) or $12::boolean or $13::boolean)`
+	issueAdvancesOwnAskedV2 = `$15::boolean and (cardinality($11::text[]) > 0 or $13::boolean) and m.own and (m.priority_id = any($11::text[]) or $13::boolean)`
+)
+
+// issuePriorityAskedV2 is the test of a row of issue_resolved aliased r that priority= reads: a
+// resolved priority at a level the request named ($7), or any where it asked for none ($8).
+const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and r.priority is not null and (r.priority = any($7::smallint[]) or $8::boolean)`
+
+// issueChainFilterTermsV2Stored are the stored texts' advances and priority terms, which a plain
+// /api/v2 read sends once the fills of priority_members and issue_resolved read done
+// (answerIssueListV2): `advancing`, `advances_originating` and `priority_inherited`, which the
+// filter's arms test as the walking texts' (issueListFilterTermsAfterLabel), each the answer of one
+// of three reads, which the reader decides:
+//
+//   - v2ReaderSeesEveryProject: the stored rows. Such a reader's cut chain is the whole stored
+//     chain, so priority_members (its live priorities, priorityMembersLive) and issue_resolved hold
+//     what the walk answers it: the membership and its own and inherited flags are the descent's
+//     and own=true's climb, and the resolved priority is the climb's, each to parentDepthCap links.
+//   - v2ReaderCutsTheStored: the stored rows less those an issue the reader may not read cuts. An
+//     issue loses an entry exactly when such an issue stands between it and the nearest issue at or
+//     above it that states the entry: that issue is itself a member, and advances_tainted walks
+//     down from each hidden member through each child that does not state the priority, so it
+//     reaches exactly the issues whose nearest statement lies at or above a hidden one. An issue
+//     that states a priority and carries it from above originates it to the reader where its
+//     parent is so reached. An inherited priority comes from the nearest issue above with one of
+//     its own, every issue between holding none, so an issue that priority_tainted reaches from a
+//     hidden issue that resolves a priority, through issues with none of their own, resolves none
+//     to the reader: nothing it may read above it holds one.
+//   - v2ReaderWalks: the cut walks (issueAdvancesFilterTermsNamed, priority_descent), whose seeds of
+//     priority_descent are read by the projects the reader may read (v2ProjectsOfReader).
+//
+// Each arm is gated by subqueries that name no column, so the planner makes them one-time filters
+// and a statement reads one arm: the others, and the walks' terms they alone read, read nothing.
+var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNow, issueSeenV2("$19"), "advancing_walk", "advances_originating_walk") + `, ` +
+	refs.IssueInheritingDescentSeen("priority_descent", issueSeenV2("$19"), issuePriorityDescentSeedV2+` and c.project_key = any(`+v2ProjectsOfReader(true)+`)`) + `, priority_inherited_walk as (
+		select key, level as priority from priority_descent where depth > 0
+	), advances_tainted as (
+		select h.key, m.priority_id as priority, 0 as depth
+		from issues h
+		join priority_members m on m.issue_key = h.key
+		` + priorityMembersLive + `
+		where ` + v2ReaderCutsTheStored + ` and ` + issueAdvancesAskedV2 + `
+		  and h.project_key = any(` + v2ProjectsOfReader(false) + `)
+		union all
+		select c.key, t.priority, t.depth + 1
+		from advances_tainted t
+		join issues c on c.parent_key = t.key
+		where t.depth < ` + parentDepthCapSQL + `
+		  and not exists (
+			select 1 from priority_members s
+			where s.priority_id = t.priority and s.issue_key = c.key and s.own
+		  )
+	), advancing as (
+		select m.issue_key as key, m.priority_id = any($11::text[]) as named
+		from priority_members m
+		` + priorityMembersLive + `
+		where ` + v2ReaderSeesEveryProject + ` and not $15::boolean and ` + issueAdvancesAskedV2 + `
+		union all
+		select m.issue_key, m.priority_id = any($11::text[])
+		from priority_members m
+		` + priorityMembersLive + `
+		where ` + v2ReaderCutsTheStored + ` and not $15::boolean and ` + issueAdvancesAskedV2 + `
+		  and not exists (select 1 from advances_tainted t where t.key = m.issue_key and t.priority = m.priority_id)
+		union all
+		select key, named from advancing_walk where ` + v2ReaderWalks + `
+	), advances_originating as (
+		select m.issue_key as key, m.priority_id = any($11::text[]) as named
+		from priority_members m
+		` + priorityMembersLive + `
+		where ` + v2ReaderSeesEveryProject + ` and ` + issueAdvancesOwnAskedV2 + ` and not m.inherited
+		union all
+		select m.issue_key, m.priority_id = any($11::text[])
+		from priority_members m
+		` + priorityMembersLive + `
+		where ` + v2ReaderCutsTheStored + ` and ` + issueAdvancesOwnAskedV2 + `
+		  and (not m.inherited or exists (
+			select 1 from issues p join advances_tainted t on t.key = p.parent_key
+			where p.key = m.issue_key and t.priority = m.priority_id
+		  ))
+		union all
+		select key, named from advances_originating_walk where ` + v2ReaderWalks + `
+	), priority_tainted as (
+		select h.key, 0 as depth
+		from issues h
+		join issue_resolved r on r.issue_key = h.key
+		where ` + v2ReaderCutsTheStored + ` and ` + issuePriorityAskedV2 + `
+		  and h.project_key = any(` + v2ProjectsOfReader(false) + `)
+		union all
+		select c.key, t.depth + 1
+		from priority_tainted t
+		join issues c on c.parent_key = t.key
+		where c.priority is null and t.depth < ` + parentDepthCapSQL + `
+	), priority_inherited as (
+		select r.issue_key as key, r.priority
+		from issue_resolved r
+		where ` + v2ReaderSeesEveryProject + ` and r.priority_source is not null and ` + issuePriorityAskedV2 + `
+		union all
+		select r.issue_key, r.priority
+		from issue_resolved r
+		where ` + v2ReaderCutsTheStored + ` and r.priority_source is not null and ` + issuePriorityAskedV2 + `
+		  and not exists (select 1 from priority_tainted t where t.key = r.issue_key)
+		union all
+		select key, priority from priority_inherited_walk where ` + v2ReaderWalks + `
+	)`
+
+// issueAdvancesFilterTermsV2 are the plain /api/v2 texts' advances terms: issueAdvancesFilterTerms
+// with the reader's test of an issue ($19, issueSeenV2), so advances= and own= read each row's
+// relations as the row answers them (issueKeyedSummaryTerms): the descent starts only at an issue
+// the reader may read and steps only into a child it may read, and own=true's climb stops at the
+// first issue it may not read, so no relation stated at or above such an issue keeps a row,
+// counts as carried from above, or keeps a row from advances=none.
+var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsJoining(advancesLiveNow, issueSeenV2("$19"))
+
+// issueListParentFilterV2 is /api/v2's parent arm ($3): the children of the issue $3 names where
+// the reader may read it. A key of an issue the reader may not read keeps nothing, as a key of no
+// issue keeps nothing, so the filter tells the reader nothing of what stands under that issue. The
+// named issue's row (named_parent) is read once, by its key, and only where a parent is named: the
+// arm holds no column of i, so its subquery runs at most once for the statement.
+var issueListParentFilterV2 = `($3 = '' or i.parent_key = (select named_parent.key from issues named_parent where named_parent.key = $3 and ` +
+	issueSeenV2("$19")("named_parent") + `))`
 
 // issueListFiltersV2WithAccessParameters is the last parameter every /api/v2 listing text but a
 // plain index text binds before its own: the viewer's ($19).
@@ -260,10 +451,11 @@ const issuePlainOneProjectFilterV2 = `i.project_key = ($1::text[])[1]`
 // issuePlainFiltersV2 is the where clause of a plain /api/v2 text over `issues i`: the filters of
 // GET /api/v2/issues (R1.3, R1.5), which are issueListFilters with the project a list ($1, any of
 // the projects named, and the empty list every project, since the list across projects has no
-// default one: issueListProjectFilterV2, or issuePlainOneProjectFilterV2 over one project), and $4
-// and $18 the updated_at window [updated_from, updated_to) as $9 and $10 are closed_at's, then the
-// reader's access ($19). $14 is the gate on the move read, which a plain text does not make, so it
-// stands in issueMovedTypeGuard; $15 is `own`, and $16 and $17 the label filter's map, as in
+// default one: issueListProjectFilterV2, or issuePlainOneProjectFilterV2 over one project), the
+// parent's arm /api/v2's own (issueListParentFilterV2), and $4 and $18 the updated_at window
+// [updated_from, updated_to) as $9 and $10 are closed_at's, then the reader's access ($19). $14 is
+// the gate on the move read, which a plain text does not make, so it stands in
+// issueMovedTypeGuard; $15 is `own`, and $16 and $17 the label filter's map, as in
 // issueListFilters. key= and ref= are no arm of it: a request that names either reads a filtered
 // text, which starts from the keys (issueFilteredStartTerms).
 func issuePlainFiltersV2(oneProject bool) string {
@@ -271,7 +463,9 @@ func issuePlainFiltersV2(oneProject bool) string {
 	if oneProject {
 		project = issuePlainOneProjectFilterV2
 	}
-	return `where ` + project + issueListFilterTerms + `
+	return `where ` + project + `
+		  and ` + issueListStatusFilter + `
+		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
 		  and ` + issueListUpdatedToFilter + `
 		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
 }
@@ -284,12 +478,15 @@ func issuePlainFiltersV2(oneProject bool) string {
 const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
 
 // issuePlainListingV2Query writes one text of a plain /api/v2 read (answerPlainIssueListV2), each
-// over `issues i` with the read's filters and the reader's access (issuePlainFiltersV2) and with
-// the terms the priority and advances filters read (issueAdvancesFilterTerms,
-// issuePriorityFilterTermsV2WithAccess), which a request that names neither leaves gated off: the
-// keys of the page in the list's order (keys), which the plan made for the request's values reads
-// through issues_list_order, or issues_project_list_order over one project (k.filters.ProjectScan),
-// and stops at the page's offset and limit; the count of every issue the filters keep (count); or
+// over `issues i` with the read's filters and the reader's access (issuePlainFiltersV2), or for a
+// pinned read over the reader's pins (issuePlainPinnedFromV2), and with the terms the priority and
+// advances filters read (issueAdvancesFilterTermsV2, issuePriorityFilterTermsV2WithAccess, or
+// issueChainFilterTermsV2Stored for k.stored), which a request that names neither leaves gated
+// off: the keys of the page in the list's order (keys), which the plan made for an unpinned
+// request's values reads through issues_list_order, or issues_project_list_order over one project
+// (k.filters.ProjectScan), and stops at the page's offset and limit, and for k.counted each with
+// the count of every issue the filters keep (`count(*) over ()`, taken before the page is cut, so
+// the read passes over the issues once); the count of every issue the filters keep (count); or
 // every such issue's key and route in the list's order (routes), which a route_status request
 // judges in Go. None reads an issue's summary or components. A text of k.index is
 // issuePlainIndexListingV2Query's.
@@ -301,15 +498,19 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 		return issuePlainIndexListingV2Query(k)
 	}
 	param := nextParameters(issueListFiltersV2WithAccessParameters)
-	pinnedJoin := ""
+	from := `issues i
+	` + issuePlainFiltersV2(k.filters.ProjectScan)
 	if k.pinned {
-		pinnedJoin = issuePinnedJoin(param())
+		from = issuePlainPinnedFromV2(param(), k.filters.ProjectScan)
+	}
+	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2WithAccess
+	if k.stored {
+		terms = issueChainFilterTermsV2Stored
 	}
 	read := func(columns string) string {
-		return `with recursive ` + issueAdvancesFilterTerms + `, ` + issuePriorityFilterTermsV2WithAccess + `
+		return `with recursive ` + terms + `
 	select ` + columns + `
-	from issues i` + pinnedJoin + `
-	` + issuePlainFiltersV2(k.filters.ProjectScan)
+	from ` + from
 	}
 	switch {
 	case k.count:
@@ -320,8 +521,12 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	order by ` + issueListOrder + `
 `
 	}
+	columns := `i.key`
+	if k.counted {
+		columns = `i.key, count(*) over ()`
+	}
 	limit, offset := param(), param()
-	return read(`i.key`) + `
+	return read(columns) + `
 	order by ` + issueListOrder + `
 	limit ` + limit + ` offset ` + offset + `
 `
@@ -341,6 +546,32 @@ func issuePlainIndexFiltersV2(oneProject bool) string {
 	return `where ` + project + `
 	  and ` + issueListStatusFilter + `
 	  and ` + access.ProjectClause("i.project_key", "$3")
+}
+
+// issuePlainPinnedFromV2 is the FROM list and the where clause of a pinned plain /api/v2 text: the
+// reader's pins, the rows of user_issue_state whose login is login's and that are pinned (a prefix
+// of its primary key), each reading its issue through a lateral subquery of issues with `limit 1`,
+// which holds the issue to the plain filters and the reader's access (issuePlainFiltersV2, over one
+// project where oneProject says so) and answers the columns the list's order and the routes text
+// read. Postgres never pulls such a subquery up into the join (refs.IssueChainTermByKey reads each
+// parent so), so every plan reads the reader's pins and probes issues_pkey once for each, whatever
+// it estimates of the issues the filters keep. The pinned join of the other listings
+// (issuePinnedJoin) leaves the join to that estimate, which on the generic plan is one issue, since
+// the filters' arms over parameters cannot fold away there: it ran a sequential scan of
+// user_issue_state once for each issue the filters kept, where the plan made for the arguments
+// hashed the pins. On seedListCorpus a priority's pinned issues of two projects read 37,623 shared
+// buffers that way on the generic plan against 11,943 on the plan made for its arguments, and
+// 13,188 on both this way (TestNoListingRequestReadsMoreOnTheGenericPlan).
+func issuePlainPinnedFromV2(login string, oneProject bool) string {
+	return `user_issue_state s
+	cross join lateral (
+		select i.key, i.status, i.rank, i.created_at, i.route
+		from issues i
+		` + issuePlainFiltersV2(oneProject) + `
+		  and i.key = s.issue_key
+		limit 1
+	) i
+	where s.login = ` + login + ` and s.pinned`
 }
 
 // issuePlainIndexListingV2Query writes the keys (keys) or the count (count) of a plain /api/v2 read
@@ -371,13 +602,13 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 
 // buildV2IssueListTexts writes every /api/v2 issue-list statement text, keyed by what the handler
 // reads it by: for the plain set, across every project and over one, the keys, the count and the
-// routes, pinned or not, and the index keys and count (issuePlainListingV2Query), plus the
-// continued key statements: the index form (issuePlainIndexContinuedV2Query), each form of the
-// filter terms and each with its routes form (issueContinuedListingV2Query); for each set of the
-// list's own filters, the paged and the routes text, pinned or not, a changed_after set's examined
-// count, and beside each set without changed_after its continued key statements and routes forms;
-// and the statement that keeps a route_status read's kept keys, so the access inventory names them
-// all.
+// routes, pinned or not, the index keys and count, the stored keys and count, and the keys counted
+// beside their page (issuePlainListingV2Query), plus the continued key statements: the index form
+// (issuePlainIndexContinuedV2Query), each form of the filter terms and each with its routes form
+// (issueContinuedListingV2Query); for each set of the list's own filters, the paged and the routes
+// text, pinned or not, a changed_after set's examined count, and beside each set without
+// changed_after its continued key statements and routes forms; and the statement that keeps a
+// route_status read's kept keys, so the access inventory names them all.
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
 	for _, plain := range []v2IssueFilterSet{{}, {ProjectScan: true}} {
@@ -385,6 +616,8 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			{}, {count: true}, {routes: true},
 			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
 			{index: true}, {index: true, count: true},
+			{stored: true}, {stored: true, count: true},
+			{counted: true},
 		} {
 			key.filters = plain
 			texts[key] = issuePlainListingV2Query(key)
@@ -474,18 +707,24 @@ const issueFilteredRouteColumns = `i.key, i.status, i.rank, i.created_at, i.rout
 
 // issueFilteredStartTerms writes the terms of the set a filtered /api/v2 text starts from in place
 // of `issues i`, which end in `candidates`, and returns chainTerm, which writes each walk up the
-// parent chains in the text: the walk named chain up the parent chains of the issues from names.
-// Under ancestor= it joins the walk's own rows (refs.IssueChainTermOver over ancestor_nodes), so a
-// chain reads no issue outside the subtree and the anchor's own chain. Otherwise it reads each
-// parent from issues by its key (refs.IssueChainTermByKey), so the walk of a page's subjects, or of
-// the rows the filter chain tests, probes issues_pkey for their parents alone on every plan. A
-// changed_after set's candidates carry each issue's last_event_id (issueLastEventIDColumn), read by
-// the issue's key for the issues of the set alone. A set with neither ancestor= nor key= starts
-// from no such term: terms is empty, and a changed_after text then walks issue_last_event itself
+// parent chains in the text: the walk named chain up the parent chains of the issues from names,
+// each row marked seen_open while the reader may read every issue from the subject up to it
+// (issueSeenV2 over viewerParam, the viewer the text binds). Under ancestor= it joins the walk's
+// own rows (refs.IssueChainTermOver over ancestor_nodes), so a chain reads no issue outside the
+// subtree and the anchor's own chain. Otherwise it reads each parent from issues by its key
+// (refs.IssueChainTermByKey), so the walk of a page's subjects, or of the rows the filter chain
+// tests, probes issues_pkey for their parents alone on every plan. A changed_after set's
+// candidates carry each issue's last_event_id (issueLastEventIDColumn), read by the issue's key for
+// the issues of the set alone. A set with neither ancestor= nor key= starts from no such term:
+// terms is empty, and a changed_after text then walks issue_last_event itself
 // (issueChangedCandidatesTerm). chain says whether the text climbs parent chains at all: a first
 // page's key statement without the priority and advances terms climbs none, so under ancestor=
 // it leaves out the anchor's chain and ancestor_nodes, and chainTerm is nil.
-func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string, chain bool) (terms string, chainTerm func(chain, from string) string) {
+func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerParam string, chain bool) (terms string, chainTerm func(chain, from string) string) {
+	seen := issueSeenV2(viewerParam)
+	byKey := func(chain, from string) string {
+		return refs.IssueChainTermByKey(chain, from, seen)
+	}
 	// lastEvent is the candidates' last_event_id column of the issue aliased alias, which a
 	// changed_after set's candidates alone carry.
 	lastEvent := func(alias string) string {
@@ -501,30 +740,32 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string, c
 			candidateWhere = fmt.Sprintf("\n\t\twhere w.key = any(%s::text[])", keyParam)
 		}
 		overAncestorNodes := func(chain, from string) string {
-			return refs.IssueChainTermOver(chain, from, "ancestor_nodes")
+			return refs.IssueChainTermOver(chain, from, "ancestor_nodes", seen)
 		}
 		// ancestor_walk starts at depth 0 (the anchor itself by issues_pkey) and walks down
-		// issues_parent_key to depth parentDepthCap. ancestor_all keeps depth > 0 (the anchor is
-		// never answered). anchor_chain climbs strictly above depth 0 (0 reads of issues for a
-		// root; 3 reads for an issue 3 below its root), gated on ancestor_all being non-empty.
+		// issues_parent_key to depth parentDepthCap, through issues the reader may read alone: an
+		// anchor it may not read starts no walk, and a child it may not read is neither kept nor
+		// walked below. ancestor_all keeps depth > 0 (the anchor is never answered). anchor_chain
+		// climbs strictly above depth 0 (0 reads of issues for a root; 3 reads for an issue 3 below
+		// its root), gated on ancestor_all being non-empty.
 		walk := fmt.Sprintf(`ancestor_walk as (
 		select %[3]s,
 		       0 as depth
 		from issues i
-		where i.key = %[1]s
+		where i.key = %[1]s and %[6]s
 		union
 		select %[4]s,
 		       w.depth + 1
 		from ancestor_walk w
 		join issues c on c.parent_key = w.key
-		where w.depth < %[2]s and c.key <> %[1]s
+		where w.depth < %[2]s and c.key <> %[1]s and %[7]s
 	), ancestor_all as materialized (
 		select distinct on (w.key) %[5]s
 		from ancestor_walk w
 		where w.depth > 0
 		order by w.key, w.depth
 	)`, anchorParam, parentDepthCapSQL, issueFilteredCandidateColumnsOf("i"), issueFilteredCandidateColumnsOf("c"),
-			issueFilteredCandidateColumns)
+			issueFilteredCandidateColumns, seen("i"), seen("c"))
 		candidates := fmt.Sprintf(`candidates as materialized (
 		select %s%s
 		from ancestor_all w%s
@@ -556,19 +797,20 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string, c
 		select %s%s
 		from unnest(%s::text[]) as req(key)
 		join issues i on i.key = req.key
-	)`, issueFilteredCandidateColumnsOf("i"), lastEvent("i"), keyParam), refs.IssueChainTermByKey
+	)`, issueFilteredCandidateColumnsOf("i"), lastEvent("i"), keyParam), byKey
 	}
-	return "", refs.IssueChainTermByKey
+	return "", byKey
 }
 
 // issueFilteredMatchTerms writes base_matched, the filter chain (the walk chainTerm writes, from
 // issueFilteredStartTerms) and filtered over from (a term of candidate rows aliased i):
 // base_matched holds the row-local filters, the pinned join and the reader's access, and filtered
 // tests priority= and advances= (with own=) on base_matched's own rows through their parent chains
-// alone, never by the project-wide priority_candidates or advancing terms; filtered answers
-// filteredColumns. The chain is gated on either filter being active, so a request without
-// priority= or advances= reads no chain for its filters. A routes text leaves out the move read
-// (issueMovedJoin), so $14 (moved) stands as a constant guard to keep the parameter types
+// alone, as their reader reads them (the rows seen_open holds, refs.IssuePrioritySeenOpen and
+// filter_advances_chain), never by the project-wide priority_descent or advancing terms;
+// filtered answers filteredColumns. The chain is gated on either filter being active, so a request
+// without priority= or advances= reads no chain for its filters. A routes text leaves out the move
+// read (issueMovedJoin), so $14 (moved) stands as a constant guard to keep the parameter types
 // ($1..$19) of the paged and the routes texts the same.
 //
 // priority and advances say which of the two filters' terms and arms the text holds: every text
@@ -600,7 +842,7 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 		terms = append(terms, `filter_priority_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from filter_chain c
-		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
+		where ` + refs.IssuePrioritySeenOpen + ` and (cardinality($7::smallint[]) > 0 or $8::boolean)
 	), filter_priority as (
 		select c.start as key, max(c.priority) as priority
 		from filter_priority_chain c
@@ -618,7 +860,7 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 		terms = append(terms, `filter_advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth
 		from filter_chain c
-		where cardinality($11::text[]) > 0 or $12::boolean or $13::boolean
+		where c.seen_open and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
 	), filter_advances_current as (
 		`+prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.from_id in (select issue_key from filter_advances_chain)`)+`
 	), filter_advances as (
@@ -671,11 +913,11 @@ const (
 // issueFilteredRowFilter is the filters of a filtered /api/v2 text that one issue row (aliased i)
 // decides alone: the project (issueListProjectFilterV2), the reader's access ($19), the statuses,
 // the parent, the windows, the labels and open, each the arm the plain texts read
-// (issueListStatusFilter and those beside it). base_matched holds its rows to it, and a
-// changed_after page's walk counts the examined issues that pass it (issueChangedCandidatesTerm),
-// so the two never disagree. A routes text leaves out the move read (issueMovedJoin), so $14
-// (moved) stands as a constant guard to keep the parameter types ($1..$19) of the paged and the
-// routes texts the same.
+// (issueListStatusFilter and those beside it, issueListParentFilterV2). base_matched holds its
+// rows to it, and a changed_after page's walk counts the examined issues that pass it
+// (issueChangedCandidatesTerm), so the two never disagree. A routes text leaves out the move read
+// (issueMovedJoin), so $14 (moved) stands as a constant guard to keep the parameter types
+// ($1..$19) of the paged and the routes texts the same.
 func issueFilteredRowFilter(routes bool) string {
 	return issueFilteredRowFilterOver(false, routes)
 }
@@ -695,19 +937,20 @@ func issueFilteredRowFilterOver(oneProject, routes bool) string {
 	return project + `
 		  and ` + issueListAccessFilterV2 + `
 		  and ` + issueListStatusFilter + `
-		  and ` + issueListParentFilter + `
+		  and ` + issueListParentFilterV2 + `
 		  and ` + issueListUpdatedFromFilter + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListLabelFilter + `
+		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
 		  and ` + issueListClosedFilter + movedTypeGuard
 }
 
 // issueKeyedSummaryTerms are the terms that resolve each page item's inherited values (its
-// `advances` relations, components, repository and priority) over the page's own parent chains,
-// the walk named chain, every /api/v2 page's: each reads the rows of a relation for the issues of
-// the walk alone, each by the issue's key, so no page reads the advances relations or the
-// components of an issue outside its page and the issues above them (R7 of dispatch://INFRA-7548).
+// `advances` relations, components, repository and priority) and its parent over the page's own
+// parent chains, the walk named chain, every /api/v2 page's: each reads the rows of a relation for
+// the issues of the walk alone, each by the issue's key, so no page reads the advances relations
+// or the components of an issue outside its page and the issues above them (R7 of
+// dispatch://INFRA-7548).
 // The listing's terms of /api/v1 (issueAdvancesTermsOn, issueComponentsTermsOn) read the same rows
 // through a semi-join to the walk, which the planner answers with a sequential scan of
 // priority_tuples, issue_components and issue_component_members once they are small beside the
@@ -725,8 +968,17 @@ func issueFilteredRowFilterOver(oneProject, routes bool) string {
 // statement joins each to the page's items once, and inlined, a plan that put it inside its loop
 // over the items ran it again for each item, on a changed_after page of 250 reading 26,270 rows of
 // issue_component_members where the page's own owners hold 117.
+//
+// The priority, the advances and the parent are the reader's (refs.IssuePriorityTermsOnSeen,
+// prioritystore.AdvancesChainSeenOf, parent_seen): an item whose priority comes from an issue the
+// reader may not read, or from one above such an issue, answers none, an item answers no advances
+// entry it inherits from such an issue, and an item whose parent the reader may not read answers
+// no parent and reads as a root; what an item takes from the issues its reader may read below the
+// first one it may not stays. Its repository and components need no test of the reader: their
+// walks stop at the first parent of another project (in_project), and the reader reads projects
+// whole, so they take nothing from an issue it may not read.
 func issueKeyedSummaryTerms(chain string) string {
-	return prioritystore.AdvancesChainOf(chain) + `, advances as materialized (
+	return prioritystore.AdvancesChainSeenOf(chain) + `, advances as materialized (
 		select c.start as issue_key,
 		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
 		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
@@ -739,7 +991,7 @@ func issueKeyedSummaryTerms(chain string) string {
 		) cu on true
 		left join ` + prioritystore.AdvancesLiveJoin + `
 		group by c.start
-	), ` + issueComponentsChainOf(chain) + `, comp_owner as (
+	), ` + refs.IssueComponentChainOn(chain) + `, comp_owner as (
 		select distinct on (c.start collate "C") c.start as key, c.key as owner_key, ic.mode, ic.reason
 		from comp_chain c
 		cross join lateral (
@@ -755,21 +1007,41 @@ func issueKeyedSummaryTerms(chain string) string {
 			` + issueComponentsModelJoin + `
 			where m.issue_key = o.owner_key
 		) cm
-	), ` + refs.IssueRepoTermsOn(chain) + `, ` +
-		refs.IssuePriorityTermsOn(chain)
+	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOnSeen(chain) + `, parent_seen as (
+		select c.start as key, c.key as parent_key
+		from ` + chain + ` c
+		where c.depth = 1 and c.seen_open
+	)`
+}
+
+// listingValuesSeenV2 are a /api/v2 page item's parent, resolved priority and repository columns
+// (listingValues) as its reader reads them, over issueKeyedSummaryTerms; issueKeyedSummaryJoins
+// attach what they read.
+var listingValuesSeenV2 = listingValues{
+	parent:          `parent_seen.parent_key`,
+	priorityColumns: refs.IssuePriorityColumns,
+	repoColumns:     refs.IssueRepoColumns,
 }
 
 // issueKeyedSummaryJoins resolve each /api/v2 page item's values beside its own columns, as
-// issueSummaryJoins resolves a /api/v1 listing row's, each read by the item's key: its blockers,
-// its spec and its open asks each by a lateral of the item (issue_links_pkey, artifacts_one_primary,
-// asks_open), its children's count (issueProgressLateral), the terms of issueKeyedSummaryTerms, and
-// the move a moved= request asked for ($14, issueMovedJoin). A lateral that aggregates answers one
-// row for an item with none, an empty array or 0, where the grouped read answers none and the
-// columns' coalesce does the same, so the two answer alike.
+// issueSummaryJoins resolves a /api/v1 listing row's, each read by the item's key and held to what
+// its reader ($19) may read: its blockers, its spec and its open asks each by a lateral of the item
+// (issue_links_pkey, artifacts_one_primary, asks_open), each blocker's row read by its key for its
+// project so blocked_by, and needs its copy, list only those the reader may read; its children's
+// count, which counts only those the reader may read (issueProgressLateralV2); the terms of
+// issueKeyedSummaryTerms, the reader's parent among them; and the move a moved= request asked for
+// ($14, issueMovedJoin). A lateral that aggregates answers one row for an item with none, an empty
+// array or 0, where the grouped read answers none and the columns' coalesce does the same, so the
+// two answer alike. Each blocker's row is read through a lateral with `limit 1`, which Postgres
+// never pulls up into a join (refs.IssueChainTermByKey), so it is one probe of issues_pkey on
+// every plan; issue_links.target_key names an issue (its foreign key), so the probe drops no link.
 var issueKeyedSummaryJoins = `left join lateral (
 		select array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
-		where l.issue_key = i.key and l.kind = 'blocked_by'
+		cross join lateral (
+			select blocker.project_key from issues blocker where blocker.key = l.target_key limit 1
+		) b
+		where l.issue_key = i.key and l.kind = 'blocked_by' and ` + issueSeenV2("$19")("b") + `
 	) blockers on true
 	left join lateral (
 		select a.id::text as id
@@ -780,12 +1052,22 @@ var issueKeyedSummaryJoins = `left join lateral (
 		select count(*) as total
 		from asks a
 		where a.issue_key = i.key and a.state = 'open'
-	) open_asks on true` + issueProgressLateral + `
+	) open_asks on true` + issueProgressLateralV2 + `
 	` + issueListAdvancesJoin + `
 	` + issueComponentsJoin + `
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin + `
+	left join parent_seen on parent_seen.key = i.key
 	` + issueMovedJoin
+
+// issueProgressLateralV2 is issueProgressLateral for a /api/v2 page item: it counts the item's
+// direct children the reader ($19) may read, over the same probe of issues_parent_key, so progress
+// counts no issue the reader may not read.
+var issueProgressLateralV2 = `
+	left join lateral (
+		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from issues c where c.parent_key = i.key and ` + issueSeenV2("$19")("c") + `
+	) progress on true`
 
 // issueFilteredSubjectsSeed is the FROM list the page's parent chains start from: the page's keys
 // joined to the walk's own rows under ancestor=, so a chain reads no issue the walk did not, and to
@@ -839,7 +1121,7 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 	if pinned {
 		pinnedJoin = issuePinnedJoin(param())
 	}
-	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, true)
+	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
 	terms := startTerms + `, ` +
 		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, issueFilteredRouteColumns, "", true, true)
 
@@ -863,7 +1145,7 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
 	)`, issueListOrder, limit, offset)
 	columns := "(select count(*) from filtered) as total, listed.in_page,\n\t       " +
-		issueSummaryColumns(issueAdvancesColumns) + ",\n\t       " + issueLastEventIDColumn("i")
+		issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + ",\n\t       " + issueLastEventIDColumn("i")
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from listed
@@ -906,8 +1188,8 @@ const issueFilterChainGate = `cardinality($7::smallint[]) > 0 or $8::boolean or 
 // (f.ProjectScan, which answerChangedAfterIssueListV2 sets only where projectsParam holds one
 // project) through issue_last_event_project_last_event_id. Where issueRows says the read tests the
 // examined issues (the page statement and the routes read), each step joins the entry's issue by
-// key, so the walk reads the rows of the examined issues alone, also one another filter or the
-// reader's access rejects; the examined count tests none and reads the entries alone. A step of one
+// key, so the walk reads the rows of the examined issues alone, also one another filter rejects;
+// the examined count tests no other filter and reads the entries alone. A step of one
 // entry is a plan the planner serves with an index in its order, whatever it estimates of the
 // range: a range read in one statement could be served by a bitmap scan and a sort, which reads
 // every change after the cursor before the limit. The one-project step's scope is
@@ -922,15 +1204,24 @@ const issueFilterChainGate = `cardinality($7::smallint[]) > 0 or $8::boolean or 
 // steps, at the horizon, or, where goOn is given, once goOn is false of the step before: a page's
 // walk counts in `passed` the examined issues that pass passes (the filters a row decides alone)
 // and stops once its page could be filled, so a dense page of 50 reads 50 entries.
-func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, cursorParam, horizonParam, passes, goOn string, issueRows bool) string {
+//
+// Every examined issue is one of a project the reader may read (access.ProjectClause over
+// viewerParam, on issue_last_event.project_key in the walk and on the candidate's project in the
+// set): an entry of another project is passed over before it is counted, so the at most
+// changedAfterExamined issues a read examines, the largest last_event_id among them and so the
+// cursor and changed_complete taken from them (changedAfterCursor) are the reader's own, and no
+// changed_through names a change of an issue the reader may not read. A walk over every project
+// for a reader who may read few of them reads past the others' entries between two of its own.
+func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, viewerParam, cursorParam, horizonParam, passes, goOn string, issueRows bool) string {
 	if f.Ancestor || f.Key {
 		return fmt.Sprintf(`changed_candidates as materialized (
 		select %s, i.last_event_id
 		from candidates i
-		where i.last_event_id > %s and i.last_event_id <= %s
+		where i.last_event_id > %s and i.last_event_id <= %s and %s
 		order by %s
 		limit %d
-	)`, issueFilteredCandidateColumnsOf("i"), cursorParam, horizonParam, changedAfterOrderOf("i"), changedAfterExamined)
+	)`, issueFilteredCandidateColumnsOf("i"), cursorParam, horizonParam, access.ProjectClause("i.project_key", viewerParam),
+			changedAfterOrderOf("i"), changedAfterExamined)
 	}
 	scope, order := "", changedAfterOrderOf("l")
 	if f.ProjectScan {
@@ -948,6 +1239,7 @@ func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, cursorParam, 
 		entry := `select l.key, l.last_event_id
 			from issue_last_event l
 			where ` + after + ` and l.last_event_id <= ` + horizonParam + scope + `
+			  and ` + access.ProjectClause("l.project_key", viewerParam) + `
 			order by ` + order + `
 			limit 1`
 		if !issueRows {
@@ -1003,9 +1295,9 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 		passes = "(" + issueFilteredRowFilter(false) + pinnedPasses + ")"
 		goOn = "w.passed < " + limitParam + " or " + issueFilterChainGate
 	}
-	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, true)
+	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
 	order := changedAfterOrderOf("i")
-	terms := issueChangedCandidatesTerm(f, "$1", cursorParam, horizonParam, passes, goOn, true) + `, ` +
+	terms := issueChangedCandidatesTerm(f, "$1", "$19", cursorParam, horizonParam, passes, goOn, true) + `, ` +
 		issueFilteredMatchTerms("changed_candidates i", pinnedJoin, chainTerm, routes, "i.key, i.route, i.last_event_id", order, true, true)
 	if startTerms != "" {
 		terms = startTerms + `, ` + terms
@@ -1027,7 +1319,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 	), subjects as (
 		select key from page
 	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
-	select ` + issueSummaryColumns(issueAdvancesColumns) + `,
+	select ` + issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
 	` + issueKeyedSummaryJoins + `
@@ -1042,14 +1334,17 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 // changed_complete come (changedAfterCursor). It runs in the page statement's transaction, so both
 // read one snapshot.
 //
-// Parameters, in order: anchor text (if f.Ancestor), keys text[] (if f.Key), projects text[] (if
-// f.ProjectScan, which holds the one project), the cursor bigint and the horizon bigint.
+// Parameters, in order: anchor text (if f.Ancestor), the viewer jsonb, whose access cuts the
+// ancestor= walk and decides which issues the read examines (issueChangedCandidatesTerm), as in the
+// page statement, keys text[] (if f.Key), projects text[] (if f.ProjectScan, which holds the one
+// project), the cursor bigint and the horizon bigint.
 func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
 	param := nextParameters(0)
 	anchorParam, keyParam, projectsParam := "", "", ""
 	if f.Ancestor {
 		anchorParam = param()
 	}
+	viewerParam := param()
 	if f.Key {
 		keyParam = param()
 	}
@@ -1057,8 +1352,8 @@ func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
 		projectsParam = param()
 	}
 	cursorParam, horizonParam := param(), param()
-	startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam, true)
-	terms := issueChangedCandidatesTerm(f, projectsParam, cursorParam, horizonParam, "", "", false)
+	startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam, viewerParam, true)
+	terms := issueChangedCandidatesTerm(f, projectsParam, viewerParam, cursorParam, horizonParam, "", "", false)
 	if startTerms != "" {
 		terms = startTerms + `, ` + terms
 	}
@@ -1112,7 +1407,7 @@ func intersectKeySlices(a, b []string) []string {
 
 // scanIssueSummariesV2 runs an unpaged /api/v2 listing query (plain list with route_status), or a
 // changed_after page statement, whose rows lead with no total, through q, and returns its rows
-// with the rows closed.
+// with the rows closed, each actor decoded once for the page (actorDecodeCache).
 func scanIssueSummariesV2(ctx context.Context, q queryer, listQuery string, arguments []any) ([]issueListItemV2, error) {
 	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
@@ -1120,12 +1415,15 @@ func scanIssueSummariesV2(ctx context.Context, q queryer, listQuery string, argu
 	}
 	defer rows.Close()
 	issues := []issueListItemV2{}
+	actors := make(actorDecodeCache)
+	var row issueListRowV2
+	targets := row.targets()
 	for rows.Next() {
-		var row issueListRowV2
-		if err := rows.Scan(row.targets()...); err != nil {
+		row = issueListRowV2{}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
-		issue, err := row.resolve()
+		issue, err := row.resolve(actors)
 		if err != nil {
 			return nil, err
 		}
@@ -1135,7 +1433,7 @@ func scanIssueSummariesV2(ctx context.Context, q queryer, listQuery string, argu
 }
 
 // scanIssuePageV2 runs a paged /api/v2 listing query through q and returns the page's rows and
-// total count.
+// total count, each actor decoded once for the page (actorDecodeCache).
 func scanIssuePageV2(ctx context.Context, q queryer, listQuery string, arguments []any) ([]issueListItemV2, int, error) {
 	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
@@ -1143,17 +1441,20 @@ func scanIssuePageV2(ctx context.Context, q queryer, listQuery string, arguments
 	}
 	defer rows.Close()
 	issues := []issueListItemV2{}
+	actors := make(actorDecodeCache)
 	total := 0
+	var row issueListRowV2
+	var inPage bool
+	targets := row.targets(&total, &inPage)
 	for rows.Next() {
-		var row issueListRowV2
-		var inPage bool
-		if err := rows.Scan(row.targets(&total, &inPage)...); err != nil {
+		row = issueListRowV2{}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}
 		if !inPage {
 			continue
 		}
-		issue, err := row.resolve()
+		issue, err := row.resolve(actors)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1276,6 +1577,9 @@ type v2IssueListRead struct {
 	login       string
 	routeStatus string
 	page        pageQuery
+	// noProjectSeen is a changed_after read whose project= names only projects its reader may
+	// not see (answerIssueListV2), which answers as a read of a project with no change.
+	noProjectSeen bool
 }
 
 // text is the builder's text of read's filters, pinned or not, paged or routes.
@@ -1319,10 +1623,11 @@ func (read v2IssueListRead) indexContinuedArguments(row issueContinuationRow) []
 
 // examinedArguments are the parameters of read's examined text (issueChangedAfterExaminedV2Query).
 func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
-	arguments := make([]any, 0, 5)
+	arguments := make([]any, 0, 6)
 	if read.filters.Ancestor {
 		arguments = append(arguments, read.anchor)
 	}
+	arguments = append(arguments, read.viewer)
 	if read.filters.Key {
 		arguments = append(arguments, read.keys)
 	}
@@ -1443,11 +1748,32 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 // only`, so every statement of the read sees one snapshot.
 var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
+// inPlainReadSnapshot runs read in one transaction of readOneSnapshot whose statements Postgres
+// plans for their own values (plan_cache_mode = force_custom_plan, local to the transaction), the
+// transaction of a plain /api/v2 read (answerPlainIssueListV2, answerPlainRouteStatusListV2). Its
+// texts carry an arm for each filter the list takes, and only a plan made for the request's values
+// folds away the arms of the filters it does not name; a connection's generic plan, which it may
+// run from a statement's sixth run, tests every arm on every issue it scans. On Tenfold the count of
+// open=true took 121 ms on its custom plan and 166 ms on the generic one, that of a closed window 61
+// and 141 ms, and the keys of open=true's first page 3 and 204 ms, where planning a filter text took
+// about 4 ms and the page's summaries about 13. A connection whose plan_cache_mode is not the
+// default, auto, keeps the plan it was set to: an operator's choice stands, and a check that holds
+// these texts to a bound on the generic plan (TestNoListingRequestReadsMoreOnTheGenericPlan) reads
+// that plan.
+func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_custom_plan', true) where current_setting('plan_cache_mode') = 'auto'`); err != nil {
+			return err
+		}
+		return read(tx)
+	})
+}
+
 // v2PlainRead is one /api/v2 issue-list request with none of ancestor=, key= and changed_after=, as
 // its texts bind it (issuePlainListingV2Query): the texts it reads (texts, whose
-// filters.ProjectScan, pinned and index it sets, each read choosing its count or its routes), the
-// parameters $1 to $19 every text but an index text binds first (common), and what the texts bind
-// after or in place of them.
+// filters.ProjectScan, pinned, index, stored and counted it sets, each read choosing its count or
+// its routes), the parameters $1 to $19 every text but an index text binds first (common), and what
+// the texts bind after or in place of them.
 type v2PlainRead struct {
 	texts       v2IssueListTextKey
 	common      []any
@@ -1460,10 +1786,14 @@ type v2PlainRead struct {
 	page        pageQuery
 }
 
-// text is the builder's text of read's count, of its routes, or with neither of its keys.
+// text is the builder's text of read's count, of its routes, or with neither of its keys. The
+// count of keys counted beside their page is the plain count (issuePlainListingV2Query).
 func (read v2PlainRead) text(count, routes bool) string {
 	key := read.texts
 	key.count, key.routes = count, routes
+	if count {
+		key.counted = false
+	}
 	return v2IssueListBuiltByKey[key]
 }
 
@@ -1487,13 +1817,15 @@ func (read v2PlainRead) arguments(page bool) []any {
 }
 
 // answerPlainIssueListV2 answers a /api/v2 issue-list request with none of ancestor=, key= and
-// changed_after= in one transaction of readOneSnapshot, so its reads see one snapshot and its
+// changed_after= in one transaction of inPlainReadSnapshot, so its reads see one snapshot and its
 // total counts the issues its page is cut from (R7 of dispatch://INFRA-7548). It reads the page's
 // keys in the list's order, through issues_list_order, or issues_project_list_order for one
 // project, stopping at the page's offset and limit; then their count, which reads no summary and
-// no component; then the summaries of the page's keys alone (readPageSummaries). Its route reach
-// is the roster's, read after the transaction where an item is routed (enrichIssueListV2). A
-// route_status request is answerPlainRouteStatusListV2's.
+// no component; then the summaries of the page's keys alone (readPageSummaries). Keys counted
+// beside their page (read.texts.counted) carry the count on each row, and only a page that holds no
+// issue, such as one past the end, reads the count apart. Its route reach is the roster's, read
+// after the transaction where an item is routed (enrichIssueListV2). A route_status request is
+// answerPlainRouteStatusListV2's.
 func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
 	if read.routeStatus != "" {
 		s.answerPlainRouteStatusListV2(w, r, read)
@@ -1502,17 +1834,28 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	var items []issueListItemV2
 	var total int
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+	err := s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, read.text(false, false), read.arguments(true)...)
 		if err != nil {
 			return err
 		}
-		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		var keys []string
+		if read.texts.counted {
+			keys, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+				var key string
+				err := row.Scan(&key, &total)
+				return key, err
+			})
+		} else {
+			keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
 		if err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, read.text(true, false), read.arguments(false)...).Scan(&total); err != nil {
-			return err
+		if !read.texts.counted || len(keys) == 0 {
+			if err := tx.QueryRow(ctx, read.text(true, false), read.arguments(false)...).Scan(&total); err != nil {
+				return err
+			}
 		}
 		if len(keys) == 0 {
 			return nil
@@ -1532,10 +1875,10 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 }
 
 // answerPlainRouteStatusListV2 answers a plain /api/v2 issue-list request with route_status in one
-// transaction of readOneSnapshot: it reads the key and the route of every issue the other filters
-// and the reader's access keep, in the list's order, and no summary (the routes text), keeps those
-// whose route stands in read.routeStatus by the roster (keptRouteCandidates), takes the total and
-// the page's keys from what it kept, and reads the summaries of those keys alone
+// transaction of inPlainReadSnapshot: it reads the key and the route of every issue the other
+// filters and the reader's access keep, in the list's order, and no summary (the routes text),
+// keeps those whose route stands in read.routeStatus by the roster (keptRouteCandidates), takes the
+// total and the page's keys from what it kept, and reads the summaries of those keys alone
 // (readPageSummaries).
 //
 // The roster is the listener's state, not a row the transaction's snapshot holds, and Dispatch
@@ -1558,7 +1901,7 @@ func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	var items []issueListItemV2
 	var total int
 	unjudged := false
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+	err := s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
 		candidates, err := scanIssueRouteCandidatesV2(ctx, tx, read.text(false, true), read.arguments(false), false)
 		if err != nil {
 			return err
@@ -1618,14 +1961,14 @@ func writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, items []iss
 
 // answerChangedAfterIssueListV2 runs a changed_after read from cursor (the cursor's contract,
 // spec v8 to v11). It reads the commit-safe horizon H first (sinceHorizon), so no statement
-// examines an issue above it, and answers a cursor at or above H, or a key set left empty, with no
-// item, changed_through H and changed_complete true. The page statement and, where the page did
-// not fill, the examined count run in one `repeatable read, read only` transaction, so both read
-// one snapshot. A page that filled answers its last item's last_event_id as changed_through,
-// complete only when that is H; any other answers changedAfterCursor. total is null: a count would
-// read each issue changed after the cursor. A page that is not complete links its next cursor
-// (writeChangedAfterPageV2), and writes no continuation: a changed_after read keeps its own cursor
-// (dispatch://INFRA-7641/spec R1).
+// examines an issue above it, and answers a cursor at or above H, a key set left empty, or a
+// project= of no project the reader may see, with no item, changed_through H and changed_complete
+// true. The page statement and, where the page did not fill, the examined count run in one
+// `repeatable read, read only` transaction, so both read one snapshot. A page that filled answers
+// its last item's last_event_id as changed_through, complete only when that is H; any other
+// answers changedAfterCursor. total is null: a count would read each issue changed after the cursor.
+// A page that is not complete links its next cursor (writeChangedAfterPageV2), and writes no
+// continuation: a changed_after read keeps its own cursor (dispatch://INFRA-7641/spec R1).
 //
 // With route_status, the routes text reads every candidate of the examined that the other filters
 // and the reader's access keep, and the examined count, in the transaction; the roster is read only
@@ -1639,7 +1982,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) {
+	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) || read.noProjectSeen {
 		writeChangedAfterPageV2(w, r, nil, read.page, horizon, true)
 		return
 	}

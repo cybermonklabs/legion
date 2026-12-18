@@ -78,6 +78,8 @@
 #                 `not admitted`, and each Codex probe row FAILs, its plugin's settings presenting
 #                 no credential; the Oh My Pi probe row, which trades with the broker variables
 #                 alone, passes. The run then exits 1.
+#                 In plugins mode, Claude waits only for MCP transport initialization, never ready:true,
+#                 so the control still reaches its receive and switch rows without an admitted identity.
 #   withhold-ack  (default mode) the Claude Code stand-in takes each delivery into its inbox and
 #                 never answers it, so the channel server never sends `done` and the listener never
 #                 acks: the first Claude Code receive FAILs `not acked` (the host shows it, its
@@ -226,6 +228,8 @@ withholds() {
 }
 # shellcheck source=scripts/e2e/lib/codex-host.sh
 source "$root/scripts/e2e/lib/codex-host.sh"
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
@@ -451,7 +455,7 @@ LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp bash "$root/packages/envoy/scripts/
   >"$stack_log" 2>&1 &
 stack_pid=$!
 stack_ready() {
-  grep -q '^dev-stack: ready\.' "$stack_log" 2>/dev/null && return 0
+  rig_banner_complete "$stack_log" "${DEV_STACK_BANNER[@]}" && return 0
   kill -0 "$stack_pid" 2>/dev/null || {
     tail -n 30 "$stack_log" >&2
     refuse "dev-stack.sh stopped before it was ready"
@@ -459,16 +463,11 @@ stack_ready() {
   return 1
 }
 wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $stack_log"
-# The banner's exports, read as values: each `  export NAME=value` line, a quoted value unquoted.
-while IFS= read -r line; do
-  name=${line#  export }
-  value=${name#*=}
-  name=${name%%=*}
-  value=${value#\"}
-  value=${value%\"}
-  [ "$name" = PATH ] && value="${value%%:*}:$PATH"
-  printf -v "$name" '%s' "$value"
-done < <(sed -n 's/^\(  export [A-Z_0-9]*=.*\)$/\1/p' "$stack_log")
+# The banner's exports, from its own block of the log alone (packages/envoy/scripts/lib/rig-banner.sh):
+# the log holds the stack's processes' output too, and a line there that looks like an export runs
+# nothing. Each value is decoded without eval, undoing the printf %q escapes dev-stack.sh prints on
+# paths. packages/envoy/scripts/callout-check.sh reads the banner the same way.
+rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || refuse "the banner of $stack_log was not read"
 for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR DEV_STACK_PID \
   DEV_STACK_EXCHANGE_TOKEN_FILE DEV_STACK_POD_TOKEN_FILE DEV_STACK_REGISTRAR_TOKEN_FILE \
   DEV_STACK_NATS_MONITOR_URL; do
@@ -525,7 +524,6 @@ session_of() {
   esac
 }
 
-# What every session trades with: the stack's pod identity, at its broker.
 broker_env=(
   AGENT_SECRETS_URL="$AGENT_SECRETS_URL"
   AGENT_SECRETS_MACHINE_IDENTITY=kubernetes
@@ -536,7 +534,7 @@ client_reply_timeout=60
 # clients.sh's client_fifo, client_ready and send: one stdin fifo per client, its ready line, and
 # one command answered on its stdout.
 # shellcheck source=packages/pi-envoy/scripts/role-takeover/clients.sh
-source "$drivers/clients.sh"
+source "$root/packages/pi-envoy/scripts/role-takeover/clients.sh"
 
 told omp
 omp_auth=("${told_env[@]}")
@@ -600,6 +598,15 @@ claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
 client_fifo claude
 claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
+# Seedless cannot obtain an admitted identity. Its distinct signal leaves the negative rows runnable.
+claude_startup=client_ready
+if [ "$told_nothing" = true ]; then
+  claude_flags+=(--startup-stage transport-initialized)
+  claude_transport_initialized() {
+    grep -q '"transportInitialized":true' "${client_out[$1]}" 2>/dev/null
+  }
+  claude_startup=claude_transport_initialized
+fi
 (close_held_fifos && cd -- "$root/packages/claude-envoy" &&
   exec env -i PATH="$PATH" HOME="$work/bun-home" TMPDIR="$scratch" \
     bun "$drivers/claude-client.ts" --server "$channel_server" --session "$claude_session" \
@@ -608,7 +615,7 @@ claude_flags=()
     "${claude_flags[@]}") \
   <"$work/claude.stdin" >"${client_out[claude]}" 2>"$work/logs/claude.err" &
 scenario_pids+=($!)
-wait_for 120 client_ready claude ||
+wait_for 120 "$claude_startup" claude ||
   refuse "the Claude Code client did not start: $(tail -n 10 "$work/logs/claude.err") $(tail -n 10 "$work/logs/claude-channel.err" 2>/dev/null)"
 else
   # Real Oh My Pi in RPC mode, this checkout's packed pi-envoy its one extension, told
@@ -661,8 +668,14 @@ else
     --arg data "$claude_home/config/envoy-plugin-data" \
     '{mcpServers: {legion: {command: $bun, args: [$entry], env: {CLAUDE_PLUGIN_DATA: $data}}}}' \
     >"$claude_home/config/mcp.json"
+  # The implementer's generated plugins (claudelaunch.RolePluginDirs), as LEGION_ROLE below says,
+  # where the build holds them.
   plugin_dirs=(--plugin-dir "$claude_plugin")
-  [ ! -d "$claude_plugin/legion" ] || plugin_dirs+=(--plugin-dir "$claude_plugin/legion")
+  if [ -d "$claude_plugin/legion/roles/implementer" ]; then
+    for plugin in legion superpowers compound-engineering; do
+      plugin_dirs+=(--plugin-dir "$claude_plugin/legion/roles/implementer/$plugin")
+    done
+  fi
   mkfifo "$claude_home/stdin"
   exec {claude_fd}<>"$claude_home/stdin"
   scenario_fds+=("$claude_fd")
@@ -781,21 +794,15 @@ not_received() {
   fi
 }
 
-# consumer SESSION: the hub's own record of the session's consumer (`s-<id>`, as the listener names
-# it), read from the monitor's /jsz; nothing where it has none yet.
 consumer() {
   curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/jsz?accounts=true&streams=true&consumers=true" |
     jq -c --arg c "s-$1" 'first(.account_details[]?.stream_detail[]?.consumer_detail[]? | select(.name == $c)) // empty'
 }
-# delivered_through SESSION: the last stream sequence the session's consumer delivered, 0 for none.
 delivered_through() {
   local state
   state=$(consumer "$1") || true
   jq -r '.delivered.stream_seq // 0' <<<"${state:-{\}}"
 }
-# acked_past SESSION FLOOR: the session's consumer delivered a stream sequence past FLOOR and acked
-# every one it delivered, so the message sent after FLOOR was read was acked; it prints that
-# sequence.
 acked_past() {
   local state
   state=$(consumer "$1") && [ -n "$state" ] || return 1
@@ -823,7 +830,6 @@ message_each() {
       code="unreachable"
     acked=false
     wait_for 45 acked_past "$session" "$floor" >/dev/null && acked=true
-    # The hub's record of the session's consumer, kept whatever the receive came to.
     consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
     if [ "$acked" = true ]; then
       sequence=$(acked_past "$session" "$floor")
@@ -916,7 +922,6 @@ probe() {
   fi
   printf '%s\n' "$probe_out" >>"$evidence/answers/probe.txt"
 }
-# probe_served AS: why the probe as AS was not served AS's own channel; nothing where it was.
 probe_served() {
   local own=notifications.envoy.deliver.$1 served
   probe "$1" --subscribe "$own" --wait 1s
@@ -924,8 +929,6 @@ probe_served() {
   { [ "$probe_rc" -eq 0 ] && [ "$served" = "$own" ]; } ||
     printf 'the probe as %s was not served its own channel %s (exit %s): %s' "$1" "$own" "$probe_rc" "$(head -c 300 <<<"$probe_out")"
 }
-# probe_refused AS OTHER: why the probe as AS was not refused OTHER's channel by name, in
-# nats-server's own words; nothing where it was.
 probe_refused() {
   local other=notifications.envoy.deliver.$2 refusal
   probe "$1" --subscribe "$other" --wait 2s

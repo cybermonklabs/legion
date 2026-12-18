@@ -5,7 +5,10 @@
  *
  *  A row fails on any serious or critical violation `e2e/accessibility-exclusions.ts` does not
  *  cover, and each (route, scheme) prints one `A11Y …` line to stdout, so the shard legs' own job
- *  logs carry the counts and the run's report carries the whole axe result as an attachment. */
+ *  logs carry the counts and the run's report carries the whole axe result as an attachment.
+ *
+ *  @stack real three of its scanned routes wait on the live document's connected status, which the
+ *  Yjs socket alone gives */
 import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";

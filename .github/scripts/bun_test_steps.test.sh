@@ -23,9 +23,6 @@ source "$script_dir/test-lib.sh"
 # holds no path followed by a colon and a line number, which ci_citations.py refuses under .github.
 colon=':'
 
-# fixture <name>: a tree with the script linked in, a copy of the repository's upload action, and a
-# ci.yaml that calls ci-job-a.yaml, the one workflow of ci.yaml's run each case writes. Echoes its
-# root.
 action="$script_dir/../actions/bun-test-reports-upload/action.yml"
 fixture() {
   local root="$work/$1"
@@ -51,7 +48,6 @@ run_check() {
 }
 
 errors() { grep -c '^::error file=' <<<"$1" || true; }
-# line_of <file> <text>: the first line of the file that holds the text.
 line_of() { grep -n -F -- "$2" "$1" | head -n 1 | cut -d: -f1; }
 
 echo "case: every bun test form the repository's steps use, under the wrapper, with each job's upload, passes"
@@ -111,7 +107,6 @@ jobs:
       - run: bunx tsc --noEmit
       - run: bun run typecheck
 YAML
-# A workflow ci.yaml does not call: its bare bun test is outside the rule.
 cat > "$root/.github/workflows/repeat.yaml" <<'YAML'
 name: Repeat
 on: workflow_dispatch
@@ -285,8 +280,6 @@ check "refuses a run the pool starts with no wait after it" \
 check "refuses those seven and nothing else" "$(is "$(errors "$out")" 7)"
 
 echo "case: the upload action's own artifact name, path and hidden files are the record's"
-# upload_action <case> <python>: a fixture whose one job is clean, its action.yml edited by the
-# python, which reads and writes `text`.
 upload_action() {
   root=$(fixture "action-$1")
   cat > "$root/.github/workflows/ci-job-a.yaml" <<'YAML'

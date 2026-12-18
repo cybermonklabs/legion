@@ -123,7 +123,11 @@ func entryEngine(t *testing.T) *workflow.Engine {
 func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
 	ctx = engine.OpenFact(ctx)
 	return store.Transact(ctx, db, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := engine.StartPromotedWorker(ctx, tx, issue, role, false); err != nil {
+		s, err := engine.PromotedScope(ctx, tx, issue, role)
+		if err != nil {
+			return err
+		}
+		if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false, nil); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)
@@ -232,7 +236,12 @@ func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *tes
 
 	issue := readIssue(t, rig.pool, rig.issue.Key)
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return entryEngine(t).SendOwedEntry(ctx, tx, *issue, claim.RoleImplementer, row)
+		engine := entryEngine(t)
+		s, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleImplementer)
+		if err != nil {
+			return err
+		}
+		return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, row)
 	}); err != nil {
 		t.Fatalf("send the implementer the work its entry names: %v", err)
 	}
@@ -300,6 +309,9 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		if held == nil || held.Entry != 2 || machine.Claim().GivenEntry != 2 {
 			t.Fatalf("the claim after the start row of entry 2 = %+v, want it holding entry 2's task and given entry 2: the case's own premise",
 				machine.Claim())
+		}
+		if !held.PhaseAssignment || held.PhaseAssignmentEntry != 2 {
+			t.Fatalf("the promoted entry left %+v, want a phase assignment of entry 2", held)
 		}
 
 		// The same row runs again, as a row whose run was cut off before it finished does, and

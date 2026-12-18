@@ -166,9 +166,8 @@ interface Held {
 /**
  * A role-lane message as the Envoy listener forwards it to the role holder's agent subject: the
  * envelope keeps the role topic. The listener forwards each role message once from one shared
- * role-lane queue group, stored only, with no receipt
- * (.dispatch/architecture/envoy-listener.md), so this one is published with no reply inbox and
- * the case's stamp is the publish, under a dedupe key minted per label as pi-envoy's
+ * role-lane queue group, stored only, with no receipt, so this one is published with no reply
+ * inbox and the case's stamp is the publish, under a dedupe key minted per label as pi-envoy's
  * card-delivery-omp.test.ts builds it.
  */
 function forwardedRoleEnvelope(summary: string, label: string): string {
@@ -196,10 +195,10 @@ function forwardedRoleEnvelope(summary: string, label: string): string {
  * deadline, and the refusal by name of a `nak` or any other word that is no take. A rig that
  * read the arrival of any reply as a take would read a closed session's refusal as one.
  *
- * A session takes its messages from that relay alone now (INFRA-771), so nothing reaches it on
- * its agent subject. The stamp returned is the moment the answered send went out, which is the
- * message's arrival: it is earlier than the session's own reply, so measuring the role's next
- * turn against it is the stronger of the two readings.
+ * A session takes its messages from that relay alone, so nothing reaches it on its agent subject.
+ * The stamp returned is the moment the answered send went out, which is the message's arrival: it
+ * is earlier than the session's own reply, so measuring the role's next turn against it is the
+ * stronger of the two readings.
  */
 async function natsRelay(
   url: string,
@@ -455,8 +454,8 @@ async function startRolePane(): Promise<RolePane> {
     // The Envoy listener, which serves `/v1/` and nothing else: registration, the role claim, and
     // any other `/v1/` read answer with an interest. A path outside it is a route this stand-in
     // does not serve, and it is refused. A registration is answered a consumer on the session's
-    // own relay subject, the one path a message reaches a session by (INFRA-771); an answer
-    // without one leaves the pane deaf and its claim boot fails.
+    // own relay subject, the one path a message reaches a session by; an answer without one leaves
+    // the pane deaf and its claim boot fails.
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }

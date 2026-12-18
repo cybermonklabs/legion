@@ -1,4 +1,5 @@
-/** the rows write `pull_request_heads` rows into the database and read the issue the server
+/** @stack real
+ *  the rows write `pull_request_heads` rows into the database and read the issue the server
  *  builds from them, and time the header on a copy the server's block index has taken in */
 
 /*
@@ -566,7 +567,9 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     /** The line's parts in the order it draws them: the assignee, the link, the count. */
     const lineParts = () =>
       lineOrder(page, [
-        { name: "assignee", selector: `select[aria-label="${assigneeControlName(seeded.key)}"]` },
+        // The assignee is the shared list's single pick, whose trigger stands right after the
+        // hidden element that names it (`MultiSelect`), as `shortControls` finds it.
+        { name: "assignee", selector: "span[hidden]", words: assigneeControlName(seeded.key) },
         { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
         { name: "count", selector: '[data-testid="issue-whose-turn"]' },
       ]);

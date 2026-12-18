@@ -17,9 +17,14 @@
  * a comment or an ask's question as an agent, the ask's answer as alice - and reaches the surface
  * the way its row of `DISPATCH_READING_SURFACES` says. The card row writes bodies of references
  * alone, since only a body of one reference has a card, and says so where it does.
+ *
+ * @stack real each row writes a record through the API and reads it on another record's surface: a
+ * card and the hover card read their target as the server stores it, and the palette's hits are the
+ * server's ranking and its ts_headline snippet
  */
 import { answerAsk, createAsk, createComment, createMessage } from "./api";
 import { openIssueDetails } from "./issue-details";
+import { modKey } from "./keyboard-palette";
 import {
   expectReadsForms,
   expectReadsReferences,
@@ -30,6 +35,7 @@ import {
   seedReadingWorld,
 } from "./reading-rows";
 import { conversationTurn, RENDERED_BODY, referenceAgent } from "./reference-surfaces";
+import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 
 /** Opens the search palette with Ctrl+K, as a reader does on any route, searches for the word
@@ -42,7 +48,7 @@ async function searchPalette(page: Page): Promise<Locator> {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   const dialog = page.getByRole("dialog", { name: "Search" });
   await expect(dialog).toBeVisible();
   await page.getByRole("combobox", { name: "Search" }).fill(READING_LEAD);
@@ -176,6 +182,8 @@ test("search-ask-status: an ask hit draws every form of its stored question's an
     text: readingText(world),
   });
   expect(answered.answer).not.toBeNull();
+  // The palette finds the ask by the lead word, so it is searchable before the palette searches.
+  await searchable(READING_LEAD, "ask", ask.id);
 
   const dialog = await searchPalette(page);
   const hit = dialog.locator(`#search-option-ask-${ask.id}`);
@@ -204,6 +212,8 @@ test("search-ask-chosen-options: an ask hit's chosen option draws every form of 
     referenceAgent
   );
   await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+  // The palette finds the ask by the lead word, so it is searchable before the palette searches.
+  await searchable(READING_LEAD, "ask", ask.id);
 
   const dialog = await searchPalette(page);
   const hit = dialog.locator(`#search-option-ask-${ask.id}`);
@@ -221,6 +231,9 @@ test("search-result: a result row's snippet draws every form of a stored referen
 }) => {
   const world = await seedReadingWorld();
   const comment = await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
+  // The palette finds the comment by the lead word, so it is searchable before the palette
+  // searches.
+  await searchable(READING_LEAD, "comment", comment.id);
 
   const dialog = await searchPalette(page);
   const hit = dialog.locator(`#search-option-comment-${comment.id}`);

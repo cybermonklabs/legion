@@ -23,15 +23,16 @@
 // LEGION_TEST_NATS_MONITOR_URL (the monitoring endpoint's base URL). With both set, the pool is that
 // one server, emptied for each test exactly as a container is, it starts no container, and Main
 // removes nothing; one set without the other fails the test, since a half-named server is a
-// mistake rather than a reason to fall back to Docker. On either kind of server each test also
-// empties it again when it ends (leaveEmpty), so an external server, which outlives the test
-// binary, holds no stream of it for what runs there next. The reset holds that server for one test
-// of one test binary at a time, waits for every client connection to it to end, and deletes each
-// stream's consumers and empties the stream before it deletes it, so the server is the tests' alone
-// and the packages using it run one after another (go test -p 1). The leak check at the end of each
-// test depends on that rule too: with one binary on a server and one test holding it, every
-// connection it holds is this binary's, so one that appeared while a test held the server is that
-// test's own.
+// mistake rather than a reason to fall back to Docker. That server must be nats-server 2.15.3 or
+// later, as Image is, and the reset fails a test that takes an older server or one whose version
+// it cannot read (refuseOlderServer). On either kind of server each test also empties it again
+// when it ends (leaveEmpty), so an external server, which outlives the test binary, holds no
+// stream of it for what runs there next. The reset holds that server for one test of one test
+// binary at a time, waits for every client connection to it to end, and deletes each stream's
+// consumers and empties the stream before it deletes it, so the server is the tests' alone and the
+// packages using it run one after another (go test -p 1). The leak check at the end of each test
+// depends on that rule too: with one binary on a server and one test holding it, every connection
+// it holds is this binary's, so one that appeared while a test held the server is that test's own.
 package testnats
 
 import (
@@ -40,8 +41,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +53,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/natsversion"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Image is the NATS server image the daemon's NATS tests use: ghcr.io/cybermonklabs/legion/ci, the
@@ -67,8 +73,8 @@ const SkippingImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be
 const readinessTimeout = 30 * time.Second
 
 // externalURLEnv and externalMonitorEnv name a running NATS server for URL to serve in place of a
-// container (the package comment): its client URL, and its monitoring endpoint's base URL, which
-// the reset reads for the client connections it waits out.
+// container (the package comment): its client URL, and its monitoring endpoint's base URL, where
+// the reset reads the server's version (refuseOlderServer) and the client connections it waits out.
 const (
 	externalURLEnv     = "LEGION_TEST_NATS_URL"
 	externalMonitorEnv = "LEGION_TEST_NATS_MONITOR_URL"
@@ -90,6 +96,13 @@ type server struct {
 	// closed the fixture's own clients, and leftOpenBy names that test, for the next test's drain.
 	leftOpen   []Connection
 	leftOpenBy string
+
+	// versionKnown is whether a test's reset has read the server's version from its /varz, and
+	// refused is the verdict that read left (refuseOlderServer): nil for a server the pool hands
+	// out. A read that failed sets neither, so the next test that takes the server reads again.
+	// Only the test holding the server reads or writes either.
+	versionKnown bool
+	refused      error
 }
 
 var (
@@ -151,9 +164,11 @@ func Main(m *testing.M) int {
 // URL returns a server of the package's pool (take) with no stream on it, so none of a previous
 // test's streams, consumers or messages, and holds it for t until t ends. The pool is the external
 // server LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name when both are set (external),
-// and otherwise the package's containers, each started on first use. The reset waits for the server
-// to report no client connection first: a previous test that published without waiting for acks
-// leaves messages the server still routes after the test ends, into a stream this test recreates.
+// and otherwise the package's containers, each started on first use. The reset first refuses a
+// server older than nats-server 2.15.3 or one whose version it cannot read (refuseOlderServer),
+// and then waits for the server to report no client connection: a previous test that published
+// without waiting for acks leaves messages the server still routes after the test ends, into a
+// stream this test recreates.
 // The reset then deletes each stream's consumers, purges it and deletes it, so a test creates its
 // own there and finds it empty with CreateStream, and a durable it creates there starts where its
 // own configuration says. A deleted stream's store can outlive the delete that answered; a purged
@@ -176,6 +191,7 @@ func reset(t testing.TB) *server {
 		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), which removes the package's NATS containers")
 	}
 	s := take(t)
+	refuseOlderServer(t, s)
 	drained(t, s)
 	fixtureOpenedNone(s)
 	conn, js := connect(t, s)
@@ -226,16 +242,8 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		// just as often after the purge, so a sequence check would bring the random failures back
 		// by another door.
 		//
-		// Measured in an issue pod on 2026-11-10 (dispatch://INFRA-2583), against nats-server
-		// 2.10.22, of the 2.10 line this package's image is (the image reports v2.10.29 now), one
-		// round being create, publish 12, delete, create again, read. Under a load of four busy
-		// loops on its two CPUs, 9 of 10,000 rounds of delete-then-create came back holding all 12
-		// messages, and 0 of 10,000 rounds that purged first did. A run that also read the store
-		// directory immediately before each delete found the rename collision itself: of 6,000
-		// rounds, 28 met a .<name> the previous delete had not finished removing, and all 19 of the
-		// rounds that recovered anything were among those 28. The purge is a lookup of the stream
-		// and one purge request per stream, and the server answers the purge when the store is
-		// empty.
+		// The purge is a lookup of the stream and one purge request per stream, and the server
+		// answers the purge when the store is empty.
 		stream, err := js.Stream(ctx, name)
 		if err != nil {
 			return fmt.Errorf("take the NATS server's stream %s to empty it: %w", name, err)
@@ -303,12 +311,9 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 // run, so t leaves the server as URL handed it over: with no stream, consumer or message on it.
 // On the package's containers no other program sees what a test leaves, since URL empties a
 // server before each test and Main removes the containers. An external server outlives the test
-// binary, and whatever runs on it next is handed what the last test left: in a pod whose Bun tests
-// run after the Go tests on one server, a stream ENVOY_NOTIFICATIONS on `notifications.>` that a
-// daemon test made answered each relay frame of pi-legion's relay row with its publish ack, and
-// the row failed in 12 ms. t.Context is cancelled before cleanups run, so this one dials and
-// empties on a context of its own, bounded by readinessTimeout, and reports a failure with
-// t.Errorf, the other cleanups still to run.
+// binary, and whatever runs on it next is handed what the last test left. t.Context is cancelled
+// before cleanups run, so this one dials and empties on a context of its own, bounded by
+// readinessTimeout, and reports a failure with t.Errorf, the other cleanups still to run.
 func leaveEmpty(t testing.TB, s *server) {
 	ctx, cancel := context.WithTimeout(context.Background(), readinessTimeout)
 	defer cancel()
@@ -325,8 +330,8 @@ func leaveEmpty(t testing.TB, s *server) {
 
 // external is the running server LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name: its
 // client URL and its monitoring endpoint's base URL, without a trailing slash, as the reset appends
-// /connz to it. Neither set is no external server, both empty; one set without the other is an
-// error naming both.
+// /varz and /connz to it. Neither set is no external server, both empty; one set without the other
+// is an error naming both.
 func external() (string, string, error) {
 	server, monitoring := os.Getenv(externalURLEnv), os.Getenv(externalMonitorEnv)
 	if (server == "") != (monitoring == "") {
@@ -444,7 +449,7 @@ func drained(t testing.TB, s *server) {
 	t.Helper()
 	deadline := time.Now().Add(readinessTimeout)
 	for {
-		connections, err := readConnections(s)
+		connections, err := connectionsAt(s.monitor)
 		if err == nil && len(connections) == 0 {
 			return
 		}
@@ -479,7 +484,7 @@ func Connections(t testing.TB) []Connection {
 	if s == nil {
 		t.Fatalf("testnats: %s holds no NATS server of the package: take one through URL or JetStream first", t.Name())
 	}
-	connections, err := readConnections(s)
+	connections, err := connectionsAt(s.monitor)
 	if err != nil {
 		t.Fatalf("read the NATS server's connections: %v", err)
 	}
@@ -502,24 +507,8 @@ func (c Connection) String() string { return fmt.Sprintf("%d %q", c.CID, c.Name)
 // drain's own bound.
 var monitorClient = &http.Client{Timeout: 5 * time.Second}
 
-// readConnections is the one question this fixture asks a server of its pool — which clients it
-// holds — and every caller inside the package asks it here: the drain, Connections and the leak
-// check's arm and settle. clientConnections, reading the monitoring endpoint's /connz, is its one
-// implementation here. Two rows of this package's own tests replace it with a reader that fails,
-// which is how a failing read is driven without waiting on anything:
-// TestAFailedReadAfterTheCloseKeepsTheRecord, where the read fails only once the leak check has
-// closed the fixture's clients, and TestACheckWhoseEveryReadFailsLeavesNoEarlierTestsName, where
-// every read fails.
-var readConnections = clientConnections
-
-// clientConnections lists s's open client connections (connectionsAt its monitoring endpoint). It
-// is readConnections' one implementation here, and the one function to re-point: a server running
-// inside the test process answers the same question from the server object instead.
-func clientConnections(s *server) ([]Connection, error) { return connectionsAt(s.monitor) }
-
 // connectionsAt lists the open client connections of the server whose monitoring endpoint's base
-// URL is monitor, each by id and name, by reading its /connz: a pooled server's
-// (clientConnections) or a test's own (armServerLeakCheck).
+// URL is monitor, each by id and name, by reading its /connz.
 func connectionsAt(monitor string) ([]Connection, error) {
 	response, err := monitorClient.Get(monitor + "/connz")
 	if err != nil {
@@ -545,6 +534,88 @@ func connectionsAt(monitor string) ([]Connection, error) {
 	return connections, nil
 }
 
+// oldestServer is the oldest nats-server the pool hands out, Image's release. A stream delete on
+// an older server can leave a removal of the account's directories running that a later create
+// can race and lose its stream's directory to; CreateStream's doc names the source lines.
+const oldestServer = "2.15.3"
+
+// oldestRelease is oldestServer's major, minor and patch, read once with natsversion.Parse, which
+// versionRefusal compares each server's release with.
+var oldestRelease = func() [3]int {
+	major, minor, patch, _, _ := natsversion.Parse(oldestServer)
+	return [3]int{major, minor, patch}
+}()
+
+// refuseOlderServer fails t when s, the server t holds, is older than oldestServer or reports no
+// version that can be read, naming what it read (versionRefusal), and when s's /varz cannot be
+// read, naming the read's error. The verdict of the first read that answers with a /varz body stays
+// on s for every test that takes s after it. A read that failed leaves nothing on s, so the next
+// test that takes s reads /varz again.
+// The read waits to testwait.Context's deadline, so a slow monitor does not fail t early.
+func refuseOlderServer(t testing.TB, s *server) {
+	t.Helper()
+	if !s.versionKnown {
+		refused, err := readVersionRefusal(testwait.Context(t), s.monitor)
+		if err != nil {
+			t.Fatalf("testnats: read the NATS server's version, which must be %s or later: %v", oldestServer, err)
+		}
+		s.versionKnown, s.refused = true, refused
+	}
+	if s.refused != nil {
+		t.Fatalf("testnats: %v", s.refused)
+	}
+}
+
+// readVersionRefusal reads the /varz of the server whose monitoring endpoint's base URL is monitor
+// and answers versionRefusal's verdict on its body as refused, nil for a server the pool hands out,
+// or, as err, the error of a read that failed, which gives no verdict. The read ends with ctx.
+func readVersionRefusal(ctx context.Context, monitor string) (refused, err error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, monitor+"/varz", nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s/varz answered %s", monitor, response.Status)
+	}
+	varz, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read %s/varz: %w", monitor, err)
+	}
+	if refusal := versionRefusal(varz); refusal != nil {
+		return fmt.Errorf("GET %s/varz: %w", monitor, refusal), nil
+	}
+	return nil, nil
+}
+
+// versionRefusal answers nil for varz, a server's /varz body, when it reports nats-server
+// oldestServer or later, and an error naming the version it reports for any other: an older
+// release, a prerelease of oldestServer (2.15.3-RC.1), which comes before that release, and a body
+// with no version that can be read, since a server whose version is unknown is not known to leave
+// no removal of the account's directories for a create to race (CreateStream). It reads the
+// version with envoy's natsversion.Parse, as the daemon reads a connection's server version.
+func versionRefusal(varz []byte) error {
+	var reported struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(varz, &reported); err != nil {
+		return fmt.Errorf("decode the NATS server's version from its /varz: %w; the package's tests need nats-server %s or later", err, oldestServer)
+	}
+	major, minor, patch, prerelease, ok := natsversion.Parse(reported.Version)
+	if !ok {
+		return fmt.Errorf("the NATS server reports version %q, which cannot be read; the package's tests need nats-server %s or later, whose stream delete starts no cleanup of the account's directories after it answers", reported.Version, oldestServer)
+	}
+	release := [3]int{major, minor, patch}
+	if order := slices.Compare(release[:], oldestRelease[:]); order > 0 || (order == 0 && !prerelease) {
+		return nil
+	}
+	return fmt.Errorf("the NATS server is nats-server %s, older than %s: its stream delete can start a cleanup of the account's directories after it answers, and a create that comes before that cleanup has run can lose its stream's directory (CreateStream says how); run the package's tests on nats-server %s or later", reported.Version, oldestServer, oldestServer)
+}
+
 // JetStream returns a JetStream client of a server of the package's pool, as URL gives it to t.
 func JetStream(t testing.TB) jetstream.JetStream {
 	t.Helper()
@@ -558,11 +629,9 @@ func JetStream(t testing.TB) jetstream.JetStream {
 // than dialling itself because the name is what the leak check prints when a connection outlives
 // the test that opened it, and because the fixture closes what it opened, so the test owes that
 // close to nobody. The fixture gives the client its name and its close and leaves the dial's own
-// budget to nats.go's default or to a caller that passes one: of the fifteen sites that moved to
-// this helper ten dialled with nats.Timeout(time.Second) and five dialled with no timeout at all,
-// which is nats.go's two-second default, so a second of the fixture's own would shorten those
-// five. The caller's own options come after the fixture's, so a caller wanting another name or a
-// timeout passes one and wins.
+// budget to nats.go's two-second default or to a caller that passes one; a shorter timeout of the
+// fixture's own would shorten that choice. The caller's own options come after the fixture's, so a
+// caller wanting another name or a timeout passes one and wins.
 func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	conn, err := nats.Connect(url, append([]nats.Option{nats.Name(t.Name())}, options...)...)
@@ -576,42 +645,31 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 	return conn
 }
 
-// nats-server answers a stream create it could not make a file store for with streamStoreFailed,
-// under the stream-create error code; CreateStream retries that answer for up to createTimeout.
-const (
-	streamStoreFailed     = "error creating store for stream"
-	streamCreateErrorCode = jetstream.ErrorCode(10049)
-	createTimeout         = 10 * time.Second
-)
-
 // CreateStream creates the stream config describes on js, a client of the server URL has emptied
-// for t, and returns it.
+// for t, and returns it. It makes one create, and any error that create answers fails the test at
+// once: the fixture tries no create again, whatever the error, so a test that fails reports the
+// server's own answer. That is the fixture's choice, not a claim that a create cannot fail.
 //
-// nats-server answers a stream delete before it is done with the account's directories: a
-// goroutine of its own then removes the account's streams directory, which it can only do once
-// that directory is empty, so only when the deleted stream was the account's last (stream.go,
-// stop, v2.10 through v2.15). The reset (empty) deletes every stream, at the end of the test
-// before and at the start of this one, so its last delete always empties the account, and the
-// test's first create can arrive before that goroutine has run. Such a create
-// can lose the directory between making it and making its stream's own inside it: the server logs
-// "could not create storage directory - mkdir .../streams/<stream>: no such file or directory" and
-// answers the create "error creating store for stream". No API says when the goroutine has run, so
-// the create is retried on exactly that answer, every 50 ms; any other error fails the test at
-// once.
+// A nats-server older than 2.15.3 can answer a stream delete with a removal of the account's
+// directories still to run: v2.15.1's (*stream).stop starts a goroutine that removes the account's
+// streams directory once it is empty, and then the account's directory
+// (server/stream.go:8926-8931), and a create that comes before that goroutine has run can lose its
+// directory to it and be answered "error creating store for stream", err_code 10049. v2.15.3's
+// (*stream).stop does not remove the account's directories: it calls store.Delete(false)
+// (server/stream.go:9022-9035), and fileStore.Delete renames the deleted store to streams/.<name>
+// and removes that renamed store in the background (server/filestore.go:12284-12295). Image and
+// every external server the pool takes is 2.15.3 or later (the reset refuses an older one,
+// refuseOlderServer), so a create here does not race a removal of the account's directories. It
+// can come while a renamed store's removal still runs, and the purge in empty accounts for what
+// that removal can leave behind.
 //
 // The stream the create answers is read once and must be empty; the purge in empty says how a
 // create can come back holding an earlier stream's store. A stream handed to a test holding an
 // earlier test's messages makes that test count them as its own, so the failure names them here,
-// instead of surfacing as a count the test reads later: in the failure this guard was written
-// for, the row took its stream at consumer_lag_test.go:30 and read the count at :50.
+// instead of surfacing as a count the test reads later.
 func CreateStream(t testing.TB, js jetstream.JetStream, config jetstream.StreamConfig) jetstream.Stream {
 	t.Helper()
-	var stream jetstream.Stream
-	err := retryStreamStoreFailure(func() error {
-		var err error
-		stream, err = js.CreateStream(t.Context(), config)
-		return err
-	})
+	stream, err := js.CreateStream(t.Context(), config)
 	if err != nil {
 		t.Fatalf("create stream %s: %v", config.Name, err)
 	}
@@ -667,21 +725,6 @@ func assertCreatedEmpty(t testing.TB, stream jetstream.Stream, name string) {
 	}
 	t.Fatalf("stream %s is not empty at its create, holding %s (most probably the store of a stream of this name that a delete left in place; the purge in empty says how that happens)",
 		name, strings.Join(held, "; "))
-}
-
-// retryStreamStoreFailure runs create again while it fails with the server's stream store
-// failure, for up to createTimeout, and returns its last error.
-func retryStreamStoreFailure(create func() error) error {
-	deadline := time.Now().Add(createTimeout)
-	for {
-		err := create()
-		var apiErr *jetstream.APIError
-		storeFailed := errors.As(err, &apiErr) && apiErr.ErrorCode == streamCreateErrorCode && apiErr.Description == streamStoreFailed
-		if !storeFailed || time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }
 
 // StartNkeyAuthorized runs a NATS container of its own, with JetStream, that accepts only clients

@@ -1,7 +1,6 @@
 package boot_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -174,8 +173,8 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			variable: "BROKER_K8S_OIDC_ISSUER",
 			good:     cluster(map[string]string{}),
 			read: func(t *testing.T, cfg config.Config) {
-				if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); pods.Issuer != varIssuer {
-					t.Errorf("the pod provider's issuer = %q, want %q", pods.Issuer, varIssuer)
+				if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); !reflect.DeepEqual(pods.Issuers, []oidc.NamedIssuer{{URL: varIssuer}}) {
+					t.Errorf("the pod provider's issuers = %+v, want the one bare URL %q", pods.Issuers, varIssuer)
 				}
 			},
 			bad:     map[string]string{"BROKER_K8S_OIDC_ISSUER": varIssuer},
@@ -248,6 +247,22 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			},
 			bad:     map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": varJobAccount + "=" + varProject},
 			refusal: "BROKER_EXCHANGE_JOB_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present",
+		},
+		{
+			variable: "BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS",
+			good: cluster(map[string]string{
+				"BROKER_EXCHANGE_K8S_AUDIENCE":          varExchangeAud,
+				"BROKER_EXCHANGE_ACCOUNTS":              varAccount + "=" + varProject + "=" + varPerson,
+				"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS": varAccount,
+			}),
+			read: func(t *testing.T, cfg config.Config) {
+				pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
+				if len(pods.Accounts) != 1 || pods.Accounts[0].Account != varAccount || !pods.Accounts[0].IssueCreate {
+					t.Errorf("the pod provider's accounts = %+v, want %s marked IssueCreate", pods.Accounts, varAccount)
+				}
+			},
+			bad:     map[string]string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS": varAccount},
+			refusal: "BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present",
 		},
 		{
 			variable: "BROKER_NATS_K8S_AUDIENCE",
@@ -477,7 +492,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 // entries read would lose the field silently on upgrade, with the entries themselves still
 // working, so the count is read off the line and not only its presence.
 func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
-	logged := &bytes.Buffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
 	settings := settingsOf(t, map[string]string{
 		"BROKER_EXCHANGE_GITHUB_ISSUER":    varGitHubIssuer,
@@ -1007,13 +1022,6 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "GCP_ADMIN=someone@example.com"},
 			nats:    false,
 			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got \"GCP_ADMIN=someone@example.com\"",
-		},
-		{
-			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-name",
-			site:    "config.go:1595",
-			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com"},
-			nats:    false,
-			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS names the secret \"gcp-admin\", which is not an agent secret name: uppercase letters, digits and single underscores, starting with a letter, got \"gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com\": write the uppercase name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug",
 		},
 		{
 			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-twice",

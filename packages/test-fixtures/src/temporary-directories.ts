@@ -77,7 +77,7 @@ export function memoryRoot(options: MemoryRootOptions = {}): string {
   const mount = text
     .split("\n")
     .map((line) => line.split(" "))
-    .filter((fields) => fields[4] === at)
+    .filter((fields) => mountPoint(fields[4] ?? "") === at)
     .at(-1);
   if (mount === undefined) return tmpdir();
   const flags = (mount[5] ?? "").split(",");
@@ -90,6 +90,14 @@ export function memoryRoot(options: MemoryRootOptions = {}): string {
   } catch {
     return tmpdir();
   }
+}
+
+/** A mount point as the path it names: mountinfo writes a space, a tab, a newline and a
+ *  backslash in it as `\` and three octal digits, so a line still splits on spaces. */
+function mountPoint(field: string): string {
+  return field.replace(/\\([0-7]{3})/g, (_, octal: string) =>
+    String.fromCharCode(Number.parseInt(octal, 8))
+  );
 }
 
 /**

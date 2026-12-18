@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An owner's plan of one task starts as an issue always did: at its first step the one task holds
-// the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told the
-// working copy of the issue, and no task_branch row is queued for it. Each of the three is its own
-// assertion, so a start that gave the task a branch of its own fails all three.
+// An owner's plan of one task starts with no branch of its own: at its first step the one task
+// holds the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told
+// the working copy of the issue, and no task_branch row is queued for it. Each of the three is its
+// own assertion, so a start that gave the task a branch of its own fails all three.
 func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -44,9 +44,10 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 
 // Each task that starts takes its branch, and each that does not hold the issue's own branch, or
 // that needs other tasks, queues one task_branch row that names it: the row makes its branch on
-// GitHub, at the work of its needs. This release takes no plan of several tasks (plan.Supported),
-// so each case writes the plan's rows through the record and starts its tasks itself, as the start
-// of tasks will once such a plan is taken; the third is a state no start writes (see the case).
+// GitHub, at the work of its needs. register_plan takes no plan of several tasks (plan.Supported),
+// so each case writes the plan's rows through the record and gives each task its branch on its scope
+// itself, as the start of each ready task gives it (startReady); the third is a state no start
+// writes (see the case).
 func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -107,7 +108,11 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					return err
 				}
 				for _, task := range tc.starts {
-					if err := engine.startTaskCopy(ctx, tx, root, tasks[task]); err != nil {
+					s, err := engine.scopeOf(ctx, tx, root, task)
+					if err != nil {
+						return err
+					}
+					if err := engine.startTaskCopy(ctx, tx, &s); err != nil {
 						return err
 					}
 				}

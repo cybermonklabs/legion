@@ -1,0 +1,58 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answer": {
+      "enum": [
+        "yes",
+        "no",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "deploy": {
+      "$ref": "#/components/schemas/CheckDeploy"
+    },
+    "no_role": {
+      "type": "boolean"
+    },
+    "reason": {
+      "enum": [
+        "pass_and_fail",
+        "fail",
+        "no_result",
+        "not_placed",
+        "read_failed",
+        "program_not_named",
+        "no_deploy",
+        "deploy_not_merged",
+        "no_result_from_deploy"
+      ],
+      "type": "string"
+    },
+    "results": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "roles": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "subjects": {
+      "items": {
+        "$ref": "#/components/schemas/PassStandsSubject"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "answer"
+  ],
+  "type": "object"
+}

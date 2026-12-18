@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // unreachablePG is a Postgres URL that refuses every connect: each reader of the run's database is
@@ -22,7 +23,7 @@ const unreachablePG = "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable"
 // failed.
 func TestReadErrorsLogsTheFirstAndATotalPastThem(t *testing.T) {
 	for _, failures := range []int{1, pollErrorsLogged, pollErrorsLogged + 2} {
-		var buf bytes.Buffer
+		var buf logtest.Buffer
 		errs := readErrors{name: "probe", lg: log.New(&buf, "", 0)}
 		for i := range failures {
 			errs.add(fmt.Errorf("failure %d", i+1))
@@ -60,7 +61,7 @@ func TestReadErrorsLogsTheFirstAndATotalPastThem(t *testing.T) {
 }
 
 func TestPollCountsEveryFailedRead(t *testing.T) {
-	var buf bytes.Buffer
+	var buf logtest.Buffer
 	lg := log.New(&buf, "", 0)
 	calls := 0
 	from := time.Now()
@@ -80,7 +81,7 @@ func TestPollCountsEveryFailedRead(t *testing.T) {
 }
 
 func TestPollStopsUncountedWhenTheContextEnds(t *testing.T) {
-	var buf bytes.Buffer
+	var buf logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	calls := 0
@@ -98,7 +99,7 @@ func TestPollStopsUncountedWhenTheContextEnds(t *testing.T) {
 func TestPollSkipsTheSlotsASlowReadOverran(t *testing.T) {
 	calls := 0
 	from := time.Now()
-	failed := poll(context.Background(), from, from.Add(60*time.Millisecond), 10*time.Millisecond, "probe", log.New(&bytes.Buffer{}, "", 0), func(context.Context) error {
+	failed := poll(context.Background(), from, from.Add(60*time.Millisecond), 10*time.Millisecond, "probe", log.New(&logtest.Buffer{}, "", 0), func(context.Context) error {
 		calls++
 		time.Sleep(25 * time.Millisecond)
 		return nil
