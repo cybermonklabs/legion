@@ -30,6 +30,7 @@ go_test(
         "actor_proven_test.go",
         "anchor_test.go",
         "approval_wire_test.go",
+        "ask_answer_test.go",
         "block_attribute_wire_test.go",
         "canonical_login_test.go",
         "check_state_payload_test.go",
@@ -48,9 +49,17 @@ go_test(
         "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
+        "testdata/cases/ask-answer-lines.json",
     ],
     embed = [":model"],
     deps = ["//packages/envoy/internal/contracts"],
+)
+
+# The shared answer cases (ask_answer_test.go), which the envoy-client's renderer of an answer reads
+# too (ask-answer-cases.test.ts).
+exports_files(
+    ["testdata/cases/ask-answer-lines.json"],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # The payload tests a check names, under one name at every head, and their one run in a CI run:
