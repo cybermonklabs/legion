@@ -1672,7 +1672,8 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
-	createInteractionIssue(t, handler, "STEPS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	issue := createInteractionIssue(t, handler, "STEPS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
@@ -1687,6 +1688,13 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, asOfParameter: {cut.String()}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+		{"documents alone at a cut", "dispatch/1.4.0 (steps-documents-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"document"}, asOfParameter: {cut.String()}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+		{"documents and comments alone at a cut", "dispatch/1.4.0 (steps-documents-comments-at-a-cut)",
+			url.Values{"q": {"keeper"}, "kind": {"document", "comment"}, asOfParameter: {cut.String()}},
 			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
 			[]string{searchStepKeys, searchStepNumnode}},
@@ -1704,8 +1712,12 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			if row.query.Has(asOfParameter) {
 				want.Filters.AsOf = cut.Time().UTC().Format(time.RFC3339Nano)
 			}
+			want.Filters.Kinds = row.query["kind"]
 			want.ResultKinds, want.ResultIDs = answeredResults(t, target, response)
 			requireSearchRecordFields(t, row.name, record, want, before, after)
+			if row.query.Has(asOfParameter) && row.query.Has("kind") && record.Shape != searchShapeKeyword {
+				t.Errorf("the document/comment-only search at a cut records shape %q, want %q", record.Shape, searchShapeKeyword)
+			}
 			if names := searchStepNames(record.Steps); !slices.Equal(names, row.steps) {
 				t.Errorf("the steps are %v, want %v", names, row.steps)
 			}

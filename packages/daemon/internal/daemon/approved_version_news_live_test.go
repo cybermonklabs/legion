@@ -24,8 +24,9 @@
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is versionNewsGitHub, which the daemon
 // is booted with: each repository with default branch main, as the package's repositoriesGitHub
-// answers it, the pull request of each member seeded in testing or reviewing at its head on a
-// base tip of its own, which a reviewer's launch reads, and every other request answered 404.
+// answers it, the ref of main, which each launch of a role reads before its repository role
+// file, the pull request of each member seeded in testing or reviewing at its head on a base tip
+// of its own, which a reviewer's launch reads, and every other request answered 404.
 // Envoy's listener is the package's noticeListener, the two
 // Apps' tokens are workflowTokenRecorder's placeholders, and no agent runs: each claim is launched
 // by the package's fake runtime, which provisions each workspace in its own pod. A merged pull
@@ -368,11 +369,11 @@ type versionNewsPull struct {
 
 // versionNewsGitHub is GitHub's REST API as a daemon of the proof reads it, part one's and part
 // two's: each repository with default branch main, as the package's repositoriesGitHub answers
-// it, each branch at versionNewsRoleCommit, and each pull request of pulls, by its number, open at
-// its head on its issue's base tip (versionNewsBase), mergeable and clean, from which a reviewer's
-// launch reads its base (readReviewBase). Every other request is answered 404, as
-// repositoriesGitHub answers it: a launch reads its repository's role file at the commit its
-// default branch stands at, and a 404 there is a repository with no role file.
+// it; the ref of main, at versionNewsCommit("main"), which each launch of a built-in role reads
+// before its repository role file (repositoryRole), and which fails the launch when it is
+// answered 404; and each pull request of pulls, by its number, open at its head on its issue's
+// base tip (versionNewsBase), mergeable and clean, from which a reviewer's launch reads its base
+// (readReviewBase). Every other request is answered 404, as repositoriesGitHub answers it.
 func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
@@ -386,21 +387,18 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 		switch {
 		case req.Method == http.MethodGet && isRepository && len(parts) == 2:
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
-		case req.Method == http.MethodGet && isRepository && len(parts) >= 6 && parts[2] == "git" && parts[3] == "ref" && parts[4] == "heads":
-			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+strings.Join(parts[5:], "/"), versionNewsRoleCommit)
 		case req.Method == http.MethodGet && isRepository && known:
 			repo := parts[0] + "/" + parts[1]
 			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
 				number, "legion/"+pull.key, pull.head, repo, versionNewsBase(pull.key), repo)
+		case req.Method == http.MethodGet && isRepository && strings.HasSuffix(rest, "/git/ref/heads/main"):
+			_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, versionNewsCommit("main"))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}
 	}})
 }
-
-// versionNewsRoleCommit is the commit every branch of versionNewsGitHub stands at, where no role file is.
-const versionNewsRoleCommit = "7e1e7e1e7e1e7e1e7e1e7e1e7e1e7e1e7e1e7e1e"
 
 // rootIssuesFixture is the first run's trees, each named for the step that drives it. No root
 // stands in planning through accepting while a child of it is open: the first admission pass would
