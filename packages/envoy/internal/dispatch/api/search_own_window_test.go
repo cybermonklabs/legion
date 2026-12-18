@@ -6,7 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"testing"
@@ -45,8 +45,8 @@ func TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg(t *testing.T) {
 	arms, legs := 0, 0
 	for _, statement := range statements {
 		for _, kind := range searchIndexedKinds {
-			arm := regexp.MustCompile(`\bselect \* from meaning_` + kind + `\b`).MatchString(statement.text)
-			leg := regexp.MustCompile(`\bselect \* from own_window_` + kind + `\b`).MatchString(statement.text)
+			arm := holdsWholeWords(statement.text, "select * from meaning_"+kind)
+			leg := holdsWholeWords(statement.text, "select * from own_window_"+kind)
 			if arm {
 				arms++
 			}
@@ -60,6 +60,27 @@ func TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg(t *testing.T) {
 	}
 	if arms == 0 || legs == 0 {
 		t.Fatalf("the %d statements read %d arms and %d legs, want some of each: the test read nothing", len(statements), arms, legs)
+	}
+}
+
+// holdsWholeWords is whether text holds words with no word character, as regexp's \b reads one
+// (syntax.IsWordChar), on either side: regexp.MustCompile(`\b` + regexp.QuoteMeta(words) +
+// `\b`).MatchString(text) for words that start and end with a word character. It finds each place
+// of words with strings.Index and reads the byte on either side, since that regexp starts with no
+// literal to search for and its machine steps through every byte of each statement, tens of
+// kilobytes, which under the race detector takes most of a minute over presentMeaningStatements.
+func holdsWholeWords(text, words string) bool {
+	for from := 0; ; {
+		at := strings.Index(text[from:], words)
+		if at < 0 {
+			return false
+		}
+		at += from
+		end := at + len(words)
+		if (at == 0 || !syntax.IsWordChar(rune(text[at-1]))) && (end == len(text) || !syntax.IsWordChar(rune(text[end]))) {
+			return true
+		}
+		from = at + 1
 	}
 }
 
@@ -109,7 +130,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 
 	parameters := searchParameters{text: query, limit: searchDefaultLimit}
 	main := readStatementAnswer(t, context.Background(), database, mainAt4975Statements(0).meaningEvery,
-		mainAt4975Arguments(searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity()), true),
+		mainAt4975Arguments(searchMeaningQueryArguments(t.Context(), parameters, queryVector(), embedder.Identity()), true),
 		searchScanSettings(searchMeaningScan, searchStatementBound))
 	got, want := ownWindowItemPositions(hits, items), ownWindowItemPositions(main.items, items)
 	if !slices.Equal(slices.Sorted(slices.Values(want)), []int{0, 1}) {
@@ -184,8 +205,8 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 
 // TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment window budget
 // (searchOwnWindowCommentWindows): of two comments the word matches alike, the first in keyword
-// order (the lower id) holds exactly the budget's windows, so the second's one window does not fit
-// in what is left, and the second keeps its keyword score, though its window means the query: it
+// order holds exactly the budget's windows, so the second's one window does not fit in what is
+// left, and the second keeps its keyword score, though its window means the query: it
 // ranks after the first, at its keyword place's fused score alone, 1/(searchFusionK + 2), with no
 // meaning place's term, which would lift it above the first, and names no block. The plan of the
 // statement the search runs reads no more comment vectors, through embeddings_window_owner alone,
@@ -199,9 +220,17 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "OWNB", "Survey kit", "The kit list.")
-	one := searchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
-	two := searchComment(t, handler, issue.Key, "alice", "Astrolabe note two.")
-	first, second := min(one, two), max(one, two)
+	searchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
+	searchComment(t, handler, issue.Key, "alice", "Astrolabe note two.")
+	// The keyword order is the BM25 read's, and two texts alike need not score alike there, so
+	// neither the id nor the order of writing decides which comment leads: it is read from a search
+	// before any window is embedded, when each comment ranks by its keyword place alone.
+	drainSearchItems(t, context.Background(), database)
+	order := searchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
+	if len(order) != 2 || order[0].BlockID != nil || order[1].BlockID != nil {
+		t.Fatalf("before any window is embedded the page is %+v, want the two comments by their keyword places alone", order)
+	}
+	first, second := order[0].ID, order[1].ID
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+second, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	ctx := context.Background()
@@ -345,7 +374,7 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	parameters := searchParameters{text: "astrolabe", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
-		presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)
+		presentMeaningArguments(t, t.Context(), database, parameters, queryVector(), embedder.Identity())...)
 	vectors, counted, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
 	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
 		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, through %v, want %d counted and none read, through embeddings_window_owner alone:\n%s",

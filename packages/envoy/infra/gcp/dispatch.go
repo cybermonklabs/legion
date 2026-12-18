@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -41,7 +42,11 @@ const (
 	// consumer sets databaseTier for its replica count.
 	defaultDispatchDatabaseTier = "db-custom-4-15360"
 	defaultDispatchNamespace    = "dispatch"
-	defaultDispatchReplicas     = 1
+	// defaultDispatchDatabase is the database and the login of the component's own instance, which
+	// hold Dispatch's tables, and the ones DATABASE_URL names when databaseName and databaseUser are
+	// unset.
+	defaultDispatchDatabase = "dispatch"
+	defaultDispatchReplicas = 1
 
 	// defaultDispatchFrontDoorReplicas and defaultDispatchListenerReplicas are the front door's
 	// and the listener's pod counts when frontDoorReplicas and listenerReplicas are unset. The
@@ -126,7 +131,7 @@ const (
 // counted pools and its permanent listeners. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 124
+const dispatchConnectionsPerPod = 126
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -147,6 +152,10 @@ var (
 	autopilotPodMaxEphemeralStorage = new(big.Rat).SetInt64(10 << 30)
 )
 
+// computeAPIPrefix is what a Compute Engine self link holds before the resource's relative path,
+// projects/<project>/global/networks/<name> for a network.
+const computeAPIPrefix = "https://www.googleapis.com/compute/v1/"
+
 var (
 	tailnetDNSNameRule = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$`)
 	namespaceRule      = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -163,6 +172,17 @@ var (
 	// four parts); a region (us-central1); and the instance's name (a lowercase letter, then at most
 	// 97 lowercase letters, digits or hyphens, ending in a letter or digit).
 	connectionNameRule = regexp.MustCompile(`^(?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+:)?[a-z][-a-z0-9]{4,28}[a-z0-9]:[a-z]+-[a-z]+[0-9]+:[a-z](?:[-a-z0-9]{0,96}[a-z0-9])?$`)
+	// postgresIdentifierRule is a database's or a login's name DATABASE_URL carries as written,
+	// with nothing to quote or escape: a lowercase letter, then lowercase letters, digits or
+	// underscores, at most 63 characters, Postgres's identifier length.
+	postgresIdentifierRule = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	// existingNetworkRule is a VPC network named by its name (a lowercase letter, then at most 62
+	// lowercase letters, digits or hyphens, ending in a letter or digit), the second group, or by
+	// its self link, projects/<project>/global/networks/<name> with the project as
+	// connectionNameRule takes it, which computeAPIPrefix may start, the relative path less that
+	// prefix being the first group. The prefix stands before a whole path alone, never before a
+	// bare name, which is no self link.
+	existingNetworkRule = regexp.MustCompile(`^(?:(?:` + regexp.QuoteMeta(computeAPIPrefix) + `)?(projects/(?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+:)?[a-z][-a-z0-9]{4,28}[a-z0-9]/global/networks/[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)|([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?))$`)
 )
 
 // secretKeyChars are the characters of a key of a Secret's data.
@@ -234,6 +254,27 @@ type DispatchArgs struct {
 	// names, joined by commas. Empty by default, it renders no variable, and no repository has a cap.
 	// Refused with clusterOnly.
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
+	// MergeBotModes is each repository's merge bot mode: off, print, stage or land.
+	// Print records groups and queue outcomes without GitHub writes. Stage also builds,
+	// pushes and reads staging groups; land also posts tested-tree checks and starts CI.
+	// Production stays off or print until the owner's cutover approval. Each repository is
+	// one of mergeWindowRepos, compared without case and named once. The
+	// component renders the modes as DISPATCH_MERGE_BOT_MODES, `owner/name=<mode>` in the order of
+	// the names, joined by commas. Empty by default, it renders no variable, and every
+	// repository's bot is off. Refused with clusterOnly.
+	MergeBotModes map[string]string `pulumi:"mergeBotModes,optional"`
+	// MergeBotGroupSizes sets each repository's maximum group size N, rendered as
+	// DISPATCH_MERGE_BOT_GROUP_SIZES in name order. Names must be unique ignoring case,
+	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Stage and land require
+	// N <= 64, matching the staging worker. Each enabled repository needs N.
+	// Empty by default; refused with clusterOnly.
+	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
+	// MergeBotCI selects how the merge bot starts CI, rendered as DISPATCH_MERGE_BOT_CI: `staging`
+	// reads the run a staging ref's push starts, and `dispatch` starts ci.yaml by workflow_dispatch
+	// with merge-bot-staging, on each staging ref and on a final merge group whose tree no staging
+	// tested. Unset by default: the component omits the variable and Dispatch uses staging. Any
+	// other value is refused, and so is the input with clusterOnly.
+	MergeBotCI string `pulumi:"mergeBotCI,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -314,17 +355,9 @@ type DispatchArgs struct {
 	// is scaled to zero first. Unset renders nothing, so a deployment that leaves it unset renders
 	// what it always rendered.
 	ParentStatusRule bool `pulumi:"parentStatusRule,optional"`
-	// LegionStatusScope renders DISPATCH_LEGION_STATUS_SCOPE=on, which turns on Dispatch's refusal
-	// of three writes of a Legion issue from a credential that holds neither the person scope nor
-	// legion-status: a write of its status, the removal of its legion label, and a move that leaves
-	// it under no labelled issue, but for the status write of the architect of an issue above. Set
-	// it only once the four conditions of the setting's row hold
-	// (packages/envoy/cmd/dispatch/settings_legion.go). Unset renders nothing, so a deployment that
-	// leaves it unset renders what it always rendered.
-	LegionStatusScope bool `pulumi:"legionStatusScope,optional"`
 	// IssueCreateScope renders DISPATCH_ISSUE_CREATE_SCOPE=on, requiring person or issue-create
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
-	// hold (packages/envoy/cmd/dispatch/settings_legion.go). False leaves the variable unset.
+	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
@@ -471,6 +504,13 @@ type DispatchArgs struct {
 	AppId                   string `pulumi:"appId,optional"`
 	AppPrivateKeySecretName string `pulumi:"appPrivateKeySecretName,optional"`
 	AppPrivateKeySecretKey  string `pulumi:"appPrivateKeySecretKey,optional"`
+	// GitHubLinkClientSecretName and GitHubLinkClientSecretKey name the existing Kubernetes Secret
+	// and key holding the GitHub App's OAuth client secret. An external sync creates the Secret
+	// in the component's namespace; the value never enters the component or Pulumi state. Set
+	// both or neither, and only with AppClientId. When set, the app also receives the one callback
+	// at its canonical origin, /auth/github/callback.
+	GitHubLinkClientSecretName string `pulumi:"githubLinkClientSecretName,optional"`
+	GitHubLinkClientSecretKey  string `pulumi:"githubLinkClientSecretKey,optional"`
 	// VerdictAppId is the id of the GitHub App that writes `legion-verdict`, which Dispatch reads
 	// as DISPATCH_VERDICT_APP_ID: its CI reconcile pass records a `tester` or `architect` check
 	// run only from that App and no `legion-verdict` run from any App, and leaves that App's check
@@ -518,6 +558,24 @@ type DispatchArgs struct {
 	// resources the value came from are used, which is what pulumi.DependsOnInputs reads off it.
 	// Unset, the instance's ordering is what it is today.
 	DatabaseWaitsFor pulumi.StringInput `pulumi:"databaseWaitsFor,optional"`
+	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names on the
+	// instance existingDatabaseInstance names, each dispatch when unset: a Postgres identifier, a
+	// lowercase letter, then lowercase letters, digits or underscores, at most 63 characters, which
+	// DATABASE_URL carries as written. The program that owns that instance makes the database and
+	// the login, and the component registers neither there. Each is refused without
+	// existingDatabaseInstance: the component's own instance holds Dispatch's tables in the
+	// database dispatch, owned by the login dispatch, and another name would replace either with
+	// an empty one while DATABASE_URL moved the pods onto it. Each is refused with clusterOnly.
+	DatabaseName *string `pulumi:"databaseName,optional"`
+	DatabaseUser *string `pulumi:"databaseUser,optional"`
+	// DatabasePassword is the password of databaseUser on the instance existingDatabaseInstance
+	// names, which DATABASE_URL then carries in place of the component's generated one: the
+	// program that owns that instance made the login and holds its password. It is taken only
+	// beside existingDatabaseInstance, since the login on the component's own instance holds the
+	// generated password, and is refused with clusterOnly. A blank value or one holding an nkey seed
+	// is refused once it resolves, naming the input and never the value. Unset, DATABASE_URL
+	// carries the generated password, as it always did.
+	DatabasePassword pulumi.StringInput `pulumi:"databasePassword,optional" provider:"secret"`
 	Namespace        *string            `pulumi:"namespace,optional"`
 	// ExistingNamespace: use the namespace as it exists in the cluster rather than creating it
 	// (another program owns the namespace).
@@ -525,10 +583,11 @@ type DispatchArgs struct {
 	// ExistingCluster names a GKE cluster the component does not make: the component runs
 	// Dispatch in that cluster and registers no Cluster of its own. The cluster must run on the
 	// component's own network, Network <hostname>-network, which the component registers whether
-	// or not it makes a cluster: the Cloud SQL proxy reaches the instance's private address on that
-	// network. It is a plain object, not a Pulumi Input, because the component looks the cluster up
-	// through the gcp provider before it registers anything and builds its Kubernetes provider's
-	// kubeconfig from what the lookup reports: an Input would make the kubeconfig unknown whenever
+	// or not it makes a cluster, or on the network existingNetwork names: the Cloud SQL proxy
+	// reaches the instance's private address on that network. It is a plain object, not a Pulumi
+	// Input, because the component looks the cluster up through the gcp provider before it
+	// registers anything and builds its Kubernetes provider's kubeconfig from what the lookup
+	// reports: an Input would make the kubeconfig unknown whenever
 	// the cluster's name is, and pulumi-kubernetes replaces its provider, and so every Kubernetes
 	// child, whenever the kubeconfig is unknown. The lookup refuses a cluster Dispatch cannot run
 	// in (lookupDispatchCluster). Unset, the component makes the Autopilot cluster <hostname>.
@@ -538,14 +597,26 @@ type DispatchArgs struct {
 	// consumer can pass its own replica's connectionName. With it the component registers no
 	// DatabaseInstance, Database or User, and the app pod's cloud-sql-proxy sidecar connects to
 	// that instance. It keeps every RandomPassword, under the names and with the arguments it
-	// always had, so the contract is that the instance holds database dispatch and login dispatch,
-	// whose password is the component's generated one: a promoted replica of the component's own
+	// always had, so the contract is that the instance holds the database databaseName and the
+	// login databaseUser, each dispatch when unset, whose password is databasePassword, or the
+	// component's generated one when that is unset: a promoted replica of the component's own
 	// instance does. It is a Pulumi Input because a consumer takes it from another resource or
 	// stack, and it is checked for a seed and for its shape once it resolves
 	// (dispatchDatabaseConnectionName). databaseVersion, databaseTier, databaseAvailabilityType and
 	// databaseWaitsFor configure the instance the component makes, and are refused beside it.
 	// Unset, the component makes the Cloud SQL instance <hostname>.
 	ExistingDatabaseInstance pulumi.StringInput `pulumi:"existingDatabaseInstance,optional"`
+	// ExistingNetwork is the VPC network the cluster existingCluster names runs on, a network
+	// another program makes and owns: its name, or its self link,
+	// [https://www.googleapis.com/compute/v1/]projects/<project>/global/networks/<name>. With it
+	// the network half registers nothing: no Network, Subnetwork, Router, RouterNat, GlobalAddress
+	// or private services Connection, since a Connection the component registered there would
+	// replace the peering ranges that network's own Connection holds. The lookup refuses a cluster
+	// on any other network before anything registers. It is taken only beside existingCluster and
+	// existingDatabaseInstance, since the component's own cluster and its own Cloud SQL instance run
+	// on the network the component makes; regionalNetwork, which shapes that network, is refused
+	// beside it, and so is clusterOnly. Unset, the component makes Network <hostname>-network.
+	ExistingNetwork *string `pulumi:"existingNetwork,optional"`
 	// RegionalNetwork is the regional part of the component's network: Subnetwork, Router and
 	// RouterNat <hostname> in region, the subnetwork the component's own cluster takes its
 	// addresses from and the router and Cloud NAT its private nodes reach the internet through.
@@ -553,7 +624,8 @@ type DispatchArgs struct {
 	// its private services Connection stay exactly as they are, so the Cloud SQL instance keeps its
 	// private address. It is the step that empties the region once nothing uses the subnetwork, and
 	// so is allowed only beside existingCluster: the component's own cluster runs on that
-	// subnetwork, and false without existingCluster is refused rather than leaving it none.
+	// subnetwork, and false without existingCluster is refused rather than leaving it none. It is
+	// refused beside existingNetwork, set at all, since the component then makes no network.
 	RegionalNetwork *bool `pulumi:"regionalNetwork,optional"`
 	// RbacSecurityGroup is the security group of Google Groups for RBAC,
 	// gke-security-groups@<domain>, that the cluster the component makes names as its
@@ -584,7 +656,9 @@ type DispatchArgs struct {
 	// mounts the seed. The grants by uid follow at its next apply, by serviceAccountUid and
 	// listenerServiceAccountUid, which resolve only after the Deployments' readiness waits. On a
 	// stack that has applied, turning it on removes the seven from the program, and the next update
-	// deletes each one the stack does not keep (retainOnDelete) for the other program.
+	// deletes each one the stack does not keep (retainOnDelete) for the other program. Beside
+	// existingNetwork, where the network half registers nothing, it leaves out the NATS seed's
+	// four grants alone.
 	CallerOwnsNetworkAdmissionAndSeedIam bool `pulumi:"callerOwnsNetworkAdmissionAndSeedIam,optional"`
 	// NatsSeedGrantsByUid, true when unset, registers the NATS seed's grants by uid,
 	// <hostname>-nats-seed-uid-accessor and <hostname>-listener-nats-seed-uid-accessor, beside its
@@ -642,16 +716,16 @@ type DispatchArgs struct {
 	// Unset, the SOCKS5 path renders as it does today, for a deployment whose NATS hub is outside
 	// this cluster.
 	NatsInCluster *bool `pulumi:"natsInCluster,optional"`
-	// NatsReplicas is the number of copies JetStream keeps of every stream and bucket, from 1 to
-	// bus.MaxReplicas: ENVOY_NATS_REPLICAS on the app's and the listener's containers, which every
-	// Envoy program of a deployment carries alike. It is not replicas, the app Deployment's pod
-	// count above: more than one copy needs a clustered NATS, which no pod count gives. Unset
-	// renders nothing and both binaries keep one copy (bus.ParseNATSReplicas).
+	// NatsReplicas is the number of copies JetStream keeps, from 1 to bus.MaxReplicas:
+	// ENVOY_NATS_REPLICAS on the listener's container for the streams and buckets it owns and on
+	// the app's container for the webhook redelivery bucket. It is not replicas, the app
+	// Deployment's pod count above: more than one copy needs a clustered NATS, which no pod count
+	// gives. Unset renders nothing and both binaries default to one copy (bus.ParseNATSReplicas).
 	NatsReplicas *int `pulumi:"natsReplicas,optional"`
-	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the same two
-	// containers. A deployed limit is never lowered, so programs carrying different limits leave
-	// the largest. Unset renders nothing and both binaries set no limit, so a deployed stream keeps
-	// the one it has (bus.ParseStreamMaxBytes).
+	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the
+	// dispatch-listener's container alone, since the listener owns the stream.
+	// The listener never lowers a deployed limit, so listeners with different limits leave the
+	// largest. Unset renders nothing and the listener leaves a deployed stream's limit as it is.
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
 	// SenderMessagesPerMinute and SenderMessageBurst limit the messages each agent session sends
 	// through the listener: ENVOY_SENDER_MESSAGES_PER_MINUTE, from 1 to 60000, and
@@ -793,6 +867,25 @@ type DispatchArgs struct {
 	ChatModel       *string            `pulumi:"chatModel,optional"`
 	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
 
+	// LegionStateTokens are the read-only bearers Dispatch's Legion state intake presents to the
+	// Legion daemon of each project it reads (daemon API contract entry 20261130025255), each the
+	// project's key, the daemon's URL as the project's Legion daemon setting names it (stateUrl),
+	// and the Secret Manager secret's resource path (projects/<project>/secrets/<id>) whose value is
+	// the bearer that daemon's state_token_file holds. All are mounted through one
+	// SecretProviderClass, <hostname>-legion-state-tokens, as the files of
+	// /var/run/secrets/legion-state-tokens named by the project keys, the directory
+	// DISPATCH_LEGION_STATE_TOKEN_DIR names, each under a grant of its own
+	// (<hostname>-legion-state-token-<key>-accessor) the app's Deployment waits for, and each
+	// stateUrl is bound to its project's bearer in DISPATCH_LEGION_STATE_TOKEN_URLS, so Dispatch
+	// presents the bearer to that URL alone: a caller who may write a project's Legion setting may
+	// not hold its bearer. The CSI driver writes the files when a pod starts, and the cluster turns
+	// on no Secret Manager rotation, so a new version reaches Dispatch only when its pods restart:
+	// after a rotation, restart the project's daemon and then Dispatch. A key that is no Dispatch
+	// project key, a key named twice, a stateUrl that is no Legion setting's state_url
+	// (statetoken.StateURL) and an entry with no secret are refused. Unset renders nothing, and the
+	// intake's reads present no credential.
+	LegionStateTokens []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
+
 	// The embedder's endpoint takes exactly one credential. AzureEmbedKeySecret is the key form:
 	// the Secret Manager secret's resource path (projects/<project>/secrets/<id>) holding the
 	// deployment's API key, mounted through the Secret Manager CSI driver as the file
@@ -845,6 +938,57 @@ type DispatchClusterArgs struct {
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
 
+// DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
+type DispatchLegionStateTokenArgs struct {
+	// Project is the Dispatch project key whose daemon presents this token's value as its
+	// state_token_file, and the name of the file Dispatch reads it from.
+	Project string `pulumi:"project"`
+	// StateURL is that daemon's URL as the project's Legion daemon setting names it, the only URL
+	// Dispatch presents the token to (DISPATCH_LEGION_STATE_TOKEN_URLS).
+	StateURL string `pulumi:"stateUrl"`
+	// Secret is the Secret Manager secret's resource path whose value is the token.
+	Secret pulumi.StringInput `pulumi:"secret" provider:"secret"`
+}
+
+// Annotate names the type gcp:DispatchLegionStateToken in the schema, for the reason
+// NATSUserArgs's gives.
+func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchLegionStateToken")
+}
+
+// dispatchLegionStateTokens is the project key of each entry of legionStateTokens, in its order,
+// and the value of DISPATCH_LEGION_STATE_TOKEN_URLS binding each key to its entry's stateUrl as
+// Dispatch stores a Legion setting's URL (statetoken.StateURL, statetoken.Format). A key that is no
+// Dispatch project key (dispatchProjectKey, the file's name Dispatch reads), a key named twice, a
+// stateUrl statetoken.StateURL refuses and an entry with no secret are refused, naming the input
+// and the entry, and never the URL's text, which could carry a password.
+func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
+	keys = make([]string, 0, len(tokens))
+	bindings := make([]statetoken.Binding, 0, len(tokens))
+	for i, token := range tokens {
+		if !dispatchProjectKey.MatchString(token.Project) {
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, token.Project)
+		}
+		if slices.Contains(keys, token.Project) {
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
+		}
+		stateURL, refusal := statetoken.StateURL(token.StateURL)
+		if refusal != "" {
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s).stateUrl %s: it is the daemon URL that project's Legion setting names, the only URL Dispatch presents the token to", i, token.Project, refusal)
+		}
+		if token.Secret == nil {
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
+		}
+		keys = append(keys, token.Project)
+		bindings = append(bindings, statetoken.Binding{Project: token.Project, URL: stateURL})
+	}
+	return keys, statetoken.Format(bindings), nil
+}
+
+// dispatchProjectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern
+// the server creates keys by.
+var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
 // input takes an nkey seed here: each value reaches a cloud resource, a Kubernetes object, or the
 // pod configuration, so a seed would be disclosed or used as the wrong credential. An int input,
@@ -877,6 +1021,8 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"appId", args.AppId},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey},
+		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName},
+		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey},
 		{"cancelAppClientId", args.CancelAppClientId},
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
@@ -907,6 +1053,16 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for repo := range args.MergeWindowQueueCaps {
 		if bus.HoldsSeed(repo) {
 			return "mergeWindowQueueCaps", true
+		}
+	}
+	for repo, mode := range args.MergeBotModes {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(mode) {
+			return "mergeBotModes", true
+		}
+	}
+	for repo := range args.MergeBotGroupSizes {
+		if bus.HoldsSeed(repo) {
+			return "mergeBotGroupSizes", true
 		}
 	}
 	for i, entry := range args.MergeGroupCancels {
@@ -1008,6 +1164,18 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "existingCluster.location", true
 		}
 	}
+	for _, value := range []struct {
+		input string
+		value *string
+	}{
+		{"databaseName", args.DatabaseName},
+		{"databaseUser", args.DatabaseUser},
+		{"existingNetwork", args.ExistingNetwork},
+	} {
+		if value.value != nil && bus.HoldsSeed(*value.value) {
+			return value.input, true
+		}
+	}
 	return "", false
 }
 
@@ -1094,7 +1262,12 @@ type Dispatch struct {
 // in, and nil without that input, where the component makes a cluster of its own.
 // existingDatabaseInstance is true while the input of that name is set, where the component makes
 // no Cloud SQL instance, database or user and the proxy connects to the instance it names; the
-// connection name itself is a Pulumi Input, judged once it resolves, and so no field here.
+// connection name itself is a Pulumi Input, judged once it resolves, and so no field here, as is
+// databasePassword. databaseName and databaseUser are the database and the login DATABASE_URL
+// names, defaultDispatchDatabase when their inputs are unset (dispatchDatabaseIdentifier).
+// existingNetwork is the input of that name as the lookup compares it, a name or a relative path
+// projects/<project>/global/networks/<name>, and "" when it is unset, where the network half
+// registers the component's own network (resolveDispatchExistingNetwork).
 // regionalNetwork is true unless the input of that name is false, which both resolvers allow only
 // beside existingCluster, where the network half registers no Subnetwork, Router or RouterNat.
 // rbacSecurityGroup is the input of that name, "" when it is unset
@@ -1124,8 +1297,11 @@ type dispatchSettings struct {
 	signInOutside, signInPasskey                bool
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
-	legionStatusScope                           bool
 	issueCreateScope                            bool
+	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
+	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
+	legionStateTokens                           []string
+	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
@@ -1134,6 +1310,8 @@ type dispatchSettings struct {
 	projectOwnerFallback                        string
 	appClientID, appID, verdictAppID            string
 	appKeySecretName, appKeySecretKey           string
+	githubLinkClientSecretName                  string
+	githubLinkClientSecretKey                   string
 	mergeGroupCancel                            dispatchMergeGroupCancel
 	deletionProtection, existingNamespace       bool
 	replicas                                    int
@@ -1154,6 +1332,8 @@ type dispatchSettings struct {
 	answerer                                    dispatchAnswerer
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
+	databaseName, databaseUser                  string
+	existingNetwork                             string
 	regionalNetwork                             bool
 	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
@@ -1481,10 +1661,11 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 // component makes (dispatchDeletionProtection), regionalNetwork, which shapes the network half
 // both modes build (newDispatchClusterOnlySettings refuses it false by a rule of its own, since
 // true is the only value that leaves the cluster this mode makes a subnetwork), and
-// rbacSecurityGroup, which configures the cluster both modes make. existingCluster and
-// existingDatabaseInstance are among the refused: one names the cluster Dispatch runs in and the
-// other the database instance it uses, and clusterOnly runs no Dispatch, always makes its own
-// cluster and uses no database. The nine inputs of the two groups, the tailnet group's two
+// rbacSecurityGroup, which configures the cluster both modes make. existingCluster,
+// existingDatabaseInstance and existingNetwork are among the refused: they name the cluster
+// Dispatch runs in, the database instance it uses and the network both are on, and clusterOnly
+// runs no Dispatch, always makes its own cluster on its own network and uses no database. The nine
+// inputs of the two groups, the tailnet group's two
 // credentials each by its own name, and the four database inputs come from their own definitions
 // (dispatchTailnetInputs, dispatchSignInInputs and dispatchDatabaseInputs), so an input any of
 // them gains is refused here without being written down a second time.
@@ -1495,8 +1676,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInPasskey", args.SignInPasskey},
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRule", args.ParentStatusRule},
-		{"legionStatusScope", args.LegionStatusScope},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
 		{"formerOrigins", len(args.FormerOrigins) > 0},
@@ -1510,6 +1691,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
+		{"mergeBotModes", len(args.MergeBotModes) > 0},
+		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
+		{"mergeBotCI", args.MergeBotCI != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -1522,6 +1706,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appId", args.AppId != ""},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName != ""},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey != ""},
+		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName != ""},
+		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey != ""},
 		{"verdictAppId", args.VerdictAppId != nil},
 		{"mergeGroupCancels", len(args.MergeGroupCancels) > 0},
 		{"cancelAppClientId", args.CancelAppClientId != ""},
@@ -1529,10 +1715,14 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName != ""},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey != ""},
 	}, dispatchDatabaseInputs(args), []dispatchInput{
+		{"databaseName", args.DatabaseName != nil},
+		{"databaseUser", args.DatabaseUser != nil},
+		{"databasePassword", args.DatabasePassword != nil},
 		{"namespace", args.Namespace != nil},
 		{"existingNamespace", args.ExistingNamespace != nil},
 		{"existingCluster", args.ExistingCluster != nil},
 		{"existingDatabaseInstance", args.ExistingDatabaseInstance != nil},
+		{"existingNetwork", args.ExistingNetwork != nil},
 		{"replicas", args.Replicas != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
@@ -2209,9 +2399,17 @@ func resolveDispatchRbacSecurityGroup(args *DispatchArgs) (string, error) {
 // component's own, so each of the four would configure nothing, and is refused rather than
 // dropped. The check runs before the resolver judges the four's own values, so one sent beside it
 // is refused for being sent at all, an empty databaseTier as much as a valid one. The connection
-// name is a Pulumi Input, judged once it resolves (dispatchDatabaseConnectionName).
+// name is a Pulumi Input, judged once it resolves (dispatchDatabaseConnectionName). Unset, the
+// component's own instance holds the database dispatch and the login dispatch with the generated
+// password, so databaseName, databaseUser and databasePassword are each refused, in that order, as
+// a core.InputError naming it (dispatchOwnInstanceRefusals).
 func newDispatchExistingDatabaseInstance(args *DispatchArgs) (bool, error) {
 	if args.ExistingDatabaseInstance == nil {
+		for _, in := range dispatchOwnInstanceRefusals(args) {
+			if in.set {
+				return false, core.InputErrorf(in.input, "%s: set existingDatabaseInstance, or unset %s", in.why, in.input)
+			}
+		}
 		return false, nil
 	}
 	for _, in := range dispatchDatabaseInputs(args) {
@@ -2223,10 +2421,91 @@ func newDispatchExistingDatabaseInstance(args *DispatchArgs) (bool, error) {
 	return true, nil
 }
 
+// dispatchOwnInstanceRefusal is one input the component's own instance refuses: its schema name,
+// whether the consumer set it, and why the instance refuses it.
+type dispatchOwnInstanceRefusal struct {
+	input string
+	set   bool
+	why   string
+}
+
+// dispatchOwnInstanceRefusals are the three inputs that name the database, the login and the
+// password on an instance existingDatabaseInstance names, each with why the component's own
+// instance refuses it. That instance has always held the database dispatch and the login dispatch,
+// which hold Dispatch's tables: a new name there would replace the Database with an empty one, or
+// the User with one that owns no table, while DATABASE_URL moved the pods onto it, and no apply of
+// this component can carry the tables across, so a name is taken only where another program owns
+// the database and the login.
+func dispatchOwnInstanceRefusals(args *DispatchArgs) []dispatchOwnInstanceRefusal {
+	return []dispatchOwnInstanceRefusal{
+		{"databaseName", args.DatabaseName != nil,
+			"databaseName names the database on the instance existingDatabaseInstance names; the instance the component makes holds Dispatch's tables in the database dispatch, which another name would replace with an empty database"},
+		{"databaseUser", args.DatabaseUser != nil,
+			"databaseUser names the login on the instance existingDatabaseInstance names; the instance the component makes holds the login dispatch, which owns Dispatch's tables and which another name would replace with a login that owns none"},
+		{"databasePassword", args.DatabasePassword != nil,
+			"databasePassword is the password of the login on the instance existingDatabaseInstance names, and the login on the instance the component makes holds the component's generated password"},
+	}
+}
+
+// dispatchDatabaseIdentifier resolves databaseName or databaseUser, input: defaultDispatchDatabase
+// when it is unset, and otherwise the value itself, once it is a Postgres identifier
+// (postgresIdentifierRule), which DATABASE_URL carries with nothing to quote or escape. The refusal
+// is a core.InputError naming input; dispatchSeededInput has refused a seed in it already, so it
+// may quote its value.
+func dispatchDatabaseIdentifier(input string, value *string) (string, error) {
+	if value == nil {
+		return defaultDispatchDatabase, nil
+	}
+	if !postgresIdentifierRule.MatchString(*value) {
+		return "", core.InputErrorf(input,
+			"%s %q must be a Postgres identifier: a lowercase letter, then lowercase letters, digits and underscores, at most 63 characters", input, *value)
+	}
+	return *value, nil
+}
+
+// resolveDispatchExistingNetwork resolves existingNetwork: "" when it is unset, where the network
+// half registers the component's own network, and otherwise the network as the lookup compares it
+// with the cluster's: the name, or the self link's relative path,
+// projects/<project>/global/networks/<name> (existingNetworkRule). With it the component registers
+// no network object at all, so it is taken only beside a cluster and a Cloud SQL instance the
+// component does not make: its own cluster takes a subnetwork of the network it makes, and its
+// own instance takes its private address through that network's private services Connection,
+// which the component registers. regionalNetwork shapes the network the component makes, so it is
+// refused beside existingNetwork, set at all. Each refusal is a core.InputError naming the input
+// to correct; dispatchSeededInput has refused a seed in existingNetwork already, so a refusal may
+// quote its value.
+func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
+	if args.ExistingNetwork == nil {
+		return "", nil
+	}
+	switch {
+	case args.ExistingCluster == nil:
+		return "", core.InputErrorf("existingNetwork",
+			"existingNetwork is the network the cluster existingCluster names runs on, and the component's own cluster runs on the network the component makes: set existingCluster, or unset existingNetwork")
+	case args.ExistingDatabaseInstance == nil:
+		return "", core.InputErrorf("existingNetwork",
+			"existingNetwork leaves the component's own Cloud SQL instance no private services Connection of the component's to take its private address through: set existingDatabaseInstance, or unset existingNetwork")
+	case args.RegionalNetwork != nil:
+		return "", core.InputErrorf("regionalNetwork",
+			"regionalNetwork shapes the network the component makes, which existingNetwork replaces with a network the component does not make: unset regionalNetwork, or unset existingNetwork")
+	}
+	match := existingNetworkRule.FindStringSubmatch(*args.ExistingNetwork)
+	if match == nil {
+		return "", core.InputErrorf("existingNetwork",
+			"existingNetwork %q must be a VPC network's name, or its self link, projects/<project>/global/networks/<name>, which %s may start: a name is a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 63 characters",
+			*args.ExistingNetwork, computeAPIPrefix)
+	}
+	if match[1] != "" {
+		return match[1], nil
+	}
+	return match[2], nil
+}
+
 // dispatchDeletionProtection resolves deletionProtection, true when the consumer sets nothing. It
 // guards what the component makes: its own cluster, its own Cloud SQL instance and the database
-// dispatch on it, and the Tailscale Service. A cluster existingCluster names and an instance
-// existingDatabaseInstance names are not the component's, and it guards neither. clusterOnly makes
+// dispatch on it, and the Tailscale Service. A cluster existingCluster names, an instance
+// existingDatabaseInstance names and a network existingNetwork names are not the component's, and
+// it guards none of them. clusterOnly makes
 // its own cluster too, so both resolvers default it the same way.
 func dispatchDeletionProtection(value *bool) bool {
 	if value == nil {
@@ -2449,10 +2728,24 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMergeBotModes(args.MergeBotModes, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	// Dispatch refuses to start on any other value; the refusal leaves the value out.
+	if args.MergeBotCI != "" && args.MergeBotCI != "staging" && args.MergeBotCI != "dispatch" {
+		return dispatchSettings{}, core.InputErrorf("mergeBotCI", "mergeBotCI must be staging or dispatch")
+	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
 	}
 	existingCluster, err := resolveDispatchExistingCluster(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	existingNetwork, err := resolveDispatchExistingNetwork(args)
 	if err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2469,6 +2762,14 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	existingDatabaseInstance, err := newDispatchExistingDatabaseInstance(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	databaseName, err := dispatchDatabaseIdentifier("databaseName", args.DatabaseName)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	databaseUser, err := dispatchDatabaseIdentifier("databaseUser", args.DatabaseUser)
 	if err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2545,6 +2846,23 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("appPrivateKeySecretKey", "appPrivateKeySecretKey %q must match %s", args.AppPrivateKeySecretKey, secretKeyRule)
 		}
 	}
+	if args.GitHubLinkClientSecretName != "" || args.GitHubLinkClientSecretKey != "" {
+		if args.GitHubLinkClientSecretName == "" {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName required when githubLinkClientSecretKey is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
+		}
+		if args.GitHubLinkClientSecretKey == "" {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey required when githubLinkClientSecretName is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
+		}
+		if args.AppClientId == "" {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
+		}
+		if !dnsSubdomain(args.GitHubLinkClientSecretName) {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName %q must be a DNS subdomain", args.GitHubLinkClientSecretName)
+		}
+		if !isSecretKey(args.GitHubLinkClientSecretKey) {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey %q must match %s", args.GitHubLinkClientSecretKey, secretKeyRule)
+		}
+	}
 	// The verdict App's id is read by Dispatch's CI reconcile pass alone, which the App's key
 	// runs, so without the App it would do nothing and is refused rather than dropped; given, it
 	// is held to the rule the listener holds ENVOY_VERDICT_APP_ID to, so the two can match.
@@ -2586,6 +2904,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		existingCluster: existingCluster,
 	}
 	s.existingDatabaseInstance = existingDatabaseInstance
+	s.databaseName, s.databaseUser = databaseName, databaseUser
+	s.existingNetwork = existingNetwork
 	s.regionalNetwork = regionalNetwork
 	s.rbacSecurityGroup = rbacSecurityGroup
 	s.images.envoy = args.EnvoyImage
@@ -2598,8 +2918,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
-	s.legionStatusScope = args.LegionStatusScope
 	s.issueCreateScope = args.IssueCreateScope
+	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
+		return dispatchSettings{}, err
+	}
 	s.outsideOrigin = outsideOrigin
 	s.signInPasskey = args.SignInPasskey
 	if len(args.SignInWorkspaceDomains) > 0 {
@@ -2627,6 +2949,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.appID = args.AppId
 	s.appKeySecretName = args.AppPrivateKeySecretName
 	s.appKeySecretKey = args.AppPrivateKeySecretKey
+	s.githubLinkClientSecretName = args.GitHubLinkClientSecretName
+	s.githubLinkClientSecretKey = args.GitHubLinkClientSecretKey
 	if args.VerdictAppId != nil {
 		s.verdictAppID = *args.VerdictAppId
 	}
@@ -2674,9 +2998,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.natsInCluster = args.NatsInCluster != nil && *args.NatsInCluster
-	// The two deployment settings both NATS clients carry, each unset (0) rendering nothing: the
-	// binaries then keep one copy and set no byte limit (bus.ParseNATSReplicas,
-	// bus.ParseStreamMaxBytes).
+	// Both containers take the replica count; only the listener takes the stream's byte limit.
+	// Each unset input stays 0 here and renders no environment variable.
 	if args.NatsReplicas != nil {
 		replicas := *args.NatsReplicas
 		switch {
@@ -3240,7 +3563,8 @@ func mebibytes(bytes *big.Rat) string {
 // which the component registers nothing for, or else the component's own; and the Cloud SQL
 // instance is the one existingDatabaseInstance names, for which the component registers no
 // DatabaseInstance, Database or User, or else the component's own. Whichever they are, the
-// component registers its network (newDispatchNetwork).
+// component registers its network, unless existingNetwork names the network both run on, for which
+// it registers nothing (newDispatchNetwork).
 //
 // An apply that creates or updates the app's Deployment waits for its rollout up to that
 // Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of

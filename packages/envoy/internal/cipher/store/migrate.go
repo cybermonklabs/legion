@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/migrationid"
 )
 
 // widenVersions shares the identity-column ALTER, where needed, without changing
@@ -32,7 +35,12 @@ func widenVersions(columns map[string]string) []string {
 // spends one retry budget. The second transaction is a step no retry begins, so
 // BeforeStep gives it the cut of what is left of that budget, and its lock
 // timeout is diagnosed once it has rolled back (pgmigrate.DiagnoseLockTimeout).
-func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, guard *rightsGuard) (*pgmigrate.Migration, error) {
+// check reads what the version table records inside that transaction, before anything applies.
+// Where it is due, the transaction rolls back and the set is parsed with no transaction open:
+// Open's idle_in_transaction_session_timeout ends a session whose transaction waits on Go's work,
+// and the parse is Go's work alone, which a slow or loaded process stretches past that timeout.
+// guard checks the migration role's authority in each transaction before and after its work.
+func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, check *pendingCheck, guard *rightsGuard) (*pgmigrate.Migration, error) {
 	beforeConnect := s.Pool.Config().BeforeConnect
 	if err := run.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
@@ -50,69 +58,87 @@ func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Lockin
 	}); err != nil {
 		return nil, err
 	}
-	if err := run.BeforeStep("the transaction that applies the migrations not recorded in", versionTable); err != nil {
-		return nil, err
-	}
-	var fixes []pgmigrate.Fix
-	var pending *pgmigrate.Migration
-	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := lockAndPin(ctx, run, tx); err != nil {
-			return err
+	for {
+		if err := run.BeforeStep("the transaction that applies the migrations not recorded in", versionTable); err != nil {
+			return nil, err
 		}
-		if err := guard.safe(ctx, tx); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
-			return fmt.Errorf("create broker_schema_migrations: %w", err)
-		}
-		// An old boot can create its integer table between these two transactions.
-		if err := pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, widenVersions); err != nil {
-			return err
-		}
-		recorded, reconciled, err := pgmigrate.ReconcileRecorded(ctx, tx, versionTable, migrations)
-		if err != nil {
-			return pgmigrate.Labelled(versionTable, err)
-		}
-		fixes = reconciled
-		applied := make(map[int]bool, len(recorded))
-		for _, row := range recorded {
-			applied[row.Version] = true
-		}
-		for i := range migrations {
-			migration := &migrations[i]
-			if applied[migration.Version] {
-				continue
-			}
-			if migration.NonTransactional {
-				pending = migration
-				break
-			}
-			if err := run.Exec(ctx, tx, *migration, beforeConnect); err != nil {
-				return err
-			}
-			if err := pgmigrate.Record(ctx, tx, versionTable, *migration); err != nil {
+		var fixes []pgmigrate.Fix
+		var pending, due *pgmigrate.Migration
+		err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if err := lockAndPin(ctx, run, tx); err != nil {
 				return err
 			}
 			if err := guard.safe(ctx, tx); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
+				return fmt.Errorf("create broker_schema_migrations: %w", err)
+			}
+			// An old boot can create its integer table between these two transactions.
+			if err := pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, widenVersions); err != nil {
+				return err
+			}
+			recorded, reconciled, err := pgmigrate.ReconcileRecorded(ctx, tx, versionTable, migrations)
+			if err != nil {
+				return pgmigrate.Labelled(versionTable, err)
+			}
+			fixes = reconciled
+			applied := make(map[int]bool, len(recorded))
+			for _, row := range recorded {
+				applied[row.Version] = true
+			}
+			if due = check.due(migrations, applied); due != nil {
+				return errParseFirst
+			}
+			for i := range migrations {
+				migration := &migrations[i]
+				if applied[migration.Version] {
+					continue
+				}
+				if migration.NonTransactional {
+					pending = migration
+					break
+				}
+				if err := run.Exec(ctx, tx, *migration, beforeConnect); err != nil {
+					return err
+				}
+				if err := pgmigrate.Record(ctx, tx, versionTable, *migration); err != nil {
+					return err
+				}
+				if err := guard.safe(ctx, tx); err != nil {
+					return err
+				}
+			}
+			if err := guard.safe(ctx, tx); err != nil {
+				return err
+			}
+			if pending == nil {
+				return guard.terminal(ctx, tx)
+			}
+			return nil
+		})
+		if errors.Is(err, errParseFirst) {
+			if err := check.parse(); err != nil {
+				return nil, fmt.Errorf("migrations refused, none applied: %w", err)
+			}
+			continue
 		}
-		if err := guard.safe(ctx, tx); err != nil {
-			return err
+		pgmigrate.DiagnoseLockTimeout(ctx, err)
+		if err != nil {
+			return nil, err
 		}
-		if pending == nil {
-			return guard.terminal(ctx, tx)
-		}
-		return nil
-	})
-	pgmigrate.DiagnoseLockTimeout(ctx, err)
-	if err != nil {
-		return nil, err
+		pgmigrate.LogFixes(versionTable, fixes)
+		return pending, nil
 	}
-	pgmigrate.LogFixes(versionTable, fixes)
-	return pending, nil
 }
 
+// errParseFirst rolls back the transaction that found a pending build in a set not yet parsed.
+var errParseFirst = errors.New("the migration set is parsed before anything applies")
+
+// migrate is the explicit migrate command's run, the only one: serving runs no migration. It holds
+// advisory.MigrationRunner() for the whole run and takes advisory.MixedMigration() second, only
+// around a file of the closed numbered set (applyPending). guard checks the migration role's
+// authority in every transaction of the run.
 func (s *Store) migrate(ctx context.Context, fsys fs.FS, guard *rightsGuard) (resultErr error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
@@ -124,12 +150,16 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, guard *rightsGuard) (re
 	if err != nil {
 		return err
 	}
+	// The backend may still hold the mixed-migration key after an uncertain answer.
+	discard := false
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
 		err := release(cleanup)
 		cancel()
 		if err != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("unlock the migration runner: %w", err))
+		}
+		if err != nil || discard {
 			closeMigrationRunner(ctx, runner)
 			return
 		}
@@ -140,14 +170,15 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, guard *rightsGuard) (re
 	// One run spans every step after the session class is held: the waits of
 	// each transactional prefix and each concurrent build share its budget.
 	run := s.locking.ForRun()
+	check := validatePending(fsys, func(pgmigrate.Migration) bool { return true })
 	for {
-		pending, err := s.migrateTransactionalOn(ctx, run, runner.Conn(), migrations, guard)
+		pending, err := s.migrateTransactionalOn(ctx, run, runner.Conn(), migrations, check, guard)
 		if err != nil || pending == nil {
 			return err
 		}
-		if err := run.RetryLockTimeouts(ctx, pending.Name, func(ctx context.Context) error {
-			return s.applyNonTransactional(ctx, run, runner.Conn(), migrations, *pending, guard)
-		}); err != nil {
+		uncertain, err := s.applyPending(ctx, run, runner.Conn(), migrations, *pending, guard)
+		discard = uncertain
+		if err != nil {
 			return err
 		}
 	}
@@ -170,12 +201,7 @@ func (s *Store) migrationRunnerConnection(ctx context.Context) (runner *pgxpool.
 	if err = pgmigrate.ResetSession(ctx, runner.Conn()); err != nil {
 		return nil, nil, fmt.Errorf("reset the migration runner connection: %w", err)
 	}
-	c := s.locking.Clock
-	if c == nil {
-		c = clock.Real()
-	}
-	pause := 50 * time.Millisecond
-	waited := false
+	pause := s.tryHoldPause()
 	for {
 		var acquired bool
 		release, acquired, err = advisory.TryHold(ctx, runner.Conn(), advisory.MigrationRunner())
@@ -185,14 +211,9 @@ func (s *Store) migrationRunnerConnection(ctx context.Context) (runner *pgxpool.
 		if acquired {
 			return runner, release, nil
 		}
-		if !waited {
-			waited = true
-			slog.Info("broker: another explicit migration runner holds the session class; waiting")
-		}
-		if err = c.Sleep(ctx, pause); err != nil {
+		if err = pause.wait(ctx, "broker: another explicit migration runner holds the session class; waiting"); err != nil {
 			return runner, nil, err
 		}
-		pause = min(2*pause, time.Second)
 	}
 }
 
@@ -206,7 +227,7 @@ func closeMigrationRunner(ctx context.Context, conn *pgxpool.Conn) {
 // check and the final recheck/record. ExecNonTransactional runs between those
 // transactions on an idle connection: no 8330001 lock or open snapshot survives
 // across the build. A failed build records nothing; pgmigrate removes its INVALID
-// index before the next attempt. run is migrateAll's run, whose budget each
+// index before the next attempt. run is migrate's run, whose budget each
 // attempt spends.
 func (s *Store) applyNonTransactional(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, guard *rightsGuard) error {
 	applied, err := s.recordNonTransactional(ctx, run, conn, migrations, migration, false, guard)
@@ -252,4 +273,147 @@ func (s *Store) recordNonTransactional(ctx context.Context, run pgmigrate.Lockin
 		pgmigrate.LogFixes(versionTable, fixes)
 	}
 	return applied, err
+}
+
+// applyPending builds one pending concurrent migration. A file of the closed numbered set is one
+// an earlier release's boot also builds, while it holds advisory.MixedMigration(). So that file's
+// check, build and version record run under that key, and the key is unlocked before anything
+// else: that boot takes the key whenever its set holds a concurrent file, so holding it through an
+// unrelated build would hold that boot too. uncertain reports an acquisition or unlock whose
+// answer leaves the backend's locks unknown.
+func (s *Store) applyPending(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, pending pgmigrate.Migration, guard *rightsGuard) (uncertain bool, err error) {
+	shared, err := closedConcurrentVersions()
+	if err != nil {
+		return false, err
+	}
+	if shared[pending.Version] {
+		var unlock func(context.Context) error
+		unlock, err = s.holdMixedMigration(ctx, conn)
+		if err != nil {
+			return true, err
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
+			defer cancel()
+			if unlockErr := unlock(cleanup); unlockErr != nil {
+				uncertain = true
+				err = errors.Join(err, fmt.Errorf("unlock the mixed migration key: %w", unlockErr))
+			}
+		}()
+	}
+	return false, run.RetryLockTimeouts(ctx, pending.Name, func(ctx context.Context) error {
+		return s.applyNonTransactional(ctx, run, conn, migrations, pending, guard)
+	})
+}
+
+// holdMixedMigration polls as migrationRunnerConnection does. The earlier release's boot builds
+// while it holds this key, so a blocked waiter's snapshot here could stall that build.
+func (s *Store) holdMixedMigration(ctx context.Context, conn *pgx.Conn) (release func(context.Context) error, err error) {
+	pause := s.tryHoldPause()
+	for {
+		var acquired bool
+		release, acquired, err = advisory.TryHold(ctx, conn, advisory.MixedMigration())
+		if err != nil {
+			return nil, fmt.Errorf("lock the mixed migration key: %w", err)
+		}
+		if acquired {
+			return release, nil
+		}
+		if err := pause.wait(ctx, "broker: an earlier broker's mixed migration runner holds its key; waiting"); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// tryHoldPause paces one owner's refused TryHold attempts on the Locking's clock, from 50 ms
+// doubling to 1 s, and logs the first wait once.
+type tryHoldPause struct {
+	clock  clock.Clock
+	next   time.Duration
+	waited bool
+}
+
+func (s *Store) tryHoldPause() *tryHoldPause {
+	c := s.locking.Clock
+	if c == nil {
+		c = clock.Real()
+	}
+	return &tryHoldPause{clock: c, next: 50 * time.Millisecond}
+}
+
+func (p *tryHoldPause) wait(ctx context.Context, message string) error {
+	if !p.waited {
+		p.waited = true
+		slog.Info(message)
+	}
+	if err := p.clock.Sleep(ctx, p.next); err != nil {
+		return err
+	}
+	p.next = min(2*p.next, time.Second)
+	return nil
+}
+
+// closedConcurrentVersions are the concurrent files of the broker's closed numbered set, those an
+// earlier release's boot also builds. migrationid.ClosedAt finds where the series closed, and no
+// numbered file joins a closed series, so the set never grows: 0061 and 0062.
+var closedConcurrentVersions = sync.OnceValues(func() (map[int]bool, error) {
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	versions := make(map[int]string, len(migrations))
+	for _, migration := range migrations {
+		versions[migration.Version] = migration.Name
+	}
+	closedAt, err := migrationid.ClosedAt(versions)
+	if err != nil {
+		return nil, err
+	}
+	shared := make(map[int]bool)
+	for _, migration := range migrations {
+		if migration.NonTransactional && migration.Version <= closedAt {
+			shared[migration.Version] = true
+		}
+	}
+	return shared, nil
+})
+
+// pendingCheck parses the whole set with pgmigrate.Load once a pending migration that builds
+// selects is found, before the run applies anything: the parse costs about 1.7 s of CPU and
+// 220 MiB of heap, so a run that builds nothing skips it, and a run parses at most once.
+type pendingCheck struct {
+	builds func(pgmigrate.Migration) bool
+	load   func() error
+	parsed bool
+}
+
+func validatePending(fsys fs.FS, builds func(pgmigrate.Migration) bool) *pendingCheck {
+	return &pendingCheck{builds: builds, load: func() error {
+		_, err := pgmigrate.Load(fsys, "migrations")
+		return err
+	}}
+}
+
+// due answers the first migration applied leaves pending that builds selects, in a set not parsed
+// yet, and nil when the parse is not due or there is no check (nil, a test's direct call).
+func (c *pendingCheck) due(migrations []pgmigrate.Migration, applied map[int]bool) *pgmigrate.Migration {
+	if c == nil || c.parsed {
+		return nil
+	}
+	i := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool {
+		return m.NonTransactional && !applied[m.Version] && c.builds(m)
+	})
+	if i < 0 {
+		return nil
+	}
+	return &migrations[i]
+}
+
+// parse runs the parse, once.
+func (c *pendingCheck) parse() error {
+	if err := c.load(); err != nil {
+		return err
+	}
+	c.parsed = true
+	return nil
 }

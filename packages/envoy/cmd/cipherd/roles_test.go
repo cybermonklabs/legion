@@ -25,7 +25,7 @@ import (
 
 func TestDatabaseRightsCommandIsOffline(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Target: ".", Env: append(os.Environ(), "GOWORK=off")})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker"})
 	data := offlineDatabaseRights(t, binary)
 	want, err := store.DatabaseRightsJSON()
 	if err != nil {

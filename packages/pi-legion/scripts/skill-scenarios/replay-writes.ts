@@ -134,7 +134,7 @@ import {
   type RoundTripAnswer,
 } from "./dispatch-blocks";
 import { artifactSlug, modelString, rolePlayed } from "./dispatch-model";
-import { chosenComponents, filedIssue } from "./filed-issue";
+import { chosenComponents, chosenDependencies, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
@@ -308,7 +308,8 @@ const ISSUE_PATCH_MEMBERS = {
   labels: { form: "pointer", copied: true },
   labels_add: { form: "pointer", copied: false },
   route: { form: "pointer", copied: true },
-  blocked_by: { form: "pointer", copied: true },
+  blocked_by: { form: "pointer", copied: false },
+  needs: { form: "pointer", copied: false },
   advances: { form: "pointer", copied: false },
   priority: { form: "raw", copied: true },
   assignee: { form: "raw", copied: true },
@@ -545,6 +546,11 @@ export class ReplayWrites {
       fields.advances = input.advances.map((advance) => ({ id: advance, inherited: false }));
     if (isJson(input.components)) {
       fields.components = chosenComponents(input.components);
+    }
+    const dependencies = chosenDependencies(input);
+    if (dependencies !== undefined) {
+      fields.blocked_by = dependencies;
+      fields.needs = dependencies;
     }
     if (status !== undefined) {
       fields.status = status;

@@ -80,12 +80,27 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	}
 	in := childInputs(t)
 	e := openAuditEvidence(t, in)
-	selected := runtimeProperties(t, append([]string{"migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal"}, testPageBoundGuards...)...)
+	selected := runtimeProperties(t, append([]string{"migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal", "closed-set-boot-lock", "closed-set-boot-release", "closed-set-idle-retry", "closed-set-recheck", "closed-set-builder-exclusion", "old-boot-progress-unrelated-build", "runner-lock-order"}, testPageBoundGuards...)...)
 	module := filepath.Join(in.source, "packages/envoy")
 	for _, property := range testPageBoundGuards {
 		if selected[property] {
 			runtimePageBoundRefusals(t, e, in, selected)
 			break
+		}
+	}
+	var prior *mixedPredecessor
+	if selected["closed-set-builder-exclusion"] || selected["closed-set-idle-retry"] || selected["old-boot-progress-unrelated-build"] {
+		t.Run("mixed-runner-predecessor", func(t *testing.T) {
+			built := maintenancePredecessor(t, module)
+			prior = &built
+			e.record("", "mixed-runner-predecessor", auditPass, "BASELINE_SHA's archived source holds the #9293 closed files 0061/0062 byte for byte, and the broker compiled from it carries that commit as its version stamp", built.identity)
+		})
+		if prior == nil {
+			for _, property := range []auditProperty{"closed-set-builder-exclusion", "closed-set-idle-retry", "old-boot-progress-unrelated-build"} {
+				if selected[string(property)] {
+					e.unknown(property, "mixed-runner-predecessor", "the baseline-built #9293 serving broker, bound to its source and version stamp", "the baseline builder could not establish the predecessor's identity")
+				}
+			}
 		}
 	}
 	if selected["migration-history"] {
@@ -105,10 +120,36 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 			"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt": {"failed build recorded"},
 		}, nil, "a concurrent build that fails records no version")
 	}
-	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] {
+	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["runner-lock-order"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] || selected["closed-set-boot-lock"] || selected["closed-set-boot-release"] || selected["closed-set-recheck"] || selected["closed-set-builder-exclusion"] || selected["closed-set-idle-retry"] {
 		binary := maintenanceBrokerFrom(t, module, maintenanceShortProbe)
 		recordRuntimeTarget(t, e, binary, module)
 		recordRuntimeTarget(t, e, maintenanceBrokerFrom(t, module, maintenancePrefixProbe), module)
+		scenarios := []struct {
+			properties []auditProperty
+			run        func(*testing.T)
+		}{
+			{[]auditProperty{"closed-set-boot-lock", "closed-set-boot-release"}, func(t *testing.T) { runClosedSetBootLock(t, module, binary, e, selected) }},
+			{[]auditProperty{"closed-set-recheck"}, func(t *testing.T) { runClosedSetRecheck(t, module, binary, e) }},
+			{[]auditProperty{"closed-set-builder-exclusion", "closed-set-idle-retry"}, func(t *testing.T) { runClosedSetBuilderExclusion(t, module, binary, *prior, e, selected) }},
+		}
+		for _, scenario := range scenarios {
+			var requested []auditProperty
+			for _, property := range scenario.properties {
+				if selected[string(property)] {
+					requested = append(requested, property)
+				}
+			}
+			if len(requested) == 0 || scenario.properties[0] == "closed-set-builder-exclusion" && prior == nil {
+				continue
+			}
+			completed := false
+			t.Run(string(scenario.properties[0]), func(t *testing.T) { scenario.run(t); completed = true })
+			if !completed {
+				for _, property := range requested {
+					e.unknown(property, "closed-set-process-proof", "a completed actual-process observation", "the scenario ended before its observations completed")
+				}
+			}
+		}
 		if selected["serving-boot-skips-concurrent"] {
 			var gate servingGate
 			completed := false
@@ -119,10 +160,10 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 				e.unknown("serving-boot-skips-concurrent", "actual-serving-gate", "complete actual serving startup before and after the explicit migrate", "target scenario ended before its observations completed")
 			}
 		}
-		if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] {
+		if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["runner-lock-order"] {
 			target := maintenanceTargetFrom(t, module)
 			recordRuntimeTarget(t, e, target, module)
-			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, module, binary, target, e) })
+			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, module, binary, target, e, selected["runner-lock-order"]) })
 		}
 		if selected["invalid-index-retry"] || selected["failed-concurrent-unrecorded"] {
 			var got interruptedBuild
@@ -143,37 +184,51 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 			}
 		}
 	}
-	if selected["old-boot-during-index"] || selected["old-boot-lock-observations"] {
-		long := []auditProperty{"old-boot-during-index", "old-boot-lock-observations"}
-		// The old serving process is the binary production runs during the roll: the broker the
-		// build extracted from the pinned production image, never a rebuild or the merge base.
+	if selected["old-boot-during-index"] || selected["old-boot-lock-observations"] || selected["old-boot-progress-unrelated-build"] {
+		long := []auditProperty{"old-boot-during-index", "old-boot-lock-observations", "old-boot-progress-unrelated-build"}
+		longSelected := make(map[string]bool)
+		for _, property := range long {
+			if selected[string(property)] {
+				longSelected[string(property)] = true
+			}
+		}
 		if in.previous == "" {
-			for _, property := range long {
-				if selected[string(property)] {
+			for _, property := range []auditProperty{"old-boot-during-index", "old-boot-lock-observations"} {
+				if longSelected[string(property)] {
 					e.unknown(property, "long-concurrent-build", "the pinned production image's broker serves during the build", "the build extracted no previous serving broker; its previous/manifest.json says why")
+					delete(longSelected, string(property))
 				}
 			}
-		} else {
+		}
+		if prior == nil {
+			delete(longSelected, "old-boot-progress-unrelated-build")
+		}
+		if len(longSelected) > 0 {
 			binary := maintenanceBrokerFrom(t, module, maintenanceLongProbe)
 			recordRuntimeTarget(t, e, binary, module)
 			recordRuntimeTarget(t, e, maintenanceBrokerFrom(t, module, maintenancePrefixProbe), module)
-			old := previousBrokerIdentity(t, in.previous)
+			var old map[string]any
+			if in.previous != "" {
+				old = previousBrokerIdentity(t, in.previous)
+			}
 			completed := false
 			t.Run("long-concurrent-build", func(t *testing.T) {
-				runLongConcurrentBuild(t, module, binary, in.previous, old, e, selected)
+				runLongConcurrentBuild(t, module, binary, in.previous, old, prior, e, longSelected)
 				completed = true
 			})
 			for _, property := range long {
-				if selected[string(property)] && !completed {
+				if longSelected[string(property)] && !completed {
 					e.unknown(property, "long-concurrent-build", "complete actual race observation", "target scenario ended before its observations completed")
 				}
 			}
 		}
 	}
 	if selected["migration-runner-backend-disposal"] {
-		got := observeMigrationDisposal(t, module)
+		runner := observeMigrationDisposal(t, module)
+		mixed := observeMixedMigrationDisposal(t, module)
 		recordRuntimeTarget(t, e, migrationDisposalTarget(t, module), module)
-		e.judge("migration-runner-backend-disposal", "actual-migrate-before-outer-close", got.ReachedBeforeOuterClose && got.ReportedUnlockError && got.Dropped > 0 && got.Disposed, "dropped unlock DataRow reports uncertainty and closes its backend BEFORE deferred Store.Close", got)
+		e.judge("migration-runner-backend-disposal", "actual-migrate-before-outer-close", runner.ReachedBeforeOuterClose && runner.ReportedUnlockError && runner.Dropped > 0 && runner.Disposed, "dropped runner-class unlock DataRow reports uncertainty and closes its backend BEFORE deferred Store.Close", runner)
+		e.judge("migration-runner-backend-disposal", "actual-migrate-mixed-key-unlock", mixed.ReachedBeforeOuterClose && mixed.ReportedUnlockError && mixed.Dropped > 0 && mixed.Disposed && mixed.Error == "", "dropped 8330002 unlock DataRow after 0061 reports uncertainty and closes its backend BEFORE deferred Store.Close, with no 0062 or DISCARD ALL after it", mixed)
 	}
 	if selected["work-pool-capacity-auth"] {
 		runtimeWorkPool(t, e, in, module)
@@ -361,6 +416,8 @@ type runtimeTestBuild struct {
 // and it runs unchanged inside a contained process.
 // A nonzero process exit alone is never a causal failure: each named test must
 // have a terminal event, and a failing control must emit its assertion's reason.
+// The result keeps, for each failing test, that reason and the output line that
+// holds it (targetVerdict), so a reader sees why a control failed.
 // observations reads, for each test it names that passes, that test's structured observation from
 // its output, which the result keeps; a passing test whose observation is missing or refused is
 // UNKNOWN. No other output is kept. A test's output includes its subtests'.
@@ -445,29 +502,17 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 			}
 		}
 	}
-	status := auditPass
-	for _, name := range names {
-		switch verdicts[name] {
-		case "pass":
-		case "fail":
-			causal := false
-			for _, cause := range causes[name] {
-				if strings.Contains(outputs[name], cause) {
-					causal = true
-				}
-			}
-			if !causal {
-				return auditUnknown, map[string]any{"test": name, "terminal": "fail", "reason": "no declared causal assertion"}
-			}
-			status = auditFail
-		default:
-			return auditUnknown, map[string]any{"test": name, "terminal": verdicts[name], "reason": "missing or skipped named target test"}
-		}
+	status, matched, unknown := targetVerdict(names, verdicts, outputs, causes)
+	if unknown != nil {
+		return auditUnknown, unknown
 	}
 	if processExit != 0 && status == auditPass {
 		return auditUnknown, map[string]any{"reason": "target process failed outside the named assertions"}
 	}
 	result := map[string]any{"tests": verdicts, "target_sha256": build.digest, "source_module": module, "contained": len(contained) == 1, "resource_scenario_complete": bytes.Contains(out, []byte("RESOURCE_SCENARIO_COMPLETE"))}
+	if len(matched) > 0 {
+		result["causal_assertions"] = matched
+	}
 	kept := map[string]any{}
 	for name, read := range observations {
 		if verdicts[name] != "pass" {
@@ -483,6 +528,47 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 		result["observations"] = kept
 	}
 	return status, result
+}
+
+// causalMatch is the declared cause a failing named test's output held, and the line that held it.
+type causalMatch struct {
+	Cause string `json:"cause"`
+	Line  string `json:"line"`
+}
+
+// targetVerdict judges names from their terminal events and outputs: PASS when each passed, FAIL
+// when one failed by a declared cause, whose match it keeps, and otherwise UNKNOWN with the reason.
+func targetVerdict(names []string, verdicts, outputs map[string]string, causes map[string][]string) (auditStatus, map[string]causalMatch, map[string]any) {
+	status := auditPass
+	matched := map[string]causalMatch{}
+	for _, name := range names {
+		switch verdicts[name] {
+		case "pass":
+		case "fail":
+			match, causal := causalAssertion(outputs[name], causes[name])
+			if !causal {
+				return auditUnknown, nil, map[string]any{"test": name, "terminal": "fail", "reason": "no declared causal assertion"}
+			}
+			matched[name] = match
+			status = auditFail
+		default:
+			return auditUnknown, nil, map[string]any{"test": name, "terminal": verdicts[name], "reason": "missing or skipped named target test"}
+		}
+	}
+	return status, matched, nil
+}
+
+// causalAssertion answers the first line of output that holds one of causes, trimmed of the
+// indentation go test gives it, with the cause it holds.
+func causalAssertion(output string, causes []string) (causalMatch, bool) {
+	for line := range strings.Lines(output) {
+		for _, cause := range causes {
+			if strings.Contains(line, cause) {
+				return causalMatch{Cause: cause, Line: strings.TrimSpace(line)}, true
+			}
+		}
+	}
+	return causalMatch{}, false
 }
 
 func runtimeWorkPool(t *testing.T, e *auditEvidence, in auditInputs, module string) {
@@ -707,5 +793,37 @@ func TestTheRedialObservationMustShowEachNewBackendsOwnMintAndPasswordSignIn(t *
 		if got, err := readRedialObservation(output); err == nil {
 			t.Errorf("observation with %s = %+v, want it refused", name, got)
 		}
+	}
+}
+
+// A failing named test is causal only by a declared assertion. The evidence keeps the cause it
+// matched and the line of its output that held it, so a reader can see why a control failed: the
+// first such line, whole, and no other line of the output. A failure with no declared assertion,
+// or a named test with no terminal event, stays UNKNOWN and keeps nothing.
+func TestATargetFailureIsCausalOnlyByADeclaredAssertionAndKeepsItsLine(t *testing.T) {
+	t.Parallel()
+	const redial = "TestWorkPoolSignsEachNewConnectionWithItsOwnToken"
+	output := "=== RUN   " + redial + "\n" +
+		"    workpool_test.go:153: minted 4 tokens, want request Open's one and four work connections\n" +
+		"    workpool_test.go:197: replacement work connection 1: sign-in refused after the token change (SQLSTATE 28P01), want it signed in with the changed token: refused\n" +
+		"--- FAIL: " + redial + " (0.40s)\n"
+	failed := map[string]string{redial: "fail"}
+	outputs := map[string]string{redial: output}
+	status, matched, unknown := targetVerdict([]string{redial}, failed, outputs, map[string][]string{redial: {"sign-in refused after the token change"}})
+	want := causalMatch{Cause: "sign-in refused after the token change", Line: "workpool_test.go:197: replacement work connection 1: sign-in refused after the token change (SQLSTATE 28P01), want it signed in with the changed token: refused"}
+	if status != auditFail || unknown != nil || matched[redial] != want {
+		t.Fatalf("a declared failure = %s, %+v, %v; want FAIL keeping %+v", status, matched, unknown, want)
+	}
+	if _, matched, _ := targetVerdict([]string{redial}, failed, outputs, map[string][]string{redial: {"minted ", "sign-in refused after the token change"}}); matched[redial].Cause != "minted " || !strings.HasPrefix(matched[redial].Line, "workpool_test.go:153: minted 4 tokens") {
+		t.Errorf("with two declared assertions the kept match is %+v; want the first line that holds either", matched[redial])
+	}
+	if status, matched, unknown := targetVerdict([]string{redial}, failed, outputs, map[string][]string{redial: {"grant-log read with work saturated"}}); status != auditUnknown || matched != nil || unknown["reason"] != "no declared causal assertion" {
+		t.Errorf("a failure with no declared assertion = %s, %+v, %v; want UNKNOWN keeping nothing", status, matched, unknown)
+	}
+	if status, _, unknown := targetVerdict([]string{redial}, map[string]string{}, outputs, nil); status != auditUnknown || unknown["reason"] != "missing or skipped named target test" {
+		t.Errorf("a named test with no terminal event = %s, %v; want UNKNOWN", status, unknown)
+	}
+	if status, matched, unknown := targetVerdict([]string{redial}, map[string]string{redial: "pass"}, outputs, nil); status != auditPass || len(matched) != 0 || unknown != nil {
+		t.Errorf("a passing named test = %s, %+v, %v; want PASS keeping no match", status, matched, unknown)
 	}
 }

@@ -77,10 +77,14 @@ func numberedMigrations(t *testing.T) fstest.MapFS {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The base runner applied its whole set in one transaction, so its numbered history holds
+	// no concurrent index.
 	numbered := fstest.MapFS{}
+	var applied []int64
 	for _, migration := range migrations {
-		if migration.Version <= closedAt {
+		if migration.Version <= closedAt && !migration.NonTransactional {
 			numbered["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
+			applied = append(applied, int64(migration.Version))
 		}
 	}
 	return numbered
@@ -112,12 +116,12 @@ func TestMigrateWidensTheBaseRunnersNumberedVersionsWithoutChangingTheirHistory(
 		return got
 	}
 	before := read()
-	if len(before) != closedAt {
-		t.Fatalf("base fixture records %d versions, want the %d numbered files", len(before), closedAt)
+	if len(before) != len(numbered) {
+		t.Fatalf("base fixture records %d versions, want the %d numbered transactional files", len(before), len(numbered))
 	}
 	for i, row := range before {
-		if row.Version != int64(i+1) {
-			t.Fatalf("base history version %d = %d", i+1, row.Version)
+		if row.Version != applied[i] {
+			t.Fatalf("base history version %d = %d", applied[i], row.Version)
 		}
 	}
 	if err := s.migrateAll(ctx, numbered); err != nil {
@@ -140,7 +144,7 @@ func TestMigrateWidensTheBaseRunnersNumberedVersionsWithoutChangingTheirHistory(
 	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
 		t.Fatalf("base runner boot over widened, expanded schema: %v", err)
 	}
-	if after := read(); len(after) != closedAt+1 || !reflect.DeepEqual(before, after[:closedAt]) {
+	if after := read(); len(after) != len(before)+1 || !reflect.DeepEqual(before, after[:len(before)]) {
 		t.Fatal("base runner changed numbered history or lost the new version")
 	}
 }

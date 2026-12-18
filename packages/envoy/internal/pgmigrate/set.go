@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"path"
 	"slices"
 	"strconv"
@@ -95,7 +96,8 @@ func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }
 
-// load is Load, and LoadBuilt where parse is false.
+// load is Load, and LoadBuilt where parse is false. A Load that returns a set logs the files it
+// parsed: the parse is the cost LoadBuilt exists to skip, so a runner's log shows which one it paid.
 func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
@@ -106,6 +108,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		present[entry.Name()] = true
 	}
 	var problems []error
+	var parsed []string
 	migrations := make([]Migration, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
@@ -154,6 +157,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))
 				continue
 			}
+			parsed = append(parsed, name)
 		}
 		migrations = append(migrations, migration)
 	}
@@ -173,6 +177,9 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	}
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
+	}
+	if parse {
+		slog.Info("pgmigrate: parsed each non-transactional migration of the set", "dir", dir, "non_transactional", parsed)
 	}
 	return migrations, nil
 }

@@ -50,6 +50,8 @@ var deployedLocks = []deployedLock{
 	{"person-subject", "signed-in approval-page POST /approve decision", "internal/cipher/store/person_subject.go", "select pg_advisory_xact_lock(hashtextextended('person-subject:' || $1, 0))", "hashtextextended('person-subject:' || $1, 0)"},
 	{"project-standing", "request for a project Dispatch answers missing", "internal/cipher/store/project_standing.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
 	{"storetest-template", "release's real storetest.URL bootstrap on postgres with no matching template", "internal/cipher/store/storetest/storetest.go", "select pg_advisory_lock(hashtext($1))", "hashtext($1)"},
+	{"onepassword-budget", "release's real onepassword.NewBudget Spend on the request count, per-release test executable", "internal/cipher/secretstore/onepassword/budget.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
+	{"mixed-migration", "merge-base serving boot over pending 0061/0062 against head envoy-broker migrate of pending 0061", "internal/cipher/store/store.go", "select pg_try_advisory_lock($1)", "$1::bigint"},
 }
 
 func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) {
@@ -64,7 +66,9 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 	requireLockServer(t)
 	module := filepath.Join(in.source, "packages/envoy")
 	if selected["advisory-try-hold-bounded"] {
-		status, observed := runtimeTargetTests(t, module, "./internal/cipher/store/advisory", []string{"TestTryHoldNeverWaitsAndReleasesWhatItTook"}, map[string][]string{"TestTryHoldNeverWaitsAndReleasesWhatItTook": {"contended TryHold =", "contended TryHold took"}}, nil)
+		// Each cause starts with the ": " that testing writes after an assertion's file:line, so
+		// it matches only the contended assertions; "uncontended TryHold = ..." cannot match.
+		status, observed := runtimeTargetTests(t, module, "./internal/cipher/store/advisory", []string{"TestTryHoldNeverWaitsAndReleasesWhatItTook"}, map[string][]string{"TestTryHoldNeverWaitsAndReleasesWhatItTook": {": contended TryHold = release:", ": contended TryHold took "}}, nil)
 		if status == auditUnknown {
 			e.unknown("advisory-try-hold-bounded", "real-postgres-target", "nonblocking contention returns nil,false,nil", fieldsOf(observed))
 		} else {
@@ -80,6 +84,8 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 	builds.Head.Module = module
 	builds.Base.Bootstrap = buildStoretestBootstrap(t, builds.Base)
 	builds.Head.Bootstrap = buildStoretestBootstrap(t, builds.Head)
+	builds.Base.Budget = buildBudgetSpend(t, builds.Base)
+	builds.Head.Budget = buildBudgetSpend(t, builds.Head)
 	complete := true
 	seen := map[string]bool{}
 	for _, site := range deployedLocks {
@@ -91,11 +97,16 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 		for _, build := range []releaseBuild{builds.Head, builds.Base} {
 			if !t.Run(site.name+"/"+build.Name, func(t *testing.T) {
 				t.Logf("flow: %s; running %s %s, holder computed by the other release", site.flow, build.Name, build.Commit)
-				if site.name == "storetest-template" {
+				switch site.name {
+				case "storetest-template":
 					excludeStoretestBootstrap(t, builds, build, site)
-					return
+				case "onepassword-budget":
+					excludeBudgetSpend(t, builds, build, site)
+				case "mixed-migration":
+					excludeMixedMigration(t, builds, build, site)
+				default:
+					excludeProductionLock(t, builds, build, site)
 				}
-				excludeProductionLock(t, builds, build, site)
 			}) {
 				complete = false
 			}
@@ -106,14 +117,14 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 			t.Errorf("no real cross-release flow for %s", class.Name)
 		}
 	}
-	if len(seen) != 8 {
-		t.Fatalf("cross-release table covers %d classes, want all eight", len(seen))
+	if len(seen) != 10 {
+		t.Fatalf("cross-release table covers %d classes, want all ten", len(seen))
 	}
 	if !complete {
-		e.unknown("cross-release-lock-exclusion", "eight-class-table", "every actual release flow completes", "one flow failed before its lock comparison completed")
+		e.unknown("cross-release-lock-exclusion", "ten-class-table", "every actual release flow completes", "one flow failed before its lock comparison completed")
 		return
 	}
-	e.record("", "scenario-complete", auditPass, "all eight classes exercised in both real releases", "complete")
+	e.record("", "scenario-complete", auditPass, "all ten classes exercised in both real releases", "complete")
 }
 
 // lockReleases is the release pair this test compares, with the evidence each class's
@@ -189,8 +200,10 @@ func legacyLockSQL(t *testing.T, module string, site deployedLock) string {
 }
 
 // withOtherReleaseLock holds the merge-base SQL against head, and the head's
-// named constructor against the base. Both directions must show a real advisory
-// waiter behind this exact holder, in this database, before the lock is freed.
+// named constructor against the base. Both directions must show the real flow
+// waiting behind this exact holder, in this database, before the lock is freed:
+// a real advisory waiter, or, where the deployed statement is a nonblocking try,
+// the flow's backend retrying while idle, with no transaction, snapshot or lock wait.
 // login, when not "", is the only login whose backends count as that waiter: a
 // server-wide key can have waiters of other processes on the server.
 //
@@ -242,6 +255,8 @@ func withOtherReleaseLock(t *testing.T, builds lockReleases, build releaseBuild,
 		}
 	}
 	holderPID := int32(holder.PgConn().PID())
+	retries := strings.Contains(site.statement, "pg_try_advisory_lock")
+	tries := map[int32]time.Time{}
 	type lockObservation struct {
 		waited, completedWhileHeld bool
 		waiters                    []int32
@@ -274,6 +289,29 @@ func withOtherReleaseLock(t *testing.T, builds lockReleases, build releaseBuild,
 				o.completedWhileHeld = true
 				return true
 			default:
+			}
+			if retries {
+				var pid int32
+				var started time.Time
+				err := observer.QueryRow(ctx, `select a.pid, a.query_start from pg_stat_activity a
+					where a.datname=current_database() and a.pid<>pg_backend_pid() and a.pid<>$1 and a.state='idle'
+					and a.query in ('select pg_try_advisory_lock(8330002)', 'select pg_try_advisory_lock($1)')
+					and a.xact_start is null and a.backend_xid is null and a.backend_xmin is null
+					and not exists(select from pg_locks l where l.pid=a.pid and not l.granted)
+					and ($2='' or a.usename=$2)
+					order by a.query_start desc limit 1`, holderPID, login).Scan(&pid, &started)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false
+				}
+				if err != nil {
+					o.err = err
+					return true
+				}
+				first, seen := tries[pid]
+				if !seen {
+					tries[pid] = started
+				}
+				return seen && started.After(first)
 			}
 			if err := observer.QueryRow(ctx, `select coalesce(array_agg(distinct w.pid), '{}') from pg_locks w join pg_locks h
 				on h.locktype=w.locktype and h.database=w.database and h.classid=w.classid and h.objid=w.objid and h.objsubid=w.objsubid
@@ -616,6 +654,56 @@ func excludeStoretestBootstrap(t *testing.T, builds lockReleases, build releaseB
 			t.Fatalf("%s real bootstrap: %v\n%s", build.Name, err, out)
 		}
 	})
+}
+
+// excludeBudgetSpend runs build's own budget executable (buildBudgetSpend) on a fresh database of
+// its own while the other release holds the request count's key: its one Spend must wait behind
+// that holder and pay once the holder lets go. The merge base's executable migrates the database
+// with its release's Store.Migrate, as the historical administrator; head's serving runs no
+// migration, so head's explicit migrate command migrates it first and head's executable spends as
+// the serving LOGIN.
+func excludeBudgetSpend(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	fixture := storetest.Empty(t)
+	dsn := fixture.AdminURL
+	if build.Name == builds.Head.Name {
+		if out, err := migrationCommand(t, build.Broker, fixture.MigrationURL, migrateCommand).CombinedOutput(); err != nil {
+			t.Fatalf("head migrate: %v\n%s", err, out)
+		}
+		dsn = fixture.ServingURL
+	}
+	withOtherReleaseLock(t, builds, build, site, fixture.AdminURL, "", advisory.OnePasswordBudget(), []any{int64(8330042)}, func() {
+		cmd := exec.CommandContext(ctx, build.Budget, "-test.v", "-test.run=^TestBudgetSpend$", "-test.timeout=3m")
+		cmd.Env = append(os.Environ(), "BROKER_TEST_DATABASE_URL="+dsn)
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: TestBudgetSpend") {
+			t.Fatalf("%s real budget spend: %v\n%s", build.Name, err, out)
+		}
+	})
+}
+
+// Neither release migrated this database, so its own builder must encounter 0061/0062: head's
+// explicit migrate command as the migration LOGIN, and the merge base's serving boot as the
+// historical administrator.
+func excludeMixedMigration(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock) {
+	t.Helper()
+	fixture := storetest.Empty(t)
+	f := newApprovalFixture(t)
+	f.binary = build.Broker
+	withOtherReleaseLock(t, builds, build, site, fixture.AdminURL, "", advisory.MixedMigration(), []any{int64(8330002)}, func() {
+		if build.Name == builds.Head.Name {
+			if out, err := migrationCommand(t, build.Broker, fixture.MigrationURL, migrateCommand).CombinedOutput(); err != nil {
+				t.Fatalf("head migrate: %v\n%s", err, out)
+			}
+			return
+		}
+		f.start(t, fixture.AdminURL, "http://127.0.0.1:0", f.signInEnv()...)
+	})
+	var shared int
+	if err := connectToBroker(t, fixture.AdminURL).QueryRow(testwait.Context(t), "select count(*) from broker_schema_migrations where version in (61, 62)").Scan(&shared); err != nil || shared != 2 {
+		t.Fatalf("%s recorded %d of the numbered concurrent indexes 0061 and 0062, %v; want both", build.Name, shared, err)
+	}
 }
 
 func TestTheMergeBaseBrokerServesOnTheHeadSchema(t *testing.T) {

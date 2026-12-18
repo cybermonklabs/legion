@@ -1029,6 +1029,12 @@
       "source": "oauthstore/exchange.go: BindSession SELECT FOR UPDATE/INSERT/UPDATE and ReserveSessions UPSERT; oauthstore/store.go: sweepStatements DELETE"
     },
     {
+      "name": "onepassword_requests",
+      "kind": "table",
+      "serving": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "source": "secretstore/onepassword/budget.go: pgBudget's spend SELECT sum, INSERT ON CONFLICT UPDATE and DELETE of the hours past budgetKeep"
+    },
+    {
       "name": "person_member_kind",
       "kind": "table",
       "serving": ["SELECT", "INSERT", "UPDATE"],

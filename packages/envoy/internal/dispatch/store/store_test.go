@@ -349,6 +349,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"post_body_history",
 		"issue_sessions",
 		"issue_sessions_fill",
+		"merge_bot_groups",
+		"merge_bot_outcomes",
+		"merge_bot_queue_reads",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select tablename
@@ -421,6 +424,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_backlog_moves",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
+		"merge_bot_groups_pass_at",
+		"merge_bot_outcomes_ended_at",
 		"events_issue_person_events",
 		"events_issue_session_writes",
 	}
@@ -607,12 +612,19 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 }
 
 // The runner's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates.
+// name it finds is a table the set itself creates, or one of handMadeTables.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
-	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
+	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations", handMadeTables...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// handMadeTables are the tables a deployment's database held that a person made by hand and no
+// migration made, each named by the migration that drops it.
+var handMadeTables = []string{
+	// 20261217054951_drop_user_threads_readthrough_bak: a copy of three columns of user_threads.
+	"user_threads_readthrough_bak_20261105",
 }
 
 // The runner's first lock of every real migration, applied in order to an empty database, takes

@@ -407,7 +407,7 @@ func observeExplicitUnlock(t *testing.T, db *pgx.Conn, a *cmdtest.Process, held 
 
 // runTwoMigrationCommands runs runner A from target, held at its result writer after its unlock,
 // and runners B from binary, both compiled from module's one probe source.
-func runTwoMigrationCommands(t *testing.T, module, binary, target string, e *auditEvidence) {
+func runTwoMigrationCommands(t *testing.T, module, binary, target string, e *auditEvidence, lockOrder bool) {
 	t.Helper()
 	dsn, _, db := prepareMaintenance(t, module)
 	ctx := testwait.Context(t)
@@ -438,6 +438,10 @@ func runTwoMigrationCommands(t *testing.T, module, binary, target string, e *aud
 	if err := db.QueryRow(ctx, "select 'maintenance_probe_index'::regclass::oid").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
+	var monitor *closedMonitor
+	if lockOrder {
+		monitor = startClosedMonitor(t, dsn, "maintenance-runner-cancelled", "maintenance-runner-b")
+	}
 	b := startExplicitRunner(t, binary, dsn, "maintenance-runner-cancelled")
 	waitingPID := awaitIdleRunnerRetries(t, db, "maintenance-runner-cancelled", e)
 	if waitingPID < 0 {
@@ -467,6 +471,12 @@ func runTwoMigrationCommands(t *testing.T, module, binary, target string, e *aud
 	}
 	unlocked := observeExplicitUnlock(t, db, a, held, pid)
 	requireRunnerExit(t, b, 0)
+	if monitor != nil {
+		samples := monitor.finish(t)
+		failed, unknown, summary := runnerLockOrderCauses(samples)
+		summary["fixture_version"] = runnerIndexVersion
+		judgeObservation(e, "runner-lock-order", "two-real-commands-timestamped-fixture", "while Runner A holds the class through its held timestamped fixture build (outside 0061/0062), each sample of Runner B retrying the migration-runner class shows B with no granted or waiting 8330002, samples at most 100 ms apart", failed, unknown, summary)
+	}
 	var proofs int
 	if err := db.QueryRow(ctx, "select count(*) from maintenance_probe_lock_at_record where pid=$1", pid).Scan(&proofs); err != nil || proofs != 1 {
 		t.Fatalf("A's class held through version record proofs=%d: %v", proofs, err)
@@ -528,8 +538,25 @@ type oldBootRoutes struct {
 	Authenticated bool       `json:"authenticated"`
 }
 
+// bootEvents are when a broker's boot reached each step, on the driver's clock, so a gap record can
+// be placed among them; a step it never reached is left out.
+type bootEvents struct {
+	Start         time.Time `json:"start,omitzero"`
+	Listen        time.Time `json:"listen,omitzero"`
+	Health        time.Time `json:"health_200,omitzero"`
+	Authenticated time.Time `json:"authenticated,omitzero"`
+}
+
+// driverEvents are when the race's processes reached each step, on the driver's clock: the sample
+// that first showed the scan phase, the old broker's boot, and the explicit runner's exit.
+type driverEvents struct {
+	ScanPhase  time.Time  `json:"scan_phase_sampled,omitzero"`
+	OldBroker  bootEvents `json:"old_broker,omitzero"`
+	RunnerExit time.Time  `json:"runner_exit,omitzero"`
+}
+
 // raceResult is everything runLongConcurrentBuild observed, in every run mode: counts, durations,
-// codes and booleans, never a raw log line.
+// codes, booleans and event times, never a raw log line.
 type raceResult struct {
 	oldIdentity          map[string]any
 	scanned              bool
@@ -547,6 +574,7 @@ type raceResult struct {
 	deadlocksBefore      int64
 	deadlocksAfter       int64
 	runner, old          reportedErrors
+	events               driverEvents
 }
 
 func (r raceResult) fields() map[string]any {
@@ -557,6 +585,7 @@ func (r raceResult) fields() map[string]any {
 		"migrate_exit": r.migrateExit, "final_index_valid": r.finalValid, "final_version_records": r.finalRecords,
 		"old_during_build": r.during, "old_after_build": r.after,
 		"deadlocks_before": r.deadlocksBefore, "deadlocks_after": r.deadlocksAfter, "runner_errors": r.runner, "old_boot_errors": r.old,
+		"driver_events": r.events,
 	}
 }
 
@@ -653,6 +682,16 @@ func raceVerdict(failed, unknown []string) auditStatus {
 	return auditPass
 }
 
+// withAbsent adds absent, the causes that only withhold a PASS because the run left a piece of
+// evidence missing, to unknown once every failure of the property is in failed: unlike an unjudged
+// part of the scenario, a missing piece of evidence never hides a failure the run did show.
+func withAbsent(failed, unknown, absent []string) []string {
+	if len(failed) > 0 {
+		return unknown
+	}
+	return append(unknown, absent...)
+}
+
 // judgeObservation records property's raceVerdict, with the failed and unjudged parts in the
 // observation.
 func judgeObservation(e *auditEvidence, property auditProperty, caseName, expected string, failed, unknown []string, observed map[string]any) {
@@ -671,16 +710,25 @@ func judgeObservation(e *auditEvidence, property auditProperty, caseName, expect
 // route, its login and enrollment included, within one 300-second bound of that start. At the end
 // the index is valid, its version applied, migrate exited 0 and the old broker still serves. Every
 // outcome a mutant can cause is an observation, so the scenario completes.
-func runLongConcurrentBuild(t *testing.T, module, binary, oldBroker string, oldIdentity map[string]any, e *auditEvidence, selected map[string]bool) {
+func runLongConcurrentBuild(t *testing.T, module, binary, oldBroker string, oldIdentity map[string]any, prior *mixedPredecessor, e *auditEvidence, selected map[string]bool) {
 	t.Helper()
 	const app = "maintenance-long-runner"
 	dsn, f, db := prepareMaintenance(t, module)
 	ctx := testwait.Context(t)
 	monitor := connectToBroker(t, storetest.AdminURL(t, dsn))
 	own := []int32{int32(db.PgConn().PID()), int32(monitor.PgConn().PID())}
+	var compatibilityConn *pgx.Conn
+	if selected["old-boot-progress-unrelated-build"] {
+		compatibilityConn = connectToBroker(t, dsn)
+		own = append(own, int32(compatibilityConn.PgConn().PID()))
+	}
 	awaitOnlyOwnBackends(t, db, own)
 	r := raceResult{oldIdentity: oldIdentity, deadlocksBefore: databaseDeadlocks(t, db)}
 	m := startRaceMonitor(t, monitor, app, own)
+	var compatibility *unrelatedMonitor
+	if compatibilityConn != nil {
+		compatibility = startUnrelatedMonitor(t, compatibilityConn, app, m.exited)
+	}
 	a := startExplicitRunner(t, binary, dsn, app)
 	m.follow(a.Exited)
 	r.scanned = testwait.Until(t, "the builder's scan phase or its exit", func() (bool, bool) {
@@ -696,23 +744,30 @@ func runLongConcurrentBuild(t *testing.T, module, binary, oldBroker string, oldI
 			return false, false
 		}
 	})
+	if r.scanned {
+		r.events.ScanPhase = m.scanAt
+	}
 	var old *brokerProcess
 	var login *launcher
-	if r.scanned {
+	if r.scanned && oldBroker != "" {
 		f.binary = oldBroker
 		started := time.Now()
+		r.events.OldBroker.Start = started
 		old = startBroker(t, brokerOptions{Binary: oldBroker, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
 		bound, cancel := context.WithDeadline(ctx, started.Add(oldBootBound))
 		if listenedWithin(bound, old) {
-			r.listenSeconds = time.Since(started).Seconds()
+			r.events.OldBroker.Listen = time.Now()
+			r.listenSeconds = r.events.OldBroker.Listen.Sub(started).Seconds()
 			if healthWithin(bound, old.Addr) {
-				r.healthSeconds = time.Since(started).Seconds()
+				r.events.OldBroker.Health = time.Now()
+				r.healthSeconds = r.events.OldBroker.Health.Sub(started).Seconds()
 				r.progress = readBuildProgress(t, db, m.scanPID)
 				pods := podBroker{t: t, base: "http://" + old.Addr, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
 				r.during, login = authenticatedRoute(bound, pods, nil, "old-serving-during-build")
 				r.during.Health = http.StatusOK
 				if r.during.Authenticated {
 					r.authenticatedAt = time.Now()
+					r.events.OldBroker.Authenticated = r.authenticatedAt
 					r.authenticatedSeconds = r.authenticatedAt.Sub(started).Seconds()
 				}
 			}
@@ -720,11 +775,30 @@ func runLongConcurrentBuild(t *testing.T, module, binary, oldBroker string, oldI
 		cancel()
 		r.servedWithinBound = !r.authenticatedAt.IsZero() && r.authenticatedAt.Before(started.Add(oldBootBound))
 	}
+	var priorBoot unrelatedBoot
+	if r.scanned && prior != nil && selected["old-boot-progress-unrelated-build"] {
+		priorBoot = bootPredecessorDuringUnrelatedBuild(t, *prior, dsn, f, db, m.scanPID, login)
+	}
 	r.locks = testwait.Receive(t, "the lock monitor to reach the version record or the builder's exit", m.done)
 	r.migrateExit = runnerExit(t, a, "its concurrent build")
+	testwait.Receive(t, "the lock monitor to see the runner's exit", m.exited)
+	r.events.RunnerExit = m.exitedAt
 	_, r.finalValid, r.finalRecords = readProbeIndex(t, db)
+	var compatibilityLocks unrelatedLocks
+	if compatibility != nil {
+		compatibilityLocks = testwait.Receive(t, "the mixed-key monitor to cover the unrelated statement's end", compatibility.done)
+	}
+	if priorBoot.process != nil {
+		priorBoot.after = oldRoutesAfterBuild(t, f, priorBoot.process, priorBoot.login, "mixed-predecessor-after-unrelated-build")
+		select {
+		case <-priorBoot.process.Exited:
+		default:
+			priorBoot.process.Terminate(t)
+		}
+		priorBoot.process.WaitExit(t, "SIGTERM after the unrelated-build witness")
+	}
 	if old != nil {
-		r.after = oldRoutesAfterBuild(t, f, old, login)
+		r.after = oldRoutesAfterBuild(t, f, old, login, "old-serving-after-build")
 		select {
 		case <-old.Exited:
 		default:
@@ -743,6 +817,16 @@ func runLongConcurrentBuild(t *testing.T, module, binary, oldBroker string, oldI
 	if selected["old-boot-lock-observations"] {
 		failed, unknown := r.lockCauses()
 		judgeObservation(e, "old-boot-lock-observations", "long-concurrent-build", "samples at most 100 ms apart from the builder's start to the concurrent statement's end, at its version record or by an error, a deadlock or its backend's end; during the concurrent statement the builder holds the migration-runner class and no 8330001, and no old-boot backend waits on 8330001; pg_stat_database.deadlocks unchanged; no 40P01; a 55P03 only as a logged, retried version-table step with a later successful attempt", failed, unknown, r.fields())
+	}
+	if selected["old-boot-progress-unrelated-build"] {
+		failed, unknown := compatibilityLocks.causes(r, priorBoot)
+		observed := r.fields()
+		observed["predecessor"], observed["mixed_key_locks"] = prior.identity, compatibilityLocks
+		observed["predecessor_health_seconds"], observed["predecessor_authenticated_seconds"] = priorBoot.healthSeconds, priorBoot.authenticatedSeconds
+		observed["predecessor_served_within_300s"], observed["predecessor_at_health"] = priorBoot.servedWithinBound, priorBoot.progress
+		observed["predecessor_during_build"], observed["predecessor_after_build"] = priorBoot.during, priorBoot.after
+		observed["predecessor_events"] = bootEvents{Start: priorBoot.startedAt, Health: priorBoot.healthAt, Authenticated: priorBoot.authenticatedAt}
+		judgeObservation(e, "old-boot-progress-unrelated-build", "long-concurrent-build", "the actual #9293 predecessor serves health 200 and an authenticated route within its unchanged 300-second bound while the timestamped fixture build stays active beyond 300 s; the explicit runner holds MigrationRunner but no 8330002 or 8330001 during that unrelated build; any predecessor retries are completed idle statements with no retained transaction, snapshot or advisory waiter", failed, unknown, observed)
 	}
 }
 
@@ -859,7 +943,10 @@ func routeExchange(ctx context.Context, pods podBroker, path string, auth map[st
 
 // oldRoutesAfterBuild asks the old broker's health and an authenticated route once the build has
 // ended, when it is still running and has logged its address, reusing login when one is given.
-func oldRoutesAfterBuild(t *testing.T, f approvalFixture, old *brokerProcess, login *launcher) oldBootRoutes {
+// runtimeID is the pod it enrolls, one of this boot's own: the predecessor's boot reuses the
+// pinned broker's login, and that login's live enrollment of a pod refuses the same pod under a
+// new key with 409 ALREADY_ENROLLED.
+func oldRoutesAfterBuild(t *testing.T, f approvalFixture, old *brokerProcess, login *launcher, runtimeID string) oldBootRoutes {
 	t.Helper()
 	var got oldBootRoutes
 	select {
@@ -877,7 +964,7 @@ func oldRoutesAfterBuild(t *testing.T, f approvalFixture, old *brokerProcess, lo
 		return got
 	}
 	pods := podBroker{t: t, base: "http://" + old.Addr, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
-	got, _ = authenticatedRoute(ctx, pods, login, "old-serving-after-build")
+	got, _ = authenticatedRoute(ctx, pods, login, runtimeID)
 	got.Health = http.StatusOK
 	return got
 }
@@ -1194,4 +1281,35 @@ func TestTheOldBrokersRouteObservesEachFailureWithoutStopping(t *testing.T) {
 			}
 		})
 	}
+}
+
+// servingBoot is what one serving boot of a probe build migrated, with its two probe files
+// pending: the transactional source file, and the concurrent-index file after it. Head serving
+// runs no migration (servingGate); this is an earlier release's boot, which the closed-set
+// scenarios start. Loader is what its log says of the loader it ran, which must stay LoadBuilt
+// with no closed-set file pending.
+type servingBoot struct {
+	Listened        bool       `json:"listened"`
+	CleanStop       bool       `json:"clean_stop"`
+	SourceRecords   int        `json:"source_version_records"`
+	IndexRecords    int        `json:"index_version_records"`
+	IndexExists     bool       `json:"index_relation_exists"`
+	PendingWarnings int        `json:"pending_file_warnings"`
+	Loader          bootLoader `json:"loader"`
+}
+
+// skipped is the serving boot's contract: it serves after applying the transactional prefix, and
+// neither executes nor records the pending concurrent-index file.
+func (b servingBoot) skipped() bool {
+	return b.Listened && b.SourceRecords == 1 && b.IndexRecords == 0 && !b.IndexExists
+}
+
+// causes are serving-boot-skips-concurrent's failed parts and the evidence it lacks (withAbsent):
+// a boot that breaks its contract (skipped), or whose log shows it ran the parsing Load.
+func (b servingBoot) causes() (failed, absent []string) {
+	if !b.skipped() {
+		failed = append(failed, "the serving boot did not serve with the source version recorded, or built or recorded the pending concurrent index")
+	}
+	loaderFailed, absent := b.Loader.keptCauses("the serving boot with only a timestamped concurrent file pending")
+	return append(failed, loaderFailed...), absent
 }

@@ -33,11 +33,17 @@ const offlineDialRefused = 3
 // no test binary that imports this package starts itself.
 func Offline(t testing.TB, name string, args ...string) *exec.Cmd {
 	t.Helper()
-	module, err := moduleDir()
-	if err != nil {
-		t.Fatal(err)
+	// Under Bazel the target declares offlinedial (ENVOY_TEST_BINARIES), which stands for it
+	// wherever its source is; only the host go's build needs the module's directory.
+	dialCommand := Command{Name: "offlinedial"}
+	if _, declared := os.LookupEnv("ENVOY_TEST_BINARIES"); !declared {
+		module, err := moduleDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialCommand.Dir = filepath.Join(module, "internal", "cmdtest", "testdata", "offlinedial")
 	}
-	dial := BuildCommand(t, Command{Name: "offlinedial", Dir: filepath.Join(module, "internal", "cmdtest", "testdata", "offlinedial")})
+	dial := BuildCommand(t, dialCommand)
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)

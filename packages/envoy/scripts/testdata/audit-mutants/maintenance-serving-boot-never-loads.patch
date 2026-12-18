@@ -1,0 +1,13 @@
+# check: c-maintenance-prerequisite
+# must fail: closed-set-boot-lock
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -408,7 +408,7 @@
+ // boot that read its whole set with Load (pgmigrate.Load logs a line of its own either way).
+ // Explicit migrate parses for any pending concurrent file, which that line's words would misstate.
+ func servingPending(fsys fs.FS, shared map[int]bool) *pendingCheck {
+-	check := validatePending(fsys, func(m pgmigrate.Migration) bool { return shared[m.Version] })
++	check := validatePending(fsys, func(pgmigrate.Migration) bool { return false })
+ 	check.logged = true
+ 	return check
+ }

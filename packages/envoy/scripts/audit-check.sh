@@ -18,7 +18,8 @@ usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-onl
 
 All paths must be absolute. build emits AUDIT_BINARIES, AUDIT_DRIVER,
 AUDIT_PREVIOUS_BROKER and AUDIT_CONTROLS. BASELINE_SHA independently names the
-merge-base lock/schema baseline; it never replaces the pinned previous image.
+merge-base lock/schema baseline; it never replaces the pinned previous image. Where
+BASELINE_SHA is unset, a scenario takes LEGION_BASE_SHA, the change base a CI leg exports.
 DEV_BROKER_POSTGRES_URL overrides BROKER_TEST_DATABASE_URL. --previous-broker names
 the broker extracted from the pinned production image. A property that needs a
 missing previous serving broker is UNKNOWN.
@@ -324,10 +325,23 @@ manifest_inventory() { # <manifest> <inventory record>
 # Keep the image's OCI revision and its git archive together; candidate head is not provenance.
 extract_previous_image() { # <checkout> <immutable image> <platform> <out>
 	local root="$1" image="$2" platform="$3" out="$4" config revision source tree archive_hash main_hash record container copied=false
-	need docker && need git || return 1
+	local reader=docker config_hash
+	need git && need jq || return 1
 	[[ "$image" =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || { echo 'previous image is not immutable'; return 1; }
-	docker pull --platform "$platform" "$image" || return 1
-	docker image inspect "$image" >"$out/image.json" || return 1
+	# crane reads the image from its registry, so a run with no Docker daemon extracts it too; its
+	# config is written in docker image inspect's shape for the checks below.
+	if command -v crane >/dev/null 2>&1; then
+		reader=crane
+		crane config --platform "$platform" "$image" >"$out/image-config.json" || return 1
+		config_hash="$(sha256sum "$out/image-config.json")" || return 1
+		jq --arg image "$image" --arg id "sha256:${config_hash%% *}" \
+			'[{RepoDigests:[$image],Os:.os,Architecture:.architecture,Id:$id,Config:{Labels:(.config.Labels // {})}}]' \
+			"$out/image-config.json" >"$out/image.json" || return 1
+	else
+		need docker || return 1
+		docker pull --platform "$platform" "$image" || return 1
+		docker image inspect "$image" >"$out/image.json" || return 1
+	fi
 	if ! jq -e --arg image "$image" --arg platform "$platform" '
 		length == 1 and (.[0] |
 			(.RepoDigests | index($image)) != null and
@@ -350,10 +364,19 @@ extract_previous_image() { # <checkout> <immutable image> <platform> <out>
 	archive_hash="$(sha256sum "$out/source.tar")" &&
 		main_hash="$(sha256sum "$tree/packages/envoy/cmd/cipherd/main.go")" || return 1
 	# Extract from the exact inspected config, not a tag or another platform.
-	container="$(docker create --platform "$platform" "$config")" || return 1
-	if docker cp "$container:/usr/local/bin/envoy-broker" "$out/broker" &&
-		docker cp "$container:/usr/local/bin/agent-secrets" "$out/agent-secrets"; then copied=true; fi
-	docker rm -v "$container" || return 1
+	if [[ "$reader" == crane ]]; then
+		mkdir -p "$out/root" || return 1
+		if crane export --platform "$platform" "$image" - |
+			tar -xf - -C "$out/root" usr/local/bin/envoy-broker usr/local/bin/agent-secrets &&
+			mv "$out/root/usr/local/bin/envoy-broker" "$out/broker" &&
+			mv "$out/root/usr/local/bin/agent-secrets" "$out/agent-secrets"; then copied=true; fi
+		rm -rf -- "$out/root"
+	else
+		container="$(docker create --platform "$platform" "$config")" || return 1
+		if docker cp "$container:/usr/local/bin/envoy-broker" "$out/broker" &&
+			docker cp "$container:/usr/local/bin/agent-secrets" "$out/agent-secrets"; then copied=true; fi
+		docker rm -v "$container" || return 1
+	fi
 	[[ "$copied" == true ]] || return 1
 	record="$(binary_record "$out/broker" "$tree" "$revision" '[]')" || return 1
 	binary_record "$out/agent-secrets" "$tree" "$revision" '[]' >"$out/client.json" || return 1
@@ -703,7 +726,7 @@ scenario_mode() {
 	# `<name>=<properties>`; properties is then their union.
 	local -a groups=()
 	case "$mode" in
-	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,serving-boot-skips-concurrent,failed-concurrent-unrecorded,old-boot-during-index,old-boot-lock-observations,invalid-index-retry,work-pool-capacity-auth,work-pool-token-redial,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal,test-page-bound-ordinary-refused,test-page-bound-cluster-refused,test-page-bound-store-refused ;;
+	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,serving-boot-skips-concurrent,failed-concurrent-unrecorded,old-boot-during-index,old-boot-lock-observations,invalid-index-retry,work-pool-capacity-auth,work-pool-token-redial,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal,test-page-bound-ordinary-refused,test-page-bound-cluster-refused,test-page-bound-store-refused,closed-set-boot-lock,closed-set-boot-release,closed-set-recheck,closed-set-builder-exclusion,closed-set-idle-retry,old-boot-progress-unrelated-build,runner-lock-order ;;
 	locks) check=c-ci-multiprocess; test=TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass; properties=cross-release-lock-exclusion,advisory-try-hold-bounded ;;
 	schema) check=c-ci-multiprocess-schema; test=TestTheMergeBaseBrokerServesOnTheHeadSchema; properties=merge-base-serves-head-schema ;;
 	previous-release) check=c-migration-runtime; test=TestThePreviousReleaseServesOnTheExpandedSchema; properties=previous-release-routes,previous-release-legacy-lifetime ;;
@@ -766,6 +789,8 @@ scenario_mode() {
 	mkdir -p "$out" || return 1
 	out="$(cd "$out" && pwd -P)"
 	if [[ -n "${DEV_BROKER_POSTGRES_URL:-}" ]]; then export BROKER_TEST_DATABASE_URL="$DEV_BROKER_POSTGRES_URL"; fi
+	# The children's merge-base builds (internal/testbaseline) read BASELINE_SHA alone.
+	if [[ -z "${BASELINE_SHA:-}" && -n "${LEGION_BASE_SHA:-}" ]]; then export BASELINE_SHA="$LEGION_BASE_SHA"; fi
 	local property head broker client source verdict status failure=0 unknown=0 head_ok=true capacity="" head_manifest
 	if [[ ! -s "$binaries/manifest.json" || ! -x "$driver" ]]; then echo 'UNKNOWN: manifest or driver missing'; return 3; fi
 	# architecture runs the checker and its coverage helper over note files alone.

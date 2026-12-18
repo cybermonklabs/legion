@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // askTurnEventTypes are the ask events a person's turn starts and ends with: the two that hand an
@@ -287,10 +288,10 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	// read-only transaction, so the trees, the block and the timelines answer one moment: an intake
 	// commit between two reads would give an issue a tree from a record its timeline does not hold,
 	// or a timeline past its tree. The transaction opens here, on a hold mark of its own
-	// (store.ForConcurrentRead), because the scope is chosen from its first read, and the read
+	// (poolguard.ForConcurrentRead), because the scope is chosen from its first read, and the read
 	// that takes the observations in the group below commits it (readSampled): it holds that one
 	// connection and waits on no other, so it is one of the reads side by side.
-	sampled, err := store.ForConcurrentRead(ctx)
+	sampled, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -314,9 +315,9 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	// The nine reads below write disjoint fields — eight take the keys above and write fields of
 	// those issues, the ninth the population's phase work — so they run together rather than
 	// one after another, as the delivery population's independent reads do (api/delivery.go).
-	// store.ReadSideBySide answers the first error recorded, so which of two failing reads names
+	// poolguard.ReadSideBySide answers the first error recorded, so which of two failing reads names
 	// the failure is no longer fixed.
-	if err := store.ReadSideBySide(ctx,
+	if err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) error { return population.readRoleEvents(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readStatusMarks(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readAskTurns(ctx, pool, keys) },
@@ -390,6 +391,13 @@ func (p *Population) readFiled(ctx context.Context, pool *store.Pool, project st
 // rule over a set of filed issues rather than a window, which is the filings a consumer that
 // recomputes some issues recomputes with them. The events are read by their issue, so the read
 // is the issues' own and never the whole log's.
+//
+// Its bound: it reads one events row per filed issue it answers, that issue's `issue.created` by
+// a session, through the partial index events_issue_created_by_session (20261211052323), and no
+// other event of the issue. The statement's `type = 'issue.created'` and
+// `actor->>'kind' = 'session'` are literals, which is what lets the planner prove the index's
+// predicate under the generic plan as under the plan for its values. A change to either condition
+// owes a migration that builds the index again with it.
 func (p *Population) readFiledIssues(ctx context.Context, pool *store.Pool, project string, keys []string) error {
 	if len(keys) == 0 {
 		return nil
@@ -847,7 +855,9 @@ func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []stri
 // readPlans reads each version of the plan of each run of the issues (workflowstore.IssuesPlans), oldest first:
 // what the fallback timeline reads the order of a task's steps from (Issue.phaseLine), with the
 // count of the tuples of each issue's plan nodes that the same statement read (Issue.PlanTuples).
-// A plan whose tasks are not exactly one keeps no steps, which reads as the default steps.
+// A plan whose tasks are not exactly one keeps no steps, which reads as the default steps. A word
+// that joins steps that run together (`tester+reviewer`, workflowstore.JoinedSteps) is each of its
+// steps, each with its own role, as the run's records place them.
 func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []string) error {
 	plans, err := workflowstore.IssuesPlans(ctx, pool, keys)
 	if err != nil {
@@ -862,9 +872,11 @@ func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []str
 		for _, made := range held.Versions {
 			var steps []string
 			if len(made.Plan.Tasks) == 1 {
-				for _, step := range made.Plan.Tasks[0].Steps {
-					role, _, _ := strings.Cut(step, ":")
-					steps = append(steps, role)
+				for _, word := range made.Plan.Tasks[0].Steps {
+					for _, step := range workflowstore.JoinedSteps(word) {
+						role, _, _ := strings.Cut(step, ":")
+						steps = append(steps, role)
+					}
 				}
 			}
 			issue.Plans = append(issue.Plans, RunPlan{Made: made.Made, Steps: steps})
@@ -891,12 +903,23 @@ func (p *Population) readSampled(ctx context.Context, tx pgx.Tx, project string,
 // opened. The field is kept as Dispatch wrote it, so a field a later daemon adds (the `tree` of
 // dispatch://INFRA-980) is read the day Dispatch records it and is absent, not wrong, until
 // then.
+//
+// Its bound: it reads the rows of its answer, every observation of the scope's issues, each once,
+// through legion_observations_point, with at most one index search per key, and no row of an
+// issue outside the scope. It answers them in that index's order, issue, field, then moment, so a
+// plain index scan of a large scope gives them with no sort; an order by moment alone made the
+// planner read a large scope from the project's whole range in time order
+// (legion_observations_project_observed_at), rows of issues outside the scope included. A bitmap
+// scan of a small scope sorts the rows it answered. Each field's marks still come in the order
+// they were observed, which is all the loop keeps of the order, since it appends each mark to its
+// own field's: legion_observations_point is unique on (project, issue_key, field, observed_at), so
+// no two marks of one field of one issue share a moment.
 func (p *Population) readObservations(ctx context.Context, tx pgx.Tx, project string, keys []string) error {
 	rows, err := tx.Query(ctx, `
 		select issue_key, field, value::text, observed_at
 		from legion_observations
 		where project = $1 and issue_key = any($2)
-		order by observed_at, id
+		order by issue_key, field, observed_at
 	`, project, keys)
 	if err != nil {
 		return fmt.Errorf("read the Legion observations of %s: %w", project, err)

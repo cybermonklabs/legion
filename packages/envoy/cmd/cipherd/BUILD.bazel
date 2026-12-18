@@ -1,5 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "cipherd_lib",
@@ -92,6 +91,64 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The broker with the test-only time unit, whose tag adds test_time_unit.go: Gazelle reads the tag
+# as false, so cipherd_lib holds no such file. The tests that run it take it from
+# ENVOY_TEST_BINARIES.
+# keep
+go_binary(
+    name = "cipherd_test_time_unit",
+    srcs = ["test_time_unit.go"],
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each
+# command its tests name (cmdtest.Command's Name), with the flags they build it with.
+_CIPHERD_BINARIES = [
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipher)",
+        }],
+        "command": "agent-secrets",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                "cipher_test_time_unit",
+            ],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipher:cipher_test_time_unit)",
+        }],
+        "command": "agent-secrets-test-time-unit",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :cipherd)",
+        }],
+        "command": "broker",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                "cipher_test_time_unit",
+            ],
+            "path": "$(rlocationpath :cipherd_test_time_unit)",
+        }],
+        "command": "cipherd-test-time-unit",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/cmdtest:offlinedial)",
+        }],
+        "command": "offlinedial",
+    },
+]
+
 go_test(
     name = "cipherd_test",
     srcs = [
@@ -169,6 +226,7 @@ go_test(
         "edge_server_test.go",
         "edge_test.go",
         "google_api_caller_test.go",
+        "grant_protocol_test.go",
         "groups_test.go",
         "hold_compiled_test.go",
         "judge_boot_test.go",
@@ -179,9 +237,19 @@ go_test(
         "migrate_disposal_target_test.go",
         "migrate_multiprocess_test.go",
         "migrate_test.go",
+        "migration_closed_monitor_multiprocess_test.go",
+        "migration_closed_observation_multiprocess_test.go",
+        "migration_closed_orders_multiprocess_test.go",
+        "migration_closed_set_multiprocess_test.go",
+        "migration_closed_trace_multiprocess_test.go",
+        "migration_compatibility_monitor_multiprocess_test.go",
         "migration_disposal_multiprocess_test.go",
+        "migration_loader_multiprocess_test.go",
         "migration_race_monitor_multiprocess_test.go",
         "migration_runner_multiprocess_test.go",
+        "migration_sample_gaps_multiprocess_test.go",
+        "migration_sample_gaps_selftest_multiprocess_test.go",
+        "migration_stall_counters_multiprocess_test.go",
         "minted_boot_test.go",
         "minters_test.go",
         "multiprocess_test.go",
@@ -198,6 +266,7 @@ go_test(
         "outage_test.go",
         "parallel_rule_test.go",
         "peer_reread_test.go",
+        "person_containers_test.go",
         "person_pod_test.go",
         "person_signin_test.go",
         "person_subject_test.go",
@@ -207,12 +276,15 @@ go_test(
         "profilescheck_kinds_test.go",
         "profilescheck_load_test.go",
         "profilescheck_minted_test.go",
+        "profilescheck_project_test.go",
         "profilescheck_test.go",
         "project_access_client_test.go",
+        "project_profile_test.go",
         "project_repositories_test.go",
         "proxy_chain_test.go",
         "proxy_url_port_zero_test.go",
         "rdsauth_test.go",
+        "released_scalar_client_test.go",
         "releases_multiprocess_test.go",
         "requester_rule_e2e_test.go",
         "restricted_member_test.go",
@@ -242,6 +314,7 @@ go_test(
         "signin_off_test.go",
         "signin_status_test.go",
         "startup_runtime_multiprocess_test.go",
+        "successor_progress_test.go",
         "test_page_bound_refusal_test.go",
         "test_time_unit_refusal_test.go",
         "testmain_test.go",
@@ -253,33 +326,40 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
+    # TestDatabaseRightsCommandIsOffline runs in cipherd_offline_test below.
+    args = [
+        "-test.skip",
+        anchored(["TestDatabaseRightsCommandIsOffline"]),
+    ],  # keep
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    # The pinned PostgreSQL 18 the role tests start isolated clusters of (BROKER_TEST_POSTGRES).
     data = glob(["testdata/**"]) + [
-        ":commands_go_srcs",  # keep
+        ":cipherd",  # keep
+        ":cipherd_test_time_unit",  # keep
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        # The audit harness copies the whole module into each probe's source tree
-        # (copyRuntimeModule) and builds the store's tests from it.
-        "//packages/envoy:tree",  # keep
-        # outage_test.go builds cmd/cipher with -tags cipher_test_time_unit
-        # (buildAgentSecretsWithTestTimeUnit), which takes renew_test_unit.go, a file
-        # :commands_go_srcs leaves out since Gazelle reads its tag as false.
-        "//packages/envoy/cmd/cipher:go_files",  # keep
+        "//packages/envoy/cmd/cipher",  # keep
+        "//packages/envoy/cmd/cipher:cipher_test_time_unit",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/cmdtest:offlinedial",  # keep
         "//packages/envoy/scripts:all_files",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    # The native audit build and the database skip counter's harness compile this package's
-    # tests through go_srcs.
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/scripts:__pkg__",
-    ],  # keep
+    # cmdtest takes the broker, agent-secrets and the offline dial from these binaries rather than
+    # building them with the host go; pgcluster takes initdb and postgres from the pinned archive.
+    env = {
+        "BROKER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES),
+    },  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
+    # The role fixtures run psql of the pinned PostgreSQL 18.
+    tools = ["postgresql_server"],  # keep
     deps = [
+        "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -316,6 +396,7 @@ go_test(
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/reread",
         "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secrets/secretstest",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/backends",
@@ -331,9 +412,9 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/gcstest",
+        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -348,6 +429,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/migrationid",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
@@ -439,13 +521,96 @@ go_test(
     }),
 )
 
-# The command outage_test.go builds with the host go (cmd/cipher, through cmdtest.BuildCommand), as
-# its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of cipherd_test
-# compiles nothing of it.
+# The audit scenario tests: each runs packages/envoy/scripts/audit-check.sh, which builds the head,
+# the merge base and the control brokers with the host go from the checkout and its git history;
+# and the database-role process proofs, which run packages/envoy/scripts/database-roles-check.sh's
+# real migrate and serving processes. cipherd_multiprocess_test skips them and
+# cipherd_audit_scenarios_test runs them, by this one list.
+_AUDIT_SCENARIOS = [
+    "TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass",
+    "TestAuditRuntimeArchitecture",
+    "TestAuditRuntimeBackfill",
+    "TestAuditRuntimeExport",
+    "TestAuditRuntimeExportLarge",
+    "TestAuditRuntimeFacts",
+    "TestAuditRuntimeGenerationLock",
+    "TestAuditRuntimeJudged",
+    "TestAuditRuntimeMaintenancePrerequisite",
+    "TestAuditRuntimePartitions",
+    "TestAuditRuntimeReaderResources",
+    "TestAuditRuntimeRedaction",
+    "TestAuditRuntimeStartup",
+    "TestAuditRuntimeWriter",
+    "TestCipherMigrationBootstrapProcesses",
+    "TestCipherRoleCatalogCapture",
+    "TestCipherRoleProcessesPreserveOperations",
+    "TestTheMergeBaseBrokerServesOnTheHeadSchema",
+    "TestThePreviousReleaseServesOnTheExpandedSchema",
+]
+
+# The tests of cipherd_test's //go:build multiprocess files, in its build with that tag, but the
+# audit scenarios. They take cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of
+# the brokers Bazel built on that Postgres and reach them on the sandbox's loopback, and the
+# database-skip count runs after them as after cipherd_test.
 # keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/cipher",
+go_tagged_test(
+    name = "cipherd_multiprocess_test",
+    of = "cipherd_test",
+    args = [
+        "-test.skip",
+        anchored(_AUDIT_SCENARIOS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 1200,
+    tag = "multiprocess",
+)
+
+# TestDatabaseRightsCommandIsOffline runs the database-rights command in a user and network
+# namespace of its own (cmdtest.Offline, unshare -r -n), which the leg allows before the tests it
+# runs (requires-userns), outside the sandbox, whose own namespaces would refuse a nested one.
+# keep
+go_test_part(
+    name = "cipherd_offline_test",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(["TestDatabaseRightsCommandIsOffline"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    tags = [
+        "no-sandbox",
+        "requires-userns",
+    ],
+)
+
+# The audit scenarios, against cipherd_test's Postgres. audit-check.sh builds the head broker, the
+# driver and each control with the host go in the checkout, and the scenarios build the merge-base
+# broker from the change base's tree in git history (LEGION_BASE_SHA, which audit-check.sh takes as
+# BASELINE_SHA), so the test runs outside the sandbox and reads the network for that history and
+# the Go modules. env is empty: with ENVOY_TEST_BINARIES set, cmdtest refuses the merge-base build,
+# which no declared binary can be. crane exports the previous serving broker from its pinned image
+# with no Docker daemon. merge-group-placement: each run builds about twenty brokers and runs every
+# causal control, so the scenarios run on merge groups and the daily run, never on a pull request.
+# keep
+go_tagged_test(
+    name = "cipherd_audit_scenarios_test",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_AUDIT_SCENARIOS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 2400,
+    env = {},
+    env_inherit = ["LEGION_BASE_SHA"],
+    tag = "multiprocess",
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "crane",
+        "jq",
     ],
 )

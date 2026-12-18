@@ -41,6 +41,15 @@ for pair in "${envs[@]}"; do
   esac
 done
 root=$(cd "$here/../.." && pwd)
+# daemon_go_tools_tar <tar>: the Job's tools.tar: the runner, the port reporter it sources, and the
+# nats-server fetch it runs beside itself. The Job checks out REF, which may predate
+# .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from REF. The three fetch
+# files keep their layout from the root, so ci-tools.sh's default manifest, ../ci-tools.yaml from
+# its own directory, resolves. lib/daemon-go-job.test.ts stages its runner with this function.
+daemon_go_tools_tar() {
+  tar -cf "$1" -C "$here/lib" daemon-go-job-run.sh report-port.sh \
+    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
+}
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 step_json='[]'
 for step in "${steps[@]}"; do
@@ -71,14 +80,16 @@ title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
 mkdir -p "${TMPDIR:-$HOME/.cache}" "$out"
 work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
-job='' downloaded=false finished=false create_pid=''
+job='' downloaded=false finished=false create_started=false
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
   local status=$?
   trap - EXIT
   trap '' INT TERM HUP
-  if [ -n "$create_pid" ]; then
-    wait "$create_pid" 2>/dev/null || true
+  if [ "$create_started" = true ] && [ -z "$job" ]; then
+    # create_started is set before the fork, and the create's subshell is this shell's only
+    # background child, so a bare wait finds it even when a signal ends the script just after the fork.
+    wait 2>/dev/null || true
     if [ -s "$work/job-name" ]; then
       job=$(cat "$work/job-name")
     else
@@ -146,7 +157,7 @@ if [ "$dry" = false ]; then
     gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
     patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
   fi
-  tar -C "$here/lib" -cf "$work/tools.tar" daemon-go-job-run.sh report-port.sh
+  daemon_go_tools_tar "$work/tools.tar"
   tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
   gcloud storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
   tools_gen=$(gcloud storage objects describe "$input/tools.tar" --format='value(generation)')
@@ -160,11 +171,10 @@ cp "$work/job.yaml" "$out/job.yaml"
 managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
 [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
 [ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
+create_started=true
 (trap '' INT TERM HUP; kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
-create_pid=$!
-wait "$create_pid" || exit 3
+wait "$!" || exit 3
 job=$(cat "$work/job-name")
-create_pid=''
 [ -n "$job" ] || exit 3
 echo "Job $job: $output"
 complete=false

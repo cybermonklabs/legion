@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -482,7 +481,7 @@ func newCIResultsRig(t *testing.T) *ciResultsRig {
 	pool, ctx := deliveryTestPool(t)
 	seedProjectRepository(t, ctx, pool, ciResultsProject, "CI results", deliveryRepo)
 	github := newCIResultsGitHub(t)
-	reader := NewCIResults(pool, github.client, refs.Renames{})
+	reader := NewCIResults(pool, github.client)
 	waits := clocktest.New(time.Date(2026, 12, 1, 10, 20, 0, 0, time.UTC))
 	reader.clock = waits
 	return &ciResultsRig{github: github, pool: pool, reader: reader, waits: waits}

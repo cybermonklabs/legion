@@ -68,7 +68,7 @@ func TestDatabaseRightsCommandMatchesTheMigrationPolicy(t *testing.T) {
 	fixture := rightsFixture(t)
 	// The store package's leg drives the real command too, offline as the command's own test runs
 	// it (cmd/cipherd's TestDatabaseRightsCommandIsOffline): offlineDatabaseRights below.
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Dir: "../../../cmd/cipherd", Target: ".", Env: append(os.Environ(), "GOWORK=off")})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Dir: "../../../cmd/cipherd"})
 	actual := offlineDatabaseRights(t, binary)
 	want, err := DatabaseRightsJSON()
 	if err != nil {

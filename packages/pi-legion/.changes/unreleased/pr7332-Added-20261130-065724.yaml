@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The `legion` tool gives an architect `escalate (reason)`, which asks the project's controller for
+  an action on an agent or a move of a tree to the backlog, with the architect's evidence. The
+  daemon queues it as an `architect-escalation` notice for the controller (contract entry
+  20261130065724, architect-escalation). The tool keeps one `requestId` for every attempt of a
+  call it retries across a daemon restart, so the controller is sent one notice.
+time: 2026-11-30T06:57:24Z
+custom:
+  Issue: pr7332

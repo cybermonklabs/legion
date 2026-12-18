@@ -224,7 +224,7 @@ A sealed generation can drain after restoration even when its old cursor row is 
 ### Migration execution
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
-the numbered files, whose series closed at `0058_token_issuer.up.sql` (recorded once in
+the numbered files, whose series closed at `0063_oauth_refresh_tokens_redeemable.up.sql` (recorded once in
 `migrationid`), keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
@@ -243,15 +243,24 @@ run it before rolling out a release that brings migrations.
 The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
 dedicated connection; across the build it does not hold the migration key `8330001`, which a
 serving boot of an earlier release takes.
+It builds the closed numbered set's concurrent files, `0061` and `0062`, under `MixedMigration()`,
+the key an earlier release's serving boot builds them under, and takes that key only around those
+two files.
 A failed build records no version; a retry removes its own invalid index before rebuilding it.
 Explicit commands serialize before any version-table write on the canonical advisory registry's
 `MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.
 Each attempt uses nonblocking `TryHold`, then waits on the runner's context-aware clock outside
 PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advisory waiter open.
-The holder keeps the class through every concurrent build and version record, then explicitly
-unlocks before resetting its dedicated connection.
+The holder keeps that class through every concurrent build and version record.
+For each pending closed numbered concurrent file, it acquires `MixedMigration()` second, the
+deployed session-bigint class `mixed-migration`, key `8330002`, by the same idle `TryHold` polling.
+It keeps that key through the file's check, build and version record, then acknowledges its unlock
+before unrelated work.
+Serving boot takes only `MixedMigration()`, only while a closed numbered file is pending, and
+rechecks the recorded state under that key before building.
+Each runner explicitly unlocks before resetting its dedicated connection.
 An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
-The eight deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
+The ten deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
 the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
 `envoy-broker migrate` applies the audit expansion (`20261206180444_audit_expansion`) in one
@@ -553,6 +562,23 @@ unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/air
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
+
+`TestTheBinaryBoundsScalarValidity` extends the real token-revocation fixture with scalar validity:
+long-lived session, machine and personless tokens, a stored expiry and a not-held deadline that
+bound the duration, explicit zero validity, held people, a passed deadline, and the unchanged
+inactive and unavailable answers.
+`TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs a verifier built from an actual
+published release against this tree's compiled broker.
+It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
+`packages/envoy/scripts/build-released-scalar-client.sh` wrote.
+`TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
+strict-reader rollout check and also needs the script's `--with-broker` output.
+`packages/envoy/scripts/README.md` gives the build, the narrow test commands, the captures and the
+negative control of each check.
+Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
+These tests prove the broker's answer and the released readers' compatibility.
+They prove no reader's admission or cache bound: each reader that enforces `valid_for` holds its own
+tests.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in
 `concepts.md` says which names its constraints bind, and in which clients.

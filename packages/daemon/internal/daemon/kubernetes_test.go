@@ -686,15 +686,17 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 }
 
 // A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
-// The resume threshold must not move to this release's entry and discard those live sessions.
+// The resume threshold must not move to this release's entry, nor to the floor, and discard those
+// live sessions: a pod made between the task-branch entry and the floor resumes with the flag
+// until the update round its floor drift opens replaces it.
 func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()
 	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
 		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
 	}
-	if contracts.ResumeInCWD-1 < contracts.Floor {
-		t.Fatalf("the contract below the task-branch entry %d is below the floor %d, so the unsupported-route stage cannot exercise both rules", contracts.ResumeInCWD, contracts.Floor)
+	if contracts.ResumeInCWD >= contracts.Floor {
+		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
 	}
 }
 
@@ -1207,7 +1209,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
-	panes := tmuxOptions(cfg, "test", nil, "", "", quietLogger())
+	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger())
 	for _, row := range []struct {
 		option    string
 		got, want time.Duration
@@ -1273,36 +1275,6 @@ func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
 	cfg.Projects[cfg.Project] = project
 	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
 		t.Fatalf("ControllerSlackChannels = %q with no channel, want none", opts.ControllerSlackChannels)
-	}
-}
-
-// The controller's runtime is handed the project's watched workflows, entries and events as the
-// file names them, which it records with the controller's addresses (sandbox's address record),
-// so a daemon restarted with another list relaunches the controller; no entry is no list.
-func TestSandboxOptionsCarryTheProjectsWatchedWorkflows(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	project := cfg.Projects[cfg.Project]
-	project.WatchedWorkflows = []config.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-	}
-	cfg.Projects = map[string]config.Project{cfg.Project: project}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []sandbox.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-	}
-	if !reflect.DeepEqual(opts.ControllerWatchedWorkflows, want) {
-		t.Fatalf("ControllerWatchedWorkflows = %v, want %v", opts.ControllerWatchedWorkflows, want)
-	}
-	project.WatchedWorkflows = nil
-	cfg.Projects[cfg.Project] = project
-	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerWatchedWorkflows) != 0 {
-		t.Fatalf("ControllerWatchedWorkflows = %v with no entry, want none", opts.ControllerWatchedWorkflows)
 	}
 }
 

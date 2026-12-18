@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
+import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -18,6 +18,8 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../../api/types";
+import { abortOnReaderAct } from "../../../components/reader-acts";
+import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
@@ -30,7 +32,7 @@ import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { framesByHand } from "../outline-fixtures";
+import { framesByHand, waitInAct } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { KEY_REPORTS, PAGE_CHROME_ATTRIBUTE } from "../page-structure";
 import {
@@ -215,6 +217,9 @@ interface Drawn extends RenderResult {
 }
 
 interface BodyProps {
+  /** The reader's acts since the address was followed, overriding the following's shared watch
+   *  in page and stage cases; standalone cases use no shared watch unless one is given. */
+  readonly addressActs?: RefObject<AbortController | undefined>;
   /** The issue's nodes as a later read leaves them, where the tree grew since the body was
    *  first drawn (`useIssueTree.ts` builds it read by read); the body is drawn over that tree,
    *  with the view the slot hands it, unless `view` says otherwise. */
@@ -292,7 +297,8 @@ function FollowingBody({
   readonly inPage: boolean;
   readonly staged: boolean;
 }): ReactNode {
-  const addressActs = useFollowingReaderActs();
+  const following = useFollowingReaderActs();
+  const addressActs = props.addressActs ?? following;
   const body = <DecisionsFilterBody {...props} {...(inPage ? { addressActs } : {})} />;
   return staged ? <ViewStage acts={addressActs}>{body}</ViewStage> : body;
 }
@@ -302,7 +308,8 @@ function FollowingBody({
  *  of the cache, as before it answers. It is drawn under the names store, with what the page
  *  publishes for the tree's statements published to it and handed to the body
  *  (`publishedStatements`), where a case gives nothing else, and with no names line.
- *  The app-main and stage variants use the actual following's ref; the default body is standalone. */
+ *  The app-main and stage variants use the actual following's ref unless a case gives a watch;
+ *  the default body is standalone. */
 function renderBody(
   {
     asks = [],
@@ -371,6 +378,7 @@ function renderBody(
   // (`slots/view-decisions.tsx`).
   const decisionsView = presetView(root, "decisions", "", new Set()).root;
   const body = ({
+    addressActs,
     children: grown,
     drawn = true,
     isClosed = false,
@@ -386,6 +394,7 @@ function renderBody(
       (grown === undefined ? decisionsView : presetView(tree, "decisions", "", new Set()).root);
     const list = drawn ? (
       <FollowingBody
+        {...(addressActs === undefined ? {} : { addressActs })}
         artifacts={artifactsBySlug(issue)}
         emptyLine={EMPTY_LINE}
         holdsEscape={false}
@@ -1905,6 +1914,50 @@ test("the page's ask and the address put the focus on an entry, unfolding the fo
   expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
 });
 
+// R19 under a reader's act. An address that names an agent's reading waits for the asks read: the
+// tree places the reading under the answered ask it restates, and only with the asks read does
+// the seam tell it is a write-up, which draws no row (R9) and lands on the row of the question it
+// answers. A reader who acts before then - a press in another field, and words typed there - has
+// put the focus where they want it, and the row taking it once the read answers would leave the
+// rest of their keys on the row, where the outline's keys read them. Here the asks read is held
+// until the reader has typed, as a slow server holds it.
+test("a reader who moves to another field before the address's reads answer keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const asksOut = Promise.withResolvers<never[]>();
+  const asksRead = spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
+  const elsewhere = document.createElement("input");
+  elsewhere.setAttribute("aria-label", "Elsewhere");
+  document.body.append(elsewhere);
+  // Models `FollowingReaderActsWatch`: the address's watch starts when following starts,
+  // before the reads that draw its destination.
+  const addressActs = { current: abortOnReaderAct() };
+  const view = renderBody({ ...wholeIssue(), asks: null }, { addressActs, reveal: READING.id });
+  try {
+    // No row takes the focus while the asks read is out: the write-up draws none, and the
+    // question it answers is not yet known to be the place it lands.
+    expect(view.container.querySelector(`[data-node-id="${READING.id}"]`)).toBeNull();
+    expect(focusedRow(view)).toBeUndefined();
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    await act(async () => {
+      asksOut.resolve([]);
+      await view.client.getQueryCache().find({ queryKey: ["asks", KEY] })?.promise;
+    });
+    // The read's answer is drawn.
+    await waitInAct(20);
+    expect(view.client.getQueryData<readonly unknown[]>(["asks", KEY])).toEqual([]);
+    expect(document.activeElement, "the address's row took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    addressActs.current.abort();
+    view.unmount();
+    elsewhere.remove();
+    asksRead.mockRestore();
+  }
+});
+
 // R1, R6: an address that names a node that is neither a question nor a decision, a comment
 // here, outranks the view: the comment is drawn first, under no heading and in no part, as the
 // outline draws a row for its context, and the focus goes to it. It is no entry of the list,
@@ -2546,11 +2599,58 @@ test("a focused row's wide code block keeps a tab stop, and another row's does n
     await act(async () => rowOf(view, D("first")).focus());
     await waitFor(() =>
       expect(code(D("first")), "the focused row's wide code block keeps no tab stop").toEqual({
-        label: CONTROL_LABELS.scrolls_code,
+        label: SCROLLER_LABELS.code,
         tabIndex: "0",
       })
     );
     expect(code(D("second"))).toEqual({ label: null, tabIndex: "-1" });
+    view.unmount();
+  } finally {
+    restore();
+    sheet.remove();
+  }
+});
+
+// The same for the words of a person's answer, which the row draws through `RowText` too
+// (`AskAnswer`): the row tells that text whether it holds the focus, so a wide code block of the
+// answer is a tab stop named by what it scrolls while its row holds the focus, and out of the tab
+// order while another row does. The answer's words are no `[data-node-words]` of the row, so the
+// rule that makes the block scroll is written here for them.
+test("a focused row's answer keeps its wide code block as a tab stop, and another row's does not", async () => {
+  await warmMarkdownRenderer();
+  const text = `Run it as one line.\n\n\`\`\`\n${"x".repeat(400)}\n\`\`\``;
+  const sheet = document.createElement("style");
+  sheet.textContent = "[data-answer-text] pre { overflow-x: auto; }";
+  document.head.append(sheet);
+  const restore = overflowing("[data-answer-text] pre");
+  try {
+    const view = renderBody({
+      children: [
+        statement("s1"),
+        answeredAsk("a-first", { at: "2026-11-14T09:00:00Z", text }),
+        answeredAsk("a-second", { at: "2026-11-14T09:00:00Z", text }),
+      ],
+    });
+    /** The code block of one row's answer: its name, and its place in the tab order. */
+    const code = (id: string) => {
+      const block = rowOf(view, id).querySelector("[data-answer-text] pre");
+      if (block === null) throw new Error(`the row of ${id} draws no code block in its answer`);
+      return { label: block.getAttribute("aria-label"), tabIndex: block.getAttribute("tabindex") };
+    };
+    await waitFor(() =>
+      expect(
+        code("a-first"),
+        "the unfocused row's answer block is not out of the tab order"
+      ).toEqual({ label: null, tabIndex: "-1" })
+    );
+    await act(async () => rowOf(view, "a-first").focus());
+    await waitFor(() =>
+      expect(code("a-first"), "the focused row's wide answer block keeps no tab stop").toEqual({
+        label: SCROLLER_LABELS.code,
+        tabIndex: "0",
+      })
+    );
+    expect(code("a-second")).toEqual({ label: null, tabIndex: "-1" });
     view.unmount();
   } finally {
     restore();

@@ -122,6 +122,15 @@ var refusalStoreEnv = map[string]func(t *testing.T) []string{
 			"BROKER_SECRETS_KMS_KEY_ARN=",
 		}
 	},
+	"onepassword": func(*testing.T) []string {
+		return []string{
+			"BROKER_SECRETS_PREFIX=cipher-",
+			"BROKER_ONEPASSWORD_VAULT=abcdefghijklmnopqrstuvwxyz",
+			"BROKER_ONEPASSWORD_TOKEN_FILE=/run/refusal-test/token",
+			"BROKER_ONEPASSWORD_DAILY_REQUESTS=900",
+			"BROKER_SECRETS_KMS_KEY_ARN=",
+		}
+	},
 }
 
 // stackProjectAccessEnv is the Dispatch BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL depends on, as a

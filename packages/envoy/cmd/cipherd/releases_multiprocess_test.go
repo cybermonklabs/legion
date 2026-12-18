@@ -19,7 +19,7 @@ import (
 )
 
 type releaseBuild struct {
-	Name, Commit, Module, Broker, Bootstrap string
+	Name, Commit, Module, Broker, Bootstrap, Budget string
 }
 
 type releasePair struct {
@@ -98,16 +98,17 @@ func archiveRelease(t *testing.T, root, commit, out string) {
 
 func buildStoretestBootstrap(t *testing.T, build releaseBuild) string {
 	t.Helper()
-	dir := cmdtest.TempDir(t, "storetest-"+build.Name+"-")
 	// A test executable imports the release's ordinary helper. No template SQL
 	// is copied here and no production broker route is added for this test.
-	mod, err := storetestProbeModule(build.Module)
-	if err != nil {
-		t.Fatal(err)
-	}
 	probe := "package storetestprobe\nimport (\"testing\"; \"os\"; \"github.com/sjawhar/envoy/internal/cipher/store/storetest\")\nfunc TestStoretestBootstrap(t *testing.T) { if os.Getenv(\"BROKER_TEST_DATABASE_URL\")==\"\" {t.Fatal(\"BROKER_TEST_DATABASE_URL required\")}; _ = storetest.URL(t) }\n"
 	if build.Name == "head" {
-		probe = `package storetestprobe
+		// Head's bootstrap hands back a restricted serving LOGIN, which the probe holds it to.
+		probe = headStoretestProbe
+	}
+	return buildReleaseProbe(t, build, "storetest-bootstrap", probe)
+}
+
+const headStoretestProbe = `package storetestprobe
 
 import (
 	"context"
@@ -137,25 +138,101 @@ func TestStoretestBootstrap(t *testing.T) {
 	}
 }
 `
+
+// The release's own migrations create the request count, and its budget chooses the lock.
+const budgetSpendProbe = `package budgetprobe
+
+import (
+	"os"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+)
+
+func TestBudgetSpend(t *testing.T) {
+	dsn := os.Getenv("BROKER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Fatal("BROKER_TEST_DATABASE_URL required")
+	}
+	st, err := store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	paid, err := onepassword.NewBudget(st.SecretStoreDatabase(), 900, nil, nil).Spend(t.Context(), onepassword.SpendRead, 1)
+	if err != nil || !paid {
+		t.Fatalf("Spend = %t, %v; want one read paid", paid, err)
+	}
+}
+`
+
+// headBudgetSpendProbe spends on a database head's explicit migrate command already migrated, as
+// head's serving LOGIN: head serving runs no migration.
+const headBudgetSpendProbe = `package budgetprobe
+
+import (
+	"os"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+)
+
+func TestBudgetSpend(t *testing.T) {
+	dsn := os.Getenv("BROKER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Fatal("BROKER_TEST_DATABASE_URL required")
+	}
+	st, err := store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	paid, err := onepassword.NewBudget(st.SecretStoreDatabase(), 900, nil, nil).Spend(t.Context(), onepassword.SpendRead, 1)
+	if err != nil || !paid {
+		t.Fatalf("Spend = %t, %v; want one read paid", paid, err)
+	}
+}
+`
+
+func buildBudgetSpend(t *testing.T, build releaseBuild) string {
+	t.Helper()
+	if build.Name == "head" {
+		return buildReleaseProbe(t, build, "budget-spend", headBudgetSpendProbe)
+	}
+	return buildReleaseProbe(t, build, "budget-spend", budgetSpendProbe)
+}
+
+// Build against this release's module so a probe runs its code, not the driver's.
+func buildReleaseProbe(t *testing.T, build releaseBuild, name, test string) string {
+	t.Helper()
+	dir := cmdtest.TempDir(t, name+"-"+build.Name+"-")
+	mod, err := releaseProbeModule(build.Module)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for path, data := range map[string]string{
-		"go.mod":            mod,
-		"bootstrap_test.go": probe,
+		"go.mod":        mod,
+		"probe_test.go": test,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, path), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	binary := filepath.Join(dir, "storetest-bootstrap.test")
+	binary := filepath.Join(dir, name+".test")
 	cmd := exec.Command("go", "test", "-c", "-trimpath", "-mod=mod", "-o", binary, ".")
 	cmd.Dir, cmd.Env = dir, append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build %s storetest bootstrap: %v\n%s", build.Name, err, out)
+		t.Fatalf("build %s %s: %v\n%s", build.Name, name, err, out)
 	}
 	return binary
 }
 
-func storetestProbeModule(module string) (string, error) {
+func releaseProbeModule(module string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(module, "go.mod"))
 	if err != nil {
 		return "", err
@@ -175,10 +252,10 @@ func storetestProbeModule(module string) (string, error) {
 	if goVersion == "" {
 		return "", fmt.Errorf("%s/go.mod has no go directive", module)
 	}
-	return fmt.Sprintf("module github.com/sjawhar/envoy/storetestprobe\n\ngo %s\n\nrequire github.com/sjawhar/envoy v0.0.0\nreplace github.com/sjawhar/envoy => %q\n", goVersion, filepath.ToSlash(module)), nil
+	return fmt.Sprintf("module github.com/sjawhar/envoy/releaseprobe\n\ngo %s\n\nrequire github.com/sjawhar/envoy v0.0.0\nreplace github.com/sjawhar/envoy => %q\n", goVersion, filepath.ToSlash(module)), nil
 }
 
-func TestStoretestProbeModuleRefusesMissingOrInvalidGoVersions(t *testing.T) {
+func TestReleaseProbeModuleRefusesMissingOrInvalidGoVersions(t *testing.T) {
 	t.Parallel()
 	for _, directive := range []string{"", "go invalid\n", "go 1.27.3 extra\n", "go 1.23\ngo 1.27.3\n"} {
 		t.Run(directive, func(t *testing.T) {
@@ -186,12 +263,12 @@ func TestStoretestProbeModuleRefusesMissingOrInvalidGoVersions(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module github.com/sjawhar/envoy\n"+directive), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := storetestProbeModule(module); err == nil {
+			if got, err := releaseProbeModule(module); err == nil {
 				t.Fatalf("probe accepted %q: %s", directive, got)
 			}
 		})
 	}
-	if got, err := storetestProbeModule(t.TempDir()); err == nil {
+	if got, err := releaseProbeModule(t.TempDir()); err == nil {
 		t.Fatalf("probe accepted a missing go.mod: %s", got)
 	}
 }

@@ -1,7 +1,13 @@
 // Package store owns the broker's Postgres pools and schema migrations.
 // Serving reads recorded migration compatibility without changing the database.
 // Only MigrateAll applies migrations, preserving pgmigrate's recorded identities
-// and late-migration rules.
+// and late-migration rules. It builds each concurrent file outside a transaction,
+// without the version-table lock, and the closed numbered set's under
+// advisory.MixedMigration(), the key an earlier release's boot builds them under.
+// LoadBuilt skips the PostgreSQL parser until a concurrent file the run builds is pending;
+// Load then validates the whole set before the run applies anything.
+// The broker's migrations run on PostgreSQL 16 and later; production runs PostgreSQL 18.
+// Each migration connection is reset before it returns to the pool.
 package store
 
 import (
@@ -332,7 +338,7 @@ func (s *Store) checkVersions(ctx context.Context, migrations []pgmigrate.Migrat
 // the reset. A migration's own text can run a SET without LOCAL, and its stored code can call
 // set_config(…, false). Either one stays on the session past the commit, so without the reset the
 // pool's next caller would meet it. The reset runs DISCARD ALL, which also releases the session's
-// advisory locks. The explicit runner acknowledges its session-class unlock before
+// advisory locks. The explicit runner acknowledges each session-class unlock before
 // calling this reset; an uncertain unlock instead discards the backend.
 // The reset sets each setting back to its session default, and the store's connection options,
 // such as a search_path in the database URL, are those defaults, so the connection keeps them.

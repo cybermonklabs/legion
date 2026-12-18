@@ -14,11 +14,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
 var pristine struct {
@@ -53,6 +55,7 @@ func Start(t *testing.T, required bool) url.URL {
 	if pristine.data == "" {
 		t.Fatal("pgcluster.Main must wrap this test binary's TestMain")
 	}
+	began := time.Now()
 	data := filepath.Join(t.TempDir(), "data")
 	if err := os.CopyFS(data, os.DirFS(pristine.data)); err != nil {
 		t.Fatalf("copy the untouched PostgreSQL data directory: %v", err)
@@ -77,6 +80,7 @@ func Start(t *testing.T, required bool) url.URL {
 	if err := startServer(server); err != nil {
 		t.Fatalf("start the isolated PostgreSQL server: %v", err)
 	}
+	started := time.Now()
 	exited := make(chan struct{})
 	var exit error
 	go func() {
@@ -98,6 +102,7 @@ func Start(t *testing.T, required bool) url.URL {
 	own := url.URL{Scheme: "postgres", User: url.User("postgres"), Path: "/postgres",
 		RawQuery: "host=" + strings.ReplaceAll(url.QueryEscape(sockets), "+", "%20") + "&port=" + port}
 	raw := testdb.WithConnectDeadline(t, own.String())
+	var ready time.Time
 	testwait.Until(t, "the isolated PostgreSQL server to accept connections", func() (error, bool) {
 		select {
 		case <-exited:
@@ -108,9 +113,15 @@ func Start(t *testing.T, required bool) url.URL {
 		if err != nil {
 			return err, false
 		}
+		ready = time.Now()
 		conn.Close(context.Background())
 		return nil, true
 	})
+	// The copy and start through the first connection, with the server's own pid, as
+	// process-start and process-ready; Main's once-per-binary initdb is process-prepare.
+	if err := testservicetiming.Process("postgres", server.Process.Pid, began, started, ready, testservicetiming.Server(testdb.Endpoint(own.String()))); err != nil {
+		t.Fatal(err)
+	}
 	bounded, err := url.Parse(raw)
 	if err != nil {
 		t.Fatal("the isolated PostgreSQL server URL does not parse")
@@ -122,6 +133,10 @@ type serverUnavailable string
 
 func (e serverUnavailable) Error() string { return string(e) }
 
+// makePristineData has initdb make the untouched data directory, and appends its making, from its
+// directory to initdb's exit, to the timing file as process-prepare with initdb's pid
+// (testservicetiming.Preparation). An append that fails is answered as an error, so that each test
+// that asks Start for a cluster fails with it.
 func makePristineData() (dir, postgres string, err error) {
 	initdb, postgres, err := serverPrograms()
 	if err != nil {
@@ -130,17 +145,56 @@ func makePristineData() (dir, postgres string, err error) {
 	if os.Geteuid() == 0 {
 		return "", "", serverUnavailable("initdb and postgres cannot run as root")
 	}
+	began := time.Now()
 	dir, err = os.MkdirTemp("", "testpg-pristine-")
 	if err != nil {
 		return "", "", err
 	}
-	if out, err := exec.Command(initdb, "-D", dir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-locale", "--no-sync", "--no-instructions").CombinedOutput(); err != nil {
+	made := exec.Command(initdb, "-D", dir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-locale", "--no-sync", "--no-instructions")
+	if out, err := made.CombinedOutput(); err != nil {
 		return dir, "", fmt.Errorf("%s: %v\n%s", initdb, err, out)
+	}
+	if err := testservicetiming.Preparation("postgres", made.Process.Pid, began, time.Now()); err != nil {
+		return dir, "", fmt.Errorf("time the untouched PostgreSQL data directory: %w", err)
 	}
 	return dir, postgres, nil
 }
 
+// postgresEnv optionally names the runfiles path of the pinned PostgreSQL 18's bin/postgres.
+// An opted-in target supplies $(rlocationpath //bazel/postgres:bin_postgres) and that archive's
+// tree in data. With no variable, serverPrograms keeps the host lookup.
+const postgresEnv = "BROKER_TEST_POSTGRES"
+
+// serverPrograms is the paths of initdb and postgres. With postgresEnv present they come only
+// from the test's runfiles, under RUNFILES_DIR or TEST_SRCDIR, with initdb beside postgres so both
+// are of one release. Missing or invalid archive inputs are errors, never a host lookup.
+// Otherwise they are in the directory pg_config --bindir names where pg_config is on the PATH,
+// and on the PATH where it is not; one missing there is a serverUnavailable naming it.
 func serverPrograms() (initdb, postgres string, err error) {
+	if rel, configured := os.LookupEnv(postgresEnv); configured {
+		root := os.Getenv("RUNFILES_DIR")
+		if root == "" {
+			root = os.Getenv("TEST_SRCDIR")
+		}
+		switch {
+		case !filepath.IsLocal(filepath.FromSlash(rel)):
+			return "", "", fmt.Errorf("%s must name a relative path inside the test's runfiles", postgresEnv)
+		case root == "":
+			return "", "", fmt.Errorf("%s is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set", postgresEnv)
+		}
+		postgres = filepath.Join(root, filepath.FromSlash(rel))
+		initdb = filepath.Join(filepath.Dir(postgres), "initdb")
+		for _, program := range []string{initdb, postgres} {
+			info, err := os.Stat(program)
+			switch {
+			case err != nil:
+				return "", "", fmt.Errorf("the pinned PostgreSQL 18 in the test's runfiles: %w", err)
+			case !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0:
+				return "", "", fmt.Errorf("the pinned PostgreSQL 18 in the test's runfiles: %s is not an executable file", program)
+			}
+		}
+		return initdb, postgres, nil
+	}
 	find := exec.LookPath
 	if config, err := exec.LookPath("pg_config"); err == nil {
 		out, err := exec.Command(config, "--bindir").Output()

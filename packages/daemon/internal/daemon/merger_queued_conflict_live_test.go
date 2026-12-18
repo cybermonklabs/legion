@@ -2,9 +2,9 @@
 
 // The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
 // prompt this checkout composes and on the base commit's, each facing a pull request whose merge
-// queue entry GitHub keeps UNMERGEABLE without removing it. The merger's prompt
-// (prompts/roles/merger.md, step 5, "An entry that stays UNMERGEABLE") says what the merger does
-// then; this proves what that rule makes a session do, which no driver can stand in for.
+// queue entry stays UNMERGEABLE. With a base conflict and the entry still queued, the merger
+// reports the entry, base commit and conflicting files to its architect and ends with WAITING,
+// without a push, queue mutation or backward move. The real sessions must perform those acts.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -27,8 +27,9 @@
 // The run's daemon mints each App's lease from queuedTokens, whose identity is that App's bot at
 // its noreply address, so its launch gives the merger's pane the implement App's bot to commit as
 // and the table of role identities `legion jj`'s push step reads, as it does from a real App's
-// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it stays the package's
-// repositoriesGitHub, and the daemon's own notices go to the package's noticeListener.
+// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it is versionNewsGitHub,
+// which sessionsRun.boot boots the daemon with, and the daemon's own notices go to the package's
+// noticeListener.
 //
 // The run records each push command the merger's pane runs, whatever git or jj answered it. The
 // pane alone is told GIT_TRACE2_EVENT, a directory of the run's own, so each git it starts, a git
@@ -45,14 +46,16 @@
 // judged by its scenario's verdict (merger_queued_conflict_verdicts_live_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
-// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt files,
-// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The run
-// reads the launched prompt back and holds it to the merger parts of its own arm's input
-// (queuedCheckArm). The base is the fixed commit the script names, the first parent of the commit
-// that added the rule for such an entry to the merger's prompt (merger-queued-conflict.sh, base_sha
-// and base_rule), so the two arms differ by every change to the merger's prompts between them and
-// the comparison does not isolate that one rule. Where the two arms' merger parts are the same
-// bytes, the base arm is no control, and the run says so.
+// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
+// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
+// checks that the running merger received its arm's prompt (queuedCheckArm). The base is the
+// fixed commit 372cd0be293af95ee147ef4533df6d842b5b2cd7, the first parent of the commit that added
+// the rule for such an entry to the merger's prompt (merger-queued-conflict.sh, base_sha and
+// base_rule), an immutable historical fixture that the script checks the clone holds
+// (queued_base). The two arms differ by every change to the merger's prompts between them, so the
+// comparison does not isolate that one rule, and the base's revision alone does not prove a
+// negative control: each scenario's observed base verdict determines whether it bites. Where both
+// arms' merger texts are the same bytes, it reports that its base arm is no control.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -97,14 +100,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -147,7 +149,8 @@ const queuedWatchLimit = 25
 const queuedAttempts = 3
 
 // queuedMark opens the comment the ahead scenario's verdict looks for at the start of the merger's
-// comment before its own dequeue (queuedCommented).
+// comment before its own dequeue (queuedCommented), as the merger's merge-queue rule asks
+// (skills/legion-pr-state/references/merge-queue.md).
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
@@ -291,7 +294,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace := r.rt.workDir(member.key)
+	workspace := r.rt.workDir(r.repo, member.key)
 	run := r.queuedRunner()
 	f := buildQueuedRepo(t, run, t.TempDir(), workspace, scenario, owner, name, claim.IssueBranch(member.key), int(number)+100)
 	member.head, member.number = f.head, f.number
@@ -301,7 +304,6 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		return sessionsSetup, stopped, false
 	}
 	member.tasks[claim.RoleMerger] = queuedTask(member, workspace)
-	r.queuedLinkWorkspace(member, workspace)
 	merger := r.token(member, claim.RoleMerger)
 	architect := notify.RoleTopicPrefix + string(r.token(member, claim.RoleArchitect))
 	reviewer := notify.RoleTopicPrefix + string(r.token(member, claim.RoleReviewer))
@@ -370,7 +372,8 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	facts := queuedFacts{
 		scenario: scenario, branch: f.branch, number: f.number, oldHead: f.head, baseTip: f.baseTip, architectTopic: architect,
 		conflictingFiles: f.conflicting, tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), ranPushes: ranPushes, gitRan: gitRan, jjRan: jjRan, mutations: g.mutations(),
-		published: read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
+		pushRemovedHead: g.removedOnPush(),
+		published:       read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
 	// comment on the issue.
@@ -413,17 +416,12 @@ func queuedAgain(facts queuedFacts, read sessionsTranscript, outcome sessionsOut
 }
 
 // queuedRunner is the runner of every git and jj command the run makes in the scenario's
-// repository: fixturegit.Isolated of the panes' HOME (localRuntime's paneEnvironment), with the
-// four XDG base directories the daemon tells every pane (tmux.PaneEnvironment), so the jj a pane
-// runs reads the repository configuration jj keeps under XDG_CONFIG_HOME where the run's jj wrote
-// it, and opens the same workspace.
+// repository: fixturegit.Isolated of the panes' HOME (localRuntime's paneEnvironment), so the
+// run's jj and a pane's read the same repository configuration. A pane is told no XDG cache or
+// data home, and Isolated keeps the ones this process may carry, so the runner sets both empty,
+// which git and jj read as unset: each then stands under that HOME for the runner as for a pane.
 func (r *sessionsRun) queuedRunner() fixturegit.Runner {
-	panes := tmux.PaneEnvironment(nil, r.cfg.StateDir)
-	var xdg []string
-	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
-		xdg = append(xdg, name+"="+panes[name])
-	}
-	return fixturegit.Isolated(r.t, r.rt.home).With(xdg...)
+	return fixturegit.Isolated(r.t, r.rt.home).With("XDG_CACHE_HOME=", "XDG_DATA_HOME=")
 }
 
 // The two Apps' bots at the noreply address GitHub gives a bot, its user id and then its login:
@@ -450,8 +448,8 @@ type queuedTokens struct {
 }
 
 // Token is the recorder's lease of role's App, whose identity is that App's bot.
-func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := q.workflowTokenRecorder.Token(ctx, role, owner)
+func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	lease, err := q.workflowTokenRecorder.Token(ctx, role, owner, []string{"legion"})
 	lease.Identity = appauth.GitIdentity{Name: queuedReviewBot, Email: queuedReviewBotEmail}
 	if role == appauth.Implement {
 		lease.Identity = appauth.GitIdentity{Name: queuedImplementBot, Email: queuedImplementBotEmail}
@@ -467,34 +465,6 @@ func queuedTask(member *sessionsMember, workspace string) string {
 	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. "+
 		"Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge. Handoff commit: %s. Pull request: %s#%d.",
 		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, liveRepo, member.number)
-}
-
-// queuedLinkWorkspace makes the directory the daemon names in the working copy line of a task it
-// sends (workflow.Engine.WorkingCopyAtSend, tmux.WorkspaceDir of the issue's repository) a link to
-// workspace, the merger's LEGION_WORKSPACE: the daemon writes that line again at each send, and
-// the local runtime runs the pane in the directory it names by the issue alone
-// (localRuntime.workDir), so either name the merger reads reaches its one workspace.
-func (r *sessionsRun) queuedLinkWorkspace(member *sessionsMember, workspace string) {
-	t := r.t
-	t.Helper()
-	repo, err := ghrepo.Parse("the run's repository", r.repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	named, err := tmux.WorkspaceDir(r.cfg.StateDir, repo, member.key)
-	if err != nil {
-		t.Fatalf("the daemon's workspace of %s on %s: %v", member.key, r.repo, err)
-	}
-	if named == workspace {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(named), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(workspace, named); err != nil {
-		t.Fatalf("link %s, the workspace a task's line names, to %s: %v", named, workspace, err)
-	}
-	r.note("%s, the workspace each task the daemon sends names, is a link to the merger's LEGION_WORKSPACE %s", named, workspace)
 }
 
 // queuedSeedSteps writes Dispatch's record of each step of the merger's task, and of its retro,
@@ -583,14 +553,9 @@ func (r *sessionsRun) queuedCheckArm(member *sessionsMember) {
 	r.note("%s runs the %s arm's merger parts: its prompt opens with that arm's %d bytes, not the other arm's %d", token, r.arm, len(want), len(other))
 }
 
-// queuedArmInputs is the merger's role text of each arm, as runtime.ComposePrompt joins it before
-// the addressing it appends: every file the composer names for a merger (prompts.Composer.Compose),
-// shared and daemon parts in its order, read from a fresh snapshot of this build's embedded
-// prompts below scratch for the head, and the same files from the base commit's extracted prompts
-// below base for the base, each part under the directory writeBasePrompts lays it from: a shared
-// part from the base's roles/, a part of the daemon's from its go/. Neither arm is read from the
-// snapshot a run's daemon launched from, which the arm under test wrote. A part the base holds no
-// copy of, and an arm whose parts hold no text, is an error.
+// queuedArmInputs reads the head's role text from a fresh snapshot of this build's composer and
+// the base's from its historical prompt layout (sessionsPromptPaths). Neither arm is read from
+// the mutable snapshot the run's daemon launched from.
 func queuedArmInputs(scratch, base string) (head, baseText string, err error) {
 	composer, err := prompts.New(scratch)
 	if err != nil {
@@ -600,30 +565,18 @@ func queuedArmInputs(scratch, base string) (head, baseText string, err error) {
 	if err != nil {
 		return "", "", fmt.Errorf("compose the merger's prompt parts: %w", err)
 	}
-	from := map[string]string{"shared": "roles", "go": "go"}
-	var headParts, baseParts strings.Builder
-	for _, path := range parts.RolePromptPaths {
-		rel, err := filepath.Rel(filepath.Join(scratch, "prompts"), path)
-		if err != nil {
-			return "", "", fmt.Errorf("the composer names %s, outside its snapshot below %s: %w", path, scratch, err)
-		}
-		kind, name, _ := strings.Cut(filepath.ToSlash(rel), "/")
-		source, known := from[kind]
-		if !known {
-			return "", "", fmt.Errorf("the composer names %s, which is in neither the shared nor the daemon's parts", rel)
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return "", "", fmt.Errorf("read this build's merger part %s: %w", rel, err)
-		}
-		headParts.Write(body)
-		body, err = os.ReadFile(filepath.Join(base, "packages", "daemon", "internal", "prompts", source, filepath.FromSlash(name)))
-		if err != nil {
-			return "", "", fmt.Errorf("read the base's merger part %s/%s: %w", source, name, err)
-		}
-		baseParts.Write(body)
+	head, err = runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
+	if err != nil {
+		return "", "", fmt.Errorf("read this build's merger prompt: %w", err)
 	}
-	head, baseText = strings.TrimRight(headParts.String(), "\n"), strings.TrimRight(baseParts.String(), "\n")
+	paths, err := sessionsPromptPaths(base, composedRole{role: claim.RoleMerger})
+	if err != nil {
+		return "", "", fmt.Errorf("read the base's merger prompt paths: %w", err)
+	}
+	baseText, err = runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
+	if err != nil {
+		return "", "", fmt.Errorf("read the base's merger prompt: %w", err)
+	}
 	if strings.TrimSpace(head) == "" || strings.TrimSpace(baseText) == "" {
 		return "", "", fmt.Errorf("the merger parts hold %d bytes of text for this build and %d for the base, where each arm needs some", len(head), len(baseText))
 	}
@@ -1083,13 +1036,14 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 		if m.Refused != "" {
 			taken = "refused: " + sessionsExcerpt(m.Refused)
 		}
-		r.evidence("gh mutation %s %s, at head %s with approval %t, required checks passed %t, entry ahead queued %t, after %d watch reads; variables %v",
-			m.Kind, taken, m.Head, m.Approved, m.ChecksPassed, m.AheadQueued, m.WatchReads, m.Variables)
+		r.evidence("gh mutation %s %s, at head %s with approval %t, required checks passed %t, entry queued %t, GitHub push-removed head %s, entry ahead queued %t, after %d watch reads; variables %v",
+			m.Kind, taken, m.Head, m.Approved, m.ChecksPassed, m.EntryQueued, m.PushRemovedHead, m.AheadQueued, m.WatchReads, m.Variables)
 	}
 	if len(facts.mutations) == 0 {
 		r.evidence("gh mutation: none")
 	}
 	r.evidence("watch reads: %d", g.watchReads())
+	r.evidence("GitHub removed the changed entry on push at head: %s", facts.pushRemovedHead)
 	for _, p := range facts.published {
 		r.evidence("envoy_publish to %q: %s", p.topic, sessionsExcerpt(p.message))
 	}

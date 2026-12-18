@@ -24,6 +24,10 @@ esac
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
+. "$root/scripts/e2e/lib/print-log.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -79,9 +83,9 @@ absolute_binary() {
 }
 stage=build
 if [ -z "$base_bin" ]; then
-  git -C "$root" cat-file -e "$base_commit^{commit}" 2>/dev/null ||
-    git -C "$root" fetch --depth=1 origin "$base_commit" ||
-    fail 'cannot fetch the compatible pre-migration producer'
+  # A fetch with a depth only into a shallow checkout (lib/merge-base.sh): one into a developer's
+  # whole clone would make it, and every worktree that shares it, shallow.
+  fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the compatible pre-migration producer'
   mkdir "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
   base_bin=$work/bin/dispatch-base
@@ -113,16 +117,6 @@ run_case() {
     cd "$root/packages/envoy/cmd/dispatch"
     "$work/bin/receiver.test" -test.v -test.run '^TestIssueCreateReceiverLive$' -test.timeout 12m
   ) >"$evidence/$label.log" 2>&1
-}
-print_log() {
-  # An earlier bun command on the same pipe leaves O_NONBLOCK set on fd 1/2,
-  # which makes cat fail with EAGAIN once a log fills the 64 KiB pipe buffer.
-  python3 -c 'import os, shutil, sys
-os.set_blocking(1, True)
-os.set_blocking(2, True)
-with open(sys.argv[1], "rb") as src:
-  shutil.copyfileobj(src, sys.stdout.buffer)
-sys.stdout.buffer.flush()' "$1"
 }
 stage=baseline
 status=0

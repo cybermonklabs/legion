@@ -331,7 +331,7 @@ func TestExpansionCreationGrantsCommitBeforeTheFirstIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err := m.store.migrateTransactionalOn(t.Context(), m.store.locking.ForRun(), conn.Conn(), migrations, currentRightsGuard(t))
+	pending, err := m.store.migrateTransactionalOn(t.Context(), m.store.locking.ForRun(), conn.Conn(), migrations, nil, currentRightsGuard(t))
 	releaseMigrationConn(t.Context(), conn)
 	if err != nil || pending == nil || !pending.NonTransactional {
 		t.Fatalf("creating prefix did not reach its first index window: %v, %v", pending, err)
