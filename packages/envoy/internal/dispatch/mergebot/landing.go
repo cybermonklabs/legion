@@ -235,6 +235,13 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 // success once it went out on every head. It answers whether the unit landed in this step, and
 // main's commit after it. A stack merge GitHub has not run yet lands at a later step.
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string, first bool) (bool, string, error) {
+	// The change lists are read first, so the reads of main and of the members below are the last
+	// reads before the post and the merge. A unit whose change list cannot be read writes nothing
+	// and waits for a later step: no merge takes a profile its read did not decide.
+	workflows, err := l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
+	if err != nil {
+		return false, "", err
+	}
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, pr := range seen.snapshot.PullRequests {
 		prs[pr.Number] = pr
@@ -278,12 +285,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 			return false, "", l.fail(ctx, fmt.Sprintf("main moved: it is at %s, not %s where the landing left it", head, mainAt))
 		}
 		mainAt = head
-	}
-	// A unit whose change list cannot be read writes nothing and waits for a later step: no merge
-	// takes a profile its read did not decide.
-	workflows, err := l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
-	if err != nil {
-		return false, "", err
 	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
 	if err != nil {

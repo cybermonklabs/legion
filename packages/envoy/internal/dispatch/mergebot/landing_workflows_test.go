@@ -4,20 +4,25 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 // landingChanges is the landing's GitHub with the members of workflow changing a workflow file,
-// and every change list unreadable while unread is set.
+// and every change list unreadable while unread is set. read, if set, runs as each read begins.
 type landingChanges struct {
 	*landingGitHub
 	workflow map[int]bool
 	unread   *bool
+	read     func()
 }
 
 func (c landingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
+	if c.read != nil {
+		c.read()
+	}
 	if c.unread != nil && *c.unread {
 		return mergebot.MemberChange{}, errors.New("GitHub answered 502")
 	}
@@ -97,5 +102,30 @@ func TestMergeBotLandWaitsForAnUnreadChangeList(t *testing.T) {
 	r.step(t)
 	if !landed(t, r) || !slices.Equal(g.workflows, []bool{true, false, false, false}) {
 		t.Fatalf("after the read, merges %v asked for workflows %v; want #1's workflows and three plain", g.merges(), g.workflows)
+	}
+}
+
+// Main moves while the landing reads a unit's changed files: the landing reads main after those
+// reads, so it posts no merge-bot success and merges nothing on the moved main, and it ends.
+func TestMergeBotLandReadsMainAfterTheChangeLists(t *testing.T) {
+	r, g := newLandingRig(t)
+	moved := false
+	restartReading(r, landingChanges{landingGitHub: g, read: func() {
+		if !moved {
+			moved = true
+			g.pushMain()
+		}
+	}})
+	r.step(t)
+	if !moved {
+		t.Fatal("the landing read no change list")
+	}
+	if got := g.merges(); len(got) != 0 || landed(t, r) || !strings.Contains(landingFailure(t, r), "main") {
+		t.Fatalf("main moved during a change list's read, and the landing merged %v: staging=%+v failure=%q calls=%v", got, r.first(t), landingFailure(t, r), g.calls)
+	}
+	for _, m := range r.group.Members {
+		if g.check(m.Head) == "success" {
+			t.Fatalf("head %s holds merge-bot success after main moved during the change list's read: calls=%v", m.Head, g.calls)
+		}
 	}
 }
