@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // publicRelation is a relation a shadow names, which each names with its schema.
@@ -231,14 +232,10 @@ func requireCommitRead(t *testing.T, w world, entity *historyEntity, row history
 }
 
 // requireFilledColumns holds the entity's fill to row's columns: in a transaction it rolls back, it
-// deletes the history rows of ids, runs the fill over the events again and reads each row it
-// writes.
+// deletes the history rows of ids, runs the fill's write over those events again
+// (store.HistoryFillWriteForTest) and reads each row it writes.
 func requireFilledColumns(t *testing.T, w world, entity *historyEntity, ids []int64, row historyCommitRow) {
 	t.Helper()
-	fill, err := store.MigrationText(entity.version(historyFillsBlock))
-	if err != nil {
-		t.Fatalf("%s: read the fill: %v", entity.table, err)
-	}
 	ctx := context.Background()
 	tx, err := w.database.Pool.Begin(ctx)
 	if err != nil {
@@ -248,7 +245,7 @@ func requireFilledColumns(t *testing.T, w world, entity *historyEntity, ids []in
 	if _, err := tx.Exec(ctx, `delete from public.`+entity.history()+` where event_id = any($1)`, ids); err != nil {
 		t.Fatalf("%s: delete the history rows of the events %v: %v", entity.table, ids, err)
 	}
-	if _, err := tx.Exec(ctx, fill); err != nil {
+	if _, err := tx.Exec(ctx, store.HistoryFillWriteForTest(entity.table), slices.Min(ids), slices.Max(ids)); err != nil {
 		t.Fatalf("%s: run the fill again: %v", entity.table, err)
 	}
 	for _, id := range ids {
@@ -370,17 +367,27 @@ func requireTheSelectionRule(t *testing.T, w world, entity *historyEntity) {
 	}
 }
 
-// A picked entity's shadow reads its history and not its events: a state whose history row is
-// changed to disagree with its event's payload answers, at its cut, the history row's value. Each
-// read answers the payload's value first, so the row holds a state the payload decides too.
+// A picked entity's shadow reads its history and not its events once its fill is done: on a store
+// under the cut decorator with a gate of its own, the entity's fill, run as the server runs it
+// (store.FillHistory), records itself done in that gate (a database migrated on an empty log owes
+// none), and then a state whose history row is changed to disagree with its event's payload
+// answers, at its cut, the history row's value. Each read answers the payload's value first, so the
+// row holds a state the payload decides too.
 func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
 			for _, row := range entity.reads {
 				t.Run(row.name, func(t *testing.T) {
-					w := newWorld(t)
+					gate := store.NewHistoryGate()
+					w := world{t: t, database: storetest.OpenWith(t, asof.WithCutDecorator(gate))}
 					entity.seed(w)
 					read := row.prepare(w)
+					if err := w.database.FillHistory(context.Background(), entity.table, gate, store.HistoryFillOptions{}); err != nil {
+						t.Fatalf("run the %s history fill: %v", entity.table, err)
+					}
+					if !gate.Done().Of(entity.table) {
+						t.Fatalf("the %s history fill returned, and the gate the reads take does not hold it", entity.table)
+					}
 					at := func() any {
 						t.Helper()
 						var value *string
@@ -410,16 +417,18 @@ func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 // A read at a cut answers what the payload shadow answered before the history (R4): each picked
 // entity's payload derivation, the payload shadow of the release before, which a read binds until
 // the entity's fill is done, and its history reader answer the same rows, column by column, at
-// every cut of each workload row. Each run starts on a database the release before the history
-// left (the embedded migrations through the newest before the history tables), writes the row's
-// steps before the history tables and the triggers, between them and the fills, around the
-// triggers, or after the fills, and holds the history to one row for each event its selection
-// rule selects, the rows of the events written
-// after the trigger and before the fill to the trigger alone. The cuts are each time T the
-// workload holds, at T - 1µs, T and T + 1µs: each event's created_at and each time the entity's
-// times name. Then each non-event rule of the shadow holds its payload and its cut fixed, sets the
-// rule's source in each variant, and compares the payload derivation with the history reader in
-// each.
+// every cut of each workload row. Each run starts on a database migrated as the release before
+// the history left a deployment (every embedded migration but the history tables, their triggers
+// and the fills' progress rows), writes the row's steps before the history tables and the
+// triggers, between them and the progress rows, around the triggers, or after the fill, and holds
+// the history to one row for each event its selection rule selects, the rows of the events written
+// after the trigger and before the fill to the trigger alone. It reads once the entity's fill, run
+// as the server runs it (store.FillHistory), records itself done in the gate the reads take. A run
+// that writes nothing before the triggers, or nothing before the fill, starts from a template
+// already migrated through them (historyStart). The cuts are each time T the workload holds, at
+// T - 1µs, T and T + 1µs: each event's created_at and each time the entity's times name. Then each
+// non-event rule of the shadow holds its payload and its cut fixed, sets the rule's source in each
+// variant, and compares the payload derivation with the history reader in each.
 func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
@@ -428,7 +437,7 @@ func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 				t.Run(row.name, func(t *testing.T) {
 					for _, variant := range workloadVariants(row) {
 						t.Run(variant.name, func(t *testing.T) {
-							r := openHistoryRun(t, entity)
+							r := openHistoryRun(t, entity, variant.start())
 							r.run(variant)
 							cuts := make([]string, 0, len(row.pins)+len(row.thenPins))
 							for _, pin := range row.pins {
@@ -455,7 +464,7 @@ func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 				t.Run(rule.name, func(t *testing.T) {
 					for _, variant := range rule.variants {
 						t.Run(variant.name, func(t *testing.T) {
-							r := openHistoryRun(t, entity)
+							r := openHistoryRun(t, entity, theReleaseBeforeTheHistory)
 							rule.seed(r.w)
 							if variant.beforeTheTrigger {
 								variant.vary(r.w)
@@ -493,10 +502,7 @@ func TestTheHistoryTakesEveryPayloadShapeProductionHolds(t *testing.T) {
 	shapes := readPayloadShapes(t)
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
-			fill, err := store.MigrationText(entity.version(historyFillsBlock))
-			if err != nil {
-				t.Fatalf("%s: read the fill: %v", entity.table, err)
-			}
+			fill := store.HistoryFillWriteForTest(entity.table)
 			named := triggerTypes(t, w.database.Pool, entity)
 			for _, shape := range shapes {
 				if !slices.Contains(named, shape.eventType) || !captured[shape.name()] {
@@ -518,7 +524,7 @@ func TestTheHistoryTakesEveryPayloadShapeProductionHolds(t *testing.T) {
 						t.Fatalf("%s: the trigger wrote the history row %v of %s, which its owners leave out", entity.table, triggered, shape.name())
 					}
 					s.exec(`delete from public.`+entity.history()+` where event_id = $1`, s.event.ID)
-					s.exec(fill)
+					s.exec(fill, s.event.ID, s.event.ID)
 					if filled := historyRow(t, s.tx, entity, s.event.ID); !reflect.DeepEqual(filled, triggered) {
 						t.Fatalf("%s: the fill writes %v of %s, the trigger %v", entity.table, filled, shape.name(), triggered)
 					}

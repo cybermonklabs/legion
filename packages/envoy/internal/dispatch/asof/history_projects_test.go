@@ -146,9 +146,11 @@ func TestAProjectSettingThatIsNoBooleanCommitsOnOneConnectionAgain(t *testing.T)
 	}
 	defer connection.Release()
 	payload := map[string]any{"key": historyProject, "proven_sessions": "maybe"}
-	for attempt := range 8 {
+	ids := make([]int64, 8)
+	for attempt := range ids {
 		id := w.eventThrough(connection, projectOwned(historyProject), "project.updated", alice, payload,
 			projectsClock("10:00:00").Add(time.Duration(attempt)*time.Second))
+		ids[attempt] = id
 		row := historyRow(t, connection, historyEntities["projects"], id)
 		if row == nil {
 			t.Fatalf("write %d: event %d wrote no history row", attempt+1, id)
@@ -157,13 +159,8 @@ func TestAProjectSettingThatIsNoBooleanCommitsOnOneConnectionAgain(t *testing.T)
 			t.Errorf("write %d: the history row of event %d holds proven_sessions %s, want none", attempt+1, id, shown(got))
 		}
 	}
-	entity := historyEntities["projects"]
-	fill, err := store.MigrationText(entity.version(historyFillsBlock))
-	if err != nil {
-		t.Fatalf("read the fill: %v", err)
-	}
 	w.exec(`delete from public.projects_history where kind = 'project.updated'`)
-	w.exec(fill)
+	w.exec(store.HistoryFillWriteForTest("projects"), ids[0], ids[len(ids)-1])
 	var filled, none int
 	if err := w.database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where proven_sessions is null)
 		from public.projects_history where kind = 'project.updated'`).Scan(&filled, &none); err != nil {

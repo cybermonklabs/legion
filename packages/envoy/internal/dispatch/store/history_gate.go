@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // HistoryEntities are the entities whose reads at a cut take their typed history,
@@ -127,6 +129,16 @@ func (s *Store) ReadHistoryDone(ctx context.Context) (HistoryDone, error) {
 // it does not hold reads its payload derivation, which answers right before, during and after
 // its fill.
 func RunHistoryGate(ctx context.Context, s *Store, gate *HistoryGate) {
+	runHistoryGate(ctx, s, gate, clock.Real())
+}
+
+// RunHistoryGateOnClockForTest is RunHistoryGate whose wait between two reads runs on c, so a
+// test moves it one re-read at a time (clocktest.Fake). No server calls it.
+func RunHistoryGateOnClockForTest(ctx context.Context, s *Store, gate *HistoryGate, c clock.Clock) {
+	runHistoryGate(ctx, s, gate, c)
+}
+
+func runHistoryGate(ctx context.Context, s *Store, gate *HistoryGate, c clock.Clock) {
 	for {
 		if done, err := s.ReadHistoryDone(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -139,10 +151,8 @@ func RunHistoryGate(ctx context.Context, s *Store, gate *HistoryGate) {
 		if gate.Done() == AllHistoriesDone {
 			return
 		}
-		select {
-		case <-ctx.Done():
+		if c.Sleep(ctx, historyGateReread) != nil {
 			return
-		case <-time.After(historyGateReread):
 		}
 	}
 }

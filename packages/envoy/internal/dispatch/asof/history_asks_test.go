@@ -503,16 +503,12 @@ func TestAnAskPayloadNoCastReadsCommitsAndFills(t *testing.T) {
 		t.Fatalf("commit the ask's edits: %v", err)
 	}
 	entity := historyEntities["asks"]
-	fill, err := store.MigrationText(entity.version(historyFillsBlock))
-	if err != nil {
-		t.Fatalf("read the asks history's fill: %v", err)
-	}
 	triggered := map[int64]map[string]any{}
 	for _, id := range ids {
 		triggered[id] = historyRow(t, w.database.Pool, entity, id)
 		w.exec(`delete from asks_history where event_id = $1`, id)
 	}
-	w.exec(fill)
+	w.exec(store.HistoryFillWriteForTest(entity.table), ids[0], ids[len(ids)-1])
 	for _, id := range ids {
 		filled := historyRow(t, w.database.Pool, entity, id)
 		if !reflect.DeepEqual(filled, triggered[id]) {

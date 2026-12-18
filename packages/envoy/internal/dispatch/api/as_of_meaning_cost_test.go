@@ -290,8 +290,11 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	timed := asOfSyntheticSetting(t, asOfSyntheticCutEnv, asOfSyntheticEveryCut(t), asOfSyntheticOneCut)
 	ctx := t.Context()
 	// Under the cut decorator, as the server opens the pool it serves from, so the reads it times
-	// are bound to their cuts; the pool Reopened opens from it carries the decorator too.
-	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator(storetest.DoneHistoryGate()))
+	// are bound to their cuts; the pool Reopened opens from it carries the decorator too. Its gate
+	// reads the corpus's progress rows once the fills have run (readAsOfCorpusGate), so each search
+	// takes the history readers production serves once its fills are done.
+	gate := store.NewHistoryGate()
+	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator(gate))
 	if err != nil {
 		t.Fatalf("open the synthetic corpus's database: %v", err)
 	}
@@ -336,6 +339,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 		steps = append(steps, buildAsOfSyntheticCorpus(t, database, counts, memory, workers)...)
 	}
 	steps = append(steps, fillAsOfSearchItems(t, database).steps...)
+	readAsOfCorpusGate(t, database, gate)
 
 	cuts, heading := timed.fixed, ""
 	if timed.newest {

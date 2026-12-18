@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -22,9 +23,10 @@ import (
 
 // pickedEntities are the entities whose payload shadow the count of reads at a cut picked (R4),
 // in the order of the two-digit index ii of their migrations: an entity's history table is
-// migration 202612141000ii, its trigger 202612141001ii and its fill 202612141002ii, ii its place
-// here counted from 01. All the tables come first, then all the triggers, then all the fills, so
-// TestAVersionBeforeTheHistoryAnswersAtItsCut applies each block whole.
+// migration 202612141000ii and its trigger 202612141001ii, ii its place here counted from 01. All
+// the tables come first, then all the triggers, so TestAVersionBeforeTheHistoryAnswersAtItsCut
+// applies each block whole. Each fill's progress row, <entity>_history_fill, is a migration of
+// its own after them, in the same order (store.HistoryEntities).
 var pickedEntities = [...]string{
 	"issues", "issue_links", "issue_external_links", "issue_components", "projects", "asks",
 	"ask_followers", "comments", "messages", "comment_deliveries", "message_deliveries", "artifacts",
@@ -33,7 +35,6 @@ var pickedEntities = [...]string{
 const (
 	historyTablesBlock   = 20261214100000
 	historyTriggersBlock = 20261214100100
-	historyFillsBlock    = 20261214100200
 )
 
 // historyEntity is one picked entity, as its own file registers it (registerHistory): its shadow
@@ -214,35 +215,36 @@ func (e *historyEntity) keyOf(row map[string]any) string {
 func (w world) on(t *testing.T) world { return world{t: t, database: w.database} }
 
 // historyVersions are the versions TestAVersionBeforeTheHistoryAnswersAtItsCut migrates through:
-// the newest embedded migration before the history tables, the newest before the fills, and the
-// newest through the last fill. A migration above the fills block is no part of what the test
-// compares, and the set holds later ones, so applyFill stops at throughFills.
-type historyVersions struct{ before, throughTriggers, throughFills int }
+// the newest embedded migration through the last trigger, and the newest through the last
+// progress row of the history fills, above which no migration is part of what it compares.
+// progress is the version of each entity's progress row.
+type historyVersions struct {
+	throughTriggers, throughProgress int
+	progress                         map[string]int
+}
 
 var embeddedHistoryVersions = sync.OnceValues(func() (historyVersions, error) {
 	entries, err := fs.ReadDir(store.Migrations(), "migrations")
 	if err != nil {
 		return historyVersions{}, fmt.Errorf("list the embedded migrations: %w", err)
 	}
-	var versions historyVersions
+	versions := historyVersions{progress: map[string]int{}}
 	for _, entry := range entries {
 		name, isUp := strings.CutSuffix(entry.Name(), ".up.sql")
 		if !isUp {
 			continue
 		}
-		digits, _, _ := strings.Cut(name, "_")
+		digits, rest, _ := strings.Cut(name, "_")
 		version, err := strconv.Atoi(digits)
 		if err != nil {
 			return historyVersions{}, fmt.Errorf("the migration %s names no version: %w", entry.Name(), err)
 		}
-		if version <= historyTablesBlock {
-			versions.before = max(versions.before, version)
-		}
-		if version <= historyFillsBlock {
+		if version <= historyTriggersBlock+len(pickedEntities) {
 			versions.throughTriggers = max(versions.throughTriggers, version)
 		}
-		if version <= historyFillsBlock+len(pickedEntities) {
-			versions.throughFills = max(versions.throughFills, version)
+		if entity, isProgress := strings.CutSuffix(rest, "_history_fill"); isProgress && slices.Contains(pickedEntities[:], entity) {
+			versions.progress[entity] = version
+			versions.throughProgress = max(versions.throughProgress, version)
 		}
 	}
 	return versions, nil
@@ -257,14 +259,75 @@ func requireHistoryVersions(t *testing.T) historyVersions {
 	return versions
 }
 
-const beforeHistoryKey = "the embedded migrations through the newest before the history tables (asof's history tests)"
+// historyStart is the migrations a run of TestAVersionBeforeTheHistoryAnswersAtItsCut starts
+// from, on an empty log: the release before the history, which is every embedded migration but the
+// history tables, their triggers and the fills' progress rows, as a deployment stands when the
+// next release boots; that release with the tables and the triggers; or every migration. Each is a
+// template migrated once, the first two by the harness (storetest.OpenFrom) and the last Open's
+// (storetest.Open), so a run whose steps begin after the triggers, or after the fill, applies none
+// of the migrations it writes nothing before, and a run that writes before the triggers applies
+// each history migration after its writes, as the next release's boot does.
+type historyStart int
 
-// migrateBeforeHistory leaves the database databaseURL names as the release before the history
-// left a deployment: migrated through the newest migration before the history tables.
-func migrateBeforeHistory(databaseURL string) error {
+const (
+	theReleaseBeforeTheHistory historyStart = iota
+	throughTheTriggers
+	throughTheProgressRows
+)
+
+// open is a database cloned from the template of s, dropped after t ends.
+func (s historyStart) open(t *testing.T) *store.Store {
+	t.Helper()
+	switch s {
+	case theReleaseBeforeTheHistory:
+		return storetest.OpenFrom(t, "every embedded migration but the history tables, their triggers and the fills' progress rows (asof's history tests)", s.migrate)
+	case throughTheTriggers:
+		return storetest.OpenFrom(t, "every embedded migration but the history fills' progress rows (asof's history tests)", s.migrate)
+	}
+	return storetest.Open(t)
+}
+
+// leavesOut answers whether the template of s leaves out the migration version.
+func (s historyStart) leavesOut(versions historyVersions, version int) bool {
+	historyTable := version > historyTablesBlock && version <= historyTablesBlock+len(pickedEntities)
+	trigger := version > historyTriggersBlock && version <= historyTriggersBlock+len(pickedEntities)
+	progress := false
+	for _, row := range versions.progress {
+		progress = progress || row == version
+	}
+	if s == theReleaseBeforeTheHistory {
+		return historyTable || trigger || progress
+	}
+	return progress
+}
+
+// migrate brings the empty database databaseURL names to s: the runner applies the embedded set
+// less the migrations s leaves out (store.MigrateSet), which a later MigrateThrough applies.
+func (s historyStart) migrate(databaseURL string) error {
 	versions, err := embeddedHistoryVersions()
 	if err != nil {
 		return err
+	}
+	embedded := store.Migrations()
+	entries, err := fs.ReadDir(embedded, "migrations")
+	if err != nil {
+		return fmt.Errorf("list the embedded migrations: %w", err)
+	}
+	set := fstest.MapFS{}
+	for _, entry := range entries {
+		digits, _, _ := strings.Cut(entry.Name(), "_")
+		version, err := strconv.Atoi(digits)
+		if err != nil {
+			return fmt.Errorf("the migration %s names no version: %w", entry.Name(), err)
+		}
+		if s.leavesOut(versions, version) {
+			continue
+		}
+		data, err := fs.ReadFile(embedded, "migrations/"+entry.Name())
+		if err != nil {
+			return fmt.Errorf("read the embedded migration %s: %w", entry.Name(), err)
+		}
+		set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
 	}
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
@@ -272,41 +335,47 @@ func migrateBeforeHistory(databaseURL string) error {
 		return fmt.Errorf("open the database: %w", err)
 	}
 	defer database.Pool.Close()
-	return database.MigrateThrough(ctx, versions.before)
+	return database.MigrateSet(ctx, set)
 }
 
-// requireHistoryMigrations fails t unless the embedded set holds the entity's three migrations.
+// requireHistoryMigrations fails t unless the embedded set holds the entity's history table, its
+// trigger and its fill's progress row.
 func requireHistoryMigrations(t *testing.T, entity *historyEntity) {
 	t.Helper()
 	for _, migration := range []struct {
 		block int
 		what  string
-	}{{historyTablesBlock, "history table"}, {historyTriggersBlock, "trigger"}, {historyFillsBlock, "fill"}} {
+	}{{historyTablesBlock, "history table"}, {historyTriggersBlock, "trigger"}} {
 		if _, err := store.MigrationText(entity.version(migration.block)); err != nil {
 			t.Fatalf("%s has no migration %d, its %s: %v", entity.table, entity.version(migration.block), migration.what, err)
 		}
 	}
+	if requireHistoryVersions(t).progress[entity.table] == 0 {
+		t.Fatalf("%s has no migration of its fill's progress row, %s_history_fill", entity.table, entity.table)
+	}
 }
 
-// historyRun is one database of TestAVersionBeforeTheHistoryAnswersAtItsCut, which starts as the
-// release before the history left a deployment.
+// historyRun is one database of TestAVersionBeforeTheHistoryAnswersAtItsCut, which starts from a
+// template of its historyStart.
 type historyRun struct {
 	t        *testing.T
 	w        world
 	entity   *historyEntity
 	versions historyVersions
+	// gate is the history gate the run's reads take, which the entity's fill marks done.
+	gate *store.HistoryGate
 	// watermark is the newest event's id when the triggers were applied.
 	watermark int64
 }
 
-func openHistoryRun(t *testing.T, entity *historyEntity) *historyRun {
+func openHistoryRun(t *testing.T, entity *historyEntity, start historyStart) *historyRun {
 	t.Helper()
 	versions := requireHistoryVersions(t)
-	database := storetest.OpenFrom(t, beforeHistoryKey, migrateBeforeHistory)
-	return &historyRun{t: t, w: world{t: t, database: database}, entity: entity, versions: versions}
+	return &historyRun{t: t, w: world{t: t, database: start.open(t)}, entity: entity, versions: versions, gate: store.NewHistoryGate()}
 }
 
-// applyTriggers applies the history tables and the triggers, as the next release's boot does.
+// applyTriggers applies the history tables and the triggers, as the next release's boot does,
+// where the run's template has not.
 func (r *historyRun) applyTriggers() {
 	r.t.Helper()
 	ctx := context.Background()
@@ -318,16 +387,38 @@ func (r *historyRun) applyTriggers() {
 	}
 }
 
-// applyFill holds the trigger to each event written since applyTriggers, then applies the fills,
-// and no migration above them.
+// applyFill holds the trigger to each event written since applyTriggers, then applies the
+// migrations through the history fills' progress rows (applyProgressRows) and runs the entity's
+// fill as the server runs it (store.FillHistory) until it records itself done in the gate the run's
+// reads take.
 func (r *historyRun) applyFill() {
 	r.t.Helper()
 	if wrong := r.recordedWrong(r.watermark, triggerTypes(r.t, r.w.database.Pool, r.entity)); len(wrong) > 0 {
 		r.t.Errorf("%s: the trigger in force did not write exactly one history row of each of the events %v, written after it and before the fill",
 			r.entity.table, wrong)
 	}
-	if err := r.w.database.MigrateThrough(context.Background(), r.versions.throughFills); err != nil {
-		r.t.Fatalf("migrate through the fills (%d): %v", r.versions.throughFills, err)
+	r.applyProgressRows()
+	if err := r.w.database.FillHistory(context.Background(), r.entity.table, r.gate, store.HistoryFillOptions{}); err != nil {
+		r.t.Fatalf("run the %s history fill: %v", r.entity.table, err)
+	}
+	if !r.gate.Done().Of(r.entity.table) {
+		r.t.Fatalf("the %s history fill returned, and the gate the reads take does not hold it", r.entity.table)
+	}
+}
+
+// applyProgressRows applies the migrations through the history fills' progress rows, as the next
+// release's boot does, where the run's template has not, then sets the entity's row's
+// migration_xid to 0, so its fill waits for no transaction: every writer of the run's events has
+// committed, and a transaction another test holds open on the shared server would otherwise hold
+// the fill back until it ends.
+func (r *historyRun) applyProgressRows() {
+	r.t.Helper()
+	ctx := context.Background()
+	if err := r.w.database.MigrateThrough(ctx, r.versions.throughProgress); err != nil {
+		r.t.Fatalf("migrate through the history fills' progress rows (%d): %v", r.versions.throughProgress, err)
+	}
+	if _, err := r.w.database.Pool.Exec(ctx, `update public.`+r.entity.table+`_history_fill set migration_xid = '0'::xid8`); err != nil {
+		r.t.Fatalf("let the %s history fill wait for no transaction: %v", r.entity.table, err)
 	}
 }
 
@@ -444,13 +535,14 @@ func (r *historyRun) cuts(extra ...string) []asof.Cut {
 // historyDifferencesShown bounds the differences one comparison names.
 const historyDifferencesShown = 20
 
-// compare holds the history reader to the payload derivation at every cut of the workload, row by row
-// and column by column. stage names the moment in the test's failures.
+// compare holds the history reader, which the run's gate binds once the entity's fill is done, to
+// the payload derivation at every cut of the workload, row by row and column by column. stage
+// names the moment in the test's failures.
 func (r *historyRun) compare(stage string, extra ...string) {
 	r.t.Helper()
 	var differences []string
 	for _, cut := range r.cuts(extra...) {
-		payload, read := r.rowsAt(cut, 0), r.rowsAt(cut, store.AllHistoriesDone)
+		payload, read := r.rowsAt(cut, 0), r.rowsAt(cut, r.gate.Done())
 		for _, key := range slices.Sorted(mapKeys(payload, read)) {
 			olds, news := payload[key], read[key]
 			switch {
@@ -506,8 +598,9 @@ func (r *historyRun) rowsAt(cut asof.Cut, histories store.HistoryDone) map[strin
 }
 
 // requirePins holds the payload derivation and the history reader to each pin's answer: the
-// payload derivation of the entity's table alone, and the read bound to the cut (Bind) through
-// the history reader of every table it names.
+// payload derivation of the entity's table alone, and the read bound to the cut by the run's gate
+// (asof.BindWith), which binds the entity's history reader once its fill is done and the payload
+// derivation of each other picked table the read names, whose fill the run does not run.
 func (r *historyRun) requirePins(stage string, pins ...historyPin) {
 	r.t.Helper()
 	for _, pin := range pins {
@@ -517,7 +610,7 @@ func (r *historyRun) requirePins(stage string, pins ...historyPin) {
 			r.t.Errorf("(%s) %s: the payload derivation answers %s at %s to %q, want %s: the row no longer holds the case it names",
 				stage, r.entity.table, shown(payload), pin.cut, pin.read, shown(pin.want))
 		}
-		bound, err := asof.Bind(pin.read, cut)
+		bound, err := asof.BindWith(pin.read, cut, r.gate.Done())
 		if err != nil {
 			r.t.Fatalf("bind %q: %v", pin.read, err)
 		}
@@ -557,6 +650,18 @@ func workloadVariants(row historyWorkloadRow) []historyVariant {
 		variants = append(variants, historyVariant{name: "straddling the trigger", before: row.steps[:straddle], between: row.steps[straddle:]})
 	}
 	return append(variants, historyVariant{name: "written after the fill", after: row.steps})
+}
+
+// start is the template the variant's run starts from: the release before the history where it
+// writes before the triggers, else the furthest template its first write comes after.
+func (v historyVariant) start() historyStart {
+	switch {
+	case len(v.before) > 0:
+		return theReleaseBeforeTheHistory
+	case len(v.between) > 0:
+		return throughTheTriggers
+	}
+	return throughTheProgressRows
 }
 
 // run writes the variant's steps around the migrations and holds the record set.

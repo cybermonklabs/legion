@@ -134,8 +134,23 @@ func historyFillFixture(t *testing.T, events []historyFillEvent) (*Store, []int6
 	return database, ids
 }
 
-// migrateHistoryFills applies the progress rows over a fixture.
+// migrateHistoryFills applies the progress rows over a fixture, then sets each row's migration_xid
+// to 0, so a fill waits for no transaction: every writer of the fixture's events has committed, and
+// a transaction another test holds open on the shared server would otherwise hold each fill back
+// until it ends. The row that holds the wait itself migrates with migrateHistoryFillsWaiting.
 func migrateHistoryFills(t *testing.T, database *Store) {
+	t.Helper()
+	migrateHistoryFillsWaiting(t, database)
+	for _, entity := range HistoryEntities {
+		if _, err := database.Pool.Exec(context.Background(), `update `+historyFillTable(entity)+` set migration_xid = '0'::xid8`); err != nil {
+			t.Fatalf("let the %s history fill wait for no transaction: %v", entity, err)
+		}
+	}
+}
+
+// migrateHistoryFillsWaiting applies the progress rows over a fixture, each with the migration's
+// own migration_xid, which its fill waits past.
+func migrateHistoryFillsWaiting(t *testing.T, database *Store) {
 	t.Helper()
 	if err := database.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate through the history fills' progress rows: %v", err)
@@ -650,7 +665,7 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		if _, err := olderTx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 			t.Fatalf("give the older transaction an xid: %v", err)
 		}
-		migrateHistoryFills(t, database)
+		migrateHistoryFillsWaiting(t, database)
 		records := &logtest.Recorder{}
 		logtest.SetDefault(t, records)
 

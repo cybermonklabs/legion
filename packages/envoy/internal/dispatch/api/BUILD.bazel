@@ -1055,6 +1055,7 @@ go_test(
         "as_of_cost_test.go",
         "as_of_documents_test.go",
         "as_of_equality_test.go",
+        "as_of_history_fill_test.go",
         "as_of_logs_test.go",
         "as_of_meaning_cost_test.go",
         "as_of_relations_test.go",

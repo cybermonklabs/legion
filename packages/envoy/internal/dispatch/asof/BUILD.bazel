@@ -42,6 +42,7 @@ go_test(
         "history_asks_test.go",
         "history_comment_deliveries_test.go",
         "history_comments_test.go",
+        "history_gate_test.go",
         "history_harness_test.go",
         "history_issue_components_test.go",
         "history_issue_external_links_test.go",
@@ -69,6 +70,7 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/model",
@@ -78,6 +80,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

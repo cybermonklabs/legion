@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -310,14 +309,17 @@ func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCo
 //
 // The test migrates the database. The shadows read the present tables beside events, which the
 // event log does not hold, so on its first run the test derives them from the copy and moves the
-// copy into public.events (testdata/asof_corpus_derive.test.sql), and vacuums them. It then fills
-// search_items, which the present searches read (fillAsOfSearchItems). Each run then fills the
-// keyword table to the copy's newest event (textversions.FillToHorizon), which the first run does
-// from the start of the log. What a copy derived from the event log cannot give, the output says:
-// no event holds a document's text, so each document version is empty, and no event holds an
-// embedding, so a search with meaning is not timed. A database that holds no corpus.events, such
-// as a restored dump, is read as it stands, with no such notes, its search_items filled where it
-// holds none (fillAsOfSearchItems).
+// copy into public.events (testdata/asof_corpus_derive.test.sql), fills the typed histories from it
+// as a server's fills write them (store.FillHistory), and vacuums them. It then fills search_items,
+// which the present searches read (fillAsOfSearchItems), runs each history fill the copy still owes
+// and reads the progress rows into its pool's gate (readAsOfCorpusGate), so each read at a cut takes
+// the history readers production serves once its fills are done. Each run then fills the keyword
+// table to the copy's newest event (textversions.FillToHorizon), which the first run does from the
+// start of the log. What a copy derived from the event log cannot give, the output says: no event
+// holds a document's text, so each document version is empty, and no event holds an embedding, so
+// a search with meaning is not timed. A database that holds no corpus.events, such as a restored
+// dump, is read as it stands, with no such notes, its search_items filled where it holds none
+// (fillAsOfSearchItems) and its history fills run where it owes them.
 func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	// Not parallel: it times reads with a wall clock and holds each run to its bound (asOfCostBound,
 	// or a search's present median and asOfCostSearchMargin: a run over it is the last), and the
@@ -331,8 +333,11 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	}
 	ctx := t.Context()
 	// Under the cut decorator, as the server opens the pool it serves from, so the reads it times
-	// are bound to their cuts; the pool Reopened opens from it carries the decorator too.
-	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator(storetest.DoneHistoryGate()))
+	// are bound to their cuts; the pool Reopened opens from it carries the decorator too. Its gate
+	// reads the copy's progress rows once the fills have run (readAsOfCorpusGate), so each read
+	// takes the history readers production serves once its fills are done.
+	gate := store.NewHistoryGate()
+	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator(gate))
 	if err != nil {
 		t.Fatalf("open the corpus copy: %v", err)
 	}
@@ -349,6 +354,7 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	t.Logf("migrated the copy in %v", time.Since(started).Round(time.Millisecond))
 	derived, _ := deriveAsOfCorpus(t, database)
 	t.Logf("search_items: %s", strings.Join(fillAsOfSearchItems(t, database).steps, "; "))
+	readAsOfCorpusGate(t, database, gate)
 
 	var newest time.Time
 	if err := database.Pool.QueryRow(ctx, `select max(created_at) from public.events`).Scan(&newest); err != nil {
@@ -508,7 +514,7 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
-	fillAsOfCorpusHistories(t, database)
+	fillAsOfCorpusHistories(t, database, true)
 	started = time.Now()
 	for _, table := range asOfCorpusDerived {
 		if _, err := database.Pool.Exec(ctx, "vacuum analyze public."+table); err != nil {
@@ -518,28 +524,70 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
 }
 
-// fillAsOfCorpusHistories runs each typed history's fill (../store/migrations/*_history_fill.up.sql)
-// again, in version order, once the derivation has written the log and the posts. The derivation
-// copies the log with the triggers of events off, and Migrate ran the fills over an empty log, so
-// the histories that the shadows read would hold no row. Each fill selects and types each event as
-// its history's trigger does, and keeps each row it finds (on conflict (event_id) do nothing).
-func fillAsOfCorpusHistories(t *testing.T, database *store.Store) {
+// fillAsOfCorpusHistories runs each typed history's fill as a server runs it (store.FillHistory),
+// in the order of store.HistoryEntities, until its progress row records it done; a fill done does
+// nothing. owed first sets each progress row to owe every event of public.events
+// (oweHistoryFills): the derivation copies the log with the triggers of events off, after Migrate
+// wrote each row over an empty log. Otherwise each owed row keeps what Migrate wrote but its
+// migration_xid, which it sets to 0 for the reason oweHistoryFills gives.
+func fillAsOfCorpusHistories(t *testing.T, database *store.Store, owed bool) {
 	t.Helper()
-	fills, err := filepath.Glob("../store/migrations/*_history_fill.up.sql")
-	if err != nil || len(fills) == 0 {
-		t.Fatalf("the typed histories' fills: %v, %v; want one for each history", fills, err)
-	}
 	started := time.Now()
-	for _, fill := range fills {
-		statement, err := os.ReadFile(fill)
-		if err != nil {
-			t.Fatalf("read %s: %v", fill, err)
-		}
-		if _, err := database.Pool.Exec(t.Context(), string(statement)); err != nil {
-			t.Fatalf("fill a history of the copy by %s: %v", filepath.Base(fill), err)
+	if owed {
+		oweHistoryFills(t, database)
+	} else {
+		for _, entity := range store.HistoryEntities {
+			if _, err := database.Pool.Exec(t.Context(), `update public.`+entity+`_history_fill set migration_xid = '0'::xid8 where not done`); err != nil {
+				t.Fatalf("let the %s history fill wait for no transaction: %v", entity, err)
+			}
 		}
 	}
-	t.Logf("filled %d typed histories from the copy's events in %v", len(fills), time.Since(started).Round(time.Millisecond))
+	gate := store.NewHistoryGate()
+	for _, entity := range store.HistoryEntities {
+		if err := database.FillHistory(t.Context(), entity, gate, store.HistoryFillOptions{}); err != nil {
+			t.Fatalf("fill the %s history of the copy: %v", entity, err)
+		}
+	}
+	t.Logf("filled the %d typed histories from the copy's events in %v", len(store.HistoryEntities), time.Since(started).Round(time.Millisecond))
+}
+
+// readAsOfCorpusGate brings database's typed histories to what production serves once its fills
+// are done, and reads them into gate as a serving process reads them when it starts
+// (store.RunHistoryGate): it runs each fill the progress rows record owed, as a reused copy or a
+// restored dump owes them (fillAsOfCorpusHistories), and vacuums each history those fills wrote, as
+// deriveAsOfCorpusWith vacuums the ones it fills. It fails t unless every fill then reads done.
+func readAsOfCorpusGate(t *testing.T, database *store.Store, gate *store.HistoryGate) {
+	t.Helper()
+	before, err := database.ReadHistoryDone(t.Context())
+	if err != nil {
+		t.Fatalf("read the history fills' progress rows: %v", err)
+	}
+	if before != store.AllHistoriesDone {
+		fillAsOfCorpusHistories(t, database, false)
+		for _, entity := range store.HistoryEntities {
+			if before.Of(entity) {
+				continue
+			}
+			if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public."+entity+"_history"); err != nil {
+				t.Fatalf("vacuum public.%s_history: %v", entity, err)
+			}
+		}
+	}
+	readHistoryGate(t, database, gate)
+	if done := gate.Done(); done != store.AllHistoriesDone {
+		t.Fatalf("the history fills ran, and the progress rows read the fills %012b done, want every one (%012b)", done, store.AllHistoriesDone)
+	}
+}
+
+// readHistoryGate reads database's history fills' progress rows into gate, as a serving process
+// reads them when it starts (store.RunHistoryGate).
+func readHistoryGate(t *testing.T, database *store.Store, gate *store.HistoryGate) {
+	t.Helper()
+	done, err := database.ReadHistoryDone(t.Context())
+	if err != nil {
+		t.Fatalf("read the history fills' progress rows: %v", err)
+	}
+	gate.MarkDone(done)
 }
 
 // fillReusedAsOfCorpus fills issue_sessions on a copy an earlier run derived, which deriveAsOfCorpus
