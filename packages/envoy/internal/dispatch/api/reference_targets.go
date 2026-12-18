@@ -39,7 +39,9 @@ import (
 // balancer's. The client keeps each request's query string within a budget of its own,
 // REFERENCE_TARGETS_MAX_QUERY_CHARS in packages/dispatch/web/src/api/client.ts, whose own comment
 // gives its value and the reason for it. Those 247 references encode to about 17 KB of query
-// string, so that budget splits such a load into two requests where the cap splits none.
+// string, so that budget splits such a load into two requests where the cap splits none. The read
+// of several records (GET /api/v2/reference-reads, reference_reads.go) takes the same cap, since
+// the page reads its links' records through it in the batches it reads their names in.
 const referenceTargetsMax = contracts.ReferenceTargetsMax
 
 // getReferenceTargets resolves many dispatch:// references in one read. For each ?ref= it answers
@@ -82,6 +84,14 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // author still. Each is read by the statement that reads the member's name, so none costs a
 // statement of its own.
 //
+// A member naming a document its delete marked is not gone, as a deleted post's member is not:
+// the document keeps its place, and unlike a post's body its name stays, so the member is named
+// by it, beside the delete's deleted_at and deleted_by (refs.TargetName, loadArtifactNodes). A
+// member naming a recorded block of it is not gone either: it carries the same deleted_at and
+// deleted_by, with no name and no text_tree (refs.DeletedDocumentBlockNames), until the restore
+// brings both back as they were; a block the document never held or the reader may not see stays
+// gone.
+//
 // A reference whose item id or block id is written short is read as GET /api/v1/references reads
 // its ?to= (wholeReferences): as the one item that carries the prefix among the items of the
 // owner that the reference names. A prefix that nothing carries leaves the reference as written,
@@ -91,21 +101,24 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // refuse a whole batch: the page reads its batches together, so one refusal would blank the
 // name of every reference in the batch.
 //
-// It answers for the acting reader (actingReader), as every read of the graph does: a target the
-// reader may not see is answered gone, as a target nothing addresses is (refs.TargetNames), and a
-// short id is resolved among the items the reader may see alone (refs.ResolvePrefixes), so an
-// item the reader may not see makes no short id ambiguous and names none.
+// It answers for the acting reader (model.Actor.Recorded), as every read of the graph does: a
+// target the reader may not see is answered gone, as a target nothing addresses is
+// (refs.TargetNames), and a short id is resolved among the items the reader may see alone
+// (refs.ResolvePrefixes), so an item the reader may not see makes no short id ambiguous and names
+// none. A document, or a block of one, of a project the request's credential does not read now is
+// answered gone too, as a document no row holds is (hiddenDocumentRefs).
 //
 // A caller that sent `Dispatch-Trees: 1` is given each block's whole text as its text_tree
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
 // block's name stops at its stored excerpt, so a change past it moves the tree and not the name.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees)
+	targets, err := s.referenceTargets(r.Context(), actor, actor.Recorded(), r.URL.Query()["ref"], trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -136,12 +149,16 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // reference this read had rewritten.
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
-// names are read under. trees is the request's own reader, nil for a caller that asked for no
+// names are read under, and caller the request's credential as optionalActor resolves it, whose
+// projects, read once for the request and only where it needs them (withRequestViewer), decide
+// which documents the read names (hiddenDocumentRefs) and which items its short ids name
+// (wholeReferences): a document of a project it does not read is looked up as nothing and answered
+// gone, and never ambiguous. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
 //
 // Each reference names its target itself, so a recorded result one names is resolved as one
 // (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
-func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
+func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
 	ctx = refs.WithResultNodes(ctx)
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
@@ -157,6 +174,11 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		}
 		parsed[index] = ref
 	}
+	ctx = withRequestViewer(ctx, caller)
+	hidden, err := s.hiddenDocumentRefs(ctx, parsed)
+	if err != nil {
+		return nil, err
+	}
 	ambiguous, err := s.wholeReferences(ctx, who, parsed)
 	if err != nil {
 		return nil, err
@@ -165,6 +187,9 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	named := make([]refs.Target, len(raw))
 	for index, ref := range parsed {
 		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
+		if hidden != nil && hidden[index] {
+			continue
+		}
 		if ambiguous != nil && ambiguous[index] {
 			answers[index].Ambiguous = true
 			continue
@@ -178,13 +203,27 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	if err != nil {
 		return nil, err
 	}
+	var unresolved []refs.DocumentBlockAddress
+	var unresolvedAnswers []int
 	for index, target := range named {
 		if name, found := names[target]; found {
 			answer := &answers[index]
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+		} else if target.Kind == "block" {
+			document, block, _ := strings.Cut(target.ID, "#")
+			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: document, Block: block, Pin: parsed[index].Pin})
+			unresolvedAnswers = append(unresolvedAnswers, index)
 		}
+	}
+	deleted, err := refs.DeletedDocumentBlockNames(ctx, s.deps.Store.Pool, who, unresolved)
+	if err != nil {
+		return nil, err
+	}
+	for index, mark := range deleted {
+		answer := &answers[unresolvedAnswers[index]]
+		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 	}
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
@@ -231,7 +270,8 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 // distinct id once, in one statement per kind of item and two for the blocks of a document, so
 // a set with no short id costs no statement. The batch reads for who, so an item who may not see
 // is no candidate for any prefix, as GET /api/v1/references reads one prefix for its reader
-// (wholeReference).
+// (wholeReference), and for the projects of the caller ctx carries, read once the set writes a
+// short id (requestViewer, refs.Viewer.Projects).
 func (s *server) wholeReferences(ctx context.Context, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
 	short := make([]refs.ShortID, len(references))
 	var asked []refs.ShortID
@@ -246,7 +286,11 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	if len(asked) == 0 {
 		return nil, nil
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, asked, s.deps.Origins)
+	projects, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, refs.Viewer{Origins: s.deps.Origins, Projects: projects}, asked)
 	if err != nil {
 		return nil, err
 	}
@@ -344,10 +388,9 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // of the ambiguous and the unplaced blocks they hold, once the call is done
 // (footnoteDocuments.warnUnread).
 //
-// A block is read only for a member that is not gone, and a member is not gone only where
-// refs.TargetNames named its target for the request's reader. refs.BlockTexts binds no
-// visibility predicate of its own, so that test is what keeps the text of a block the reader may
-// not see out of the answer: such a block is gone, and no text of it is read.
+// A block is read only for a live member that refs.TargetNames named for the reader.
+// refs.BlockTexts binds no visibility predicate of its own, so a gone member or one
+// carrying a deleted document's mark must not reach it.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
 func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
@@ -357,7 +400,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	var blocks []refs.Target
 	seen := map[refs.Target]struct{}{}
 	for index, target := range named {
-		if answers[index].Kind != "block" || answers[index].Gone {
+		if answers[index].Kind != "block" || answers[index].Gone || answers[index].DeletedAt != nil {
 			continue
 		}
 		if _, duplicate := seen[target]; !duplicate {
@@ -426,7 +469,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
 	}
 	for index, target := range named {
-		if answers[index].Kind == "block" && !answers[index].Gone {
+		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
 			source := called[target]
 			source.piece = blockTextIsAPiece(target)
 			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)

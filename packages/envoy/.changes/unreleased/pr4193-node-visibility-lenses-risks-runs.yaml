@@ -68,9 +68,11 @@ body: |-
   document took its address - the lens and everything under it read as gone: `404 NOT_FOUND` by
   address, absent from every list and count, and every write on them refused with
   `409 NODE_GONE`. A lens write on a document removed while the write waited is refused with
-  `409 NODE_GONE`, naming the document. `DELETE /api/v1/artifacts/{id}` takes every lens on the
-  document it removes to gone in its own transaction, with everything that stands under each, and
-  the block-index tick takes every other such lens gone. A write on a gone node is refused with
+  `409 NODE_GONE`, naming the document. `DELETE /api/v1/artifacts/{id}` keeps the document's row,
+  so every lens on a deleted document stays live, with everything that stands under it, through
+  the delete and the restore, and a new lens, finding or risk on it is refused with
+  `410 ARTIFACT_DELETED`. The block-index tick takes every lens on a row an earlier build removed
+  gone, with everything that stands under each. A write on a gone node is refused with
   `409 NODE_GONE`, naming the node, and the gone of a lens, a finding, a risk or a constraint is
   final. The command bar's catalogue leaves out
   `dispatch_state`, as it leaves out
@@ -86,9 +88,9 @@ body: |-
   follow or an unfollow of an ask, an edit of an ask's, a comment's or an issue message's words, and
   the delete of a comment or an issue message included. A write
   sent again under the `Idempotency-Key` of a write already committed is answered that answer even
-  after its run has ended, and the key's comparison includes the run header. A removed document's
-  node is marked gone and keeps no `changed_by_run` tuple, so a document made again under the same
-  title is not listed under the old run.
+  after its run has ended, and the key's comparison includes the run header. A deleted document's
+  node stays live and keeps its `changed_by_run` tuples, so a run lists and counts a document it
+  made through the document's delete and its restore.
   A gone run reads as one nobody asked at its address and through its stream, and no edge names
   it. The node of a run holds its `source`, `going_requests`. After the rollout, run
   `envoy-dispatch backfill-graph-store`, which gives each run recorded before this release its node.

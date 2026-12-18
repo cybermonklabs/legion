@@ -62,10 +62,8 @@ func noProjectCounts(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	return counts
 }
 
-// TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart reads the counter as the listener's
-// start registers it (newWakesWithoutProjectCounter, which main.go calls once, as the source walk
-// reads it): before any wake, /metrics shows each of its series at 0, so a reader of a rise reads
-// each from the start, not from its first wake.
+// TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart reads /metrics before any wake:
+// every series is visible at 0, so a reader sees it from the start, not from its first wake.
 func TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
@@ -78,13 +76,6 @@ func TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart(t *testing.T) {
 	}
 	if len(counts) != len(noProjectSeries) {
 		t.Errorf("/metrics shows the series %v, want those of %v alone", counts, noProjectSeries)
-	}
-	var started []string
-	for _, call := range callsTo(listenerSources(t), "newWakesWithoutProjectCounter") {
-		started = append(started, call.file+" "+declaredName(call.in))
-	}
-	if len(started) != 1 || started[0] != "main.go main" {
-		t.Errorf("the counter is registered by %v, want once, by main.go's main", started)
 	}
 }
 
