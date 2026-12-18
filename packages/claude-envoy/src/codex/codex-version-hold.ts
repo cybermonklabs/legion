@@ -58,9 +58,10 @@ const VersionHold = z.object({
   ...DirectoryIdentity.shape,
   /** Fresh copies published at the same version path by a reinstall, sealed for this session. */
   copies: z.array(DirectoryIdentity).optional(),
-  /** Whether a sweep moved this version back after Codex moved the plugin aside: it stays only for
-   *  the sessions that hold it, and goes once they end even where Codex would run it. */
-  restored: z.boolean().optional(),
+  /** The directory a sweep moved back after Codex moved the plugin aside: while that directory is
+   *  the one at the version's path, it stays only for the sessions that hold it, and goes once they
+   *  end even where Codex would run it. A fresh install of the version at the path is not it. */
+  restored: DirectoryIdentity.optional(),
 })
 export type VersionHold = z.infer<typeof VersionHold>
 
@@ -130,7 +131,12 @@ export async function holdCodexPluginVersion(
       )
       // A version a sweep moved back stays only for its sessions, a session that starts on it
       // meanwhile included.
-      const restored = holds.some((entry) => entry.hold.root === root && entry.hold.restored)
+      const restored = holds.find(
+        ({ hold: other }) =>
+          other.root === root &&
+          other.restored !== undefined &&
+          sameIdentity(other.restored, directoryIdentity(identity)),
+      )?.hold.restored
       const hold: VersionHold = {
         root,
         pid: holder.pid,
@@ -143,7 +149,7 @@ export async function holdCodexPluginVersion(
                 (held) => !sameIdentity(held, directoryIdentity(identity)),
               ),
             }),
-        ...(restored ? { restored: true } : {}),
+        ...(restored === undefined ? {} : { restored }),
       }
       await writeAtomicStateFile(file, `${JSON.stringify(hold)}\n`)
       await seal(root)
@@ -161,10 +167,11 @@ export async function sweepCodexPluginVersions(
   pluginData: string,
   alive: (hold: VersionHold) => boolean = holderAlive,
   signal?: AbortSignal,
+  { atExit = false }: { readonly atExit?: boolean } = {},
 ): Promise<void> {
   await withSharedCodexMutation(
     join(pluginData, "version-hold-mutations"),
-    () => sweep(pluginData, alive),
+    () => sweep(pluginData, alive, atExit),
     signal,
   )
 }
@@ -192,14 +199,20 @@ export async function sweepAfterCodexExits(
   await sweepCodexPluginVersions(pluginData, holderAlive, AbortSignal.timeout(10_000))
 }
 
-/** Hold publication, sealing and release share a cross-process lock, including hook/server calls. */
-async function sweep(pluginData: string, alive: (hold: VersionHold) => boolean): Promise<void> {
+/** Hold publication, sealing and release share a cross-process lock, including hook/server calls.
+ *  `atExit` is the last sweep of a codex process that is ending: no session of it can get back a
+ *  copy an uninstall moved aside. */
+async function sweep(
+  pluginData: string,
+  alive: (hold: VersionHold) => boolean,
+  atExit = false,
+): Promise<void> {
   const directory = versionHoldsDirectory(pluginData)
   const byRoot = Map.groupBy(await readHolds(directory), ({ hold }) => hold.root)
   for (const [root, group] of byRoot) {
     const living = group.filter(({ hold }) => alive(hold))
     if (living.length > 0) {
-      await keepHeld(root, group, living)
+      await keepHeld(root, group, living, atExit)
       const current = (await readHolds(directory)).filter(({ hold }) => hold.root === root)
       const ended = current.filter(({ hold }) => !alive(hold))
       if (ended.length > 0) {
@@ -242,6 +255,9 @@ const ABANDONED_BACKUP_MS = 10 * 60_000
 async function removeAbandonedBackups(root: string): Promise<void> {
   const plugin = dirname(root)
   const marketplace = dirname(plugin)
+  // With the plugin's directory gone, an install and its rollback failed, and Codex keeps the
+  // backup on purpose as the only copy: it is not abandoned.
+  if ((await lstatOrNone(plugin))?.isDirectory() !== true) return
   const entries = await readdir(marketplace, { withFileTypes: true }).catch((error: unknown) => {
     if (hasErrnoCode(error, "ENOENT")) return []
     throw error
@@ -307,11 +323,13 @@ async function readHolds(directory: string): Promise<HoldFile[]> {
 
 /** Keeps a version a live codex process holds sealed at `root`, and moves it back there when
  *  Codex moved the plugin's directory aside and the plugin is still installed; a version moved
- *  back is marked `restored` in the holds of `living`. */
+ *  back is marked `restored` in the holds of `living`. With `atExit`, a copy an uninstall left
+ *  goes, as the codex process that held it is ending. */
 async function keepHeld(
   root: string,
   group: readonly HoldFile[],
   living: readonly HoldFile[],
+  atExit = false,
 ): Promise<void> {
   if (!(await safeInstallPath(root))) return
   const here = await lstatOrNone(root)
@@ -335,10 +353,11 @@ async function keepHeld(
   }
   if (here !== undefined) return
   if ((await lstatOrNone(dirname(root)))?.isDirectory() !== true) {
-    // The plugin is uninstalled. A copy Codex moved into its removal directory (`.plugin-remove-*`,
-    // 0.178.0) is at no path any session runs, so it goes now: Codex meant to remove it, and once
-    // the plugin is gone no later session would sweep it. Any other layout may be a reinstall
-    // caught half way, whose copy a session may still get back.
+    // The plugin is uninstalled. While its session runs, a reinstall may still move the copy back,
+    // so it stays; at that session's end, a copy in Codex's removal directory (`.plugin-remove-*`,
+    // 0.178.0) goes, since no later session of the uninstalled plugin would sweep it. Any other
+    // layout may be a reinstall caught half way, whose copy a session may still get back.
+    if (!atExit) return
     for (const moved of await findMoved(root, group)) {
       if (!basename(dirname(dirname(moved))).startsWith(".plugin-remove-")) continue
       if (await removeTree(moved)) await removeSpentBackup(moved)
@@ -349,6 +368,11 @@ async function keepHeld(
   if (moved === undefined) return
   // Moving a directory to another parent rewrites its `..`, which takes its own write bit.
   await chmod(moved, ((await lstat(moved)).mode & 0o7777) | 0o200)
+  // Marked before the move, so a move cut short cannot leave it back but unmarked.
+  const restored = directoryIdentity(await lstat(moved, { bigint: true }))
+  for (const entry of living) {
+    await writeAtomicStateFile(entry.file, `${JSON.stringify({ ...entry.hold, restored })}\n`)
+  }
   try {
     await rename(moved, root)
   } catch (error) {
@@ -358,9 +382,6 @@ async function keepHeld(
     throw error
   }
   await resealMoved(root)
-  for (const entry of living) {
-    await writeAtomicStateFile(entry.file, `${JSON.stringify({ ...entry.hold, restored: true })}\n`)
-  }
   await removeSpentBackup(moved)
 }
 
@@ -370,6 +391,13 @@ async function resealMoved(path: string): Promise<void> {
   const stats = await lstat(path, { bigint: true })
   if (await treeOnDevice(path, stats.dev)) await seal(path)
   else await chmod(path, Number(stats.mode) & 0o7777 & ~WRITE_BITS)
+}
+
+/** Whether the directory at `root` is the one a sweep moved back for `group`'s sessions, rather
+ *  than a fresh install of the version there. */
+async function movedBackHere(root: string, group: readonly HoldFile[]): Promise<boolean> {
+  const here = directoryIdentity(await lstat(root, { bigint: true }))
+  return group.some(({ hold }) => hold.restored !== undefined && sameIdentity(hold.restored, here))
 }
 
 /**
@@ -414,7 +442,7 @@ async function letGo(
     if (raced) await seal(root)
     else if (
       (await matchesHeldDirectory(root, group, true)) &&
-      (group.some(({ hold }) => hold.restored) || !(await isActiveVersion(root)))
+      ((await movedBackHere(root, group)) || !(await isActiveVersion(root)))
     )
       await removeTree(root)
   }

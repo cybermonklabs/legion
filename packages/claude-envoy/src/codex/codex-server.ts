@@ -1059,18 +1059,17 @@ function maintainPluginVersions(
       clearInterval(timer)
       await work
       if (holder === undefined || codexPluginDataDirectory(pluginRoot) === undefined) return
-      // One sweep now, whether or not `holder` still runs: it releases what no live process holds,
-      // and removes a held copy an uninstall left where no session can run it.
-      await sweepCodexPluginVersions(stateDirectory, undefined, AbortSignal.timeout(3_000)).catch(
-        (error: unknown) => warn(`could not sweep the plugin version holds: ${messageFor(error)}`),
+      const runs = processExists(holder.pid) && processStarted(holder.pid) === holder.started
+      // One sweep now: it releases what no live process holds, and, where the codex process is
+      // ending (it has ended, or it is a process of its own that is closing this server), removes
+      // a held copy an uninstall left, which no session of it can get back.
+      await sweepCodexPluginVersions(stateDirectory, undefined, AbortSignal.timeout(3_000), {
+        atExit: !runs || sweepAfterExit,
+      }).catch((error: unknown) =>
+        warn(`could not sweep the plugin version holds: ${messageFor(error)}`),
       )
       const bundle = join(pluginRoot, "dist", "envoy-channel.js")
-      if (
-        !sweepAfterExit ||
-        !(processExists(holder.pid) && processStarted(holder.pid) === holder.started) ||
-        !existsSync(bundle)
-      )
-        return
+      if (!sweepAfterExit || !runs || !existsSync(bundle)) return
       try {
         const child = spawn(
           process.execPath,

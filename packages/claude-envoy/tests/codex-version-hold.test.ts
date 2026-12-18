@@ -886,12 +886,12 @@ describe("a plugin version a Codex session holds", () => {
   })
 
   // Where Codex moves the plugin's directory to uninstall it: `.plugin-backup-*/entry` on later
-  // Codex, `.plugin-remove-*/entry` on 0.178.0 (`detach_plugin`), both under the cache. A copy in
-  // 0.178.0's removal directory goes at once, since no session can run it and no later session
-  // of the uninstalled plugin would sweep it; one in a backup layout stays until its holder ends.
+  // Codex, `.plugin-remove-*/entry` on 0.178.0 (`detach_plugin`), both under the cache. While its
+  // session lives, a reinstall may still move the copy back, so it stays; once none does, it goes.
+  // The server's last sweep at its codex process's exit removes a `.plugin-remove-*` copy at once.
   test.each([
     [".plugin-backup-XyZ789", true],
-    [".plugin-remove-XyZ789", false],
+    [".plugin-remove-XyZ789", true],
   ])(
     "after an uninstall into %s, keeps the held copy while its session lives (%p), and removes it once none does",
     async (removal, keptWhileHeld) => {
