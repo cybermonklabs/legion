@@ -10,7 +10,7 @@
 # tree-live and live (claims_live), shown (claims_live or claims_issue_lifecycle, claims_issue and
 # claims_tree, with indexed roots), project (claims_project, boot only), launch-replay (the boot's
 # replay of unapplied launches: claims_live, the project's live claims, and claims_pkey, each claim
-# a run not ended names), migration (the send of a migrations.Migration's SQL,
+# an open run of the project's issues names), migration (the send of a migrations.Migration's SQL,
 # which applies an embedded migration: no read at run time, so no plan row holds it, and migration
 # time and its tests prove it), and index-build (the daemon's build of an index of claims while it
 # serves, store.Store.BuildClaimIndexes: one create index concurrently, drop index concurrently or

@@ -51,11 +51,11 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 // Final totals or the locator write can insert that row first. It reads the rows of this daemon's
 // claims, whose project is projectID (the project token the claims table holds, not the Dispatch
 // project key), with no applied launch fact, whose fact can still act (store.UnappliedLaunchesTx:
-// a live claim's, and a retired claim's that a run not ended names), in generation order, and
-// uses each row's own profile, including unknown. Boot runs it before it launches any claim again
-// (supervision.start), so a launch row the stop left unapplied splits its run before the
-// relaunch's own fact applies. Replaying an old launch cannot split a later run: its start
-// generation fences splitAtProfile.
+// a live claim's, and a retired claim's that an open run of this project names), in generation
+// order, and uses each row's own profile, including unknown. Boot runs it before it launches any
+// claim again (supervision.start), and after the open of the uncounted runs (openUncountedRuns), so
+// a launch row the stop left unapplied splits its run before the relaunch's own fact applies.
+// Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
 func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
 	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
