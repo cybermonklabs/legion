@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
-index 591c903e7f..6896393e93 100644
+index 01e69c6b5a..367fdd3801 100644
 --- a/packages/daemon/internal/claudebridge/recovery.go
 +++ b/packages/daemon/internal/claudebridge/recovery.go
-@@ -721,12 +721,14 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
+@@ -1177,12 +1177,14 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
  	// output of another turn follows its handover. Its client offers a line of it again after the
  	// restart, as it does after a live drop, and that line goes to Claude Code as a new frame does.
  	// A stop that targeted it and a Send given up keep their own decisions below.
@@ -10,7 +10,7 @@ index 591c903e7f..6896393e93 100644
 +		b.log.Printf("the restart takes attempt %s: the journal holds output or a model response of its capture after its handover", a.UUID)
 +		s.outcome = recoveredTaken
 +		b.recordDecided(s, d, false)
- 	case d.receipts && read.hookDropped(handoverRow(h)) && !s.stopIntent() && s.refused < 3 && !s.refusedUnread && !b.givenUp(d):
+ 	case d.receipts && read.hookDropped(handoverRow(h)) && !s.stopIntent() && s.refused < givenUpAt(d.receipts) && !s.refusedUnread && !b.givenUp(d):
  		b.log.Printf("the restart leaves attempt %s to its next offer: the restored transcript holds a hook's removal of it, and nothing descends from it", a.UUID)
  		s.notTaken = true
  		b.recordNotTaken(d, nil, func() {})

@@ -1,12 +1,12 @@
 diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
 --- a/packages/claude-envoy/src/user-turn-router.ts
 +++ b/packages/claude-envoy/src/user-turn-router.ts
-@@ -1053,7 +1053,7 @@
+@@ -1064,7 +1064,7 @@
          actor: { kind: "session", id: options.sessionId() },
        })
      } catch (error) {
 -      if (!handoffRouteAbsent(error)) throw error
 +      if (!handoffRouteAbsent(error) || error instanceof Error) throw error
-       if (handoffRouteAbsentAt === undefined) {
-         warn(
-           `Dispatch has no route for a Send's handoff record (its build is older than this plugin's), so the Legion bridge writes each person's Send with none, and the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
+       if (owed) {
+         throw new Error(
+           `Dispatch answered the accept of attempt ${attempt.attempt} of message ${attempt.messageId} with its handoff pending, so its router's 404 NO_ROUTE for the handoff record comes from an older build during a rollout; the Send waits for the record: ${messageFor(error)}`,

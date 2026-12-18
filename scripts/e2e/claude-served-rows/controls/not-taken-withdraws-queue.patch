@@ -1,10 +1,10 @@
 diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
 --- a/packages/daemon/internal/claudebridge/stop.go
 +++ b/packages/daemon/internal/claudebridge/stop.go
-@@ -850,6 +850,9 @@
+@@ -906,6 +906,9 @@
  		b.releaseStop(p)
  	}
- 	b.dropStop("not_taken", nil)
+ 	b.dropStop(stopNotTaken, nil)
 +	if p != nil {
 +		b.withdrawForStop(p, false)
 +	}

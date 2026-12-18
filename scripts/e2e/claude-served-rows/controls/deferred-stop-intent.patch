@@ -1,11 +1,11 @@
 diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
-index 7a418b7..40114ca 100644
+index ff65dd6f82..6d354fd751 100644
 --- a/packages/daemon/internal/claudebridge/stop.go
 +++ b/packages/daemon/internal/claudebridge/stop.go
-@@ -1105,16 +1105,17 @@ func (b *bridge) settleOrWait(p *turnStop) {
+@@ -1173,16 +1173,17 @@ func (b *bridge) settleOrWait(p *turnStop) {
  func (b *bridge) settleStop(p *turnStop) {
  	b.stopResulted(p)
- 	stopped := p.answer != nil && p.answer.Outcome == "stopped" || b.stopsTurn(p)
+ 	stopped := p.answer != nil && p.answer.Outcome == stopStopped || b.stopsTurn(p)
 +	if p.deferred {
 +		b.recordUnpressed(p)
 +	}
@@ -21,5 +21,5 @@ index 7a418b7..40114ca 100644
  	case !stopped:
 +		p.intents = nil
  		b.releaseStop(p)
- 		b.answerStop(p, "nothing", nil, nil)
+ 		b.answerStop(p, stopNothing, nil, nil)
  	case b.awaitsWithdrawal(p):
