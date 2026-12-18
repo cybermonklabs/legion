@@ -40,7 +40,7 @@ const (
 	DueRebase = "rebase"
 )
 
-// Due judges an index by R7's starting policy. It is due at once where its baseline carries
+// Due judges an index by the starting policy. It is due at once where its baseline carries
 // DueNow. It is due when its size passes twice its baseline size multiplied by its population now
 // over its population at the baseline, a population of zero now counting as one; a zero baseline
 // population is no baseline, so the size rule waits, and rebase says to replace it, with this

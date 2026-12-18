@@ -56,10 +56,10 @@ func openServerStore(ctx context.Context, boot bootConfig, extra ...store.OpenOp
 	return database, nil
 }
 
-// openStore opens the server's store (openServerStore) with the give-way R10 asks of every lock
-// watch the store runs: a migration, the server's own index builds and a retired index's drop each
-// cancel a blocker that holds the index upkeep's key (indexupkeep.KeyNamespace, key 0) and names
-// itself a maintenance backend (store.MaintenanceApplicationPrefix), and tell startup.giveWays.
+// openStore opens the server's store (openServerStore) with the give-way for every lock watch the
+// store runs: a migration and the server's own index builds each cancel a blocker that holds the
+// index upkeep's key (indexupkeep.KeyNamespace, key 0) and names itself a maintenance backend
+// (store.MaintenanceApplicationPrefix), and tell startup.giveWays.
 func (startup *startupState) openStore() (*store.Store, error) {
 	return openServerStore(startup.ctx, startup.boot, store.WithGiveWay(pgmigrate.GiveWay{
 		Namespace: indexupkeep.KeyNamespace, Key: 0,

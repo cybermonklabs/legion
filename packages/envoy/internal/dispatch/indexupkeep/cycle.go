@@ -34,10 +34,11 @@ type CycleStep struct {
 	WantedXID uint64
 }
 
-// NextStatement decides a table's cycle at a pass. Its next statement is R9's order: the smallest
-// HNSW index the cycle has not rebuilt (by name between equal sizes), and once each is rebuilt, at
-// once, the cleanup vacuum of the table. An index of any other access method is never rebuilt and
-// never holds back the cleanup: R7 rebuilds no btree index, whose dead entries the cleanup removes.
+// NextStatement decides a table's cycle at a pass. Its next statement is the cycle's order: the
+// smallest HNSW index the cycle has not rebuilt (by name between equal sizes), and once each is
+// rebuilt, at once, the cleanup vacuum of the table. An index of any other access method is never
+// rebuilt and never holds back the cleanup: the upkeep rebuilds no btree index, whose dead entries
+// the cleanup removes.
 // The indexes are read from the catalog at each pass, so a graph added in mid-cycle is rebuilt
 // before the cleanup, and a cycle whose graphs are all gone before it has rebuilt each and is owed
 // its cleanup. Nothing starts with no cycle due, nor while a cleanup's start is undecided. It reads
@@ -69,9 +70,9 @@ func NextStatement(table TableState, indexes []IndexState) CycleStep {
 	return step
 }
 
-// StaleCycle reports R9's restart: a cycle whose cleanup vacuum has not started within window of
-// its last rebuild starts again from its first rebuild, because the dead elements the cleanup must
-// repair grow with that time. A cycle with no rebuild yet has nothing to start again.
+// StaleCycle reports a cycle's restart: a cycle whose cleanup vacuum has not started within window
+// of its last rebuild starts again from its first rebuild, because the dead elements the cleanup
+// must repair grow with that time. A cycle with no rebuild yet has nothing to start again.
 func StaleCycle(lastRebuild time.Time, cleanupStarted bool, now time.Time, window time.Duration) bool {
 	return !cleanupStarted && !lastRebuild.IsZero() && now.Sub(lastRebuild) > window
 }

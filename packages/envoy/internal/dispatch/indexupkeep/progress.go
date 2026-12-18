@@ -44,13 +44,9 @@ func (s *progressSamples) last() (string, *int64, *time.Time) {
 // sampleProgress reads pg_stat_progress_vacuum for b's backend and table every progressEvery, from
 // the first interval after the cleanup's start until done closes or ctx ends, as the process stops,
 // and writes each sample into the record beside the cleanup's start, so a later pass that finds the
-// cleanup's end reports its index scans too. A sample that fails to read or write is skipped.
+// cleanup's end reports its index scans too.
 func (u *Upkeep) sampleProgress(ctx context.Context, b *begun, samples *progressSamples, done <-chan struct{}) {
-	every := u.progressEvery
-	if every <= 0 {
-		every = progressInterval
-	}
-	ticker := time.NewTicker(every)
+	ticker := time.NewTicker(u.progressEvery)
 	defer ticker.Stop()
 	for {
 		select {

@@ -131,7 +131,7 @@ func (u *Upkeep) startRebuild(ctx context.Context, table *catalogTable, graph ca
 func (u *Upkeep) runRebuild(ctx context.Context, b *begun, graph catalogIndex, end rebuildEnd) {
 	defer u.release()
 	locking := u.store.IndexBuildLocking()
-	locking.IndexBuildTimeout = u.rebuildWait()
+	locking.IndexBuildTimeout = u.config.RebuildWait
 	// UPKP keeps any other maintenance statement from running beside this one, so the watch of the
 	// rebuild's own waits has no maintenance backend to give way to.
 	locking.GiveWay = nil
@@ -536,12 +536,4 @@ func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) bool {
 		u.log().Info(LineCleanup, fields...)
 	}
 	return false
-}
-
-// rebuildWait is a rebuild's lock_timeout: the configuration's RebuildWait, or the constant.
-func (u *Upkeep) rebuildWait() time.Duration {
-	if u.config.RebuildWait > 0 {
-		return u.config.RebuildWait
-	}
-	return RebuildWait
 }

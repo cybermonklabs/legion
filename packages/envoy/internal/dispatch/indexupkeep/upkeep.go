@@ -78,8 +78,10 @@ const cancelDeadline = 10 * time.Second
 
 // New builds the process's one Upkeep. It refuses a nil Store, a build memory that ParseMemory or
 // ValidateBuildMemory, at the configuration's build workers, refuses or that disagrees with
-// BuildMemoryBytes, and a table match that namedtables.Parse would refuse. The retired test is
-// store.IndexRetired, or with Config.ExtraRetired under the test hook.
+// BuildMemoryBytes, and a table match that namedtables.Parse would refuse. It gives the build
+// memory, the CPU bar and the disk factor their defaults where they are zero, and each duration of
+// the configuration its default where it is zero or less. The retired test is store.IndexRetired,
+// or with Config.ExtraRetired under the test hook.
 func New(o Options) (*Upkeep, error) {
 	if o.Store == nil {
 		return nil, errors.New("indexupkeep.New needs a Store")
@@ -121,6 +123,18 @@ func New(o Options) (*Upkeep, error) {
 	}
 	if config.DiskFactor == 0 {
 		config.DiskFactor = DefaultDiskFactor
+	}
+	for _, duration := range []struct {
+		value *time.Duration
+		unset time.Duration
+	}{
+		{&config.RestartWindow, DefaultRestartWindow}, {&config.CycleDeadline, DefaultCycleDeadline},
+		{&config.FailingAge, DefaultFailingAge}, {&config.Interval, Interval}, {&config.RebuildWait, RebuildWait},
+		{&config.OptionWait, OptionWait},
+	} {
+		if *duration.value <= 0 {
+			*duration.value = duration.unset
+		}
 	}
 	extra := slices.Clone(config.ExtraRetired)
 	now := o.Now

@@ -125,9 +125,9 @@ var rebuildWrongBuilds = []wrongBuild{
 	}},
 	// A process forgets what held each cycle when it starts.
 	{"forgets-hold-reason", []substitution{{upkeepWorker,
-		"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, every, duty.TickAtStart, u.Pass)\n",
+		"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, u.config.Interval, duty.TickAtStart, u.Pass)\n",
 		"\t_ = u.exec(ctx, \"forget what held each cycle\", `update public.index_upkeep_tables set held = null`)\n" +
-			"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, every, duty.TickAtStart, u.Pass)\n"}}},
+			"\tduty.RunLeasedTo(ctx, u.log(), leases, Lease, u.config.Interval, duty.TickAtStart, u.Pass)\n"}}},
 	// The overdue warning cancels the cycle's running statement.
 	{"cancels-past-deadline", []substitution{{upkeepWorker,
 		"\t\theld, heldAt, heldReading := heldFields(row.held)\n",

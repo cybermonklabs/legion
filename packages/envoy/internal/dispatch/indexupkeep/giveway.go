@@ -17,10 +17,8 @@ import (
 
 // GiveWays hears each maintenance backend the store's lock watch cancels so a release or one of the
 // server's own builds or drops goes first (pgmigrate.GiveWay's Gave), logs the give-way and keeps it
-// in the record as what held the backend's cycle. The server opens its store with Gave as the
-// give-way's Gave, so the watch of the migrations that Open runs hears too, and then binds the
-// store it opened: a give-way heard before Bind is logged at once and recorded at Bind. Its zero
-// value is ready, and logs to the default logger.
+// in the record as what held the backend's cycle. A give-way heard before Bind is logged at once and
+// recorded at Bind. Its zero value is ready, and logs to the default logger.
 type GiveWays struct {
 	mu      sync.Mutex
 	store   *store.Store

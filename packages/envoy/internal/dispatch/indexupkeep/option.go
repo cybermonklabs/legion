@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -29,14 +28,6 @@ func optionIsOff(value string) bool {
 		return true
 	}
 	return false
-}
-
-// optionWait is an option change's lock wait: the configuration's OptionWait, or the constant.
-func (u *Upkeep) optionWait() time.Duration {
-	if u.config.OptionWait > 0 {
-		return u.config.OptionWait
-	}
-	return OptionWait
 }
 
 // changeOption sets table's vacuum_index_cleanup off, or resets it to its default, in a transaction
@@ -65,7 +56,7 @@ func (u *Upkeep) alterOption(ctx context.Context, table *catalogTable, action st
 		return optionChangeFailure, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, strconv.FormatInt(u.optionWait().Milliseconds(), 10)+"ms"); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, strconv.FormatInt(u.config.OptionWait.Milliseconds(), 10)+"ms"); err != nil {
 		return optionChangeFailure, err
 	}
 	if _, err := tx.Exec(ctx, statement); err != nil {

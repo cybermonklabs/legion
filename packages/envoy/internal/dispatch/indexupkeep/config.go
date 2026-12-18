@@ -28,11 +28,12 @@ type Config struct {
 	// again.
 	RestartWindow time.Duration
 	// CycleDeadline is how long after it became due a cycle may run before the overdue warning,
-	// which R11's alert matches, is logged at each pass; the cycle runs on to its cleanup. The want
-	// cuts read it too (wantCut): from half of it the cycle takes every turn, and a want starts only
-	// where its recorded duration leaves the cycle's recorded remainder room before it.
+	// which the deployment's alert matches, is logged at each pass; the cycle runs on to its
+	// cleanup. The want cuts read it too (wantCut): from half of it the cycle takes every turn, and a
+	// want starts only where its recorded duration leaves the cycle's recorded remainder room before
+	// it.
 	CycleDeadline time.Duration
-	// FailingAge is R11's telemetry age, from the gauge's last good reading or its first pass.
+	// FailingAge is the telemetry warning's age, from the gauge's last good reading or its first pass.
 	FailingAge time.Duration
 	// Interval is a test override of the loop's cadence; 0 = Interval.
 	Interval time.Duration
@@ -42,15 +43,16 @@ type Config struct {
 	OptionWait time.Duration
 	// FreezeThreshold is the freezing guard's age; 0 = hnswfreeze.Threshold's server value.
 	FreezeThreshold int64
-	// NearLimit is R10's near-limit age, absolute; 0 = hnswfreeze.FreezeMaxAge − NearLimitMargin.
+	// NearLimit is the near-limit age, absolute; 0 = hnswfreeze.FreezeMaxAge − NearLimitMargin.
 	NearLimit int64
 	// ExtraRetired is a test hook: names treated as retired beside store.RetiredIndexes().
 	ExtraRetired []string
 }
 
 const (
-	// NearLimitMargin is how far below autovacuum_freeze_max_age R10 cancels a running rebuild,
-	// whose snapshot holds back the freeze: about a day and a half at 16M transaction IDs a day.
+	// NearLimitMargin is how far below autovacuum_freeze_max_age the upkeep cancels a running
+	// rebuild, whose snapshot holds back the freeze: about a day and a half at 16M transaction IDs a
+	// day.
 	NearLimitMargin int64 = 25_000_000
 	// RebuildWait is a rebuild's lock_timeout.
 	RebuildWait = time.Hour
@@ -65,7 +67,6 @@ const (
 	NamedSettle = 10 * time.Minute
 )
 
-// The defaults of the settings whose values R9's measurements give.
 const (
 	DefaultCPUBar = 0.6
 	// DefaultBuildWorkers and DefaultBuildMemory are the build setting: at 44 GiB the copy's cycle

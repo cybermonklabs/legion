@@ -81,7 +81,6 @@ type startReadings struct {
 	NewFilenode uint32         `json:"new_filenode,omitempty"`
 }
 
-// readings decodes a start's readings, the zero value where they do not decode.
 func readings(raw []byte) startReadings {
 	var r startReadings
 	_ = json.Unmarshal(raw, &r)

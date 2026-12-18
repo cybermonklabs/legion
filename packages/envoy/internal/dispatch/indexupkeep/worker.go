@@ -23,21 +23,17 @@ import (
 // everything again.
 const LinePass = "dispatch: index upkeep pass"
 
-// Run makes the upkeep's passes under its lease, every Interval (Config.Interval in a test), the
-// first at once, as the server's other leased loops run (duty.RunLeasedTo), until ctx ends, and, in
-// every process whether or not it holds the lease, stamps the tables its setting names at the same
-// cadence (stampEvery). A statement a pass sent outlives the pass, and ctx too.
+// Run makes the upkeep's passes under its lease, every Config.Interval, the first at once, as the
+// server's other leased loops run (duty.RunLeasedTo), until ctx ends, and, in every process whether
+// or not it holds the lease, stamps the tables its setting names at the same cadence (stampEvery). A
+// statement a pass sent outlives the pass, and ctx too.
 func (u *Upkeep) Run(ctx context.Context, leases duty.Leases) {
 	if err := u.built(); err != nil {
 		u.log().Error(LinePass, "error", err)
 		return
 	}
-	every := u.config.Interval
-	if every <= 0 {
-		every = Interval
-	}
-	go u.stampEvery(ctx, every)
-	duty.RunLeasedTo(ctx, u.log(), leases, Lease, every, duty.TickAtStart, u.Pass)
+	go u.stampEvery(ctx, u.config.Interval)
+	duty.RunLeasedTo(ctx, u.log(), leases, Lease, u.config.Interval, duty.TickAtStart, u.Pass)
 }
 
 // Pass is one pass of the upkeep, in this order:
@@ -64,9 +60,6 @@ func (u *Upkeep) Run(ctx context.Context, leases duty.Leases) {
 //  7. It drops the leftovers of the record's tables, and forgets each table that no server has
 //     named for NamedSettle once nothing of it is undecided, its option is reset and no leftover
 //     remains.
-//  8. It starts the rebuild a want calls for (wantedStep), else the next statement of the cycle due
-//     longest (NextStatement), if its guards admit it (Admit), on a goroutine of its own, and
-//     returns.
 //
 // At its end, whatever ended it, it logs the overdue warning of each cycle past its deadline and the
 // telemetry warning of a gauge with no good reading for longer than the failing age.
@@ -191,7 +184,8 @@ func (u *Upkeep) readGauge(ctx context.Context, r *passReadings) error {
 	return u.exec(ctx, "record the gauge's reading", `update public.index_upkeep_state set gauge_good_at = $1, gauge_error = null`, r.now)
 }
 
-// nearLimit reads the oldest relation the freeze may vacuum and the freeze threshold, and where that
+// nearLimit reads the oldest relation the freeze may vacuum, the freeze threshold and the near-limit
+// age, reading autovacuum_freeze_max_age once where either has no override, and where that
 // relation's age reaches the near-limit age it cancels each backend that holds UPKP as a rebuild,
 // whose snapshot holds the freeze back: it records freezing as what held the rebuild's cycle, sends
 // pg_cancel_backend to that backend, pid and backend_start both, logs the give-way, and marks the
@@ -201,16 +195,19 @@ func (u *Upkeep) nearLimit(ctx context.Context, r *passReadings) error {
 	if r.oldest, err = hnswfreeze.Oldest(ctx, u.store.Pool); err != nil {
 		return err
 	}
-	if r.threshold, err = hnswfreeze.Threshold(ctx, u.store.Pool, u.config.FreezeThreshold); err != nil {
-		return err
-	}
+	r.threshold = u.config.FreezeThreshold
 	limit := u.config.NearLimit
-	if limit <= 0 {
+	if r.threshold <= 0 || limit <= 0 {
 		maxAge, err := hnswfreeze.FreezeMaxAge(ctx, u.store.Pool)
 		if err != nil {
 			return err
 		}
-		limit = maxAge - NearLimitMargin
+		if r.threshold <= 0 {
+			r.threshold = maxAge - hnswfreeze.Margin
+		}
+		if limit <= 0 {
+			limit = maxAge - NearLimitMargin
+		}
 	}
 	if r.oldest.Age < limit {
 		return nil
@@ -312,13 +309,13 @@ func (u *Upkeep) recordCycles(ctx context.Context, now time.Time, catalog map[st
 			}
 		}
 		if row.lastRebuildAt != nil && !running &&
-			StaleCycle(laterOf(*row.lastRebuildAt, otherEnded(name, tables)), row.cleanupStartedAt != nil, now, u.restartWindow()) {
+			StaleCycle(laterOf(*row.lastRebuildAt, otherEnded(name, tables)), row.cleanupStartedAt != nil, now, u.config.RestartWindow) {
 			if err := u.exec(ctx, "start the cycle of "+name+" again", `update public.index_upkeep_tables set rebuilt = '{}', last_rebuild_at = null
 				where table_name = $1`, name); err != nil {
 				return err
 			}
 			u.log().Info(LineCycleRestarted, "table", name, "last_rebuild_at", row.lastRebuildAt.UTC().Format(time.RFC3339Nano),
-				"restart_window", u.restartWindow())
+				"restart_window", u.config.RestartWindow)
 			row.rebuilt, row.lastRebuildAt = nil, nil
 		}
 	}
@@ -667,7 +664,7 @@ func (u *Upkeep) wantCut(now time.Time, catalog map[string]*catalogTable, tables
 	if want.table == cycle.table && !slices.Contains(row.rebuilt, want.step.Target) {
 		return wantCut{}
 	}
-	deadline := u.cycleDeadline()
+	deadline := u.config.CycleDeadline
 	cut := wantCut{room: cycle.dueAt.Add(deadline).Sub(now)}
 	var seconds []*float64
 	note := func(s *float64, statement string) {
@@ -717,7 +714,7 @@ func (u *Upkeep) holdWant(ctx context.Context, want, cycle candidate, cut wantCu
 	}
 	if tag.RowsAffected() > 0 {
 		fields := []any{"table", want.table, "wanted_xid", want.step.WantedXID, "cycle", cycle.table,
-			"cycle_due_at", cycle.dueAt.UTC().Format(time.RFC3339Nano), "cut", cut.reason, "half_deadline", u.cycleDeadline() / 2,
+			"cycle_due_at", cycle.dueAt.UTC().Format(time.RFC3339Nano), "cut", cut.reason, "half_deadline", u.config.CycleDeadline / 2,
 			"room", cut.room}
 		if cut.unrecorded != "" {
 			fields = append(fields, "unrecorded", cut.unrecorded)
@@ -921,12 +918,12 @@ func (u *Upkeep) serveWants(ctx context.Context, w pendingWant, horizon uint64, 
 	return *xid, nil
 }
 
-// warn logs the two warnings R11 alerts on, at each pass while each holds: the overdue warning of
-// each named table whose cycle has been due longer than the cycle deadline, with its due time and
-// what last held it, which the record keeps across restarts; and, where a gauge is configured, the
-// telemetry warning of a gauge with no good reading for longer than the failing age, measured from
-// its last good reading or, for one that never answered, from the first pass with its
-// configuration.
+// warn logs the two warnings the deployment alerts on, at each pass while each holds: the overdue
+// warning of each named table whose cycle has been due longer than the cycle deadline, with its due
+// time and what last held it, which the record keeps across restarts; and, where a gauge is
+// configured, the telemetry warning of a gauge with no good reading for longer than the failing
+// age, measured from its last good reading or, for one that never answered, from the first pass with
+// its configuration.
 func (u *Upkeep) warn(ctx context.Context) error {
 	var now time.Time
 	if err := u.store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
@@ -936,7 +933,7 @@ func (u *Upkeep) warn(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	deadline := u.cycleDeadline()
+	deadline := u.config.CycleDeadline
 	for _, name := range sortedKeys(tables) {
 		row := tables[name]
 		if row.cycleDueAt == nil || !u.namedQualified(name) || !Overdue(*row.cycleDueAt, now, deadline) {
@@ -957,7 +954,7 @@ func (u *Upkeep) warn(ctx context.Context) error {
 	if state.firstPassAt != nil {
 		first = *state.firstPassAt
 	}
-	if !Failing(state.goodAt, first, now, u.failingAge()) {
+	if !Failing(state.goodAt, first, now, u.config.FailingAge) {
 		return nil
 	}
 	fields := []any{"gauge", state.gauge, "last_error", ""}
@@ -969,7 +966,7 @@ func (u *Upkeep) warn(ctx context.Context) error {
 	} else {
 		fields = append(fields, "never_answered", true)
 	}
-	fields = append(fields, "first_pass_at", first.UTC().Format(time.RFC3339Nano), "failing_after", u.failingAge())
+	fields = append(fields, "first_pass_at", first.UTC().Format(time.RFC3339Nano), "failing_after", u.config.FailingAge)
 	u.log().Warn(LineGaugeFailing, fields...)
 	return nil
 }
@@ -986,27 +983,6 @@ func heldFields(raw []byte) (reason, at, reading string) {
 	}
 	_ = json.Unmarshal(raw, &held)
 	return held.Reason, held.At, string(raw)
-}
-
-func (u *Upkeep) restartWindow() time.Duration {
-	if u.config.RestartWindow > 0 {
-		return u.config.RestartWindow
-	}
-	return DefaultRestartWindow
-}
-
-func (u *Upkeep) cycleDeadline() time.Duration {
-	if u.config.CycleDeadline > 0 {
-		return u.config.CycleDeadline
-	}
-	return DefaultCycleDeadline
-}
-
-func (u *Upkeep) failingAge() time.Duration {
-	if u.config.FailingAge > 0 {
-		return u.config.FailingAge
-	}
-	return DefaultFailingAge
 }
 
 // sortedKeys is m's keys in order, so a pass decides and logs in the same order each time.
