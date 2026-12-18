@@ -502,6 +502,9 @@ MODULES = {
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
         "Cores.Workflow.Faults.MergedHeadProves",
+        "Cores.Workflow.Faults.MergedRejection",
+        "Cores.Workflow.Faults.MergedReturns",
+        "Cores.Workflow.Faults.MergedStands",
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
         "Cores.Workflow.Faults.OnMainHolds",
@@ -548,6 +551,7 @@ MODULES = {
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
         "Cores.Workflow.MergedGate",
+        "Cores.Workflow.MergedRejectionRules",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
@@ -595,6 +599,7 @@ MODULES = {
     ],
     "Cores.Workflow.Attest": [
         "Cores.Workflow.GoText",
+        "Cores.Workflow.Held",
         "Cores.Workflow.Stepping",
     ],
     "Cores.Workflow.AttestRules": [
@@ -764,6 +769,17 @@ MODULES = {
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
+    "Cores.Workflow.Faults.MergedRejection": [
+        "Cores.Workflow.MergedRejectionRules",
+    ],
+    "Cores.Workflow.Faults.MergedReturns": [
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.MergedStands": [
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.PullRequestRules",
+        "Cores.Workflow.SettleAttest",
+    ],
     "Cores.Workflow.Faults.MootAnyBy": [
         "Cores.Workflow.C5",
     ],
@@ -920,6 +936,9 @@ MODULES = {
     "Cores.Workflow.MergedGate": [
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Rows.EnterExact",
+    ],
+    "Cores.Workflow.MergedRejectionRules": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",

@@ -528,6 +528,11 @@
       "test": "TestLean_AttestRules_report_rule"
     },
     {
+      "name": "Workflow.AttestRules.report_names",
+      "module": "Cores.Workflow.AttestRules",
+      "test": "TestLean_AttestRules_report_names"
+    },
+    {
       "name": "Workflow.attestationRefused_copy",
       "module": "Cores.Workflow.ProofsBase",
       "test": "TestLean_attestationRefused_copy"
@@ -5321,6 +5326,36 @@
       "name": "Workflow.Faults.RerunWithdrawsOwe.control_here",
       "module": "Cores.Workflow.Faults.RerunWithdrawsOwe",
       "test": "TestLean_Faults_RerunWithdrawsOwe_control_here"
+    },
+    {
+      "name": "Workflow.MergedRejectionRules.rejectedAttestation_rule",
+      "module": "Cores.Workflow.MergedRejectionRules",
+      "test": "TestLean_MergedRejectionRules_rejectedAttestation_rule"
+    },
+    {
+      "name": "Workflow.MergedRejectionRules.tellRejection_rule",
+      "module": "Cores.Workflow.MergedRejectionRules",
+      "test": "TestLean_MergedRejectionRules_tellRejection_rule"
+    },
+    {
+      "name": "Workflow.Faults.MergedReturns.facts",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "test": "TestLean_Faults_MergedReturns_facts"
+    },
+    {
+      "name": "Workflow.Faults.MergedReturns.lengths",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "test": "TestLean_Faults_MergedReturns_lengths"
+    },
+    {
+      "name": "Workflow.Faults.MergedRejection.facts",
+      "module": "Cores.Workflow.Faults.MergedRejection",
+      "test": "TestLean_Faults_MergedRejection_facts"
+    },
+    {
+      "name": "Workflow.Faults.MergedRejection.copy_keeps",
+      "module": "Cores.Workflow.Faults.MergedRejection",
+      "test": "TestLean_Faults_MergedRejection_copy_keeps"
     }
   ],
   "faults": [
@@ -6860,6 +6895,146 @@
       "test": "TestLean_Faults_RerunWithdrawsOwe_refutes",
       "valid": "Workflow.Faults.RerunWithdrawsOwe.control",
       "valid_test": "TestLean_Faults_RerunWithdrawsOwe_control"
+    },
+    {
+      "id": "merged-own-tester-returns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergedReturns.refutes_ownTester",
+      "test": "TestLean_Faults_MergedReturns_refutes_ownTester",
+      "valid": "Workflow.Faults.MergedReturns.controls",
+      "valid_test": "TestLean_Faults_MergedReturns_controls"
+    },
+    {
+      "id": "merged-own-reviewer-returns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergedReturns.refutes_ownReviewer",
+      "test": "TestLean_Faults_MergedReturns_refutes_ownReviewer",
+      "valid": "Workflow.Faults.MergedReturns.controls",
+      "valid_test": "TestLean_Faults_MergedReturns_controls"
+    },
+    {
+      "id": "merged-plain-plan-returns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergedReturns.refutes_plainTester",
+      "test": "TestLean_Faults_MergedReturns_refutes_plainTester",
+      "valid": "Workflow.Faults.MergedReturns.controls",
+      "valid_test": "TestLean_Faults_MergedReturns_controls"
+    },
+    {
+      "id": "merged-attester-returns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergedReturns.refutes_attesterMerged",
+      "test": "TestLean_Faults_MergedReturns_refutes_attesterMerged",
+      "valid": "Workflow.Faults.MergedReturns.controls",
+      "valid_test": "TestLean_Faults_MergedReturns_controls"
+    },
+    {
+      "id": "merged-inputs-passed-again-return",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergedReturns.refutes_inputsMerged",
+      "test": "TestLean_Faults_MergedReturns_refutes_inputsMerged",
+      "valid": "Workflow.Faults.MergedReturns.controls",
+      "valid_test": "TestLean_Faults_MergedReturns_controls"
+    },
+    {
+      "id": "implementation-no-pull-request-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergedReturns.refutes_noPull",
+      "test": "TestLean_Faults_MergedReturns_refutes_noPull",
+      "valid": "Workflow.Faults.MergedReturns.controls",
+      "valid_test": "TestLean_Faults_MergedReturns_controls"
+    },
+    {
+      "id": "implementation-closed-pull-request-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergedReturns.refutes_closedPull",
+      "test": "TestLean_Faults_MergedReturns_refutes_closedPull",
+      "valid": "Workflow.Faults.MergedReturns.controls",
+      "valid_test": "TestLean_Faults_MergedReturns_controls"
+    },
+    {
+      "id": "merged-returns-rule",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedReturns",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "Workflow.Faults.MergedReturns.refutes_rule",
+      "test": "TestLean_Faults_MergedReturns_refutes_rule",
+      "valid": "Workflow.Faults.MergedReturns.controls",
+      "valid_test": "TestLean_Faults_MergedReturns_controls"
+    },
+    {
+      "id": "merged-input-rejection-returns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedRejection",
+      "refutes": "Workflow.MergedRejectionRules.rejectedAttestation_rule",
+      "witness": "Workflow.Faults.MergedRejection.refutes_rejection",
+      "test": "TestLean_Faults_MergedRejection_refutes_rejection",
+      "valid": "Workflow.Faults.MergedRejection.controls",
+      "valid_test": "TestLean_Faults_MergedRejection_controls"
+    },
+    {
+      "id": "merged-linked-rejection-returns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedRejection",
+      "refutes": "Workflow.MergedRejectionRules.rejectedAttestation_rule",
+      "witness": "Workflow.Faults.MergedRejection.refutes_site4",
+      "test": "TestLean_Faults_MergedRejection_refutes_site4",
+      "valid": "Workflow.Faults.MergedRejection.controls",
+      "valid_test": "TestLean_Faults_MergedRejection_controls"
+    },
+    {
+      "id": "merged-rejection-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedRejection",
+      "refutes": "Workflow.MergedRejectionRules.tellRejection_rule",
+      "witness": "Workflow.Faults.MergedRejection.refutes_tell",
+      "test": "TestLean_Faults_MergedRejection_refutes_tell",
+      "valid": "Workflow.Faults.MergedRejection.controls",
+      "valid_test": "TestLean_Faults_MergedRejection_controls"
+    },
+    {
+      "id": "linked-rejection-undecided-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedRejection",
+      "refutes": "Workflow.MergedRejectionRules.tellRejection_rule",
+      "witness": "Workflow.Faults.MergedRejection.refutes_tell_undecided",
+      "test": "TestLean_Faults_MergedRejection_refutes_tell_undecided",
+      "valid": "Workflow.Faults.MergedRejection.controls",
+      "valid_test": "TestLean_Faults_MergedRejection_controls"
+    },
+    {
+      "id": "merged-stale-join-rejoins",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedStands",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Faults.MergedStands.refutes_settle",
+      "test": "TestLean_Faults_MergedStands_refutes_settle",
+      "valid": "Workflow.Faults.MergedStands.controls",
+      "valid_test": "TestLean_Faults_MergedStands_controls"
+    },
+    {
+      "id": "merged-passed-pull-request-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedStands",
+      "refutes": "Workflow.pull_request_event_rule",
+      "witness": "Workflow.Faults.MergedStands.refutes_pull_request",
+      "test": "TestLean_Faults_MergedStands_refutes_pull_request",
+      "valid": "Workflow.Faults.MergedStands.controls",
+      "valid_test": "TestLean_Faults_MergedStands_controls"
     }
   ]
 }

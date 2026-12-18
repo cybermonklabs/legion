@@ -65,6 +65,10 @@ import Cores.Workflow.RevokeRules
 import Cores.Workflow.Witnesses.RevokeInputs
 import Cores.Workflow.Faults.RevokeLoop
 import Cores.Workflow.Faults.RevokeOnMain
+import Cores.Workflow.MergedRejectionRules
+import Cores.Workflow.Faults.MergedReturns
+import Cores.Workflow.Faults.MergedRejection
+import Cores.Workflow.Faults.MergedStands
 import Cores.Workflow.Faults.OnMainRefusalSpends
 import Cores.Workflow.DoneOnly
 import Cores.Workflow.DoneOnlyWalk
