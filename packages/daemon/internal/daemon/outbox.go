@@ -4601,6 +4601,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case "end_session":
 		// An end_session ends the claim's session: its process (or the launch under way) goes, its
 		// session stays recorded and the claim is queued (supervise.RequestEnd).
+		//
+		// An end a backlog pause wrote acts only while its issue still stands in that pause
+		// (record.SuperviseRequest.BacklogPause). A return that ran before it ended the pause and may
+		// have left the claim at work, and ended now the claim would wait queued with no start to
+		// bring it back. An end of no pause carries none and acts as an end always has.
+		if paused := payload.BacklogPause; paused != nil && (issue.Backlog == nil || !issue.Backlog.At.Equal(*paused)) {
+			r.log.Info("outbox end_session of a backlog pause finished without acting: its pause has ended",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "pause", paused.Format(time.RFC3339Nano))
+			return nil
+		}
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}

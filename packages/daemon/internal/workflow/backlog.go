@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -98,11 +99,15 @@ func (e *Engine) pauseForBacklog(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // stopPause is the pause every stop of an issue makes: its pause is recorded, the session of every
 // claim of the issue ends for reason (the outbox's end cuts a running turn off, since the issue
-// stands paused) and its pod closes. by names the stop in the log.
+// stands paused) and its pod closes. by names the stop in the log. Each end names the pause it was
+// written for (record.SuperviseRequest.BacklogPause), so one that runs only after the pause has
+// ended stops nothing: the return that ended it may have left the claim at work. The moment is
+// kept to the microsecond, as the store keeps it, so it reads back as the issue's pause records it.
 func (e *Engine) stopPause(ctx context.Context, tx pgx.Tx, issue record.Issue, reason, by string) error {
 	e.logOnCommit(ctx, "workflow: the issue is paused; its turns are cut off, its sessions end and its slot comes back",
 		"issue", issue.Key, "generation", issue.Generation, "by", by)
-	if err := e.store.PauseForBacklog(ctx, tx, issue.Key, e.now()); err != nil {
+	at := e.now().UTC().Truncate(time.Microsecond)
+	if err := e.store.PauseForBacklog(ctx, tx, issue.Key, at); err != nil {
 		return err
 	}
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
@@ -112,7 +117,7 @@ func (e *Engine) stopPause(ctx context.Context, tx pgx.Tx, issue record.Issue, r
 	if root == nil {
 		return fmt.Errorf("pause %s for backlog: tree root %s is not recorded", issue.Key, issue.Tree)
 	}
-	if err := e.everyClaim(ctx, tx, issue, "end_session", reason); err != nil {
+	if err := e.everyClaimOfPause(ctx, tx, issue, "end_session", reason, &at); err != nil {
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation,

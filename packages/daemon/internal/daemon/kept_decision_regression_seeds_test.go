@@ -59,8 +59,15 @@ import (
 // where that tree is the root, and the adoption of the queued root into it (adoptQueued); so only
 // the spent branch's own hand-over (spentKept) can name what the spent copy claimed. The hold
 // changes no other seed's drive. Each seek steers the catch-ups of every tree the run drives, the
-// root's and those of the trees its members leave it for.
-var keptLongRegressionSeeds = []int64{11, 41, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 427, 432, 459, 475, 479, 897}
+// root's and those of the trees its members leave it for. 740 runs under the seek of 897's state
+// too, and reaches it, and its run is kept for what follows: its orphaned child, paused when the
+// root above it went to backlog (workflow's PauseBelowStop), came back before the pause's
+// end_session rows ran; its architect's start, queued before the pause, launched it, and the
+// pause's end of that architect then ended the session the return had brought back, leaving a
+// queued claim with an unconfirmed task that nothing would start again, so quiesce never drained
+// (the outbox's end_session now finishes without acting once the pause it was written for has
+// ended, record.SuperviseRequest.BacklogPause).
+var keptLongRegressionSeeds = []int64{11, 41, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 427, 432, 459, 475, 479, 740, 897}
 
 // keptShortRegressionSeeds are the seeds whose runs at the default length found faults earlier in
 // this work — a decision told twice, one told to an architect owed nothing, one left kept at
@@ -122,6 +129,9 @@ var keptFaultSeeds = []keptFaultSeed{
 	{seed: 427, fault: keptFaultDropBesideADeliveringTelling,
 		seek:   func(r *keptRun) { r.seekDropBesideADeliveringTelling = true },
 		marker: func(r *keptRun) int64 { return r.faults.dropBesideADeliveringTelling.Load() }},
+	{seed: 740, fault: keptFaultSpentRehold,
+		seek:   func(r *keptRun) { r.seekSpentRehold = true },
+		marker: func(r *keptRun) int64 { return r.faults.spentRehold.Load() }},
 	{seed: 897, fault: keptFaultSpentRehold,
 		seek:   func(r *keptRun) { r.seekSpentRehold = true },
 		marker: func(r *keptRun) int64 { return r.faults.spentRehold.Load() }},
@@ -138,7 +148,7 @@ func keptFaultSeek(seed int64) func(*keptRun) {
 	return nil
 }
 
-// Each of seeds 41, 427 and 897 of keptLongRegressionSeeds is kept for a named fault of the
+// Each of seeds 41, 427, 740 and 897 of keptLongRegressionSeeds is kept for a named fault of the
 // kept-decision machinery; a seed that passes without ever reaching that state no longer guards it.
 // This test runs each at 300 steps and fails any whose marker does not fire.
 func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {

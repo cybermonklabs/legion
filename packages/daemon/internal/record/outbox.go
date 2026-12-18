@@ -1631,6 +1631,15 @@ type SuperviseRequest struct {
 	// refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such rows to
 	// run (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 	TurnStart *time.Time `json:"turnStart,omitempty"`
+	// BacklogPause is the pause an end_session was written for: the moment of the issue's move to
+	// backlog that the pause records (Issue.Backlog's At), on each end the pause queues for a claim
+	// of the issue (workflow's stopPause). The outbox finishes such an end without acting once the
+	// issue no longer stands in that pause (the daemon outbox's end_session): a return that ran
+	// before the end brought the issue back, and the end would stop a claim the return left at work,
+	// which nothing would start again. Every other request carries none, and an end with none acts
+	// as an end always has. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so a rollback waits for such rows to run.
+	BacklogPause *time.Time `json:"backlogPause,omitempty"`
 	// CheckLook is the look of the issue's production check a start starts, 0 for a phase start.
 	// A check start runs after the close, where the issue has no phase and its tree may linger, so
 	// the outbox fences it on the open check and its look (the row acts only while the check is
@@ -4271,6 +4280,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.TurnStart != nil && value.Op != "end_session" {
 			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's end_session names one", value.Op)
+		}
+		if value.BacklogPause != nil && value.Op != "end_session" {
+			return fmt.Errorf("a supervise %s names a backlog pause; only a pause's end_session names one", value.Op)
 		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)

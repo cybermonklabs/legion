@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The three fault states that keptLongRegressionSeeds keeps seeds 41, 427 and 897 for, and that
-// TestEachKeptFaultSeedReachesTheStateOfItsFault checks each seed reaches.
+// The three fault states that keptLongRegressionSeeds keeps seeds 41, 427, 740 and 897 for, and
+// that TestEachKeptFaultSeedReachesTheStateOfItsFault checks each seed reaches.
 const (
 	keptFaultToldAgainAfterAFailedWrite   = "a decision told again after a catch-up whose telling write failed"
 	keptFaultDropBesideADeliveringTelling = "a drop of the root's catch-ups while a row of a kept telling is inside a publish that delivers and an unclaimed, untold copy of that telling stands"

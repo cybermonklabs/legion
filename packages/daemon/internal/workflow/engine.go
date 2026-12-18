@@ -5188,13 +5188,20 @@ func plannedRoles(scopes []TaskScope) []record.PlanRole {
 // a key no row carries a claim. The executor acts on the claim each row stands for (the daemon's
 // outbox, by ClaimOf), so a row that names a stored claim reaches that claim.
 func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
+	return e.everyClaimOfPause(ctx, tx, issue, op, reason, nil, except...)
+}
+
+// everyClaimOfPause is everyClaim with each row marked with pause, the moment of the backlog pause
+// the rows are written for (record.SuperviseRequest.BacklogPause), which the outbox reads to finish
+// an end that runs after that pause has ended; nil marks no row, as everyClaim marks none.
+func (e *Engine) everyClaimOfPause(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, pause *time.Time, except ...claim.Token) error {
 	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {
 		return err
 	}
 	for _, target := range targets {
 		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
-			Generation: issue.Generation, Reason: reason}); err != nil {
+			Generation: issue.Generation, Reason: reason, BacklogPause: pause}); err != nil {
 			return err
 		}
 	}

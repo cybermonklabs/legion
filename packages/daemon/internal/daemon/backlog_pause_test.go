@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -420,6 +421,43 @@ func TestARootMovedToBacklogIsPausedAndItsTreeDoesNotLinger(t *testing.T) {
 	if got.Lingers() || got.Phase != before.Phase || got.Generation != before.Generation || got.Backlog == nil {
 		t.Fatalf("the root after its backlog = %s at %d, linger %v, pause %+v; want it paused at %s and %d with no linger",
 			got.Phase, got.Generation, got.LingerUntil, got.Backlog, before.Phase, before.Generation)
+	}
+}
+
+// A pause's end of a claim that runs only after the pause has ended stops nothing: a person moved
+// the root back to todo before the outbox ran the rows the move to backlog queued, so the return
+// resumed the root, and its architect, which the pause never reached, stays at work. Ended there,
+// it would be left queued with no start to bring it back while its root holds a slot.
+func TestAPausesEndThatRunsAfterItsReturnStopsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	architect := superviseRunningRoot(t, rig)
+	machine := rig.machine(doorRoot, claim.RoleArchitect)
+	handleAll(t, machine, supervise.StreamTurnEnd{Claim: architect.Token})
+	ends := func() int {
+		var n int
+		if err := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'end_session' and payload->>'role' = 'architect'`, doorRoot).Scan(&n); err != nil {
+			t.Fatalf("count the architect's ends of %s: %v", doorRoot, err)
+		}
+		return n
+	}
+
+	rig.apply("pause", rootMoved(2, record.BacklogStatus, dispatch.LegionLabel))
+	if got := readIssue(t, rig.pool, doorRoot); got.Backlog == nil || ends() == 0 {
+		t.Fatalf("the root after its move to backlog = pause %+v with %d ends of its architect queued; want it paused and its architect's end queued", got.Backlog, ends())
+	}
+	rig.apply("back", rootMoved(3, "todo", dispatch.LegionLabel))
+	rig.drain()
+
+	if got := readIssue(t, rig.pool, doorRoot); got.Backlog != nil || !slotHeld(t, rig.pool, doorRoot) {
+		t.Fatalf("the root after its todo = pause %+v, slot held %t; want it back on a slot with no pause", got.Backlog, slotHeld(t, rig.pool, doorRoot))
+	}
+	if n := ends(); n != 0 {
+		t.Fatalf("%d ends of the root's architect are still queued after the drain, want each run", n)
+	}
+	if state := machine.Claim().State; !slices.Contains(supervise.LiveStates(), state) {
+		t.Fatalf("the root's architect is %s after the pause's end ran past its return, want it still at work", state)
 	}
 }
 
