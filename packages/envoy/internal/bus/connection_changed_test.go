@@ -19,9 +19,11 @@ import (
 // reconnectRecheck on the client's own clock (WithClock). The client's clock here never moves, so
 // no recheck can fire: a publish that returns was woken by a connection event, the reconnect's, and
 // its loop passed once for its first wait and at most once more for an event that woke it before
-// the connection was connected. A 10 ms poll would pass some 300 times. The time from the reconnect
-// to the publish's return is logged, not checked: it measures how soon a loaded runner schedules
-// the publish's goroutine, not what woke it.
+// the connection was connected. The row waits until the publish is in its wait before the server
+// starts again, so a publish that ran only after the reconnect, and so never waited, cannot pass
+// it. A 10 ms poll would pass some 300 times. The time from the reconnect to the publish's return
+// is logged, not checked: it measures how soon a loaded runner schedules the publish's goroutine,
+// not what woke it.
 func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	const outage = 2 * time.Second
@@ -55,6 +57,10 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 		err := client.PublishCoreContext(context.Background(), item.Topic, item)
 		published <- outcome{err: err, at: time.Now()}
 	}()
+	testwait.Until(t, "the publish to wait for the reconnect (the last read is how many times its wait loop passed)", func() (uint64, bool) {
+		waits := client.reconnectWaits.Load() - waitsBefore
+		return waits, waits > 0
+	})
 	time.Sleep(outage)
 	server.Start(t)
 
