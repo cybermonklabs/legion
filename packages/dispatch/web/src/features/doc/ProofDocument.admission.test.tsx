@@ -1793,19 +1793,34 @@ for (const cause of [
             );
             const drawnAt = Date.now();
             if (cause === "newer-content retry after a minute") {
-              for (const delay of [0, 1_000, 2_000, 4_000, 8_000]) {
+              // Two things the row cannot take for granted on a loaded runner. The first retry
+              // waits 0 ms, and a full run showed it armed and sent with the fake clock still where
+              // the mount left it, before the row saw the refusal drawn; so each retry is counted
+              // from the mount's read, never from the reads counted at its own wait. And the fetch
+              // hands its 409 back before the page has read it: the client still reads the body
+              // on real turns, and only then does the text query take the refusal and the
+              // admission arm its next retry. Every text read here is answered with a refusal, so
+              // the page has taken them all once the text query has counted as many errors as
+              // reads were sent; each wait ends there, and only then does the clock move.
+              const textQueryKey = ["artifact", artifact.id, "text"];
+              const everyReadTaken = () =>
+                inFlight === 0 &&
+                client.getQueryState(textQueryKey)?.errorUpdateCount === named.length;
+              await onRealTurns(everyReadTaken, "the page took every read sent so far");
+              for (const [retry, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
                 const asked = named.length;
-                const askedAt = Date.now();
+                const waitedAt = Date.now();
                 await tick(delay);
                 await onRealTurns(
-                  () => named.length === asked + 1 && inFlight === 0,
-                  "the short retry answered",
+                  () => named.length === retry + 2 && everyReadTaken(),
+                  `short retry ${retry + 1} answered and taken`,
                   {
-                    // What the page holds when the retry does not come: the text reads sent and
-                    // out, the browser document's visibility, and each query the client keeps.
+                    // What the page holds when the retry does not come: the text reads sent, out
+                    // and taken, the clock, the browser document's visibility, and each query.
                     state: () =>
                       `after the ${delay} ms wait: ${named.length - asked} reads sent, ${inFlight} out, ` +
-                      `${asked} sent before the wait, the clock ${askedAt - drawnAt} ms past the drawn line at the wait and ${Date.now() - askedAt} ms on since, ` +
+                      `${client.getQueryState(textQueryKey)?.errorUpdateCount ?? 0} refusals taken of ${named.length} reads, ` +
+                      `the clock ${waitedAt - drawnAt} ms past the drawn line at the wait and ${Date.now() - waitedAt} ms on since, ` +
                       `document ${browser.visibilityState}, newer-content line ` +
                       `${screen.queryAllByText(NEWER_CONTENT_LINE).length > 0 ? "drawn" : "absent"}; ` +
                       client
