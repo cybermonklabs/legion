@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1199,8 +1200,8 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		}
 	})
 
-	// planted is slot-0 made at 0666 in a directory of its own, and an openFn whose plain opens of it
-	// fail with EACCES, as an open of another account's file its umask closed does, refused times.
+	// planted is slot-0 made at 0666 in a directory of its own, and an openFn whose first refused plain
+	// opens of it fail with EACCES, as an open of another account's file its umask closed does.
 	planted := func(t *testing.T, refused int) (string, int, openatFunc, *int) {
 		t.Helper()
 		dir, dirFD := openTestDir(t)
@@ -1214,7 +1215,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		plain := 0
 		wrapped := func(dfd int, name string, flags int, mode uint32) (int, error) {
 			if flags&unix.O_CREAT == 0 {
-				if plain++; refused < 0 || plain <= refused {
+				if plain++; plain <= refused {
 					return -1, unix.EACCES
 				}
 			}
@@ -1234,7 +1235,8 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		}
 	})
 	t.Run("a plain open refused past the bound is refused, naming the file", func(t *testing.T) {
-		path, dirFD, wrapped, _ := planted(t, -1)
+		t.Parallel()
+		path, dirFD, wrapped, _ := planted(t, math.MaxInt)
 		started := time.Now()
 		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
 		if err == nil {
@@ -1250,6 +1252,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 	})
 
 	t.Run("an existing file at another mode is refused and keeps its mode and content", func(t *testing.T) {
+		t.Parallel()
 		dir, dirFD := openTestDir(t)
 		path := filepath.Join(dir, "slot-0")
 		const body = "left at 0644\n"

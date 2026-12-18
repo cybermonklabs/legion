@@ -272,8 +272,8 @@ func shareDirAt(parentFD int, name, path string) (int, error) {
 		if err := fchmod(fd, sharedDirUnixMode); err != nil {
 			_ = unix.Close(fd)
 			return -1, fmt.Errorf("testdb: %s, a directory of the test connection slots, is mode %04o, not %04o, and this account cannot change it (%w): "+
-				"another account's test binary made it so, and this account cannot share its slots; removing it lets the next test binary make it again",
-				path, mode, sharedDirUnixMode, err)
+				"another account made it, and its own fchmod may not have run yet, so run again; if the mode stays, that account "+
+				"must set it to %04o or remove the directory", path, mode, sharedDirUnixMode, err, sharedDirUnixMode)
 		}
 	}
 	return fd, nil
@@ -583,8 +583,9 @@ type openatFunc func(dirfd int, name string, flags int, mode uint32) (int, error
 // sharedFileUnixMode before it refuses it. The binary that made the file, of this account or of
 // another, sets its mode with fchmod a moment after its O_CREAT|O_EXCL. A binary that opens the file
 // in that moment reads its mode again on the open descriptor, or, where the maker is another
-// account and the umask left the file closed to this one, tries the open again; past this bound
-// only a run that ended between the two calls, or a file planted under the name, leaves it so.
+// account and the umask left the file closed to this one, tries the open again. The bound is sized
+// for a maker that runs between its two calls; a maker that ended between them, or one held off the
+// CPU for longer, leaves the file short of that mode past it, as a file planted under the name is.
 const sharedModeWait = time.Second
 
 // sharedModePace is how often openSharedAt tries again within sharedModeWait.
@@ -593,17 +594,17 @@ const sharedModePace = 10 * time.Millisecond
 // openSharedAt opens the gate or a slot file named name under the open slot directory dirFD to
 // read and write, creating it where missing. path is name as errors print it.
 //
-// It opens an existing file without O_CREAT first, creating with O_CREAT|O_EXCL only on ENOENT
-// and retrying the plain open on EEXIST: under Linux's fs.protected_regular in a sticky 1777
-// directory, opening another account's existing file with O_CREAT fails with EACCES, whereas
-// opening it without O_CREAT succeeds. It follows no symlink (O_NOFOLLOW) and verifies via fstat
-// that the opened descriptor is a regular file. It sets sharedFileUnixMode through fchmod only on a
+// It opens an existing file without O_CREAT first, creating with O_CREAT|O_EXCL only on ENOENT and
+// retrying the plain open on EEXIST: under Linux's fs.protected_regular in a sticky 1777 directory,
+// opening another account's existing file with O_CREAT fails with EACCES, whereas opening it
+// without O_CREAT succeeds. It follows no symlink (O_NOFOLLOW), and verifies via fstat that an
+// existing file it opened is a regular file. It sets sharedFileUnixMode through fchmod only on a
 // file this call made, whatever the umask, and takes an existing file only once it opens it and
 // fstat of the opened descriptor reads that mode, within sharedModeWait, refusing it after, naming
-// it. Whoever can make a name in the directory can point it at any file, by a hard link among
-// other ways, and can remove its own link between the open and the fstat, so no check of the name
-// stands in for the mode of the opened file, which only its owner can change. So the take writes
-// only a file it made or one every account may already write.
+// it. Whoever can make a name in the directory can point it at any file, by a hard link among other
+// ways, and can remove its own link between the open and the fstat, so no check of the name stands
+// in for the mode of the opened file, which only its owner can change. So the take writes only a
+// file it made or one every account may already write.
 func openSharedAt(dirFD int, name, path string) (*os.File, error) {
 	return openSharedAtWith(dirFD, name, path, openat)
 }
@@ -624,8 +625,7 @@ func openSharedAtWith(dirFD int, name, path string, openFn openatFunc) (*os.File
 			time.Sleep(sharedModePace)
 			continue
 		case errors.Is(err, unix.EACCES):
-			return nil, fmt.Errorf("%s is closed to this account after %v: another account made it and did not "+
-				"set it to %04o (%w)", path, sharedModeWait, sharedFileUnixMode, err)
+			return nil, fmt.Errorf("%s is closed to this account after %v (%w)", path, sharedModeWait, err)
 		case !errors.Is(err, unix.ENOENT):
 			return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 		}
