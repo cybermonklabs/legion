@@ -42,6 +42,7 @@ func readArgvAndEnvironment(t *testing.T, path string) (string, []string) {
 // `legion gh` started for the read read its own from. Here the REST read meets a spent core limit,
 // and the GraphQL read, made the same way, answers private.
 func TestAVisibilityReadRunsTheGhTheCallerAnswersWithTheEnvironmentItAnswers(t *testing.T) {
+	t.Parallel()
 	bin, records := t.TempDir(), t.TempDir()
 	onPath := filepath.Join(records, "gh-on-path")
 	writeProgram(t, bin, "gh", "echo ran >> "+shQuote(onPath)+"\nexit 1\n")
@@ -117,6 +118,7 @@ func TestAVisibilityReadRunsTheGhTheCallerAnswersWithTheEnvironmentItAnswers(t *
 // OwnerNotServedError inside a longer one (ghroute.DirFor), and any other refusal.
 // No gh runs for any of them, and the GraphQL read is never asked for.
 func TestAVisibilityReadTheCallerRefusesForAnUnservedOwnerIsReadWithNoCredential(t *testing.T) {
+	t.Parallel()
 	const owners = "/var/run/invented/gh"
 	notServed := &OwnerNotServedError{Owner: "invented-org", OwnersDir: owners}
 	rename := fmt.Errorf("the configured rename invented-org/invented-repo -> moved-org/invented-repo serves invented-org/invented-repo from moved-org's gh directory, and %w; GitHub holds the repository under the name it moved to, so no other token of this bundle reaches it",

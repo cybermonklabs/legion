@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { setExpanded } from "./settled";
+import { type ClickBounds, clickBounds, setExpanded } from "./settled";
 
 /**
  * Today's issue header's Details (`web/src/features/issue/HeaderDetails.tsx`): the properties a
@@ -15,10 +15,14 @@ export function issueDetailsButton(page: Page): Locator {
 
 /** Opens Details as a reader does, by its button, unless it is open already, and answers its
  *  panel once it is drawn. Whether it is open is read once the header shows the button: the
- *  reader's choice is read from this browser as the header mounts. */
-export async function openIssueDetails(page: Page): Promise<Locator> {
+ *  reader's choice is read from this browser as the header mounts. `bounds` are the click
+ *  helpers' (`e2e/settled.ts`), the suite's unless the caller passes others. */
+export async function openIssueDetails(
+  page: Page,
+  bounds: ClickBounds = clickBounds
+): Promise<Locator> {
   const button = issueDetailsButton(page);
-  await setExpanded("the issue header's Details", button, "open");
+  await setExpanded("the issue header's Details", button, "open", button, bounds);
   const panel = page.getByTestId("issue-header").getByTestId("issue-details");
   await expect(panel).toBeVisible();
   return panel;
