@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -162,7 +163,11 @@ func TestProxyCacheRevalidatesAndDoesNotCountA304(t *testing.T) {
 	var validators []string
 	fake.read = func(w http.ResponseWriter, r *http.Request) {
 		validators = append(validators, r.Header.Get("If-None-Match"))
+		// GitHub names the window that charged the call on every answer (INFRA-3663, decision I2:
+		// an answer that names no reset opens no window, so it would count in none).
 		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-RateLimit-Used", "1")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(time.Hour).Unix(), 10))
 		if r.Header.Get("If-None-Match") == `W/"pull-1"` {
 			// Deliberately no ETag or Content-Type specific to the representation on 304.
 			w.WriteHeader(http.StatusNotModified)

@@ -33,8 +33,9 @@ func near(a, b time.Time) bool {
 // answer named, idle or not, where it is not zero and lies more than ResetDrift from every
 // window's reset, so a counter no window holds (an idle installation, or a client with no Counter)
 // keeps the reset its reading read. These replace the resets held before; each keeps the tried mark
-// of a reset held before within ResetDrift of it, so a reset whose header drifts asks for no second
-// last-minute line, and each whose last minute holds at is marked tried.
+// of the reset held before that lies nearest it, within ResetDrift, so a reset whose header drifts
+// asks for no second last-minute line while another window's reset a few minutes away keeps its
+// own mark, and each whose last minute holds at is marked tried.
 func (r *Resets) Read(windows []Bucket, own, at time.Time) {
 	resets := make([]time.Time, 0, len(windows)+1)
 	for _, window := range windows {
@@ -47,7 +48,13 @@ func (r *Resets) Read(windows []Bucket, own, at time.Time) {
 	}
 	held := make([]heldReset, 0, len(resets))
 	for _, reset := range resets {
-		tried := slices.ContainsFunc(r.held, func(before heldReset) bool { return before.tried && near(before.at, reset) })
+		var tried bool
+		nearest := ResetDrift + 1
+		for _, before := range r.held {
+			if distance := before.at.Sub(reset).Abs(); distance <= ResetDrift && distance < nearest {
+				nearest, tried = distance, before.tried
+			}
+		}
 		held = append(held, heldReset{at: reset, tried: tried || InLastMinute(at, reset)})
 	}
 	r.held = held
