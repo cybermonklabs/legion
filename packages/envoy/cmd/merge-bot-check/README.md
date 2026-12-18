@@ -167,9 +167,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   to the tested tree: its last commit's tree, the staging commit's tree and the tree of the
   staging's last push's run are one. A group the bot stopped part way is judged on that run's
   failed targets alone, since its tree held each merged member, and the report names it partial
-  with its merged members. Where any merge the bot counts as its own has no readable evidence, the
-  week's failed-test rule is UNKNOWN, naming the staging, its merges and the reason, and the waits,
-  the floor, the backlog and the cancellation rule are still judged and reported. Failed targets of
+  with its merged members. Where any merge the bot counts as its own has no readable evidence (its
+  staging run, jobs, failed-target files, trees or the main records cannot be read), the week's
+  failed-test rule is UNKNOWN, naming the staging, its merges and the reason; the collection goes
+  on, and the waits, the floor, the backlog and the cancellation rule are still judged and reported. Failed targets of
   the run must occur at the same input key in the complete main record selected at the last merge's
   time, else the check fails naming the last commit or the run, the staging and its merged pull
   requests. Evidence never comes from a later descendant.

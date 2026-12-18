@@ -318,9 +318,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	// pullsCalls counts the commits read through GET /repos/{repo}/commits/{sha}/pulls, and
 	// pullsFail, when set, is a commit that route answers 502. stackReads counts the stacks read
 	// through GraphQL, and stackUnread, when set, makes GraphQL answer an error for #4's.
+	// evidenceFails, when set, makes the staging run 201 answer 404.
 	var pullsCalls, stackReads atomic.Int64
 	var pullsFail atomic.Pointer[string]
-	var stackUnread atomic.Bool
+	var stackUnread, evidenceFails atomic.Bool
 	// #1's merge was intended the evening before it was confirmed, so the journal serves its unit on
 	// both days and the collection keeps it once.
 	fixture.Journal[0].IntendedAt = fixture.Journal[0].IntendedAt.Add(-8 * time.Hour)
@@ -517,6 +518,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		case path == "/repos/acme/widgets/actions/runs/700":
 			_, _ = fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
 		case path == "/repos/acme/widgets/actions/runs/201/attempts/1":
+			if evidenceFails.Load() {
+				http.NotFound(w, r)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
 		case path == "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
 			jobs := fixture.Landed[0].Evidence.Jobs
@@ -694,6 +699,24 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Fatalf("#4's stack unread: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	stackUnread.Store(false)
+	// A landing whose staging run cannot be read (HTTP 404) leaves the week's failed-test rule
+	// UNKNOWN naming it, and the collection goes on: the median, the floor, the backlog and the
+	// cancellations are judged and printed still.
+	evidenceFails.Store(true)
+	search.fresh()
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 ||
+		!strings.Contains(stderr.String(), "UNKNOWN: the week's failed-test rule is UNKNOWN: staging "+fixture.Stagings[0].ID+"'s merges #1, #2, #3 have no readable evidence: ") ||
+		!strings.Contains(stderr.String(), "/actions/runs/201/attempts/1: HTTP 404") || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("staging run 201 unreadable: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	for _, want := range []string{"top-ranked 10%: ", "merges a day: ", "ready and not merged: ", "group runs cancelled: "} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("staging run 201 unreadable: stdout %s; want %q still printed", &stdout, want)
+		}
+	}
+	evidenceFails.Store(false)
 	// GitHub's merged search lists #3 in the window while its own facts give no merge time in it:
 	// merged_at null, or an hour before the window. Each is UNKNOWN naming #3, never a verdict
 	// that drops it or reads it as not merged.

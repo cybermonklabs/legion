@@ -420,6 +420,9 @@ type landedRecord struct {
 	Evidence     runEvidence         `json:"evidence"`
 	EvidenceTree string              `json:"evidence_tree"`
 	Publications []recordPublication `json:"publications"`
+	// ReadError says why the collection could not read this landing's evidence or main record;
+	// checkGoal reads the week's failed-test rule UNKNOWN naming it.
+	ReadError string `json:"read_error,omitempty"`
 	// Later runs are retained for diagnosis. They never replace exact-tree evidence.
 	Descendants []runEvidence `json:"descendants,omitempty"`
 }

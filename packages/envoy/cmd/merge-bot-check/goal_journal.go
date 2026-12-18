@@ -230,6 +230,9 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		case !ok:
 			weekUnknown("no landed record holds that staging")
 			continue
+		case land.ReadError != "":
+			weekUnknown("%s", land.ReadError)
+			continue
 		case land.Commit != landing.last.MergeCommitSHA || !land.MergedAt.Equal(*landing.last.MergedAt):
 			weekUnknown("its landed record names commit %s at %s, not its last merge %s at %s", land.Commit, land.MergedAt.UTC().Format(time.RFC3339), landing.last.MergeCommitSHA, landing.last.MergedAt.UTC().Format(time.RFC3339))
 			continue

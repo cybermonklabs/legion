@@ -310,9 +310,12 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err != nil {
 		return err
 	}
-	publications, err := c.recordPublications(ctx, o.repo)
-	if err != nil {
-		return err
+	// A failure to read the main records, or a landing's evidence, is recorded on each landing it
+	// leaves unread, and the collection goes on: checkGoal reads that landing's failed-test rule
+	// UNKNOWN and judges the rest.
+	publications, pubErr := c.recordPublications(ctx, o.repo)
+	if pubErr != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 	// Each landing the merge journal links gets its evidence: the last merge's commit and tree, its
 	// staging's exact-tree evidence run and that run's tree, and the main record at the last merge.
@@ -321,44 +324,54 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	landings, _, _ := goalLandings(r)
 	for _, landing := range landings {
 		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
-		land.Tree, err = c.tree(ctx, o.repo, land.Commit)
-		if err != nil {
-			return err
-		}
-		run, err := goalStagingRun(landing.staging)
-		if err != nil {
-			return err
-		}
-		land.Evidence, err = c.evidence(ctx, o.repo, run)
-		if err != nil {
-			return err
-		}
-		land.EvidenceTree, err = c.tree(ctx, o.repo, land.Evidence.Run.HeadSHA)
-		if err != nil {
-			return err
-		}
-		land.Publications = make([]recordPublication, len(publications))
-		copy(land.Publications, publications)
-		_, err = selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
-			b, ok := recordBytes[p.ID]
-			var err error
-			if !ok {
-				b, err = c.artifactFile(ctx, o.repo, artifact{ID: p.ID, Name: "main-record", Expired: p.Expired}, "main-record.json")
-				if err == nil {
-					recordBytes[p.ID] = b
-				}
+		read := func() error {
+			if pubErr != nil {
+				return fmt.Errorf("the main records cannot be read: %w", pubErr)
 			}
-			if err == nil {
-				for i := range land.Publications {
-					if land.Publications[i].Publication.ID == p.ID {
-						land.Publications[i].Data = json.RawMessage(b)
+			var err error
+			if land.Tree, err = c.tree(ctx, o.repo, land.Commit); err != nil {
+				return err
+			}
+			run, err := goalStagingRun(landing.staging)
+			if err != nil {
+				return err
+			}
+			if land.Evidence, err = c.evidence(ctx, o.repo, run); err != nil {
+				return err
+			}
+			if land.EvidenceTree, err = c.tree(ctx, o.repo, land.Evidence.Run.HeadSHA); err != nil {
+				return err
+			}
+			land.Publications = make([]recordPublication, len(publications))
+			copy(land.Publications, publications)
+			_, err = selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
+				b, ok := recordBytes[p.ID]
+				var err error
+				if !ok {
+					b, err = c.artifactFile(ctx, o.repo, artifact{ID: p.ID, Name: "main-record", Expired: p.Expired}, "main-record.json")
+					if err == nil {
+						recordBytes[p.ID] = b
 					}
 				}
+				if err == nil {
+					for i := range land.Publications {
+						if land.Publications[i].Publication.ID == p.ID {
+							land.Publications[i].Data = json.RawMessage(b)
+						}
+					}
+				}
+				return b, err
+			})
+			if err != nil {
+				return fmt.Errorf("landed commit %s record: %w", land.Commit, err)
 			}
-			return b, err
-		})
-		if err != nil {
-			return fmt.Errorf("landed commit %s record: %w", land.Commit, err)
+			return nil
+		}
+		if err := read(); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			land.ReadError = err.Error()
 		}
 		r.Landed = append(r.Landed, land)
 	}
