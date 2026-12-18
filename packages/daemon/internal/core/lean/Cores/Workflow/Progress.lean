@@ -269,12 +269,23 @@ def OneMerge (s : State) : Prop :=
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
 `Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
-by the obligation table, whose subject holds no generation (`corerun/workflowcore/owed.go:24-60`), and a re-admission
-keeps the old generation's owes and open runs (`admit/admit.go:2234-2420`): such a state is outside this contract, and
-`ProgressEvents.lean` shows the start it withdraws. -/
+by the obligation table, whose subject holds no generation (`corerun/workflowcore/owed.go:24-60`). A re-admission
+carries the old generation's open runs and owes into the new generation, or ends them (LEGION 2026-12-18 22:40Z,
+OwesApart (a), remap form; `carriedRuns`, `carriedOwes` in `Fact.lean`), so it keeps this clause
+(`owesApart_of_carried`); the copy before that ruling kept them apart and stalled (`Faults/ProgressReadmitOwes.lean`). -/
 def OwesApart (s : State) : Prop :=
   ∀ o ∈ s.owed, ∀ r ∈ s.openRuns, r.task = o.task → r.role = o.role → r.entry = o.entry → 0 < r.entry →
     r.place = o.place ∧ r.generation = s.generation
+
+/-- **A re-admission keeps owes and open runs apart**: where a state's open runs and owes are the ones a re-admission
+carries (`carriedRuns`, `carriedOwes`) and its task ids are distinct, `OwesApart` holds of it. -/
+theorem owesApart_of_carried (s' : State) (rs : List OpenRun) (os : List Owed)
+    (hr : s'.openRuns = carriedRuns s' rs) (ho : s'.owed = carriedOwes s' os) (hnd : (s'.tasks.map (·.id)).Nodup) :
+    OwesApart s' := by
+  intro o hoo r hrr ht _ _ _
+  rw [ho] at hoo
+  rw [hr] at hrr
+  exact carried_apart s' os rs hnd o hoo r hrr ht
 
 /-- Every positive entry of an open run, and every owed entry, is at most its role's highest entry the state reads: the
 highest of the current generation's runs (`highestEntry`) or of the role's entries over every generation (`roleEntry`;
