@@ -269,6 +269,37 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
+# The observation builds the delivery-outcome, relay-move and barrier tests ask cmdtest for
+# (listenertest.Build with listenertest.ObservationTag). The tag compiles
+# observation_hooks_control.go into the listener, beside the store wait those tests set.
+_OBSERVATION_DEFS = {
+    "observation": [("main.storeRequestWaitBuild", "150s")],
+    "observation_role_keep": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.roleKeepWindowBuild", "20s"),
+    ],
+}
+
+# keep
+go_binary(
+    name = "listener_test_observation",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_role_keep",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_role_keep"]},
+)
+
 _LISTENER_BINARIES = [
     {
         "flags": [
@@ -278,6 +309,17 @@ _LISTENER_BINARIES = [
         "path": "$(rlocationpath :listener_test_%s)" % name,
     }
     for name, defs in _LISTENER_DEFS.items()
+] + [
+    {
+        "flags": [
+            "-tags",
+            "envoy_observation_test",
+            "-ldflags",
+            " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
+        ],
+        "path": "$(rlocationpath :listener_test_%s)" % name,
+    }
+    for name, defs in _OBSERVATION_DEFS.items()
 ]
 
 go_test(
@@ -701,6 +743,8 @@ go_test(
         ":listener_test_held_bounds",  # keep
         ":listener_test_held_request_wait",  # keep
         ":listener_test_held_windows",  # keep
+        ":listener_test_observation",  # keep
+        ":listener_test_observation_role_keep",  # keep
         ":listener_test_prompt",  # keep
         ":listener_test_short_budget",  # keep
         ":listener_test_short_grant",  # keep
