@@ -194,8 +194,6 @@ bun_test(
     ],
     before = GEN_API,
     bun_args = [
-        "--preload",
-        "@legion/test-fixtures/row-deadline",
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
