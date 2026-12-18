@@ -23,10 +23,10 @@ body: |-
     than one buffer: a bash job offers its output (its newest 256 Ki characters) and each tapped
     pipe (its newest 1 MiB). The widget keeps the text it shows, its captures and its counts.
   - Under `bun test`, the plugin and marketplace path getters move a path under the home config
-    root (`~/.omp`, or the directory `PI_CONFIG_DIR` names) or `$XDG_DATA_HOME/omp`, as read when
-    the module loads, or a path whose parent directory resolves under either, to a temporary
-    directory of the test process (`bfa287e1`). Other paths, and the paths of an omp that Bun's test
-    runner does not run, such as a session's, are unchanged.
+    root (`~/.omp`, or `~/$PI_CONFIG_DIR` when `PI_CONFIG_DIR` is set) or `$XDG_DATA_HOME/omp`, as
+    read when the module loads, or a path whose parent directory resolves under either, to a
+    temporary directory of the test process (`bfa287e1`). Other paths, and the paths of an omp that
+    Bun's test runner does not run, such as a session's, are unchanged.
 
   The SQL session store's files are unchanged from the previous pin, so a deployment already on
   `18.18.6-sami.20261216-034156` needs no run of the session database's owner login (which makes a
