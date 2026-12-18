@@ -400,7 +400,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%s: first way: the stream did not deliver the message on %s again within %s: events.bus holds %d copies of it\n%s", name, message.Subject, redeliveryDeadline, copies, s.readerState(t, subjects))
+				t.Fatalf("%s: first way: events.bus holds %d copies of the message on %s %s after its publish, want 2: the stream did not deliver it again, or ClickHouse did not keep a copy it was given (the durable's deliveries and the reader's inserts below say which)\n%s", name, copies, message.Subject, redeliveryDeadline, s.readerState(t, subjects))
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
@@ -755,7 +755,7 @@ func (s *Store) readerState(t testing.TB, subjects []string) string {
 			d.name, info.Config.AckWait, info.Delivered.Consumer, info.Delivered.Stream, info.AckFloor.Consumer, info.AckFloor.Stream, info.NumAckPending, info.NumRedelivered, info.NumPending, info.NumWaiting)
 	}
 	s.exec(t, "SYSTEM FLUSH LOGS")
-	fmt.Fprintf(&state, "the reader's last inserts (start, ms, rows, outcome):\n%s\n", s.Query(t, Admin, "SELECT query_start_time_microseconds, query_duration_ms, written_rows, if(exception = '', 'ok', exception) FROM system.query_log WHERE user = "+quote(Connect.User)+" AND query_kind = 'Insert' AND type != 'QueryStart' ORDER BY query_start_time_microseconds DESC LIMIT 12"))
+	fmt.Fprintf(&state, "the reader's last inserts (start, ms, rows, blocks ClickHouse dropped as duplicates, outcome):\n%s\n", s.Query(t, Admin, "SELECT query_start_time_microseconds, query_duration_ms, written_rows, ProfileEvents['DuplicatedInsertedBlocks'], if(exception = '', 'ok', exception) FROM system.query_log WHERE user = "+quote(Connect.User)+" AND query_kind = 'Insert' AND type != 'QueryStart' ORDER BY query_start_time_microseconds DESC LIMIT 12"))
 	lines := strings.Split(strings.TrimRight(s.ReaderLog(t), "\n"), "\n")
 	fmt.Fprintf(&state, "the reader's last %d log lines:\n%s", min(len(lines), readerLogTail), strings.Join(lines[max(0, len(lines)-readerLogTail):], "\n"))
 	return state.String()
