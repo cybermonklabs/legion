@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -2189,7 +2189,7 @@
+     need(
+       copy.records.find(
+         (record) =>
+-          record.key.includes("/failed/") && record.surface !== undefined && ofKind(record)
++          record.key.includes("/failed/") && record.surface !== undefined
+       )?.surface,
+       "a failed-read surface"
+     ).turns.push({ id: "unresolved", text: "Opening the document", unread: false });

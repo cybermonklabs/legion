@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1018,7 +1018,7 @@
+   return {
+     facts: askBlockFacts(node, served),
+     kind: "ready",
+-    readOnly: isClosed || (retirement ?? readiness.admission.state) === "read_only",
++    readOnly: isClosed || readiness.admission.state === "read_only",
+     retired: retirement !== undefined,
+     rowResolution: isClosed,
+   };

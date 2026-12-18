@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/api/event-feed.ts	2026-12-17 16:48:47.130073771 +0000
++++ b/packages/dispatch/web/src/api/event-feed.ts	2026-12-17 16:48:47.132073769 +0000
+@@ -221,7 +221,6 @@
+     const queueRefresh = (targets: readonly RefreshTarget[]) => {
+       // The batch's debt holds from the event's arrival, so an answer composed before the event
+       // and landing inside the window reads as owed its refresh (`owesRefresh` with `heard`).
+-      hearRefresh(queryClient, targets);
+       // A latched whole-cache refresh subsumes every target, so there is nothing to record.
+       if (!pendingAll) {
+         pending.push(...targets);

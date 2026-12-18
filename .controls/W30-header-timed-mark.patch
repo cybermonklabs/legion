@@ -1,0 +1,30 @@
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -192,6 +192,7 @@
+   turn: ThreadTurn;
+   unread: boolean;
+ }): ReactNode {
++  const head = useInboxOpenElementTiming();
+   return (
+     <div
+       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+@@ -200,7 +201,7 @@
+       data-inbox-thread-unread={unread ? "" : undefined}
+     >
+       <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
+-        <span>
++        <span {...{ elementtiming: head }}>
+           <AgentName actor={turn.author} inline />
+           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
+           <EditedMark at={turn.edited} deleted={turn.deleted} />
+--- a/packages/dispatch/web/src/lib/browser-timing-draws.ts
++++ b/packages/dispatch/web/src/lib/browser-timing-draws.ts
+@@ -1050,7 +1050,7 @@
+         if (own(identifier)) witnesses.push(element);
+         if (inboxOpenDemanded(element)) inView.push(element);
+       }
+-      demanded = inView;
++      demanded = inView.slice(0, 1);
+       // A visible body can precede the final text that Chromium is allowed to time. A body's box
+       // can reach into view above its first line, where Chromium paints nothing of it, so a body
+       // with no element carrying the open's identifier in view counts only where any of its words
