@@ -1,6 +1,7 @@
 package githubapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -159,6 +162,55 @@ func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
 	}
 	*now = now.Add(time.Minute)
 	wantKeptPull(t, read(), "") // The rate limit did not remove the validator.
+}
+
+// holdingLimits is the shared rate-limit ledger: it holds no scope until hold is set, then holds
+// every scope for 30 seconds, as a limit another process recorded does.
+type holdingLimits struct{ hold atomic.Bool }
+
+func (l *holdingLimits) Wait(context.Context, string) (time.Duration, time.Time, error) {
+	if l.hold.Load() {
+		return 30 * time.Second, time.Now(), nil
+	}
+	return 0, time.Time{}, nil
+}
+
+func (*holdingLimits) Record(context.Context, string, time.Duration) error { return nil }
+
+func (*holdingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+// A read that a recorded rate limit holds never reaches GitHub, and it is served the kept answer
+// as a rate limit GitHub answers is; with no kept answer it stays a 503 with the held wait.
+func TestAReadARecordedRateLimitHoldsIsServedFromTheKeptAnswer(t *testing.T) {
+	limits := &holdingLimits{}
+	client, fake := newProxyRig(t, githubapp.WithLimits(limits))
+	now := time.Now()
+	cache := clockedCache(&now)
+	var reads atomic.Int32
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		w.Header().Set("ETag", keptETag)
+		answering(keptPull)(w, r)
+	}
+	wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "")
+	now = now.Add(40 * time.Second)
+	limits.hold.Store(true)
+	logged := captureProxyLog(t)
+	wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "40")
+	if n := reads.Load(); n != 1 {
+		t.Errorf("GitHub reads %d, want 1: a held read sends nothing", n)
+	}
+	warnings := logged.Lines("level=WARN")
+	if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, "dispatch: GitHub proxy served a kept answer") || !strings.Contains(warnings, "limit=") || !strings.Contains(warnings, "age_seconds=40") {
+		t.Errorf("WARN lines %q, want one kept-answer line naming the limit and an age of 40 s", warnings)
+	}
+	none := cacheRequest(client, cache, "repos/acme/web/pulls/8")
+	wantProxyError(t, none, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
+	if retry := none.Header().Get("Retry-After"); retry != "30" {
+		t.Errorf("Retry-After %q on a held read with no kept answer, want 30", retry)
+	}
 }
 
 func TestAKeptAnswerOlderThanTenMinutesIsNotServed(t *testing.T) {
