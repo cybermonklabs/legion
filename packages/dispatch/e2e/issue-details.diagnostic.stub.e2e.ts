@@ -28,10 +28,9 @@ const test = stubbed(async () => ({}));
  *  after a retry, and it ends before two click bounds and a whole probe would (3.5 s), so that
  *  probe is cut to the deadline, as the suite's 40 s cuts its 15 s probe after two 15 s clicks. The
  *  deadline stands near the top of that span, since a loaded leg only reports the clicks later,
- *  which shortens what is left after them. The click bound stays a second, so a retry still finds
- *  the control enabled half a second after the first click's bound. The probe window is half the
- *  suite's 1 s: it is the least time a probe measures silence in, and it outlasts the 250 ms
- *  Playwright takes to report a click the deadline cuts, so no probe starts after such a click. */
+ *  which shortens what is left after them. The probe window is half the suite's 1 s: it is the
+ *  least time a probe measures silence in, and it outlasts the 250 ms Playwright takes to report a
+ *  click the deadline cuts, so no probe starts after such a click. */
 const fast: ClickBounds = {
   clickActionTimeoutMs: 1_000,
   judgmentTimeoutMs: 750,
@@ -463,23 +462,25 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
   test(`${helper} keeps its post-trial deadline when a held control's retry wedges the renderer @pr`, async ({
     page,
   }, testInfo) => {
-    // The retry's click lands half a second to a second after the first click's bound, so a hold
-    // of the rest of the deadline outlasts it by half a second at least.
-    await drawDetails(page, { blockForMs: fast.postTrialTimeoutMs - fast.clickActionTimeoutMs });
+    // The retry's click lands as the retry starts, about one click bound after the trial, so a
+    // hold of the rest of the deadline and half a second outlasts it by half a second at least.
+    await drawDetails(page, {
+      blockForMs: fast.postTrialTimeoutMs - fast.clickActionTimeoutMs + 500,
+    });
     const button = page.getByRole("button", { exact: true, name: "Details" });
     const click = button.click.bind(button);
     let trialPassedAt: number | undefined;
     let attempts = 0;
     button.click = async (options) => {
       if (!options?.trial) attempts += 1;
+      // Enabled here as the retry starts, not on a page timer, so the retry's first actionability
+      // check finds it enabled rather than wherever Playwright's re-checks of a disabled control fall.
+      if (attempts === 2) await button.evaluate((element) => element.removeAttribute("disabled"));
       await click(options);
       if (!options?.trial) return;
       trialPassedAt = Date.now();
-      // Disabled until just after the first real click's bound, so only its retry lands.
-      await button.evaluate((element, enableAfterMs) => {
-        element.setAttribute("disabled", "");
-        setTimeout(() => element.removeAttribute("disabled"), enableAfterMs);
-      }, fast.clickActionTimeoutMs + 500);
+      // Disabled through the first real click, so only its retry lands.
+      await button.evaluate((element) => element.setAttribute("disabled", ""));
     };
 
     const reported =
