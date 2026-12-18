@@ -148,7 +148,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		requireCounted(t, database, keys[1], 2, 3, 1)
-		records := rig.requireEndedInTime(t, "a publish parked past the idle bound")
+		records := rig.requireEndedInTime(t, "a publish parked past the idle bound", pid)
 		parked := requireEndedByTheServer(t, records, pid, "25P03")
 		sampled := rig.sampledOf(pid)
 		if sampled == nil {
@@ -253,7 +253,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 			t.Fatal("the pass left drift once the parked attempt failed")
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
-		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
+		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound", pid)
 		parked := requireEndedByTheServer(t, records, pid, "25P04")
 		sampled := rig.sampledOf(pid)
 		if sampled == nil {
@@ -452,10 +452,13 @@ func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 // requireEndedInTime stops the sampler and fails unless every transaction the worker's batches
 // opened ended within taskTransactionBound of its start: by the worker's own records, from just
 // before its begin to just after its end, and by pg_stat_activity, from its xact_start to the
-// first sample that no longer found it, on the database's clock. It records the server's facts
-// with what it read, and answers the worker's records; the sampled transactions stay for the row
-// to read (sampledOf, the lock waits).
-func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgressTransaction {
+// first look of the sampler's loop that no longer found it, on the server's clock. The publish
+// that the row parked on backend parked is judged by the sampler alone: its own record counts the
+// park, which the test ends only once it has seen the server end the session, so a pause of this
+// process lengthens it while the server's record stays where the server put it. It records the
+// server's facts with what it read, and answers the worker's records; the sampled transactions
+// stay for the row to read (sampledOf, the lock waits).
+func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string, parked ...uint32) []*taskProgressTransaction {
 	t.Helper()
 	sampled := r.stop()
 	r.mu.Lock()
@@ -467,6 +470,9 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 	}
 	var ownLongest, sampledLongest time.Duration
 	for _, record := range records {
+		if record.phase == "publish" && slices.Contains(parked, record.pid) {
+			continue
+		}
 		lasted := record.ended.Sub(record.began)
 		ownLongest = max(ownLongest, lasted)
 		if lasted >= taskTransactionBound {
@@ -506,8 +512,8 @@ func (r *lifetimeRig) sampledOf(pid uint32) *workerTransaction {
 }
 
 // workerTransaction is one transaction of the worker's as the sampler saw it: its backend, its
-// xact_start, the database's clock at the first sample that no longer found it open (zero while
-// none has), and each wait event a sample found its backend in, as type/event.
+// xact_start, the server's clock at the first look that no longer found it open (zero while none
+// has), and each wait event a look found its backend in, as type/event.
 type workerTransaction struct {
 	pid       int64
 	xactStart time.Time
@@ -515,121 +521,157 @@ type workerTransaction struct {
 	waits     map[string]bool
 }
 
-// sampleWorkerTransactions starts reading, every millisecond on a connection of its own, the
-// transactions of database's backends named workerApplication, and answers stop, which takes one
-// more whole sample, ends the reading and answers each transaction seen, in the order first seen.
-// Each read is a statement of its own, so each reads pg_stat_activity afresh.
+// The advisory lock keys of the sampler's loop (workerSamplerFunction), in the row's own database:
+// the loop holds samplerStarted while it runs, and takes samplerStop once the test lets it go.
+const (
+	samplerLockClass = 7445
+	samplerStarted   = 1
+	samplerStop      = 2
+)
+
+// workerSamplerFunction is the sampler's loop, a function of the sampler's own session (pg_temp).
+// It takes the started lock, so the test knows that it runs, then every millisecond reads
+// pg_stat_activity afresh and keeps, for each transaction of a backend named app, its backend, its
+// xact_start, the wait events a look found it in, and the server's clock at the first look that no
+// longer found it. Once it takes the stop lock, which the test holds until it stops the sampler,
+// it looks once more and answers what it kept, in the order first seen. It also answers at
+// give_up, so a row that never stops it leaves no loop running.
+const workerSamplerFunction = `
+create function pg_temp.sample_worker_transactions(app text, class int, started int, stop int, give_up timestamptz)
+returns table(backend int, began timestamptz, ended_at timestamptz, wait_events text[])
+language plpgsql as $$
+declare
+	looked timestamptz;
+	looks bigint := 0;
+	stopping boolean := false;
+begin
+	perform pg_advisory_lock(class, started);
+	create temp table worker_transactions (
+		pid int, xact_start timestamptz, first_look bigint, ended timestamptz, waits text[] not null default '{}',
+		primary key (pid, xact_start)) on commit drop;
+	loop
+		perform pg_stat_clear_snapshot();
+		looked := clock_timestamp();
+		looks := looks + 1;
+		insert into worker_transactions as w (pid, xact_start, first_look, waits)
+		select a.pid, a.xact_start, looks,
+		       case when a.wait_event_type is null then '{}'::text[] else array[a.wait_event_type || '/' || a.wait_event] end
+		from pg_stat_activity a
+		where a.datname = current_database() and a.application_name = app and a.xact_start is not null
+		on conflict (pid, xact_start) do update set waits = w.waits || excluded.waits
+		where not excluded.waits <@ w.waits;
+		update worker_transactions w set ended = looked
+		where w.ended is null and not exists (
+			select 1 from pg_stat_activity a where a.pid = w.pid and a.xact_start = w.xact_start);
+		exit when stopping or looked > give_up;
+		stopping := pg_try_advisory_lock(class, stop);
+		perform pg_sleep(0.001);
+	end loop;
+	return query select w.pid, w.xact_start, w.ended, w.waits from worker_transactions w order by w.first_look, w.pid;
+end $$`
+
+// sampleWorkerTransactions starts the sampler's loop (workerSamplerFunction) as one statement on a
+// connection of its own, and answers stop, which lets the loop take one more whole look and
+// answers each transaction it saw, in the order first seen. The loop runs inside the server, in a
+// backend of its own, and takes each time it records from the server's clock: a pause of this test
+// process, such as a garbage collection that stops every goroutine, stops none of its looks and
+// moves none of its times, since its answer waits in the socket until the test reads it.
 func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() []*workerTransaction) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+	ctx := context.Background()
+	config := database.Pool.Config().ConnConfig
+	sampler, err := pgx.ConnectConfig(ctx, config.Copy())
 	if err != nil {
-		cancel()
 		t.Fatalf("connect the worker's sampler: %v", err)
 	}
-	// The left join answers the clock when no backend of the worker is in a transaction.
-	const query = `
-		select clock_timestamp(), a.pid, a.xact_start, coalesce(a.wait_event_type, ''), coalesce(a.wait_event, '')
-		from (select 1) as one
-		left join pg_stat_activity a
-		  on a.datname = current_database() and a.application_name = $1 and a.xact_start is not null`
-	type key struct {
-		pid   int64
-		start time.Time
+	holder, err := pgx.ConnectConfig(ctx, config.Copy())
+	if err != nil {
+		_ = sampler.Close(ctx)
+		t.Fatalf("connect the sampler's stop: %v", err)
+	}
+	closeBoth := func() {
+		_ = sampler.Close(context.Background())
+		_ = holder.Close(context.Background())
+	}
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1, $2)`, samplerLockClass, samplerStop); err != nil {
+		closeBoth()
+		t.Fatalf("hold the sampler's stop: %v", err)
+	}
+	// The loop is one statement that lasts the whole row, so no bound of the session may end it.
+	if _, err := sampler.Exec(ctx, "set statement_timeout = 0; set lock_timeout = 0; set transaction_timeout = 0; set idle_in_transaction_session_timeout = 0"); err != nil {
+		closeBoth()
+		t.Fatalf("lift the sampler's session bounds: %v", err)
+	}
+	if _, err := sampler.Exec(ctx, workerSamplerFunction); err != nil {
+		closeBoth()
+		t.Fatalf("create the sampler's loop: %v", err)
+	}
+	var giveUp *time.Time
+	if at, bounded := testwait.GiveUpAt(t); bounded {
+		giveUp = &at
 	}
 	var (
 		seen    []*workerTransaction
 		failure error
-		samples atomic.Int64
 	)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		open := map[key]*workerTransaction{}
-		ticker := time.NewTicker(time.Millisecond)
-		defer ticker.Stop()
-		for {
-			rows, err := conn.Query(ctx, query, workerApplication)
-			if err != nil {
-				if ctx.Err() == nil {
-					failure = err
-				}
-				return
-			}
-			var at time.Time
-			now := map[key]bool{}
-			for rows.Next() {
-				var pid *int64
-				var start *time.Time
-				var waitType, waitEvent string
-				if err := rows.Scan(&at, &pid, &start, &waitType, &waitEvent); err != nil {
-					rows.Close()
-					if ctx.Err() == nil {
-						failure = err
-					}
-					return
-				}
-				if pid == nil || start == nil {
-					continue
-				}
-				k := key{pid: *pid, start: *start}
-				now[k] = true
-				transaction := open[k]
-				if transaction == nil {
-					transaction = &workerTransaction{pid: *pid, xactStart: *start, waits: map[string]bool{}}
-					open[k] = transaction
-					seen = append(seen, transaction)
-				}
-				if waitType != "" {
-					transaction.waits[waitType+"/"+waitEvent] = true
-				}
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
-				if ctx.Err() == nil {
-					failure = err
-				}
-				return
-			}
-			for k, transaction := range open {
-				if !now[k] {
-					transaction.ended = at
-					delete(open, k)
-				}
-			}
-			samples.Add(1)
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
+		rows, err := sampler.Query(ctx, `select backend, began, ended_at, wait_events from pg_temp.sample_worker_transactions($1, $2, $3, $4, $5)`,
+			workerApplication, samplerLockClass, samplerStarted, samplerStop, giveUp)
+		if err != nil {
+			failure = err
+			return
 		}
+		defer rows.Close()
+		for rows.Next() {
+			transaction := &workerTransaction{waits: map[string]bool{}}
+			var ended *time.Time
+			var waits []string
+			if err := rows.Scan(&transaction.pid, &transaction.xactStart, &ended, &waits); err != nil {
+				failure = err
+				return
+			}
+			if ended != nil {
+				transaction.ended = *ended
+			}
+			for _, wait := range waits {
+				transaction.waits[wait] = true
+			}
+			seen = append(seen, transaction)
+		}
+		failure = rows.Err()
 	}()
+	loop := int64(sampler.PgConn().PID())
+	testwait.Until(t, "the worker's sampler to start its loop in the server", func() (bool, bool) {
+		select {
+		case <-done:
+			closeBoth()
+			t.Fatalf("the worker's sampler ended before its loop started: %v", failure)
+		default:
+		}
+		var started bool
+		if err := holder.QueryRow(ctx, `select exists(select 1 from pg_locks where locktype = 'advisory' and pid = $1
+			and classid = $2 and objid = $3 and objsubid = 2 and granted)`, loop, samplerLockClass, samplerStarted).Scan(&started); err != nil {
+			t.Fatalf("read whether the sampler's loop runs: %v", err)
+		}
+		return started, started
+	})
 	var once sync.Once
 	end := func() {
-		cancel()
+		if _, err := holder.Exec(context.Background(), `select pg_advisory_unlock($1, $2)`, samplerLockClass, samplerStop); err != nil {
+			// The loop ends at its give-up even so; the error is the row's to report.
+			<-done
+			closeBoth()
+			failure = errors.Join(failure, fmt.Errorf("let the sampler's loop stop: %w", err))
+			return
+		}
 		<-done
-		_ = conn.Close(context.Background())
+		closeBoth()
 	}
 	testcleanup.Add(t, func() { once.Do(end) })
 	return func() []*workerTransaction {
 		t.Helper()
-		// Two more samples, so one began after this call: a transaction that ended before it is
-		// found ended.
-		from := samples.Load()
-		select {
-		case <-done:
-		default:
-			testwait.Until(t, "the worker's sampler to take one more whole sample", func() (int64, bool) {
-				select {
-				case <-done:
-					return 0, true
-				default:
-				}
-				taken := samples.Load()
-				return taken, taken >= from+2
-			})
-		}
 		once.Do(end)
 		if failure != nil {
 			t.Fatalf("sample the worker's transactions: %v", failure)
