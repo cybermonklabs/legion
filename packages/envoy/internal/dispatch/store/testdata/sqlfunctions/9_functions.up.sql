@@ -36,3 +36,40 @@ begin
   perform id from things for key share;
 end;
 $body$;
+
+create function execute_writer() returns void language plpgsql as $$
+begin
+  execute format('insert into things values (%s)', 1);
+end;
+$$;
+
+create function cursor_execute_writer() returns void language plpgsql as $$
+declare
+  c refcursor;
+begin
+  open c for execute 'delete from things returning id';
+end;
+$$;
+
+create function cursor_insert_writer() returns void language plpgsql as $$
+declare
+  c refcursor;
+begin
+  open c for insert into things values (3) returning id;
+end;
+$$;
+
+create function cursor_row_locker() returns void language plpgsql as $$
+declare
+  c refcursor;
+begin
+  open c for select id from things for update;
+end;
+$$;
+
+create function row_setter() returns trigger language plpgsql as $$
+begin
+  new.id := 1;
+  return new;
+end;
+$$;

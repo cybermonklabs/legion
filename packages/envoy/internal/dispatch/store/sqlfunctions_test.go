@@ -38,18 +38,25 @@ func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]Class{
-		"tagged_writer":     Write,
-		"atomic_writer":     Write,
-		"overloaded":        Write,
-		"perform_writer":    Write,
-		"calling_writer":    Write,
-		"direct_locker":     Lock,
-		"perform_locker":    Lock,
-		"transitive_locker": Lock,
-		"write_over_lock":   Write,
+		"tagged_writer":         Write,
+		"atomic_writer":         Write,
+		"removed":               Read,
+		"replaced":              Read,
+		"overloaded":            Write,
+		"perform_writer":        Write,
+		"calling_writer":        Write,
+		"direct_locker":         Lock,
+		"perform_locker":        Lock,
+		"transitive_locker":     Lock,
+		"write_over_lock":       Write,
+		"execute_writer":        Write,
+		"cursor_execute_writer": Write,
+		"cursor_insert_writer":  Write,
+		"cursor_row_locker":     Lock,
+		"row_setter":            Read,
 	}
 	if !maps.Equal(got, want) {
-		t.Errorf("fixture functions: got %v, want %v (including the $body$ writer tagged_writer)", got, want)
+		t.Errorf("fixture functions: got %v, want %v (including the $body$ writer tagged_writer, the writes through EXECUTE and a cursor's query, and the trigger that only sets its own row)", got, want)
 	}
 	for _, sql := range []string{"select overloaded(1)", "select public.overloaded('one'::text)"} {
 		if class := sqlclass.Inspect(sql, func(name string) Class { return got[name] }, nil).Class; class != Write {

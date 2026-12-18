@@ -121,8 +121,8 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 The `BEGIN ATOMIC … END` body of `CREATE FUNCTION` or `CREATE PROCEDURE` stays inside one schema write, and transaction-control SQL after that definition is refused.
 A write confined to `request_keys`, `request_key_steps` and `doc_conditional_edit_queue` is bookkeeping unless it calls a writing function.
 After editing a migration that creates, replaces or drops a SQL function, run `go generate ./internal/dispatch/store` from `packages/envoy` and include the generated file.
-The generated list uses the migrations' apply order and treats a call as writing if any overload writes.
-A trigger on one of those three tables runs only a function that list does not class as writing, and no other table's foreign key to them writes on their update or delete, so a bookkeeping write changes no other table.
+The generated list uses the migrations' apply order and treats a call as writing if any overload writes; in a PL/pgSQL body it reads each command, a string run by `EXECUTE` and a cursor's query after `FOR` included.
+A trigger on one of those three tables runs only a function that the migrations define and that does not write (a built-in or an extension's function counts as writing), and no other table's foreign key to them writes on their update or delete, so a bookkeeping write changes no other table.
 
 `Pool.Begin`, `Pool.BeginTx` and `BeginOn` return the same `pgx.Tx` wrapper.
 It records writes in the active savepoint, keeps them on release, and drops them on rollback.

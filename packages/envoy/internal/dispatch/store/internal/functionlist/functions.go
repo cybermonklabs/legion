@@ -27,7 +27,8 @@ type effects struct {
 // Read applies CREATE, CREATE OR REPLACE and DROP in the same order as boot. It then
 // propagates effects through calls, joining all overloads of each unqualified name.
 // It classifies function bodies, using the migration lexer for definitions and PL/pgSQL bodies
-// and the statement classifier for SQL bodies.
+// and the statement classifier for SQL bodies. The result holds every function the migrations
+// define: one that neither writes nor locks is Read, and a name it lacks is no migration's.
 func Read(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, dir)
 	if err != nil {
@@ -40,6 +41,9 @@ func Read(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
 		}
 	}
 	classes := make(map[string]sqlclass.Class)
+	for sig := range definitions {
+		classes[sig.name] = sqlclass.Read
+	}
 	for changed := true; changed; {
 		changed = false
 		for sig, body := range definitions {
@@ -412,7 +416,7 @@ func readBody(body, language string) (effects, error) {
 			}
 			if !list[i].Word || i > 0 && !(t.raw(i-1) == ";" || t.word(i-1, "begin") ||
 				t.word(i-1, "then") || t.word(i-1, "else") || t.word(i-1, "loop") ||
-				t.word(i-1, "query") || t.word(i-1, "in")) {
+				t.word(i-1, "query") || t.word(i-1, "in") || t.word(i-1, "for") && cursorQuery(name)) {
 				continue
 			}
 			switch name {
@@ -429,4 +433,15 @@ func readBody(body, language string) (effects, error) {
 		fx.class = sqlclass.Write
 	}
 	return fx, nil
+}
+
+// cursorQuery reports whether name, the word after FOR, starts a cursor's query, as in OPEN c FOR
+// EXECUTE ... or OPEN c FOR INSERT ... RETURNING. UPDATE, SHARE, NO and KEY after FOR start a row-lock
+// clause, and any other word is a loop variable.
+func cursorQuery(name string) bool {
+	switch name {
+	case "execute", "select", "with", "insert", "delete", "merge":
+		return true
+	}
+	return false
 }
