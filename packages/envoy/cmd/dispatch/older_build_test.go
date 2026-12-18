@@ -121,11 +121,16 @@ func migrateStoreToANewerVersion(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
-// buildAtNewerVersion builds this tree's envoy-dispatch with an embedded blocks.json one schema
-// version ahead and declaring the typed block newer at that version, as the release introducing it
-// would ship it. The change is a Go overlay of the one file, so the tree itself is not touched.
+// buildAtNewerVersion is this tree's envoy-dispatch with an embedded blocks.json one schema version
+// ahead and declaring the typed block newer at that version, as the release introducing it would
+// ship it. The change is a Go overlay of the one file, so the tree itself is not touched: Bazel's
+// envoy-dispatch-newer (checkoutBuildsEnv), or under go test a cmdtest build with the overlay
+// writeNewerBuildCommand writes.
 func buildAtNewerVersion(t *testing.T) string {
 	t.Helper()
+	if binary, declared := declaredCheckoutBuild(t, "envoy-dispatch-newer"); declared {
+		return binary
+	}
 	command, err := newerBuildCommand()
 	if err != nil {
 		t.Fatal(err)
@@ -159,9 +164,9 @@ func newerBuildCommand() (cmdtest.Command, error) {
 	return newerBuildOverlay.command, newerBuildOverlay.err
 }
 
-// writeNewerBuildCommand writes the replacement manifest and Go overlay into dir. The overlay's
-// key is the file in the checkout, where cmdtest's go build reads it (under Bazel the working
-// directory is the runfiles tree, whose path no build reads: testcheckout).
+// writeNewerBuildCommand writes the replacement manifest and Go overlay into dir, for a go test run
+// (checkout-builds.sh raises the manifest the same way for Bazel's build). The overlay's key is the
+// file in the checkout, where cmdtest's go build reads it.
 func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
 	var empty cmdtest.Command
 	checkout, err := testcheckout.Find()
