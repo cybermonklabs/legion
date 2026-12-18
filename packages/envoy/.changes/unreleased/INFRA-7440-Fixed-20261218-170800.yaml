@@ -9,7 +9,9 @@ body: |-
   unresolved.
   Under such a manifest the reviewer's model call on a text that a decision block holds now reads
   the part of its document around that block, of whichever type waits, where it read the
-  document's start because it looked for an `ask` block alone.
+  document's start because it looked for an `ask` block alone. The load test's replay reads the
+  ids of question blocks as the server's parser reads them, and compares served texts without the
+  server attributes of each such block's own type.
 time: 2026-12-18T17:08:00Z
 custom:
     Issue: INFRA-7440

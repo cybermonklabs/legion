@@ -483,7 +483,7 @@ func stripAnswers(text string, ids map[string]bool) string {
 	if len(ids) == 0 {
 		return text
 	}
-	return rewriteAskDirectives(text, func(id string, attrs *pmdoc.BlockValues) bool {
+	return rewriteAskDirectives(text, func(_, id string, attrs *pmdoc.BlockValues) bool {
 		if !ids[id] {
 			return false
 		}
@@ -496,14 +496,14 @@ func stripAnswers(text string, ids map[string]bool) string {
 	})
 }
 
-// servedText is markdown as the text route serves it: every ask block's directive without a
-// server-owned attribute. Two texts that agree so are the same document whatever
-// state each wrote into its ask blocks; the answers are compared apart, as the asks' nodes hold
-// them (servedAnswers).
+// servedText is markdown as the text route serves it: every directive of a block of a type that
+// waits on a person without a server-owned attribute of its type. Two texts that agree so are the
+// same document whatever state each wrote into its ask blocks; the answers are compared apart, as
+// the asks' nodes hold them (servedAnswers).
 func servedText(markdown string) string {
-	return rewriteAskDirectives(markdown, func(_ string, attrs *pmdoc.BlockValues) bool {
+	return rewriteAskDirectives(markdown, func(kind, _ string, attrs *pmdoc.BlockValues) bool {
 		changed := false
-		for _, name := range pmdoc.ServerAttributes("ask") {
+		for _, name := range pmdoc.ServerAttributes(kind) {
 			if _, present := (*attrs)[name]; present {
 				delete(*attrs, name)
 				changed = true
@@ -531,23 +531,20 @@ func waitingOpener(line string) (kind string, attrs pmdoc.BlockValues, opener st
 	return kind, attrs, opener, start, true
 }
 
-// askBlockIDs are the block ids of the openers in markdown of the blocks of a type that waits on a
-// person (waitingOpener).
+// askBlockIDs are the block ids of markdown's question blocks, the blocks of a type that waits on
+// a person that the server's parser opens (pmdoc.QuestionBlocks).
 func askBlockIDs(markdown string) []string {
-	var ids []string
-	for _, line := range strings.Split(markdown, "\n") {
-		if _, attrs, _, _, ok := waitingOpener(line); ok {
-			if id, _ := attrs[pmdoc.BlockIDAttr].(string); id != "" {
-				ids = append(ids, id)
-			}
-		}
+	blocks := pmdoc.QuestionBlocks(markdown)
+	ids := make([]string, len(blocks))
+	for i, block := range blocks {
+		ids[i] = block.ID
 	}
 	return ids
 }
 
 // rewriteAskDirectives rewrites the attributes of the opener of a block of a type that waits on a
-// person (waitingOpener), an ask, only when rewrite changes them.
-func rewriteAskDirectives(text string, rewrite func(id string, attrs *pmdoc.BlockValues) bool) string {
+// person (waitingOpener), an ask, only when rewrite, given the block's type and id, changes them.
+func rewriteAskDirectives(text string, rewrite func(kind, id string, attrs *pmdoc.BlockValues) bool) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		kind, attrs, opener, start, ok := waitingOpener(line)
@@ -555,7 +552,7 @@ func rewriteAskDirectives(text string, rewrite func(id string, attrs *pmdoc.Bloc
 			continue
 		}
 		id, _ := attrs[pmdoc.BlockIDAttr].(string)
-		if rewrite(id, &attrs) {
+		if rewrite(kind, id, &attrs) {
 			brace := strings.IndexByte(opener, '{')
 			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
 		}
