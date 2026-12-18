@@ -406,6 +406,60 @@ func (r liveRun) roundsLogged(fail func(string, ...any)) {
 	}
 }
 
+// reportLines reports what the run records beside its conditions, and gates nothing: each round's
+// counts, first SQLSTATE and first error; the run's last Credentials authentication failed record
+// for the login; and the first round's end set against the start of setup, with the login's
+// connection authorized records inside the first round. Those records name no pooler, and a
+// round's query reuses a server connection where the pool holds one.
+func (r liveRun) reportLines() []string {
+	var lines []string
+	for i, line := range r.roundLines {
+		fields := roundFields(line)
+		_, firstError, _ := strings.Cut(line, " first_error=")
+		lines = append(lines, fmt.Sprintf("round n=%d completed=%s failed=%s server_login_failing=%s first_sqlstate=%s first_error=%s",
+			i+1, fields["completed"], fields["failed"], fields["server_login_failing"], fields["first_sqlstate"], firstError))
+	}
+	last := "none"
+	if n := len(r.refusals); n > 0 {
+		last = liveStamp(r.refusals[n-1])
+	}
+	lines = append(lines, fmt.Sprintf("last_credentials_refusal=%s refusals=%d", last, len(r.refusals)))
+	if len(r.roundLines) == 0 {
+		return lines
+	}
+	fields := roundFields(r.roundLines[0])
+	started, startErr := time.Parse(time.RFC3339Nano, fields["started"])
+	elapsed, durationErr := time.ParseDuration(fields["duration"])
+	if startErr != nil || durationErr != nil {
+		return append(lines, "first_round unreadable: "+r.roundLines[0])
+	}
+	ended := started.Add(elapsed)
+	type birth struct {
+		at  time.Time
+		pid int32
+	}
+	var births []birth
+	for pid, records := range r.births {
+		for _, at := range records {
+			if !at.Before(started.Add(-liveSkew)) && !at.After(ended.Add(liveSkew)) {
+				births = append(births, birth{at, pid})
+			}
+		}
+	}
+	slices.SortFunc(births, func(a, b birth) int {
+		if c := a.at.Compare(b.at); c != 0 {
+			return c
+		}
+		return int(a.pid) - int(b.pid)
+	})
+	lines = append(lines, fmt.Sprintf("first_round started=%s ended=%s setup_start=%s ended_before_setup_by=%s server_login_failing=%s first_sqlstate=%s connection_authorized=%d",
+		liveStamp(started), liveStamp(ended), liveStamp(r.setupStart), r.setupStart.Sub(ended), fields["server_login_failing"], fields["first_sqlstate"], len(births)))
+	for _, b := range births {
+		lines = append(lines, fmt.Sprintf("first_round_connection_authorized at=%s pid=%d", liveStamp(b.at), b.pid))
+	}
+	return lines
+}
+
 func TestLiveEvidenceDatesEachLineByItsOwnTimeForTheLoginAlone(t *testing.T) {
 	const login, database = "sessions@project.iam", "sessions"
 	at := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
@@ -513,7 +567,7 @@ func liveTestRun(t *testing.T, mode string) liveRun {
 	case "rounds":
 		for i := range 3 {
 			began := start.Add(time.Duration(i) * 50 * time.Minute)
-			r.roundLines = append(r.roundLines, fmt.Sprintf("sessionproxy: sign-in round instance=p:r:i started=%s token_expiry=%s token_life=1h0m0s completed=32 failed=0 duration=1s result=complete first_error=\"\"", began.Format(time.RFC3339Nano), began.Add(time.Hour).Format(time.RFC3339Nano)))
+			r.roundLines = append(r.roundLines, fmt.Sprintf("sessionproxy: sign-in round instance=p:r:i started=%s token_expiry=%s token_life=1h0m0s completed=32 failed=0 server_login_failing=0 first_sqlstate=none duration=1s result=complete first_error=\"\"", began.Format(time.RFC3339Nano), began.Add(time.Hour).Format(time.RFC3339Nano)))
 		}
 	case "control":
 		refused := &r.clients[5].samples[len(r.clients[5].samples)-9]
@@ -582,7 +636,7 @@ func TestLiveVerdictHoldsEachConditionOfTheRunWithRounds(t *testing.T) {
 			r.roundLines = r.roundLines[:0]
 			for i := range 3 {
 				began := r.start.Add(time.Duration(i) * time.Second)
-				r.roundLines = append(r.roundLines, fmt.Sprintf("sessionproxy: sign-in round instance=p:r:i started=%s token_expiry=%s token_life=1h0m0s completed=32 failed=0 duration=1s result=complete first_error=\"\"", began.Format(time.RFC3339Nano), r.start.Add(time.Hour).Format(time.RFC3339Nano)))
+				r.roundLines = append(r.roundLines, fmt.Sprintf("sessionproxy: sign-in round instance=p:r:i started=%s token_expiry=%s token_life=1h0m0s completed=32 failed=0 server_login_failing=0 first_sqlstate=none duration=1s result=complete first_error=\"\"", began.Format(time.RFC3339Nano), r.start.Add(time.Hour).Format(time.RFC3339Nano)))
 			}
 		},
 	} {
@@ -678,5 +732,35 @@ func TestLivePreflightGatesOnTheLogReadsThatDateItsBackends(t *testing.T) {
 		if failures := r.verdict(); len(failures) == 0 {
 			t.Errorf("accepted a preflight with %s", name)
 		}
+	}
+}
+
+func TestLiveReportSetsTheFirstRoundAgainstSetupAndNamesTheLastRefusal(t *testing.T) {
+	r := liveTestRun(t, "rounds")
+	// liveTestRun's first round runs for a second from Start.
+	r.births[500] = []time.Time{r.start.Add(500 * time.Millisecond)}
+	r.births[501] = []time.Time{r.start.Add(time.Minute)}
+	r.refusals = []time.Time{r.start.Add(100 * time.Minute), r.start.Add(101 * time.Minute)}
+	r.roundLines[0] = strings.Replace(r.roundLines[0], "failed=0 server_login_failing=0 first_sqlstate=none", "failed=2 server_login_failing=1 first_sqlstate=08P01", 1)
+	r.roundLines[0] = strings.Replace(r.roundLines[0], `first_error=""`, `first_error="PostgreSQL ErrorResponse to the query"`, 1)
+	report := strings.Join(r.reportLines(), "\n")
+	for _, want := range []string{
+		`round n=1 completed=32 failed=2 server_login_failing=1 first_sqlstate=08P01 first_error="PostgreSQL ErrorResponse to the query"`,
+		`round n=3 completed=32 failed=0 server_login_failing=0 first_sqlstate=none first_error=""`,
+		"last_credentials_refusal=" + liveStamp(r.start.Add(101*time.Minute)) + " refusals=2",
+		"first_round started=" + liveStamp(r.start) + " ended=" + liveStamp(r.start.Add(time.Second)) + " setup_start=" + liveStamp(r.setupStart) +
+			" ended_before_setup_by=11m59s server_login_failing=1 first_sqlstate=08P01 connection_authorized=1",
+		"first_round_connection_authorized at=" + liveStamp(r.start.Add(500*time.Millisecond)) + " pid=500",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report lacks %q:\n%s", want, report)
+		}
+	}
+	if strings.Contains(report, "pid=501") {
+		t.Errorf("report names a record from after the first round:\n%s", report)
+	}
+	control := liveTestRun(t, "control")
+	if lines := control.reportLines(); len(lines) != 1 || lines[0] != "last_credentials_refusal="+liveStamp(control.refusals[0])+" refusals=1" {
+		t.Errorf("control report = %q, want only its last refusal", lines)
 	}
 }

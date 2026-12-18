@@ -10,9 +10,9 @@
 // connection with automatic IAM database authentication and copies bytes both ways.
 //
 // Client traffic stays a plain bidirectional copy; it is never reconnected or replayed.
-// Separate startup handshakes refresh pooled IAM credentials at each new login token.
-// Only those handshakes read the PostgreSQL protocol. The login token travels in the
-// connector's ephemeral-certificate exchange, never in a startup packet.
+// Separate sign-ins, each a startup and one SELECT 1, refresh pooled IAM credentials at each
+// new login token. Only those sign-ins speak the PostgreSQL protocol. The login token travels
+// in the connector's ephemeral-certificate exchange, never in a startup packet.
 package sessionproxy
 
 import (

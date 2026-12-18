@@ -129,11 +129,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - The daemon module's `internal/testsessionproxy` serves the local peers that launcher and session proxy tests use with the real Cloud SQL connector.
   `UsePodCredentials` and `PodCredentialsServedBy` write generated service-account ADC credentials whose token endpoint belongs to the test; `IAMCredentials` records the impersonated account, scopes and authorization of each mint.
   `AdminAPI` signs the connector's actual public key and associates each issued certificate with its login token.
-  `Instance` verifies mutual TLS, reads PostgreSQL startup principals, serves scripted startup replies and counts completed `Terminate` messages.
+  `Instance` verifies mutual TLS, reads PostgreSQL startup principals, serves scripted startup and query replies, answers `SELECT 1` with its row and counts completed `Terminate` messages.
   Its caller supplies the listener and expected principal: launcher tests bind a test-owned loopback address on Cloud SQL's fixed port 3307, while session proxy tests redirect instance dials to an ephemeral listener.
-  `Snapshot` returns the received user, database, application and certificate token, so assertions need not infer a principal from a client URL.
+  `Snapshot` returns the received user, database, application and certificate token, and whether the connection's `SELECT 1` was answered, so assertions need not infer a principal from a client URL.
   A wrong principal still receives the success replies, so a mapping regression fails without spending the production round's retry budget.
-  `SetScript` changes startup replies under the fixture's lock, including while a round runs.
+  `SetScript` changes startup and query replies under the fixture's lock, including while a round runs.
   `StopServing` uses `Shutdown` before `Close` for fake HTTP servers whose connector clients can abandon requests.
   The package imports neither launcher nor sessionproxy, and does not choose production endpoints, configure a proxy or change connector probes.
 

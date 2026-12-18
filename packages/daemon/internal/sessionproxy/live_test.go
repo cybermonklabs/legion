@@ -221,6 +221,9 @@ func TestSessionProxyLive(t *testing.T) {
 		fmt.Println(line)
 	}
 	fmt.Printf("max_birth_after_sample_end=%s allowed=%s\n", run.maxBirthLag(), liveSkew)
+	for _, line := range run.reportLines() {
+		fmt.Println(line)
+	}
 	failures := run.verdict()
 	for i, failure := range failures {
 		if i == 50 {

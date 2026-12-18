@@ -156,7 +156,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - `internal/launcher` owns one `internal/sessionproxy` for each generation's IAM session store.
   Client traffic is forwarded unchanged.
-  The proxy refreshes pooled credentials with separate, sequential PostgreSQL startup handshakes at each new login token.
+  The proxy refreshes pooled credentials with separate, sequential PostgreSQL sign-ins at each new login token, each a startup and one `SELECT 1` that must return its row.
   Each round uses a connector certificate issued with that token and ends when the proxy closes.
 
 - Never give a test or a migration the database `OMP_SESSION_SQL_DSN_FILE` names: it is the live sessions database every pod shares.

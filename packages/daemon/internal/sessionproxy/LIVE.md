@@ -3,6 +3,7 @@
 This opt-in test runs the package's real Cloud SQL connector against an explicitly named instance with managed connection pooling.
 It impersonates the named service account, uses the instance's private address, and changes no instance or pooler settings.
 It never reads `OMP_SESSION_SQL_DSN_FILE` or session tables: each client transaction reads only `current_user` and `pg_backend_pid()`.
+Each sign-in of a round sends one `SELECT 1`, which reads no relation.
 Run it only with permission to use the chosen login and to read that instance's logs.
 
 Use a login and database whose IAM sign-ins carry no other traffic for the whole check.
@@ -93,6 +94,9 @@ The `start=` line gives that moment and the token's expiry, and each later `logi
 
 At its end the run closes its clients and the proxy, prints `closed` and `run_end`, waits 2 minutes, then reads the instance's log over `Start` to the end.
 It prints every `connection authorized` and `Credentials authentication failed` line of the login, the count of the second, each backend each client ran on with its birth set against setup and the windows, each client's first backend after each window, the distinct backends at the end of setup, which gate nothing, and the largest gap between a transaction's end and its backend's later record.
+Then it prints, gating nothing, each round's completed and failed counts, its failures whose message began `server login has been failing` (`server_login_failing`), the SQLSTATE of its first ErrorResponse (`first_sqlstate`, `none` when it had none or that code is not five characters of 0-9 and A-Z) and its first error, which never holds a server's message.
+It prints the run's last `Credentials authentication failed` record of the login, and, for the run with rounds, the first round's end set against the start of setup, with the login's `connection authorized` records inside the first round.
+Those records name no pooler: a round's query runs on a server connection that the pool already holds, where it holds one.
 A log that the run cannot read after its end prints `outcome=log-unreadable`: the run ended normally, its log conditions are decided from the independent read below, and its other conditions from its printed lines, each by the binary's rules.
 The backend report then comes from the independent read and the printed transaction lines by the same rules.
 

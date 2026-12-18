@@ -116,13 +116,17 @@ func TestSignInRoundCompletes32SequentialConnectorStartups(t *testing.T) {
 			t.Errorf("startup certificate token = %q", startup.Token)
 		}
 	}
+	if n := answeredQueries(startups); n != 32 {
+		t.Errorf("answered SELECT 1 = %d, want 32: a sign-in counts only once its query is answered", n)
+	}
 	if n := r.instance.Maximum.Load(); n != 1 {
 		t.Errorf("maximum held connector connections = %d, want 1", n)
 	}
 }
 
-func TestSignInRoundRetriesFailedDialCertificateAndStartupResponses(t *testing.T) {
-	for _, mode := range []string{"dial", "certificate", "tls-only", "error", "missing-auth", "reversed", "missing-ready", "silent"} {
+func TestSignInRoundRetriesFailedDialCertificateStartupAndQueryResponses(t *testing.T) {
+	for _, mode := range []string{"dial", "certificate", "tls-only", "error", "missing-auth", "reversed", "missing-ready", "silent",
+		"query-failing", "query-silent", "query-no-row", "query-busy"} {
 		t.Run(mode, func(t *testing.T) {
 			var issue atomic.Int64
 			r := newRoundRig(t, func(cfg *Config, r *roundRig) {
@@ -166,11 +170,74 @@ func TestSignInRoundRetriesFailedDialCertificateAndStartupResponses(t *testing.T
 					t.Errorf("wrong certificate token %q", startup.Token)
 				}
 			}
+			if n := answeredQueries(startups); n != 32 {
+				t.Errorf("answered SELECT 1 = %d, want 32: only a sign-in whose query was answered counts", n)
+			}
 			if n := r.instance.Maximum.Load(); n > 1 {
 				t.Errorf("round held %d connections", n)
 			}
 		})
 	}
+}
+
+// The round's line counts the failures that were a pooler's cached failed-login error and names
+// the SQLSTATE of the round's first ErrorResponse when that is well formed. It never holds an
+// ErrorResponse's message, which can echo a credential.
+func TestSignInRoundLineCountsCachedLoginFailuresAndHoldsNoServerMessage(t *testing.T) {
+	for _, tc := range []struct {
+		script   []string
+		failing  int
+		sqlstate string
+	}{
+		{script: []string{"query-failing", "error", "query-failing"}, failing: 2, sqlstate: "08P01"},
+		{script: []string{"error", "error-mid-message", "query-failing"}, failing: 1, sqlstate: "28000"},
+		{script: []string{"error-malformed-code", "query-failing"}, failing: 1, sqlstate: "none"},
+	} {
+		t.Run(strings.Join(tc.script, "+"), func(t *testing.T) {
+			r := newRoundRig(t, func(_ *Config, r *roundRig) { r.instance.SetScript(tc.script...) })
+			line := r.waitRounds(t, 1)[0]
+			assertCompleteRound(t, line, len(tc.script))
+			fields := roundFields(line)
+			if got := fields["server_login_failing"]; got != fmt.Sprint(tc.failing) {
+				t.Errorf("server_login_failing = %q, want %d: only an ErrorResponse whose message begins %q counts: %s", got, tc.failing, "server login has been failing", line)
+			}
+			if got := fields["first_sqlstate"]; got != tc.sqlstate {
+				t.Errorf("first_sqlstate = %q, want %q, the well-formed code of the round's first ErrorResponse or none: %s", got, tc.sqlstate, line)
+			}
+			for _, text := range []string{"server login has been failing", "cached error", "08p01"} {
+				if strings.Contains(line, text) {
+					t.Errorf("round line holds %q from an ErrorResponse: %s", text, line)
+				}
+			}
+			startups, _ := r.instance.Snapshot()
+			if n := answeredQueries(startups); n != 32 {
+				t.Errorf("answered SELECT 1 = %d, want 32", n)
+			}
+		})
+	}
+}
+
+// answeredQueries counts the startups whose SELECT 1 the fake instance answered with its row,
+// CommandComplete and an idle ReadyForQuery.
+func answeredQueries(startups []testsessionproxy.Startup) int {
+	n := 0
+	for _, startup := range startups {
+		if startup.Answered {
+			n++
+		}
+	}
+	return n
+}
+
+// roundFields reads a round line's key=value fields.
+func roundFields(line string) map[string]string {
+	fields := make(map[string]string)
+	for _, field := range strings.Fields(line) {
+		if key, value, ok := strings.Cut(field, "="); ok {
+			fields[key] = value
+		}
+	}
+	return fields
 }
 
 func roundClient(t *testing.T, p *Proxy) (net.Conn, *pgproto3.Frontend) {
@@ -200,6 +267,35 @@ func roundClient(t *testing.T, p *Proxy) (net.Conn, *pgproto3.Frontend) {
 		}
 	}
 	return conn, frontend
+}
+
+// clientSelectOne sends SELECT 1 on a client's connection and reads its answer through the
+// idle ReadyForQuery that ends it.
+func clientSelectOne(t *testing.T, frontend *pgproto3.Frontend) {
+	t.Helper()
+	frontend.Send(&pgproto3.Query{String: "SELECT 1"})
+	if err := frontend.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	completed := false
+	for {
+		message, err := frontend.Receive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch message := message.(type) {
+		case *pgproto3.RowDescription, *pgproto3.DataRow:
+		case *pgproto3.CommandComplete:
+			completed = true
+		case *pgproto3.ReadyForQuery:
+			if !completed || message.TxStatus != 'I' {
+				t.Fatalf("client's SELECT 1 ended with ReadyForQuery %q, CommandComplete read: %t", message.TxStatus, completed)
+			}
+			return
+		default:
+			t.Fatalf("client reply = %T", message)
+		}
+	}
 }
 
 func TestNewTokenRoundUsesItsOwnCertificateDespiteDelayedIssue(t *testing.T) {
@@ -247,18 +343,7 @@ func TestNewTokenRoundUsesItsOwnCertificateDespiteDelayedIssue(t *testing.T) {
 			t.Errorf("new startup before certificate issue: %+v", startup)
 		}
 	}
-	frontend.Send(&pgproto3.Query{String: "SELECT 1"})
-	if err := frontend.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if message, err := frontend.Receive(); err != nil {
-		t.Fatal(err)
-	} else if _, ok := message.(*pgproto3.CommandComplete); !ok {
-		t.Fatalf("client reply = %T", message)
-	}
-	if _, err := frontend.Receive(); err != nil {
-		t.Fatal(err)
-	}
+	clientSelectOne(t, frontend)
 	releaseAll()
 	lines := r.waitRounds(t, 2)
 	assertCompleteRound(t, lines[1], 0)
@@ -292,15 +377,7 @@ func TestClientIsServedWhileSignInRoundWaitsAndCloseCancelsIt(t *testing.T) {
 	r := newRoundRig(t, func(_ *Config, r *roundRig) { r.instance.SetScript("hold"); r.instance.Hold = release })
 	testwait.Receive(t, "round startup to be held", r.instance.Entered)
 	client, frontend := roundClient(t, r.proxy)
-	frontend.Send(&pgproto3.Query{String: "SELECT 1"})
-	if err := frontend.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if message, err := frontend.Receive(); err != nil {
-		t.Fatal(err)
-	} else if _, ok := message.(*pgproto3.CommandComplete); !ok {
-		t.Fatalf("client reply = %T", message)
-	}
+	clientSelectOne(t, frontend)
 	_ = client.Close()
 	closed := make(chan error, 1)
 	go func() { closed <- r.proxy.Close() }()
@@ -539,15 +616,7 @@ func TestShortLivedRoundTokenDoesNotRefuseAClient(t *testing.T) {
 		t.Errorf("short-lived token round = %s", line)
 	}
 	conn, frontend := roundClient(t, r.proxy)
-	frontend.Send(&pgproto3.Query{String: "SELECT 1"})
-	if err := frontend.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if message, err := frontend.Receive(); err != nil {
-		t.Fatal(err)
-	} else if _, ok := message.(*pgproto3.CommandComplete); !ok {
-		t.Fatalf("client reply = %T", message)
-	}
+	clientSelectOne(t, frontend)
 	frontend.Send(&pgproto3.Terminate{})
 	_ = frontend.Flush()
 	_ = conn.Close()

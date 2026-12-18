@@ -23,6 +23,9 @@ import (
 
 type Startup struct {
 	Token, Application, User, Database string
+	// Answered is whether the instance answered a query on this connection with SELECT 1's
+	// row, CommandComplete and an idle ReadyForQuery.
+	Answered bool
 }
 
 // The token association comes from the Admin API's actual certificate request,
@@ -159,6 +162,7 @@ func (f *Instance) serve(raw net.Conn) {
 	}
 	application := startup.Parameters["application_name"]
 	f.mu.Lock()
+	index := len(f.startups)
 	f.startups = append(f.startups, Startup{Token: token, Application: application, User: startup.Parameters["user"], Database: startup.Parameters["database"]})
 	mode := "ok"
 	if application == "" && len(f.script) > 0 {
@@ -186,6 +190,14 @@ func (f *Instance) serve(raw net.Conn) {
 		}
 	case "error":
 		backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "28000", Message: "secret-login-token"})
+		_ = backend.Flush()
+		return
+	case "error-malformed-code":
+		backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "08p01", Message: "secret-login-token"})
+		_ = backend.Flush()
+		return
+	case "error-mid-message":
+		backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "08P01", Message: "secret-login-token: server login has been failing"})
 		_ = backend.Flush()
 		return
 	case "missing-auth":
@@ -221,9 +233,7 @@ func (f *Instance) serve(raw net.Conn) {
 			f.mu.Unlock()
 			return
 		case *pgproto3.Query:
-			backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")})
-			backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
-			if backend.Flush() != nil {
+			if !f.answer(conn, backend, mode, index) {
 				return
 			}
 		default:
@@ -231,6 +241,39 @@ func (f *Instance) serve(raw net.Conn) {
 			return
 		}
 	}
+}
+
+// answer answers a query as mode says and reports whether the connection stays open. A mode
+// named query-* answers with an ErrorResponse, nothing, no row or a ReadyForQuery that is not
+// idle; any other answers SELECT 1's row, CommandComplete and an idle ReadyForQuery, and
+// records that the connection's query was answered.
+func (f *Instance) answer(conn net.Conn, backend *pgproto3.Backend, mode string, startup int) bool {
+	switch mode {
+	case "query-failing":
+		backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "08P01", Message: "server login has been failing, cached error: secret-login-token"})
+		_ = backend.Flush()
+		return false
+	case "query-silent":
+		_, _ = io.Copy(io.Discard, conn)
+		return false
+	case "query-no-row":
+		backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 0")})
+		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		return backend.Flush() == nil
+	}
+	status := byte('I')
+	if mode == "query-busy" {
+		status = 'T'
+	} else {
+		f.mu.Lock()
+		f.startups[startup].Answered = true
+		f.mu.Unlock()
+	}
+	backend.Send(&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{{Name: []byte("?column?"), DataTypeOID: 23, DataTypeSize: 4, TypeModifier: -1}}})
+	backend.Send(&pgproto3.DataRow{Values: [][]byte{[]byte("1")}})
+	backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")})
+	backend.Send(&pgproto3.ReadyForQuery{TxStatus: status})
+	return backend.Flush() == nil
 }
 
 func (f *Instance) SetScript(script ...string) {

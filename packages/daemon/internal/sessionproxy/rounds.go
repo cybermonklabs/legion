@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +20,13 @@ const (
 	signinsPerRound   = 32
 	loginEarlyRefresh = 10 * time.Minute
 	minimumLoginLife  = 50 * time.Minute
+)
+
+const (
+	// selectOne is each sign-in's query. It names no relation and reads no session data.
+	selectOne = "SELECT 1"
+	// cachedLoginFailure begins a pooler's refusal of a query after its server login failed.
+	cachedLoginFailure = "server login has been failing"
 )
 
 // Set the margin on the impersonation library's own cache before its first use.
@@ -82,6 +90,27 @@ func (e credentialError) Error() string {
 }
 
 func (e credentialError) Unwrap() error { return e.cause }
+
+// errorResponse is a sign-in's ErrorResponse. A server's message can echo a credential, so
+// its text names only the step the server answered, and of the message it keeps only whether
+// that begins with cachedLoginFailure. sqlstate is the response's code when that is five
+// characters of 0-9 and A-Z, and "" otherwise.
+type errorResponse struct {
+	step, sqlstate string
+	loginFailing   bool
+}
+
+func newErrorResponse(step string, message *pgproto3.ErrorResponse) errorResponse {
+	e := errorResponse{step: step, loginFailing: strings.HasPrefix(message.Message, cachedLoginFailure)}
+	if len(message.Code) == 5 && strings.Trim(message.Code, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" {
+		e.sqlstate = message.Code
+	}
+	return e
+}
+
+func (e errorResponse) Error() string { return "PostgreSQL ErrorResponse to the " + e.step }
+
+var errSelectOneAnswer = errors.New("query answer is not one row, CommandComplete and an idle ReadyForQuery")
 
 type roundTiming struct {
 	round, attempt, retry time.Duration
@@ -169,12 +198,28 @@ func (r *signinRounds) run(ctx context.Context, instance string) {
 
 func (r *signinRounds) round(parent context.Context, instance string, token roundToken) {
 	started := time.Now()
-	completed, failed := 0, 0
+	completed, failed, loginFailing := 0, 0, 0
 	first := ""
+	// The SQLSTATE of the round's first ErrorResponse; none when there is none or its code is
+	// malformed.
+	sqlstate, responded := "none", false
 	failure := func(err error) {
 		failed++
 		if first == "" {
 			first = err.Error()
+		}
+		var response errorResponse
+		if !errors.As(err, &response) {
+			return
+		}
+		if response.loginFailing {
+			loginFailing++
+		}
+		if !responded {
+			responded = true
+			if response.sqlstate != "" {
+				sqlstate = response.sqlstate
+			}
 		}
 	}
 	defer func() {
@@ -182,8 +227,8 @@ func (r *signinRounds) round(parent context.Context, instance string, token roun
 		if completed != signinsPerRound {
 			result = "incomplete"
 		}
-		r.logf("sessionproxy: sign-in round instance=%s started=%s token_expiry=%s token_life=%s completed=%d failed=%d duration=%s result=%s first_error=%q",
-			instance, started.UTC().Format(time.RFC3339Nano), token.token.Expiry.UTC().Format(time.RFC3339Nano), token.token.Expiry.Sub(started), completed, failed, time.Since(started), result, first)
+		r.logf("sessionproxy: sign-in round instance=%s started=%s token_expiry=%s token_life=%s completed=%d failed=%d server_login_failing=%d first_sqlstate=%s duration=%s result=%s first_error=%q",
+			instance, started.UTC().Format(time.RFC3339Nano), token.token.Expiry.UTC().Format(time.RFC3339Nano), token.token.Expiry.Sub(started), completed, failed, loginFailing, sqlstate, time.Since(started), result, first)
 	}()
 	if token.token.Expiry.Sub(started) < minimumLoginLife {
 		failure(errors.New("round token has less than 50 minutes remaining"))
@@ -241,7 +286,7 @@ func (r *signinRounds) signin(ctx context.Context, dialer Dialer, instance strin
 	defer stop()
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
-			return credentialError{operation: "set startup deadline", cause: err}
+			return credentialError{operation: "set sign-in deadline", cause: err}
 		}
 	}
 	frontend := pgproto3.NewFrontend(conn, conn)
@@ -249,13 +294,35 @@ func (r *signinRounds) signin(ctx context.Context, dialer Dialer, instance strin
 	if err := frontend.Flush(); err != nil {
 		return credentialError{operation: "send startup", cause: err}
 	}
+	if err := receiveStartup(frontend); err != nil {
+		return err
+	}
+	// A pooler may answer a startup from its cache alone; only a query needs a server
+	// connection, and a pool with none makes a server login for it.
+	frontend.Send(&pgproto3.Query{String: selectOne})
+	if err := frontend.Flush(); err != nil {
+		return credentialError{operation: "send query", cause: err}
+	}
+	if err := receiveSelectOne(frontend); err != nil {
+		return err
+	}
+	frontend.Send(&pgproto3.Terminate{})
+	if err := frontend.Flush(); err != nil {
+		return credentialError{operation: "send Terminate", cause: err}
+	}
+	return nil
+}
+
+// receiveStartup reads the startup's answer through its ReadyForQuery, which must follow one
+// AuthenticationOk.
+func receiveStartup(frontend *pgproto3.Frontend) error {
 	authenticated := false
 	for {
 		message, err := frontend.Receive()
 		if err != nil {
 			return credentialError{operation: "receive startup", cause: err}
 		}
-		switch message.(type) {
+		switch message := message.(type) {
 		case *pgproto3.AuthenticationOk:
 			if authenticated {
 				return errors.New("duplicate AuthenticationOk during startup")
@@ -265,18 +332,51 @@ func (r *signinRounds) signin(ctx context.Context, dialer Dialer, instance strin
 			if !authenticated {
 				return errors.New("ReadyForQuery before AuthenticationOk")
 			}
-			frontend.Send(&pgproto3.Terminate{})
-			if err := frontend.Flush(); err != nil {
-				return credentialError{operation: "send Terminate", cause: err}
-			}
 			return nil
 		case *pgproto3.ErrorResponse:
-			// Never include server-controlled text: it can echo credentials.
-			return errors.New("PostgreSQL ErrorResponse during startup")
+			return newErrorResponse("startup", message)
 		case *pgproto3.ParameterStatus, *pgproto3.BackendKeyData, *pgproto3.NoticeResponse:
 			// Normal startup metadata does not complete authentication.
 		default:
 			return errors.New("unexpected PostgreSQL startup response")
 		}
+	}
+}
+
+// receiveSelectOne reads the answer to selectOne, which must be its RowDescription, one
+// DataRow, CommandComplete and an idle ReadyForQuery, in that order.
+func receiveSelectOne(frontend *pgproto3.Frontend) error {
+	// read counts the parts read so far: RowDescription, DataRow, then CommandComplete.
+	read := 0
+	for {
+		message, err := frontend.Receive()
+		if err != nil {
+			return credentialError{operation: "receive query answer", cause: err}
+		}
+		part := -1
+		switch message := message.(type) {
+		case *pgproto3.RowDescription:
+			part = 0
+		case *pgproto3.DataRow:
+			part = 1
+		case *pgproto3.CommandComplete:
+			part = 2
+		case *pgproto3.ReadyForQuery:
+			if read != 3 || message.TxStatus != 'I' {
+				return errSelectOneAnswer
+			}
+			return nil
+		case *pgproto3.ErrorResponse:
+			return newErrorResponse("query", message)
+		case *pgproto3.ParameterStatus, *pgproto3.NoticeResponse:
+			// A server may send these at any time; they are no part of the answer.
+			continue
+		default:
+			return errors.New("unexpected PostgreSQL query response")
+		}
+		if part != read {
+			return errSelectOneAnswer
+		}
+		read++
 	}
 }
