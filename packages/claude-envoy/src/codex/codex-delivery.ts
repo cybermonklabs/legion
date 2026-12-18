@@ -13,16 +13,16 @@ import {
  *
  * Codex has no call that writes into a running conversation, so a line takes one of two ways in:
  *
- * - While the session is idle, `codex queue`, which the Codex terminal takes as a new turn a few
- *   seconds later.
+ * - While the session is idle, a queued line (`queueMessage`, `./codex-cli`, Codex's
+ *   `thread/queue/add`), which the Codex terminal takes as a new turn a few seconds later.
  * - While a turn runs, the plugin's inbox (`./codex-inbox`): the `PostToolUse` hook hands it to
  *   the model at the turn's next tool call, and when the turn ends with it still waiting, this
- *   hands it to `codex queue` for the next turn. A Claude Code session reads a line that arrives
- *   mid-turn at the same point, its next request, or after the turn.
+ *   queues it for the next turn. A Claude Code session reads a line that arrives mid-turn at the
+ *   same point, its next request, or after the turn.
  *
  * Whether a turn runs is what the session's transcript last said (`turnStarted`, `turnEnded`,
  * from `./codex-transcript`). A write resolves once the line is in the session - Codex stored
- * it in its queue, or the hook took it into the turn - and rejects when `codex queue` failed, so
+ * it in its queue, or the hook took it into the turn - and rejects when the queue failed, so
  * the Envoy frame it carries is not answered and the listener sends it again.
  *
  * Every write settles, because the session's frames are written one behind another and one that
@@ -39,8 +39,8 @@ export interface CodexDeliveryOptions {
   /** Refreshes turn state behind prior sweeps and returns a synchronous check that its binding
    *  still owns that state when the delivery resumes to classify and choose its target. */
   readonly synchronize?: () => Promise<() => boolean>
-  /** `codex queue` for the session the process runs now, handed the whole message, so that it
-   *  keeps what it handed Codex for the transcript reader (`recordQueued`, `./codex-inbox`). */
+  /** Queues the whole message for the session the process runs now, keeping what it handed Codex
+   *  for the transcript reader (`recordQueued`, `./codex-inbox`). */
   readonly queue: (item: CodexInboxItem) => Promise<void>
   readonly warn: (text: string) => void
   readonly pollMs?: number

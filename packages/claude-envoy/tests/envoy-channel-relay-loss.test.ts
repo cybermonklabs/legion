@@ -18,6 +18,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { startChannelSession } from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -302,11 +303,10 @@ test("a connection closed for good between a /clear's deregistration and its reg
 // connection hold when it is written: the new id registered and its relay subscribed there.
 const WINDOW_ROW_MS = 30_000
 
-/** The report's state as each write of it happens, and the waits of a window row, each to 5 s
- *  before the row's own timeout counted from its start (not the harness's 5 s): a slow machine
- *  slows the row and does not decide it, and a fact that never comes fails by name. */
+/** The report's state as each write of it happens, and the wait for the report, which ends at the
+ *  row's deadline (`WINDOW_ROW_MS`): a slow machine slows the row and does not decide it, and a
+ *  fact that never comes fails by name. */
 function windowRow(session: string, next: string, second: FakeNats, registered: readonly string[]) {
-  const rowEnds = performance.now() + WINDOW_ROW_MS - 5_000
   const report = `envoy: session id changed ${session} -> ${next}; re-registered`
   const written: string[] = []
   const atReport: { readonly registered: boolean; readonly relay: boolean }[] = []
@@ -324,8 +324,7 @@ function windowRow(session: string, next: string, second: FakeNats, registered: 
   return {
     atReport,
     stderr,
-    untilRowEnds: (): number => Math.max(0, rowEnds - performance.now()),
-    completed: async (untilRowEnds: () => number): Promise<void> => {
+    completed: async (): Promise<void> => {
       await waitFor(
         async () =>
           registered.includes(next) &&
@@ -333,7 +332,6 @@ function windowRow(session: string, next: string, second: FakeNats, registered: 
           atReport.length > 0,
         "the /clear's report, with the new id registered and its relay subscribed",
         () => JSON.stringify({ registered, atReport, stderr: written.join("") }),
-        untilRowEnds(),
       )
     },
   }
@@ -342,6 +340,7 @@ function windowRow(session: string, next: string, second: FakeNats, registered: 
 test(
   "a /clear read by a heartbeat held behind a registry write as the new connection opens waits for that connection's set-up, then completes and is reported once",
   async () => {
+    useRowGuard(WINDOW_ROW_MS)
     const SESSION = "ses_clear_window"
     const NEXT = "ses_clear_window_next"
     const TOPIC = "notifications.dispatch.issue.DSP-1"
@@ -414,7 +413,6 @@ test(
         async () => retries.length > 0,
         "a retry armed by a failed heartbeat",
         () => JSON.stringify({ registered }),
-        row.untilRowEnds(),
       )
       // A held registry write keeps the chain busy. The retry's heartbeat enters the chain behind
       // it at once, as the call returns; a heartbeat already in flight now can only be waiting
@@ -431,12 +429,11 @@ test(
         async () => second.subscriptions.has(deliverSubject(SESSION)),
         "the replacement connection taken",
         () => JSON.stringify({ registered }),
-        row.untilRowEnds(),
       )
       expect(registered).not.toContain(NEXT)
       held.resolve()
       expect((await unfollowed).removed).toEqual([TOPIC])
-      await row.completed(row.untilRowEnds)
+      await row.completed()
       if (windowReads === 0) {
         throw new Error("no heartbeat read the /clear in the window: the row opened no window")
       }
@@ -457,6 +454,7 @@ test(
 test(
   "a /clear whose handoff read spans a close for good and the replacement's connect waits for that connection's set-up, then completes and is reported once",
   async () => {
+    useRowGuard(WINDOW_ROW_MS)
     const SESSION = "ses_clear_read"
     const NEXT = "ses_clear_read_next"
     const directory = scratchState()
@@ -484,7 +482,6 @@ test(
           async () => second.subscriptions.has(deliverSubject(SESSION)),
           "the replacement connection taken during the handoff read",
           () => JSON.stringify({ registered }),
-          row.untilRowEnds(),
         )
         spanned += 1
       }
@@ -512,7 +509,7 @@ test(
     try {
       armed = true
       await writeSessionHandoff(handoff, NEXT)
-      await row.completed(row.untilRowEnds)
+      await row.completed()
       if (spanned !== 1) {
         throw new Error(
           `the close and the replacement's connect spanned ${spanned} handoff reads, not 1`,

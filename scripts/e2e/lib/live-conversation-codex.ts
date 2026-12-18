@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS, comparableLines } from "@legion/contracts";
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
 import {
   type Check,
@@ -171,12 +171,44 @@ function itemWords(item: Fields): string {
     .join("\n");
 }
 
-/** When the version-7 UUID `id` was made (its first 48 bits, Unix milliseconds), or undefined for
- *  an id of another version. */
-function v7Time(id: string): number | undefined {
-  if (id.length !== 36 || id[14] !== "7" || id[8] !== "-" || id[13] !== "-") return undefined;
-  const time = Number.parseInt(`${id.slice(0, 8)}${id.slice(9, 13)}`, 16);
-  return Number.isFinite(time) ? time : undefined;
+/** Each user message of the rollout `raw` with the line Codex wrote it on, numbered from 1 as the
+ *  journal numbers them, the byte that line starts at, and its words. */
+function userRows(raw: string): { line: number; start: number; words: string }[] {
+  const rows: { line: number; start: number; words: string }[] = [];
+  let start = 0;
+  for (const [index, line] of raw.split("\n").entries()) {
+    const item = userMessageOf(readObject(line));
+    if (item !== undefined) rows.push({ line: index + 1, start, words: itemWords(item) });
+    start += Buffer.byteLength(line) + 1;
+  }
+  return rows;
+}
+
+/**
+ * The record of the plugin of an earlier release (`turns/<thread>.queued/`, which kept for each
+ * line it handed `codex queue` with a take its argument, the rollout's size before the run, its
+ * place and the take) that names the user message on line `line`, by that release's own rule (its
+ * `codexTakes.observe`): each user row, in the rollout's order, takes the first record, by place,
+ * that no row took yet, kept no later than the row's first byte, whose argument has the row's
+ * comparable lines. Never the words alone: a row of the same words written before a record was
+ * kept takes none of it.
+ */
+export function earlierQueuedRecord(
+  rows: readonly { line: number; start: number; words: string }[],
+  records: readonly Fields[],
+  line: number
+): Fields | undefined {
+  const pending = [...records].sort((a, b) => Number(a.order) - Number(b.order));
+  const key = (words: string): string => comparableLines(words).join("\n");
+  for (const row of rows) {
+    const index = pending.findIndex(
+      (record) =>
+        Number(record.afterByte) <= row.start && key(text(record.argument)) === key(row.words)
+    );
+    const [taken] = index < 0 ? [] : pending.splice(index, 1);
+    if (row.line === line) return taken;
+  }
+  return undefined;
 }
 
 /** The session's inbox under the plugin's state directory (`codexInboxDirectory`). */
@@ -204,18 +236,48 @@ async function waitingWords(codex: CodexRuntime): Promise<string[]> {
   return words;
 }
 
-/** A record the plugin kept of what it handed Codex, its words left out: whose message each was,
- *  and, for `codex queue`, when the plugin started handing it over. */
+/** A record the plugin kept of what it handed Codex, its words left out: the messages of a hook
+ *  context (`contexts/`), or whose message one line it queued was (`sent/<client id>.json`). */
 async function inboxRecord(file: string): Promise<Fields[]> {
   try {
     const kept = readObject(await readFile(file, "utf8"));
-    return [...blocks(kept.sent), ...blocks(kept.items)].map((entry) => {
+    return (Array.isArray(kept.items) ? blocks(kept.items) : [kept]).map((entry) => {
       const { content: _content, ...rest } = entry;
       return rest;
     });
   } catch {
     return [];
   }
+}
+
+/** The record that names the user message the plugin queued on line `line` with the client id
+ *  `clientId`: this release's, under that very id; else a surviving record of the earlier
+ *  release's, by its rule of position and order (`earlierQueuedRecord`), its argument left out. */
+async function queuedRecord(
+  codex: CodexRuntime,
+  line: number,
+  clientId: string
+): Promise<Fields[]> {
+  const own = await inboxRecord(join(inboxOf(codex), "sent", `${clientId}.json`));
+  if (own.length > 0) return own;
+  const directory = join(codex.pluginData, "turns", `${encodeURIComponent(codex.id)}.queued`);
+  let names: string[];
+  try {
+    names = (await readdir(directory)).filter((name) => name.endsWith(".json"));
+  } catch {
+    return [];
+  }
+  const records = await Promise.all(
+    names.map(async (name) => readObject(await readFile(join(directory, name), "utf8")))
+  );
+  const named = earlierQueuedRecord(
+    userRows(await readFile(codex.transcript, "utf8")),
+    records,
+    line
+  );
+  if (named === undefined) return [];
+  const { argument: _argument, ...rest } = named;
+  return [rest];
 }
 
 /** One delivery the plugin made into the rollout, with the evidence of who sent it. */
@@ -234,9 +296,8 @@ export type CodexDelivery = {
   line: number;
   /** The user message's own id, for a queued one. */
   itemId?: string;
-  /** The client id `codex queue` made for it, and when that id says it was made. */
+  /** The client id the plugin gave the line it queued, which names its record. */
   clientId?: string;
-  clientIdTime?: number;
   /** What the plugin kept of the delivery (`recordQueued`, or the hook context's record). */
   record: Fields[];
 };
@@ -282,7 +343,7 @@ export async function sendPerson(step: CodexStep, body: string): Promise<StoredS
   return { body, id: stored.id };
 }
 
-/** The user message `codex queue` put into the rollout after line `after` for a delivery whose
+/** The user message the plugin queued into the rollout after line `after` for a delivery whose
  *  text holds `words`, once the turn holding it has ended, and what the plugin kept of it. */
 async function queuedRow(
   step: CodexStep,
@@ -321,8 +382,7 @@ async function queuedRow(
     line: row.line,
     itemId: text(item.id),
     clientId,
-    clientIdTime: v7Time(clientId),
-    record: await inboxRecord(join(inboxOf(step.codex), "sent", `${digest(got)}.json`)),
+    record: await queuedRecord(step.codex, row.line, clientId),
   };
 }
 

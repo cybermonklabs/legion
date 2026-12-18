@@ -22,7 +22,8 @@ declare -A codex_transcript=()
 # tarball, so each session installs the plugin under a release's name and keeps a release's state
 # directory. The control's manifest_drops leave the installed manifest's env_vars. In the default
 # mode it also compiles the stand-in `codex`, a binary of that name: the plugin's hooks find their
-# codex process by its name, and the plugin runs `codex queue` with that process's own binary.
+# codex process by its name, and the plugin starts that process's own binary as an app server
+# (`codex app-server`) to queue a line with `thread/queue/add`.
 codex_pack() {
   local marketplace=$root/.agents/plugins/marketplace.json tarballs drop
   jq -e 'any(.plugins[]?; .name == "codex-envoy")' "$marketplace" >/dev/null ||
@@ -205,7 +206,7 @@ codex_record() {
 }
 
 # codex_received LABEL MARKER: a real Codex session's own transcript names MARKER: the turn
-# `codex queue` started, or the hook's text inside a running turn.
+# the plugin queued started, or the hook's text inside a running turn.
 codex_received() {
   grep -qF -- "$2" "${codex_transcript[$1]}" 2>/dev/null
 }

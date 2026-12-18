@@ -470,14 +470,20 @@ export type ModEvent =
        */
       readonly wrote?: "message" | "pointer"
       /**
-       * Exact attribution: the Dispatch message a prompt submitted through the composer is, or the
-       * one a card this mod wrote delivers (`ModUnreadMessage`), stamped beside `wrote` on the
-       * card's row - appended into a turn, or the prompt an idle session took. The server records
-       * the row as that message (`../src/user-turn-router.ts`, `observe`), and the live view draws
-       * such a card as the person's row, in the words the card delivered
-       * (`../src/agent-stream-claude.ts`).
+       * Exact attribution: the Dispatch message a prompt submitted through the composer is, the
+       * person's Send this mod wrote (`person`), or the one a card this mod wrote delivers
+       * (`ModUnreadMessage`), stamped beside `wrote` on the row - appended into a turn, or the
+       * prompt an idle session took. The server records the row as that message
+       * (`../src/user-turn-router.ts`, `observe`), and the live view draws such a card as the
+       * person's row, in the words the card delivered (`../src/agent-stream-claude.ts`).
        */
       readonly dispatchMessageId?: string
+      /**
+       * The row is the person's own Send this mod wrote, which `dispatchMessageId` names, rather
+       * than a card that delivers it: a person's words can open as a card does, so the row's
+       * shape cannot tell the two apart.
+       */
+      readonly person?: true
       /**
        * The row is a prompt that was submitted (`prompt.submit`): stamped by the mod on the row of
        * the prompt Claude Code was submitting for anyone but the composer, an SDK client among

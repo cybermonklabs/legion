@@ -16,6 +16,7 @@ import {
   type CodexInboxItem,
   type CodexQueuedDelivery,
   NO_DELIVERIES,
+  uuidV7Time,
 } from "./codex-inbox"
 import { threadIdShape } from "./codex-thread-id"
 
@@ -28,15 +29,18 @@ import { threadIdShape } from "./codex-thread-id"
  * messages and compaction summaries become conversation rows, including runtime instructions
  * and hook deliveries. A row this plugin delivered is named from what its inbox kept of the
  * delivery (`CodexDeliveries`, `./codex-inbox`), never from its words: a hook context's messages,
- * and a message `codex queue` was handed, an Envoy card's or a person's Dispatch message, where a
- * person's Send that came as a card is theirs, tagged with the Send its delivery named. Every
- * other completed UserMessage is the person's own, with all of its words, except a whole realtime
- * delegation block with no client id. Codex submits its own delegation with no client id, and an
- * app-server client, such as `codex exec`, submits its input with none too; nothing in the
- * rollout tells the two apart. So that block is drawn whole as an event under
- * `NO_RECORDED_SENDER` (`isRealtimeDelegation`). Codex's own note for a local picture or sound it
- * could not attach is an item of the person's message, which that UserMessage tells apart
- * (`attachmentNote`). A call Codex ran is its tool call, the record Codex completes for it
+ * and a line it queued, an Envoy card's or a person's Dispatch message, where a person's Send that
+ * came as a card is theirs, tagged with the Send its delivery named. A completed UserMessage no
+ * delivery names is the person's own, with all of its words, except two. A line with a version-7
+ * client id is a queued one: written while this plugin followed the session, it is a person's
+ * hand-run `codex queue`, since the plugin records each line it queues; written at any other time,
+ * its whole event shows under `QUEUED_SENDER_NOT_RECORDED`. And a whole realtime delegation block
+ * with no client id: Codex submits its own delegation with no client id, and an app-server client,
+ * such as `codex exec`, submits its input with none too; nothing in the rollout tells the two
+ * apart. So that block is drawn whole as an event under `NO_RECORDED_SENDER`
+ * (`isRealtimeDelegation`). Codex's own note for a local picture or sound it could not attach is
+ * an item of the person's message, which that UserMessage tells apart (`attachmentNote`). A call
+ * Codex ran is its tool call, the record Codex completes for it
  * (`item_completed`: a command, a file change, an image view, a subagent call) and its output; a
  * code-mode script's nested calls have only that record. An output Codex writes with no call,
  * such as the thread goal's objective, shows under the name its record gives. Turn boundaries and
@@ -69,8 +73,8 @@ export type CodexTranscriptEvent =
        *  card's notes on it, each a part of its own after `text`, the body
        *  (`AgentStreamDeliveredMessage`). Absent on a row the session took as its own turn. */
       readonly card?: Pick<AgentStreamDeliveredMessage, "notes" | "sender">
-      /** The take the session records at this row: a message `codex queue` was handed is taken
-       *  where the rollout holds the row Codex wrote for it (`CodexQueuedDelivery.take`). */
+      /** The take the session records at this row: a message this plugin queued is taken where
+       *  the rollout holds the row Codex wrote for it (`CodexQueuedDelivery.take`). */
       readonly take?: TakenMessage
       /** A completed UserMessage's own text items, in its order; absent on a row the hook
        *  delivered. */
@@ -633,10 +637,30 @@ function isRealtimeDelegation(words: string): boolean {
  *  nor its words tell the two apart, so the row says that no sender was recorded. */
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
+/** The source heading of a UserMessage with a version-7 client id, a queued line, that no record
+ *  names and that was written while this plugin did not follow the session: an older plugin, or
+ *  one whose records are gone, may have queued it for a person, another session, Dispatch or a
+ *  notice, or a person may have run `codex queue`. */
+const QUEUED_SENDER_NOT_RECORDED =
+  "sender not recorded: a person, another session, Dispatch or a notice"
+
+/** The source heading of a hook context no record of this plugin's names: Codex writes every
+ *  hook's context so, and one of this plugin's hooks may have carried messages in it. */
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+
+/** The source heading of a developer item that no record names on a rollout whose items carry no
+ *  kind, which may be Codex's instructions or a hook's context. */
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+
+/** The source heading of a context of this plugin's own SessionStart hooks. */
+const PLUGIN_HOOK = "Codex hook"
+
 /** An Envoy message this plugin delivered as `words`, `renderInbound`'s text, as its row: what the
  *  live view shows of the card (`agentStreamCard`, which every host shares), its sender and the
  *  words of a sender, else the card whole; or, where the words read as no card, the words under
- *  Envoy; then `ending`, the line a text `codex queue` was handed cut ends with (`queuedEvent`). */
+ *  Envoy; then `ending`, the line a text this plugin queued cut ends with (`queuedEvent`). */
 function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTranscriptEvent {
   const card = agentStreamCard(words)
   return {
@@ -675,15 +699,19 @@ function cardSend(
 
 /** The row of a message this plugin delivered as `words` for `delivery`: a person's Dispatch
  *  message theirs, with all of its words and its tag; a card that delivers a Dispatch message that
- *  message's row, tagged with it, in its words and under its author (`cardSend`); else an Envoy
- *  message Envoy's. `ending` follows the words. */
+ *  message's row, tagged with it, in its words and under its author (`cardSend`); the rest of a
+ *  SessionStart context the plugin's hook's; else an Envoy message Envoy's. `ending` follows the
+ *  words. */
 function deliveredRow(
-  delivery: Pick<CodexQueuedDelivery, "cardDispatchMessageId" | "dispatchMessageId">,
+  delivery: Pick<CodexQueuedDelivery, "cardDispatchMessageId" | "dispatchMessageId" | "start">,
   words: string,
   id: string,
   at: number,
   ending = "",
 ): CodexTranscriptEvent {
+  if (delivery.start) {
+    return { at, content: `${words}${ending}`, id, kind: "event", origin: PLUGIN_HOOK }
+  }
   const person =
     delivery.dispatchMessageId === undefined
       ? cardSend(delivery.cardDispatchMessageId, words)
@@ -699,13 +727,13 @@ function deliveredRow(
   }
 }
 
-/** The UserMessage `words`, of the input `content`, that this plugin handed `codex queue` as
- *  `queued` says (`deliveredRow`), with the take `queued` holds. A text `fitArgument` cut (it cuts
- *  every queued text past its bound) shows the start Codex got, read as a card where it reads as
- *  one, then the line naming the file that holds all of it, a local path of this plugin's,
- *  hidden. A card that delivers a Dispatch message is read from that file instead where the file
- *  still holds the whole card, so its body is the stored body: the inbox's record of these very
- *  words names the file, so the path is this plugin's own. */
+/** The UserMessage `words`, of the input `content`, that this plugin queued as `queued` says
+ *  (`deliveredRow`), with the take `queued` holds. A text `fitArgument` cut (it cuts every queued
+ *  text past its bound) shows the start Codex got, read as a card where it reads as one, then the
+ *  line naming the file that holds all of it, a local path of this plugin's, hidden. A card that
+ *  delivers a Dispatch message is read from that file instead where the file still holds the
+ *  whole card, so its body is the stored body: the inbox's record of this very line names the
+ *  file, so the path is this plugin's own. */
 function queuedEvent(
   queued: CodexQueuedDelivery,
   words: string,
@@ -1007,11 +1035,13 @@ function permissionsPaths(words: string): string[] {
  *  - An item that holds a prompt shows only its heading.
  *  - A developer item is a hook's context or Codex instructions, except the marker of an
  *    interrupted turn, which is named by its kind as its user item is. A hook's context that the
- *    session's inbox handed Codex shows each message the inbox kept of it (`hookEvents`), any
- *    other one as the hook's whole text. A user item is named by its kind, or, where Codex wrote
- *    none or `unknown` (a hook prompt in 0.154.0), by Codex's own text matchers. Every row of a
- *    message carries the local paths its permissions item (`permissionsPaths`) and its
- *    environment and AGENTS.md items (`contextPaths`) name.
+ *    session's inbox handed Codex shows each message the inbox kept of it (`hookEvents`), and one
+ *    of the plugin's SessionStart hooks shows whole as that hook's. A hook's context no record
+ *    names shows whole under `HOOK_SENDERS_NOT_RECORDED`, and, on a rollout whose items carry no
+ *    kind, any developer item no record names under `DEVELOPER_SENDERS_NOT_RECORDED`. A user item
+ *    is named by its kind, or, where Codex wrote none or `unknown` (a hook prompt in 0.154.0), by
+ *    Codex's own text matchers. Every row of a message carries the local paths its permissions
+ *    item (`permissionsPaths`) and its environment and AGENTS.md items (`contextPaths`) name.
  *  A message of one item keeps the message's id; a bundle's item is `<id>:<its place>`. */
 function contextEvents(
   role: "developer" | "user",
@@ -1049,15 +1079,22 @@ function contextEvents(
       ) {
         named.push(...permissionsPaths(words))
       }
-      const origin = kind === "hooks.additional_context" ? "Codex hook" : "Codex instructions"
       // The hook's context goes in under its own kind, and under none on an older rollout.
       const delivered =
         kind === "hooks.additional_context" || kind === undefined
           ? deliveries.context(words)
           : undefined
-      return delivered === undefined
-        ? [{ at, content: words, id: itemId, kind: "event", origin }]
-        : hookEvents(delivered, itemId, at)
+      if (delivered === "start") {
+        return [{ at, content: words, id: itemId, kind: "event", origin: PLUGIN_HOOK }]
+      }
+      if (delivered !== undefined) return hookEvents(delivered, itemId, at)
+      const origin =
+        kind === "hooks.additional_context"
+          ? HOOK_SENDERS_NOT_RECORDED
+          : kind === undefined
+            ? DEVELOPER_SENDERS_NOT_RECORDED
+            : "Codex instructions"
+      return [{ at, content: words, id: itemId, kind: "event", origin }]
     }
     const origin =
       kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
@@ -1084,17 +1121,22 @@ function contextEvents(
 
 /**
  * A reader of one session's rollout, which names each row this plugin delivered from what that
- * session's own inbox kept (`deliveries`, `inboxDeliveries`). It reads each line alone, so a
- * reader of the same inbox reads the same rows from a line live, after a restart and for a
- * history page.
+ * session's own inbox kept (`deliveries`, `inboxDeliveries`). It reads each line alone, with the
+ * byte of the rollout it starts at where the caller knows it, which the records an earlier release
+ * kept need (`CodexDeliveries.queued`), so a reader of the same deliveries reads the same rows from
+ * a line live, after a restart and for a history page.
  */
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,
-): (raw: string) => CodexTranscriptEvent[] {
-  return (raw) => lineEvents(raw, deliveries)
+): (raw: string, start?: number) => CodexTranscriptEvent[] {
+  return (raw, start) => lineEvents(raw, deliveries, start)
 }
 
-function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEvent[] {
+function lineEvents(
+  raw: string,
+  deliveries: CodexDeliveries,
+  start: number | undefined,
+): CodexTranscriptEvent[] {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -1154,12 +1196,20 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
         const clientId = text(item["client_id"])
-        const queued = deliveries.queued(words, clientId)
+        const queued = deliveries.queued(words, clientId, start)
         if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
-        // A person's message typed at Codex's terminal or handed to `codex queue` carries a client
-        // id, and a message this plugin delivered is named from its delivery just above. A whole
-        // realtime delegation block with neither has no recorded sender (`NO_RECORDED_SENDER`),
-        // in any session; every other message, `codex exec`'s prompt among them, is the person's.
+        // A queued line carries a version-7 client id, which no delivery of this plugin's names
+        // here: written while the plugin followed the session, which queues only lines it
+        // records, a person ran `codex queue`; written at any other time, its sender is unknown.
+        const made = clientId === undefined ? undefined : uuidV7Time(clientId)
+        if (made !== undefined && !deliveries.followed(made)) {
+          return [
+            { at, content: words, id: itemId, kind: "event", origin: QUEUED_SENDER_NOT_RECORDED },
+          ]
+        }
+        // A person's message typed at Codex's terminal carries a client id too. A whole realtime
+        // delegation block with none has no recorded sender (`NO_RECORDED_SENDER`), in any
+        // session; every other message, `codex exec`'s prompt among them, is the person's.
         if (clientId === undefined && isRealtimeDelegation(words)) {
           return [{ at, content: words, id: itemId, kind: "event", origin: NO_RECORDED_SENDER }]
         }

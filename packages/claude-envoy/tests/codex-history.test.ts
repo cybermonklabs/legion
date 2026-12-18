@@ -110,25 +110,22 @@ const IDLE_DISPATCH = "Idle Dispatch words"
 
 /** Keeps in the inbox `directory` what the plugin keeps when it delivers the committed rollout's
  *  messages, as codex-conversation-kinds.test.ts does: the hook context of `inbox-wrapper`, and
- *  the two messages `codex queue` was handed while the session was idle. */
+ *  the two lines it queued while the session was idle, under the client ids those lines carry. */
 async function keepDeliveries(directory: string): Promise<void> {
   for (const item of HOOK_ITEMS) await putInbox(directory, item)
   const context = inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
   if (!kinds.some((line) => JSON.parse(line).payload.content?.[0]?.text === context)) {
     throw new Error("the hook context is not the committed rollout's")
   }
-  recordQueued(
-    directory,
-    IDLE_ENVOY,
-    { content: IDLE_ENVOY, eventId: "event-idle" },
-    1_794_614_355_900,
-  )
-  recordQueued(
-    directory,
-    IDLE_DISPATCH,
-    { content: IDLE_DISPATCH, dispatchMessageId: "dispatch-idle", eventId: "event-send" },
-    1_794_614_358_500,
-  )
+  recordQueued(directory, "01a1d759-e820-7d5e-9a41-6c0e3b2f8a17", IDLE_ENVOY, {
+    content: IDLE_ENVOY,
+    eventId: "event-idle",
+  })
+  recordQueued(directory, "01a1d759-f248-7b21-8c3d-4e5f60718293", IDLE_DISPATCH, {
+    content: IDLE_DISPATCH,
+    dispatchMessageId: "dispatch-idle",
+    eventId: "event-send",
+  })
 }
 
 type RowFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>
@@ -503,13 +500,15 @@ test.each([
       const time = ms.toString(16).padStart(12, "0")
       return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
     }
-    recordQueued(
-      inbox,
-      block,
-      { content: block, dispatchMessageId: "delegation-send", eventId: "event-send" },
-      queuedAt,
-    )
-    recordQueued(inbox, block, { content: block, eventId: "event-envoy" }, queuedAt + 1_000)
+    recordQueued(inbox, queueClientId(queuedAt + 40), block, {
+      content: block,
+      dispatchMessageId: "delegation-send",
+      eventId: "event-send",
+    })
+    recordQueued(inbox, queueClientId(queuedAt + 1_040), block, {
+      content: block,
+      eventId: "event-envoy",
+    })
     const line = (index: number, type: string, payload: object): string =>
       JSON.stringify({ timestamp: new Date(AFTER_KINDS - 10 + index).toISOString(), type, payload })
     const userMessage = (index: number, id: string, clientId?: string): string =>

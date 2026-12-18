@@ -1,9 +1,15 @@
 import { createHash, randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
+import { comparableLines } from "@legion/contracts/dispatch-text-rules"
 import { writeAtomicStateFile } from "../session-state"
-import type { TakenMessage } from "../taken-messages"
+import {
+  type QueuedTake,
+  queuedTakesDirectory,
+  readQueuedTakes,
+  type TakenMessage,
+} from "../taken-messages"
 
 /**
  * The Codex plugin's inbox: messages waiting for the running turn of one session.
@@ -11,16 +17,16 @@ import type { TakenMessage } from "../taken-messages"
  * Codex gives a plugin no way to write into a running conversation, but a `PostToolUse` hook's
  * `additionalContext` reaches the model in its very next request. So a message that arrives while
  * a turn runs is written here as one file, and two parties may take it: the `PostToolUse` hook,
- * which puts it into the turn at the next tool call, and the MCP server, which hands it to
- * `codex queue` when the turn ends with it still here. Each takes a message by renaming its file
- * into a directory of its own, so exactly one of them delivers it: `rename` within one directory
- * tree is atomic, and the second rename of the same file fails.
+ * which puts it into the turn at the next tool call, and the MCP server, which queues it
+ * (`queueMessage`, `./codex-cli`) when the turn ends with it still here. Each takes a message by
+ * renaming its file into a directory of its own, so exactly one of them delivers it: `rename`
+ * within one directory tree is atomic, and the second rename of the same file fails.
  *
  * Layout under the session's directory: `waiting/<order>-<random>.json` is a message nobody took,
- * `taken/` holds what the hook took and `queued/` what the server handed to `codex queue`.
- * `contexts/` and `sent/` hold what the session was handed, by the text Codex received, and
- * `sent/` the take of each message `codex queue` was handed, which the session records where it
- * took the message (`inboxDeliveries`).
+ * `taken/` holds what the hook took and `queued/` what the server queued. `contexts/` holds each
+ * context this plugin's hooks handed Codex, by the digest of its text, `sent/` each line the server
+ * queued, by the client id it gave the line, and `following/` when the server followed the session
+ * (`inboxDeliveries`); they are kept and removed together.
  */
 export interface CodexInboxItem {
   readonly content: string
@@ -34,6 +40,9 @@ export interface CodexInboxItem {
   readonly cardDispatchMessageId?: string
   /** A take for either a person turn or a card. It never changes inboxContext's wording. */
   readonly take?: TakenMessage
+  /** The rest of a context of this plugin's own SessionStart hooks that did not fit under Codex's
+   *  cap (`startContext`): its row is that hook's. */
+  readonly start?: true
 }
 
 export type CodexInboxTaker = "hook" | "server"
@@ -51,6 +60,9 @@ export function inboxItemName(): string {
   lastOrder = order
   return `${String(order).padStart(15, "0")}-${randomBytes(4).toString("hex")}.json`
 }
+
+/** How the name of a line a SessionStart hook left (`startContext`) ends. */
+const START_LINE_SUFFIX = ".start.json"
 
 /** Writes `item` as a waiting message named `name` and answers the name, which `takenBy` and
  *  `withdrawWaiting` look up. The file is renamed into place whole, so a reader never sees half of
@@ -101,7 +113,8 @@ export async function withdrawWaiting(directory: string, name: string): Promise<
  * earlier server of the session left when it stopped. Each one's write never resolved, so the
  * Envoy frame it carried was never answered and Envoy sends it again to whoever binds the session
  * next; delivering the file as well would give the session the message twice (after `codex
- * resume`, for one). `keep` names the files to leave.
+ * resume`, for one). `keep` names the files to leave. A line a SessionStart hook left carries no
+ * frame that anything sends again, so it stays.
  */
 export async function discardWaiting(
   directory: string,
@@ -116,7 +129,7 @@ export async function discardWaiting(
   }
   let removed = 0
   for (const name of names) {
-    if (!name.endsWith(".json") || keep(name)) continue
+    if (!name.endsWith(".json") || name.endsWith(START_LINE_SUFFIX) || keep(name)) continue
     try {
       await rm(join(waiting, name))
       removed++
@@ -128,14 +141,14 @@ export async function discardWaiting(
 }
 
 /**
- * The most a `PostToolUse` hook hands Codex at once, in bytes of `inboxContext`'s text. Codex
- * caps a hook's `additionalContext` at 2,500 tokens by default (`hooks/src/output_spill.rs` in
- * 0.154.0); past it the model gets a preview and the rest goes to a file, while the message would
- * count as delivered whole. A token of a tokenizer like the one Codex's models use rarely covers
- * fewer than about three and a half bytes of English, so 8,000 bytes leaves room under the cap for
- * ordinary text. A message dense in rare characters can still run past it.
+ * The most a hook of this plugin hands Codex as one context, in bytes. Codex counts a hook's
+ * `additionalContext` as its UTF-8 bytes divided by four, rounded up, and past 2,500 of those
+ * tokens it hands the model a preview and a file path in place of the text
+ * (`DEFAULT_HOOK_OUTPUT_TOKEN_LIMIT`, `hooks/src/output_spill.rs:13`, and `approx_token_count`,
+ * `utils/string/src/truncate.rs:6`, `:94-96`, at rust-v0.171.0; the same 2,500 tokens at
+ * `output_spill.rs:12` in rust-v0.154.0). So 10,000 bytes is the most it hands on whole.
  */
-export const HOOK_CONTEXT_MAX_BYTES = 8_000
+export const HOOK_CONTEXT_MAX_BYTES = 10_000
 
 /**
  * Takes waiting messages for `taker`, oldest first, and answers them. A message another taker
@@ -143,18 +156,24 @@ export const HOOK_CONTEXT_MAX_BYTES = 8_000
  * taker's directory, where nothing reads it again).
  *
  * With `maxContextBytes`, it stops at the first message that would take `inboxContext`'s text past
- * that many bytes, and leaves it and every later one waiting, in order, for `codex queue` at the
- * turn's end, which takes a message of any length.
+ * that many bytes, and leaves it and every later one waiting, in order, for the queue at the
+ * turn's end, which takes a message of any length. With `startLinesOnly`, it takes only the lines
+ * a SessionStart hook left (`startContext`).
  */
 export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
+  startLinesOnly = false,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
   try {
-    names = (await readdir(waiting)).filter((name) => name.endsWith(".json")).sort()
+    names = (await readdir(waiting))
+      .filter((name) =>
+        startLinesOnly ? name.endsWith(START_LINE_SUFFIX) : name.endsWith(".json"),
+      )
+      .sort()
   } catch {
     return []
   }
@@ -216,65 +235,114 @@ const INBOX_CONTEXT_HEADER =
 /** How a person's own message starts, before its Dispatch message id. */
 const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
 
+/** One message as `inboxContext` writes it. */
+function inboxLine(item: CodexInboxItem): string {
+  return item.dispatchMessageId === undefined
+    ? item.content
+    : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`
+}
+
 /** The text a `PostToolUse` hook hands Codex for messages it took: each message whole, in order,
  *  under one line saying where they came from. A person's own message says it is theirs, since
  *  Codex frames hook text as an instruction rather than as something a person typed. */
 export function inboxContext(items: readonly CodexInboxItem[]): string {
-  return [
-    INBOX_CONTEXT_HEADER,
-    ...items.map((item) =>
-      item.dispatchMessageId === undefined
-        ? item.content
-        : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`,
-    ),
-  ].join("\n\n")
+  return [INBOX_CONTEXT_HEADER, ...items.map(inboxLine)].join("\n\n")
+}
+
+/** What a SessionStart context cut short (`startContext`) ends with. */
+const START_CONTINUED =
+  "\n\n[The rest of this text did not fit in one hook's context: it reaches this session as a later message.]"
+
+/** `text` cut where its first part takes at most `budget` bytes: at its last line break there,
+ *  which neither part keeps, where it has one, else after its last whole character there. */
+function cutAt(text: string, budget: number): { readonly start: string; readonly rest: string } {
+  if (Buffer.byteLength(text) <= budget) return { rest: "", start: text }
+  const bytes = Buffer.from(text)
+  let end = budget
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--
+  const start = bytes.subarray(0, end).toString("utf8")
+  const lineBreak = start.lastIndexOf("\n")
+  return lineBreak > 0
+    ? { rest: text.slice(lineBreak + 1), start: start.slice(0, lineBreak) }
+    : { rest: text.slice(start.length), start }
 }
 
 /**
- * The longest a `codex queue` run is let go on before it is killed (`queueMessage`,
- * `./codex-cli`), and so the latest after the plugin started handing a message over that Codex
- * makes the message's client id.
+ * The context a SessionStart hook of this plugin hands Codex for the session of the inbox
+ * `directory`, whose whole text is `text`, recorded as this plugin's own (`inboxDeliveries`) before
+ * the hook prints it. Past `HOOK_CONTEXT_MAX_BYTES` it is the start of `text` that fits, cut at a
+ * line, with a line saying the rest follows. The rest waits here as lines that each fit whole in
+ * one hook's context, which the next `UserPromptSubmit` or `PostToolUse` hook puts into the
+ * session, as many as fit at each, and which the server queues at a turn's end with every other.
  */
-export const QUEUE_RUN_MAX_MS = 30_000
+export async function startContext(directory: string, text: string): Promise<string> {
+  let context = text
+  if (Buffer.byteLength(text) > HOOK_CONTEXT_MAX_BYTES) {
+    const first = cutAt(text, HOOK_CONTEXT_MAX_BYTES - Buffer.byteLength(START_CONTINUED))
+    context = `${first.start}${START_CONTINUED}`
+    const lineBudget = HOOK_CONTEXT_MAX_BYTES - Buffer.byteLength(inboxContext([{ content: "" }]))
+    for (let rest = first.rest; rest !== ""; ) {
+      const line = cutAt(rest, lineBudget)
+      await putInbox(
+        directory,
+        { content: line.start, start: true },
+        inboxItemName().replace(/\.json$/, START_LINE_SUFFIX),
+      )
+      rest = line.rest
+    }
+  }
+  await writeAtomicStateFile(
+    join(directory, "contexts", `${digestOf(context)}.json`),
+    JSON.stringify({ start: true }),
+  )
+  return context
+}
 
-/** What this plugin handed `codex queue` as one text: whose message it was, the take the session
- *  records where it took it, and whether `fitArgument` (`./codex-cli`) cut it, so that the text
- *  ends with the line naming the file that holds all of it. */
+/** What this plugin queued as one line: whose message it was, the take the session records where
+ *  it took it, whether `fitArgument` (`./codex-cli`) cut it, so that the text ends with the line
+ *  naming the file that holds all of it, and whether it is the rest of a SessionStart context. */
 export interface CodexQueuedDelivery {
   readonly eventId?: string
   readonly dispatchMessageId?: string
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
   readonly cut?: true
+  readonly start?: true
 }
 
-/** One message handed to `codex queue`, with when the plugin started handing it over. */
-interface SentRecord extends CodexQueuedDelivery {
-  readonly at: number
-}
+/** A hook context this plugin's hooks wrote: the messages the `PostToolUse` hook took, in order,
+ *  or `start` for a context of its SessionStart hooks, which carries no message. */
+export type CodexHookContext = readonly CodexInboxItem[] | "start"
 
 /**
- * What the inbox of one session handed Codex, read back by the text Codex received, so that a row
- * of the session's rollout is named from the delivery that made it and never from its words: a
- * person can type or paste every word this plugin writes, a card, a Dispatch item's line, a hook
- * context's header, and none of the evidence kept here.
+ * What the inbox of one session handed Codex, read back from what the plugin recorded as it
+ * delivered, so that a row of the session's rollout is named from the delivery that made it and
+ * never from its words: a person can type or paste every word this plugin writes, a card, a
+ * Dispatch item's line, a hook context's header, and none of the evidence kept here.
  */
 export interface CodexDeliveries {
-  /** The messages the hook handed Codex, in order, as the context `text`, or undefined where this
-   *  session's hook handed it no such text. */
-  context(text: string): readonly CodexInboxItem[] | undefined
-  /** Whose message the user message `text` with the client id `clientId` is, and the take its row
-   *  records, where this plugin handed it to `codex queue`, or undefined where it did not. */
-  queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
+  /** The hook context `text`, where this plugin's hooks wrote it, else undefined. */
+  context(text: string): CodexHookContext | undefined
+  /** Whose message the user message `text`, with the client id `clientId`, which starts at byte
+   *  `start` of the rollout where the reader knows it, is, and the take its row records, where
+   *  this plugin queued it; else undefined. */
+  queued(
+    text: string,
+    clientId: string | undefined,
+    start?: number,
+  ): CodexQueuedDelivery | undefined
+  /** Whether this plugin followed the session at the Unix millisecond `at`. */
+  followed(at: number): boolean
 }
 
 /** The deliveries of a session this plugin handed nothing. */
 export const NO_DELIVERIES: CodexDeliveries = {
   context: () => undefined,
+  followed: () => false,
   queued: () => undefined,
 }
 
-/** The name a record of `text` is kept under: the sha256 of the text, which is read once. */
+/** The name a record of a hook context's text is kept under: the sha256 of the text. */
 function digestOf(text: string): string {
   return createHash("sha256").update(text).digest("hex")
 }
@@ -287,6 +355,14 @@ function readRecord(file: string): unknown {
   }
 }
 
+/** Writes `value` to `file` whole and synchronously: a temporary file renamed into place. */
+function writeRecord(file: string, value: unknown): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const temporary = join(dirname(file), `.${randomBytes(4).toString("hex")}.tmp`)
+  writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 })
+  renameSync(temporary, file)
+}
+
 /** Keeps the messages `items` that one hook context handed Codex, as `inboxContext` wrote them,
  *  under the digest of that text. Two contexts of the same text hold the same messages. */
 async function recordContext(directory: string, items: readonly CodexInboxItem[]): Promise<void> {
@@ -297,41 +373,48 @@ async function recordContext(directory: string, items: readonly CodexInboxItem[]
 }
 
 /**
- * Keeps that this plugin is about to hand `codex queue` the text `text` for `item`, at `at`, under
- * the session's inbox `directory`, before the run starts, so the record is there before Codex can
- * write the message into the rollout. The record holds the item's take, which the session records
- * where the rollout holds the row Codex wrote for that run (`inboxDeliveries`), live and at each
- * later read of the rollout. Each text's records are one file, rewritten whole and synchronously,
- * so two writes of one process never interleave.
+ * Keeps that this plugin is about to queue the text `text` for `item`, under the client id
+ * `clientId` it gives the line, in the session's inbox `directory`, before the queue starts, so
+ * the record is there before Codex can write the line into the rollout, where the line carries
+ * that id. The record holds the item's take, which the session records where the rollout holds the
+ * line (`inboxDeliveries`), live and at each later read of the rollout.
  */
 export function recordQueued(
   directory: string,
+  clientId: string,
   text: string,
   item: CodexInboxItem,
-  at: number = Date.now(),
 ): void {
-  const sentDirectory = join(directory, "sent")
-  mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
-  const file = join(sentDirectory, `${digestOf(text)}.json`)
-  const kept = record(readRecord(file))?.["sent"]
-  const sent: SentRecord[] = [
-    ...(Array.isArray(kept) ? (kept as SentRecord[]) : []),
-    {
-      at,
-      ...(text === item.content ? {} : { cut: true as const }),
-      ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
-      ...(item.dispatchMessageId === undefined
-        ? {}
-        : { dispatchMessageId: item.dispatchMessageId }),
-      ...(item.cardDispatchMessageId === undefined
-        ? {}
-        : { cardDispatchMessageId: item.cardDispatchMessageId }),
-      ...(item.take === undefined ? {} : { take: item.take }),
-    },
-  ]
-  const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
-  writeFileSync(temporary, JSON.stringify({ sent }), { mode: 0o600 })
-  renameSync(temporary, file)
+  writeRecord(join(directory, "sent", `${clientId}.json`), {
+    ...(text === item.content ? {} : { cut: true }),
+    ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
+    ...(item.dispatchMessageId === undefined ? {} : { dispatchMessageId: item.dispatchMessageId }),
+    ...(item.cardDispatchMessageId === undefined
+      ? {}
+      : { cardDispatchMessageId: item.cardDispatchMessageId }),
+    ...(item.take === undefined ? {} : { take: item.take }),
+    ...(item.start === undefined ? {} : { start: true }),
+  })
+}
+
+/**
+ * Records that this process follows the session of the inbox `directory` from `at`, as the
+ * process that started at `started` (`processStarted`), and answers the end, which records when it
+ * stopped. A record with no end covers the time since `at` only while that process runs.
+ */
+export function recordFollowing(
+  directory: string,
+  started: string,
+  at: number = Date.now(),
+): () => void {
+  const file = join(
+    directory,
+    "following",
+    `${String(at).padStart(15, "0")}-${randomBytes(4).toString("hex")}.json`,
+  )
+  const span = { from: at, pid: process.pid, started }
+  writeRecord(file, span)
+  return () => writeRecord(file, { ...span, until: Date.now() })
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -352,78 +435,156 @@ function takenMessage(value: unknown): TakenMessage | undefined {
     : undefined
 }
 
+function inboxItem(value: unknown): CodexInboxItem | undefined {
+  const fields = record(value)
+  return typeof fields?.["content"] === "string" ? (fields as unknown as CodexInboxItem) : undefined
+}
+
+/** The items of a context record, or undefined where any is no item. */
+function inboxItems(value: unknown): CodexInboxItem[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items: CodexInboxItem[] = []
+  for (const entry of value) {
+    const item = inboxItem(entry)
+    if (item === undefined) return undefined
+    items.push(item)
+  }
+  return items
+}
+
 /**
  * When the version-7 UUID `id` was made, in Unix milliseconds (its first 48 bits, RFC 9562
- * section 5.7), or undefined for any other id. `codex queue` gives the message it queues a client
- * id it makes with `Uuid::now_v7()` (tui/src/session_queue_commands.rs in Codex 0.154.0), which
- * the UserMessage keeps as `client_id`; a message a person types at Codex's terminal carries a
- * version-4 one, and Codex's own input, such as a realtime delegation, none.
+ * section 5.7), or undefined for any other id. A line queued with `thread/queue/add` carries the
+ * client id its sender gave it as the UserMessage's `client_id`: this plugin's own (`queueMessage`,
+ * `./codex-cli`) or the one `codex queue` makes with `Uuid::now_v7()`
+ * (tui/src/session_queue_commands.rs:57 at rust-v0.171.0). A message a person types at Codex's
+ * terminal carries a version-4 one, and Codex's own input, such as a realtime delegation, none.
  */
 export function uuidV7Time(id: string): number | undefined {
-  if (id.length !== 36 || id[14] !== "7" || [8, 13, 18, 23].some((at) => id[at] !== "-")) {
-    return undefined
-  }
-  const hex = `${id.slice(0, 8)}${id.slice(9, 13)}`
-  for (const character of hex) {
-    if (!"0123456789abcdefABCDEF".includes(character)) return undefined
-  }
-  return Number.parseInt(hex, 16)
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    ? Number.parseInt(`${id.slice(0, 8)}${id.slice(9, 13)}`, 16)
+    : undefined
 }
 
 /**
  * What the inbox at `directory` handed its session (`CodexDeliveries`), read from its records at
  * each ask, so a record kept after a first ask is found at the next one and a restart reads what
- * the live process read. A user message is a queued one where a record of its very text names a
- * run that started at most `QUEUE_RUN_MAX_MS` before Codex made the message's version-7 client
- * id, and not after. The runs of one session never overlap: the delivery hands Codex one message
- * at a time and waits for each `codex queue` to exit (`./codex-delivery`, `./codex-cli`), and a
- * run makes its id after its record is kept. So of the records of one text, the latest that
- * started at or before the id was made is that message's run, also where two messages of the
- * same text were queued within `QUEUE_RUN_MAX_MS`. A person who types the same text gets an id of
- * another version.
+ * the live process read.
+ *
+ * - A line this plugin queued is named by its record under the very client id the line carries,
+ *   with no window of time and never by its words.
+ * - Else a line the plugin of an earlier release queued with a take is named by that release's
+ *   record (`readQueuedTakes`), by its own rule: each user row, in the rollout's order, takes the
+ *   first record, by place, that no row took yet, that was kept with the rollout no longer than
+ *   the row's first byte and whose argument has the row's comparable lines. So the reader of a
+ *   rollout asks of each user row in order, with the byte it starts at, and a row asked of again
+ *   gets the answer it got the first time. That release kept the take of a person's Send and of a
+ *   card carrying a Dispatch message, not which of the two it queued, so the row is the person's
+ *   message, tagged with it.
+ * - A hook context is named by its record under the digest of its text; else, where it opens as
+ *   `inboxContext` writes, by the run of `taken/` files, in their order, whose context
+ *   `inboxContext` would write is that text, as an earlier release's hook left them.
+ * - The session was followed at a time where a record of following covers it: one with an end
+ *   until that end, one with none while its process runs, which only `running` tells.
  */
-export function inboxDeliveries(directory: string): CodexDeliveries {
+export function inboxDeliveries(
+  directory: string,
+  running: (pid: number, started: string) => boolean = () => false,
+): CodexDeliveries {
+  const queuedTakes = queuedTakesDirectory(
+    dirname(dirname(directory)),
+    decodeURIComponent(basename(directory)),
+  )
+  let earlier: { key: string; record: QueuedTake }[] | undefined
+  let lastRow = -1
+  const named = new Map<number, TakenMessage>()
+  const earlierRelease = (text: string, start: number): TakenMessage | undefined => {
+    if (start <= lastRow) return named.get(start)
+    lastRow = start
+    earlier ??= (readQueuedTakes(queuedTakes) ?? []).map((record) => ({
+      key: comparableLines(record.argument).join("\n"),
+      record,
+    }))
+    const key = comparableLines(text).join("\n")
+    const index = earlier.findIndex((entry) => entry.record.afterByte <= start && entry.key === key)
+    const [taken] = index < 0 ? [] : earlier.splice(index, 1)
+    if (taken === undefined) return undefined
+    named.set(start, taken.record.take)
+    return taken.record.take
+  }
+  const takenItems = new Map<string, CodexInboxItem | undefined>()
+  const takenRun = (text: string): readonly CodexInboxItem[] | undefined => {
+    let names: string[]
+    try {
+      names = readdirSync(join(directory, "taken"))
+        .filter((name) => name.endsWith(".json"))
+        .sort()
+    } catch {
+      return undefined
+    }
+    const items = names.map((name) => {
+      if (!takenItems.has(name)) {
+        takenItems.set(name, inboxItem(readRecord(join(directory, "taken", name))))
+      }
+      return takenItems.get(name)
+    })
+    for (let first = 0; first < items.length; first++) {
+      let written = INBOX_CONTEXT_HEADER
+      for (let last = first; last < items.length; last++) {
+        const item = items[last]
+        if (item === undefined) break
+        written = `${written}\n\n${inboxLine(item)}`
+        if (written === text) return items.slice(first, last + 1) as CodexInboxItem[]
+        if (!text.startsWith(written)) break
+      }
+    }
+    return undefined
+  }
   return {
     context(text) {
-      // Every context `inboxContext` writes opens with its header, so a text that does not is
-      // none of this session's, and no record is read for it.
-      if (!text.startsWith(INBOX_CONTEXT_HEADER)) return undefined
-      const items = record(readRecord(join(directory, "contexts", `${digestOf(text)}.json`)))?.[
-        "items"
-      ]
-      if (!Array.isArray(items)) return undefined
-      const read: CodexInboxItem[] = []
-      for (const item of items) {
-        const fields = record(item)
-        if (typeof fields?.["content"] !== "string") return undefined
-        read.push(fields as unknown as CodexInboxItem)
-      }
-      return inboxContext(read) === text ? read : undefined
+      const kept = record(readRecord(join(directory, "contexts", `${digestOf(text)}.json`)))
+      if (kept?.["start"] === true) return "start"
+      const items = inboxItems(kept?.["items"])
+      if (items !== undefined && inboxContext(items) === text) return items
+      return text.startsWith(INBOX_CONTEXT_HEADER) ? takenRun(text) : undefined
     },
-    queued(text, clientId) {
+    queued(text, clientId, start) {
       const made = clientId === undefined ? undefined : uuidV7Time(clientId)
+      // Asked of every user row, so the earlier release's rule sees each row it saw.
+      const take = start === undefined ? undefined : earlierRelease(text, start)
       if (made === undefined) return undefined
-      const sent = record(readRecord(join(directory, "sent", `${digestOf(text)}.json`)))?.["sent"]
-      if (!Array.isArray(sent)) return undefined
-      // The latest run that started at or before the id was made is the one that made it.
-      for (let index = sent.length - 1; index >= 0; index--) {
-        const entry = sent[index]
-        const fields = record(entry)
-        const at = fields?.["at"]
-        if (typeof at !== "number" || made < at || made > at + QUEUE_RUN_MAX_MS) continue
-        const eventId = fields?.["eventId"]
-        const dispatchMessageId = fields?.["dispatchMessageId"]
-        const cardDispatchMessageId = fields?.["cardDispatchMessageId"]
-        const take = takenMessage(fields?.["take"])
-        return {
-          ...(fields?.["cut"] === true ? { cut: true as const } : {}),
-          ...(typeof eventId === "string" ? { eventId } : {}),
-          ...(typeof dispatchMessageId === "string" ? { dispatchMessageId } : {}),
-          ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
-          ...(take === undefined ? {} : { take }),
-        }
+      const fields = record(readRecord(join(directory, "sent", `${clientId}.json`)))
+      if (fields === undefined) {
+        return take === undefined ? undefined : { dispatchMessageId: take.messageId, take }
       }
-      return undefined
+      const eventId = fields["eventId"]
+      const dispatchMessageId = fields["dispatchMessageId"]
+      const cardDispatchMessageId = fields["cardDispatchMessageId"]
+      const sentTake = takenMessage(fields["take"])
+      return {
+        ...(fields["cut"] === true ? { cut: true as const } : {}),
+        ...(typeof eventId === "string" ? { eventId } : {}),
+        ...(typeof dispatchMessageId === "string" ? { dispatchMessageId } : {}),
+        ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
+        ...(sentTake === undefined ? {} : { take: sentTake }),
+        ...(fields["start"] === true ? { start: true as const } : {}),
+      }
+    },
+    followed(at) {
+      let names: string[]
+      try {
+        names = readdirSync(join(directory, "following"))
+      } catch {
+        return false
+      }
+      return names.some((name) => {
+        if (!name.endsWith(".json")) return false
+        const span = record(readRecord(join(directory, "following", name)))
+        const { from, until, pid, started } = span ?? {}
+        if (typeof from !== "number" || at < from) return false
+        if (typeof until === "number") return at <= until
+        return typeof pid === "number" && typeof started === "string" && running(pid, started)
+      })
     },
   }
 }

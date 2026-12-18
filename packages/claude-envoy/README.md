@@ -398,7 +398,7 @@ that changes them; an untrusted hook does not run). The session reads the same e
 other session on the machine: the file `ENVOY_CONFIG_FILE` names, else
 `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`. Under the Codex home (`CODEX_HOME`, else
 `~/.codex`) the plugin reads the session's transcript, writes only to the state directory Codex
-gives each plugin (`plugins/data/`), and adds to Codex's message queue through `codex queue`;
+gives each plugin (`plugins/data/`), and adds to Codex's message queue with `thread/queue/add`;
 it never touches Codex's configuration.
 
 Envoy supports Codex sessions in the shared app server, including plain `codex` and
@@ -476,7 +476,8 @@ and does not register.
   Bun's `--no-env-file --config=/dev/null` stops a checkout's `.env` and `bunfig.toml` preload from changing the child before the CLI starts.
   The child's `PATH` keeps only the server's absolute `PATH` entries, else `/usr/local/bin:/usr/bin:/bin`, so an empty or relative entry cannot make a checkout's program run as the `tmux`, `jj` or `git` that the CLI starts.
   On the shared Codex app server, Envoy tools also require `_meta.threadId`; alternate turn metadata no longer supplies a thread.
-- A message reaches an idle session through `codex queue`, which Codex takes as a new turn a few
+- A message reaches an idle session as a line the plugin queues with Codex's `thread/queue/add`,
+  through the local app-server daemon or an app server of its own, which Codex takes as a new turn a few
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).

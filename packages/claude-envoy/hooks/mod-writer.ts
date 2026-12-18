@@ -23,6 +23,7 @@ import type {
 import {
   HOST_STOPPED,
   MOD_PLUGIN_NAME,
+  type ModAppendOrigin,
   type ModCallArguments,
   type ModCallResults,
   type ModContentBlock,
@@ -101,11 +102,12 @@ interface WatchedRow {
 }
 
 /** What the row one write of this mod's became is stamped with for the server (`ModEvent`'s
- *  `wrote`): what the mod wrote it for, and the Dispatch message a card delivers, where its
- *  delivery names one (`ModUnreadMessage`). */
+ *  `wrote`): what the mod wrote it for, the Dispatch message a person's Send is or a card
+ *  delivers, where its delivery names one (`ModUnreadMessage`), and whether it is that Send. */
 export interface RowStamp {
   readonly wrote: "message" | "pointer"
   readonly dispatchMessageId?: string
+  readonly person?: true
 }
 
 /** One prompt this mod submitted whose row has not arrived: the text the row carries, and what
@@ -169,7 +171,10 @@ export interface MessageWriter {
   /** A request of the turn is going out: a row stored before this moment is in this request,
    *  and one stored after it is in none. */
   readonly stepRequested: () => void
-  readonly claimRow: (content: readonly ModContentBlock[]) => RowStamp | undefined
+  readonly claimRow: (
+    content: readonly ModContentBlock[],
+    origin: ModAppendOrigin,
+  ) => RowStamp | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
@@ -266,8 +271,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   /** One row of the `prompt` door, claimed for the prompt of this mod's it is the row of, if
    *  any: the oldest whose text this row carries, since Claude Code writes its own framing in
-   *  front of a submit that named no `asUser`. Every other prompt row is a person's own. */
-  const claimRow = (content: readonly ModContentBlock[]): RowStamp | undefined => {
+   *  front of a submit that named no `asUser`. `$.prompt.submit` answers with no row id, so the
+   *  row is known by the origin Claude Code gives a prompt a plugin submitted as well as by the
+   *  text: a prompt typed at the composer is never this mod's, whatever its words. */
+  const claimRow = (
+    content: readonly ModContentBlock[],
+    origin: ModAppendOrigin,
+  ): RowStamp | undefined => {
+    if (origin.kind !== "plugin") return undefined
     const text = content
       .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
       .join("\n")
@@ -412,12 +423,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     let stoppedCard = false
     // The row this message becomes is the row one message became, and names the Dispatch
-    // message a card delivers where the card names one.
+    // message a person's Send is, or a card delivers where the card names one.
     const { message } = args
     const stamp: RowStamp =
-      message.kind === "card" && message.dispatchMessageId !== undefined
-        ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
-        : { wrote: "message" }
+      message.kind === "person"
+        ? { wrote: "message", dispatchMessageId: message.messageId, person: true }
+        : message.dispatchMessageId !== undefined
+          ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
+          : { wrote: "message" }
     if (turn === undefined && !prompting) {
       // Nothing is running: an appended row would be read at the turn's next request, and an
       // idle session makes none, so the message is the prompt itself and nothing else is

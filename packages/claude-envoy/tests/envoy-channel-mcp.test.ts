@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
@@ -394,6 +395,7 @@ test("a tool call while the start waits for its broker token says what the start
 test(
   "an Envoy tool called while the start dials NATS again is told the dial's last failure, and not once the connection is up",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const broker = new FakeNatsServer()
     const gate = natsGate(broker.url)
     const held = Promise.withResolvers<void>()
@@ -460,7 +462,6 @@ test(
         },
         "the tool to name the dial's last failure",
         state,
-        untilTheGuard(ROW_TIMEOUT_MS),
       )
       expect(answer).toContain("Envoy channel server is still starting: could not connect to NATS")
 
@@ -469,7 +470,6 @@ test(
         async () => broker.subscribed.length > 0,
         "the session's subscriptions to reach NATS",
         state,
-        untilTheGuard(ROW_TIMEOUT_MS),
       )
       expect(await whoami()).toContain("Envoy channel server is still starting")
       expect(await whoami()).not.toContain("could not connect")
@@ -482,7 +482,6 @@ test(
         },
         "the channel session to start",
         state,
-        untilTheGuard(ROW_TIMEOUT_MS),
       )
     } finally {
       held.resolve()

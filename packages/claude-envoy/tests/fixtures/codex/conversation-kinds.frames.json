@@ -109,7 +109,7 @@
       "id": "e:msg_01a1d759-e4cc-7ae2-a401-0be28b98a243",
       "parts": [
         {
-          "text": "Codex hook:",
+          "text": "senders not recorded: a hook, a person, another session, Dispatch or a notice:",
           "type": "text"
         },
         {
@@ -149,7 +149,7 @@
       "id": "e:msg_01a1d759-e548-7ce2-a13e-af962b7523f8",
       "parts": [
         {
-          "text": "Codex hook:",
+          "text": "senders not recorded: a hook, a person, another session, Dispatch or a notice:",
           "type": "text"
         },
         {

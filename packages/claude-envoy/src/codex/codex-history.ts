@@ -7,6 +7,7 @@ import {
   type AgentStreamHistorySource,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
+import { processStarted } from "../session-identity"
 import {
   type CodexAgentStream,
   type CodexRow,
@@ -16,7 +17,7 @@ import {
   type CodexToolItemEvent,
   codexRow,
 } from "./codex-agent-stream"
-import { inboxDeliveries } from "./codex-inbox"
+import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
 import { CodexSubagents } from "./codex-subagents"
 import { threadIdShape } from "./codex-thread-id"
 import {
@@ -37,8 +38,8 @@ import {
  * never the words: the row's identity and place as the shared publisher took them, the line it
  * was read from by byte range and sha256 digest, and what the session knew as the row was drawn
  * (`CodexRowContext`). A history page reads only the lines of the rows it selects, each alone, with
- * a reader made as the live one was (`transcriptReader(inboxDeliveries(<the session's inbox>))`),
- * and draws each row with the live view's own projection (`codexRow`) and what the index kept. A
+ * the deliveries the live reader reads (`transcriptReader`, `inboxDeliveries`), and draws each row
+ * with the live view's own projection (`codexRow`) and what the index kept. A
  * page whose line is no longer what the live view read, in a file replaced, cut short or written
  * over, is refused with the reason, never drawn from other words.
  */
@@ -198,7 +199,7 @@ function picked(
  */
 export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry, CodexRowMessage> {
   readonly #path: string
-  readonly #inboxDirectory: string
+  readonly #deliveries: CodexDeliveries
   readonly #warn: (text: string) => void
   /** The file the lines were read from. */
   #file: { readonly dev: number; readonly ino: number } | undefined
@@ -210,9 +211,9 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
   /** Where each row's newest entry is in `#entries`, by the row's key. */
   readonly #latest = new Map<string, number>()
 
-  constructor(path: string, inboxDirectory: string, warn: (text: string) => void) {
+  constructor(path: string, deliveries: CodexDeliveries, warn: (text: string) => void) {
     this.#path = path
-    this.#inboxDirectory = inboxDirectory
+    this.#deliveries = deliveries
     this.#warn = warn
   }
 
@@ -353,12 +354,13 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     file: FileHandle,
     dispatchMessageIds: WeakMap<CodexRowMessage, string>,
   ): (entry: CodexHistoryEntry) => Promise<CodexRowMessage> {
-    // The reader is made as the live one was, and reads the inbox's records at each ask.
-    const reader = transcriptReader(inboxDeliveries(this.#inboxDirectory))
+    // The live reader's deliveries, which read the inbox's records at each ask and give a row the
+    // answer they gave the live view.
+    const reader = transcriptReader(this.#deliveries)
     let last: { readonly line: RolloutLine; readonly events: CodexTranscriptEvent[] } | undefined
     const eventsAt = async ({ line }: RolloutRead): Promise<CodexTranscriptEvent[]> => {
       if (last === undefined || last.line !== line) {
-        last = { events: reader(await lineAt(file, line)), line }
+        last = { events: reader(await lineAt(file, line), line.start), line }
       }
       return last.events
     }
@@ -457,11 +459,15 @@ function childRollout(path: string, thread: string): string | undefined {
  */
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
-  const read = transcriptReader(inboxDeliveries(options.inboxDirectory))
+  const deliveries = inboxDeliveries(
+    options.inboxDirectory,
+    (pid, started) => processStarted(pid) === started,
+  )
+  const read = transcriptReader(deliveries)
   const timing = options.pollMs === undefined ? {} : { pollMs: options.pollMs }
   let rollout: CodexRollout | undefined
   if (stream !== undefined) {
-    rollout = new CodexRollout(path, options.inboxDirectory, warn)
+    rollout = new CodexRollout(path, deliveries, warn)
     stream.attachRollout(rollout)
   }
   const childRead = transcriptReader()
@@ -482,7 +488,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const parent = followTranscript(
     path,
     (line, at) => {
-      const events = read(line)
+      const events = read(line, at.start)
       const where = rollout?.line(at, events)
       for (const event of events) {
         options.onEvent?.(event)

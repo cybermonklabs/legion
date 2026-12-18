@@ -26,6 +26,7 @@ import {
   inboxDeliveries,
   NO_DELIVERIES,
   putInbox,
+  recordFollowing,
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
@@ -84,6 +85,11 @@ const NESTED_COMMAND = "printf 'tool-%s-0.171.0' 42"
 const QUESTION = "How should I report the letter count?"
 const PICTURE = "/work/new-project/dot.png"
 
+/** The heading a hook's context shows under where no record of the plugin's names it: the
+ *  committed rollout's two probe hooks are no hooks of the plugin's. */
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+
 // This is the expected conversation, not a list of the reader's events or a copy of its switch.
 // Each key names the source entry in the committed rollout, and an entry with no id of its own,
 // such as a compaction checkpoint, by its type and ordinal. Missing entries must publish no row.
@@ -94,9 +100,9 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:2", origin: "Codex instructions", item: 2 },
   ],
   "msg_01a1d759-e45d-7e00-b915-a2868e26c863": [{ origin: "Codex environment" }],
-  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: "Codex hook" }],
+  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
   "01a1d759-e543-7e92-aa9f-558cabe49b7b": [{ role: "user", text: "2" }],
-  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: "Codex hook" }],
+  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
   "response_item:msg_18": [{ role: "assistant", text: "ECHO: 2" }],
   "idle-envoy": [
     {
@@ -680,25 +686,27 @@ async function hookContext(directory: string, items: readonly CodexInboxItem[]):
   return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
 }
 
-/** A version-7 client id made at `ms`, as `codex queue` makes the one of a message it queues. */
+/** A version-7 client id made at `ms`, as the plugin and `codex queue` make the one of a line
+ *  they queue. */
 function queueClientId(ms: number): string {
   const time = ms.toString(16).padStart(12, "0")
   return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
 }
 
-/** When the plugin started handing `codex queue` a message in the tests that queue one. */
+/** When the plugin queued a line in the tests that queue one. */
 const QUEUED_AT = 1_794_614_400_000
 
-/** A UserMessage of `words` that `codex queue` was handed for `item`, kept in the inbox
- *  `directory` as the server keeps it before the run (`recordQueued`). */
+/** A UserMessage of `words` that the plugin queued for `item`, kept in the inbox `directory`
+ *  under the line's client id as the server keeps it before the queue (`recordQueued`). */
 function queuedMessage(directory: string, id: string, words: string, item: CodexInboxItem): object {
-  recordQueued(directory, words, item, QUEUED_AT)
-  return userMessage(id, words, queueClientId(QUEUED_AT + 40))
+  const clientId = queueClientId(QUEUED_AT + 40)
+  recordQueued(directory, clientId, words, item)
+  return userMessage(id, words, clientId)
 }
 
 /** The session's inbox for the committed rollout: the hook context of `inbox-wrapper` and the
- *  two messages `codex queue` was handed while the session was idle, each kept as the plugin
- *  keeps it when it delivers them. */
+ *  two lines the plugin queued while the session was idle, each kept under the client id its line
+ *  carries, as the plugin keeps it when it delivers them. */
 const kindsInbox = temporaryDirectory("codex-kinds-rollout-inbox")
 beforeAll(async () => {
   const wrapper = rollout.find((line) => line.payload.id === "inbox-wrapper")?.payload.content[0]
@@ -717,13 +725,15 @@ beforeAll(async () => {
   if (context !== wrapper?.text) throw new Error("the hook context is not the rollout's")
   const envoy =
     "envoy:\n  from: peer-session\n  message: Idle Envoy words\n  note: sender note\n  body_note: body note"
-  recordQueued(kindsInbox, envoy, { content: envoy, eventId: "event-idle" }, 1_794_614_355_900)
-  recordQueued(
-    kindsInbox,
-    "Idle Dispatch words",
-    { content: "Idle Dispatch words", dispatchMessageId: "dispatch-idle", eventId: "event-send" },
-    1_794_614_358_500,
-  )
+  recordQueued(kindsInbox, "01a1d759-e820-7d5e-9a41-6c0e3b2f8a17", envoy, {
+    content: envoy,
+    eventId: "event-idle",
+  })
+  recordQueued(kindsInbox, "01a1d759-f248-7b21-8c3d-4e5f60718293", "Idle Dispatch words", {
+    content: "Idle Dispatch words",
+    dispatchMessageId: "dispatch-idle",
+    eventId: "event-send",
+  })
 })
 
 const FRAME_EVIDENCE = "CODEX_KIND_FRAME_EVIDENCE"
@@ -1667,13 +1677,15 @@ test("keeps hiding every local path the session has had once a newer turn change
     inboxDeliveries(inbox),
   )
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  // Items with no kind and no record of the plugin's naming them: Codex's instructions or a hook's.
+  const developer = `senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`
   expect(messages.map((message) => message.parts)).toEqual([
     [
-      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: developer },
       { type: "text", text: "From [local path]" },
     ],
     [
-      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: developer },
       { type: "text", text: "[local path] [local path] [local path]" },
     ],
     [
@@ -2235,15 +2247,19 @@ test.each(cardEndings)(
   },
 )
 
-// A whole card a person typed or pasted has no record of the plugin's that holds its text and
-// its client id, whatever the session's inbox kept of the same card queued earlier: a person's
-// message typed at Codex's terminal carries a version-4 client id, and a queued message's
-// version-7 id falls inside the run that queued it. A record in another session's inbox names
-// none of this session's rows.
+// A whole card a person typed or pasted has no record of the plugin's under its client id,
+// whatever the session's inbox kept of the same card queued earlier under the plugin's own id: a
+// person's message typed at Codex's terminal carries a version-4 client id, and a line a person
+// queued by hand while the plugin follows the session carries a version-7 one the plugin never
+// gave a line. A record in another session's inbox names none of this session's rows.
 const typedCards = [
   ["typed at the terminal", TYPED_CLIENT_ID, "this"],
   ["with no client id", undefined, "this"],
-  ["with a client id made after the run ended", queueClientId(QUEUED_AT + 30_001), "this"],
+  [
+    "queued by hand while the plugin follows the session",
+    queueClientId(QUEUED_AT + 30_001),
+    "this",
+  ],
   ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
 ] as const
 test.each(typedCards)(
@@ -2252,16 +2268,41 @@ test.each(typedCards)(
     const words = editCard(DIFF, false)
     const session = inboxes()
     const other = inboxes()
-    recordQueued(inboxOf === "this" ? session : other, words, { content: words }, QUEUED_AT)
+    recordQueued(inboxOf === "this" ? session : other, queueClientId(QUEUED_AT + 40), words, {
+      content: words,
+    })
+    recordFollowing(session, "this process", QUEUED_AT)
     const frames = await rowsFor(
       [userMessage("typed-card", words, clientId)],
-      inboxDeliveries(session),
+      inboxDeliveries(session, () => true),
     )
     expect(shownRows(frames)).toEqual([
       { id: "typed-card", parts: [{ type: "text", text: words }] },
     ])
   },
 )
+
+// Queued while no record of following covers it, the line may be an older plugin's, which kept
+// no record by its id: its sender is not recorded, and it shows whole under that label.
+test("shows a whole Envoy card block queued while no record of following covers it under the label, with all of its words", async () => {
+  const words = editCard(DIFF, false)
+  const frames = await rowsFor(
+    [userMessage("queued-card", words, queueClientId(QUEUED_AT + 30_001))],
+    inboxDeliveries(inboxes()),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:queued-card",
+      parts: [
+        {
+          type: "text",
+          text: `sender not recorded: a person, another session, Dispatch or a notice${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+        },
+        { type: "text", text: words },
+      ],
+    },
+  ])
+})
 
 /** The message rows, by Dispatch tag, id and parts, of one hook context that took `items` out of
  *  the inbox `delivering`, read with what the session's inbox `reading` kept. */
@@ -2365,15 +2406,16 @@ test("shows an Envoy message the hook delivered that reads as no card under Envo
 })
 
 // Only a context this session's own hook handed Codex is read as the messages it delivered. Any
-// other text of the same shape, such as one another session's inbox kept, is the hook's words.
-test("shows a hook context this session's inbox kept no record of as one row of the hook's, with no tag", async () => {
+// other text of the same shape, such as one another session's inbox kept, is shown whole under a
+// label that names no sender.
+test("shows a hook context this session's inbox kept no record of as one row under the label, with no tag", async () => {
   const items = [{ content: "Mine.", dispatchMessageId: "other-session-send" }]
   expect(await hookRows(items, inboxes(), inboxes())).toEqual([
     {
       dispatchMessageId: undefined,
       id: "e:wrapper",
       parts: [
-        { type: "text", text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: `${HOOK_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
         { type: "text", text: inboxContext(items) },
       ],
     },

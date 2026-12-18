@@ -137,6 +137,10 @@ export interface Running {
   readonly frames: (session: string) => AgentStreamFrame[]
 }
 
+/** A bound on a held row that no row of these tests waits out, so a row waits for its place until
+ *  the path a test causes sends it; the bound's own test names `AGENT_STREAM_HELD_ROW_MS`. */
+const HELD_PAST_EVERY_ROW_MS = 60 * 60_000
+
 export function running(
   admitted?: (session: string) => Promise<void>,
   sessionId = SESSION,
@@ -144,6 +148,7 @@ export function running(
     Pick<
       AgentStreamOptions,
       | "followsSessionId"
+      | "heldRowMs"
       | "isPane"
       | "liveView"
       | "now"
@@ -165,12 +170,13 @@ export function running(
     link: mod.link,
     sessionId,
     warn: (text) => void warnings.push(text),
+    heldRowMs: HELD_PAST_EVERY_ROW_MS,
     ...(admitted === undefined ? {} : { admitted }),
     ...options,
     // Every event the stream hands on is recorded, and then reaches the test's own observer.
-    observe: (event, paneCard) => {
+    observe: (event) => {
       observed.push(event)
-      options?.observe?.(event, paneCard)
+      options?.observe?.(event)
     },
   })
   return {
@@ -219,4 +225,23 @@ export function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "a
     origin: { kind: "unclassified" },
     uuid,
   }
+}
+
+/** A task notification of the task `id` as Claude Code's builder writes one: its output file
+ *  `outputFile`, a local path the transcript never shows, its summary where it has one, and
+ *  `after` after its close tag. */
+export function taskNotificationText(
+  id: string,
+  outputFile: string,
+  summary: string | undefined,
+  after = "",
+): string {
+  return [
+    "<task-notification>",
+    `<task-id>${id}</task-id>`,
+    `<output-file>${outputFile}</output-file>`,
+    "<status>completed</status>",
+    ...(summary === undefined ? [] : [`<summary>${summary}</summary>`]),
+    `</task-notification>${after}`,
+  ].join("\n")
 }

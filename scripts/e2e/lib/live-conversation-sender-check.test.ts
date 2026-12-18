@@ -39,6 +39,7 @@ import {
 import {
   codexMergeBase,
   driverMergeBase,
+  earlierQueuedRecord,
   OLD_HOST_FRAME_SHAPE,
   oldHostWitness,
   oldPluginRefusals,
@@ -2523,4 +2524,25 @@ test("The driver's own live socket names a page build, as Dispatch requires of a
   expect(liveSocketURL("http://127.0.0.1:41000", undefined).href).toBe(
     "ws://127.0.0.1:41000/ws/live"
   );
+});
+
+// The plugin of an earlier release kept, for each line it handed `codex queue` with a take, the
+// rollout's size before the run and the record's place; it named a row by those, never by the
+// row's words alone. A hand-run line of the same words written before the record was kept takes
+// none of it, and two records of the same words go to their rows in order.
+test("The earlier release's queued record names a line by its position and order, never the earlier line of the same words", () => {
+  const rows = [
+    { line: 3, start: 100, words: "Words W" },
+    { line: 9, start: 300, words: "  Words W  " },
+    { line: 12, start: 400, words: "Words W" },
+    { line: 15, start: 500, words: "Words W" },
+  ];
+  const records = [
+    { afterByte: 250, argument: "Words W", order: 1, take: { messageId: "send-2" } },
+    { afterByte: 200, argument: "Words W", order: 0, take: { messageId: "send-1" } },
+  ];
+  expect(earlierQueuedRecord(rows, records, 3)).toBeUndefined();
+  expect(earlierQueuedRecord(rows, records, 9)?.take).toEqual({ messageId: "send-1" });
+  expect(earlierQueuedRecord(rows, records, 12)?.take).toEqual({ messageId: "send-2" });
+  expect(earlierQueuedRecord(rows, records, 15)).toBeUndefined();
 });

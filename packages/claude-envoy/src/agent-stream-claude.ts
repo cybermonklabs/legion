@@ -50,11 +50,12 @@ import {
 } from "./claude-rows"
 import { type ClaudeImage, claudeImages } from "./claude-tool-kinds"
 import {
-  carriesTaskNotification,
   isPrivateAttachment,
   isSupplementalAttachment,
-  taskSummary,
+  taskNotificationEvent,
+  taskNotificationIn,
 } from "./claude-transcript-events"
+import { isPaneInput, type PaneRowSender, paneCardText } from "./legion-inbox"
 
 /** The provider every model of Claude Code's is named under, so a frame carries the same
  *  `provider/id` reference an Oh My Pi session's does (`anthropic/claude-sonnet-5`). */
@@ -163,9 +164,10 @@ export interface ClaudeRowIdentity {
   readonly stepId?: string
   readonly visible?: boolean
   /** This session claimed the row as an Envoy card (`claimedCardText`): the pane's inbox by the
-   *  digest of a card it wrote, or the mod by the stamp on a card it wrote that names the Dispatch
-   *  message it delivers (`ModEvent`'s `dispatchMessageId`). A person can write a row of a card's
-   *  shape, so this claim is what makes the row a card when the transcript is read. */
+   *  bridge's report of the uuid of the card line's input (`trackPaneCards`'s `take`), or the mod
+   *  by the stamp on a card it wrote that names the Dispatch message it delivers (`ModEvent`'s
+   *  `dispatchMessageId`). A person can write a row of a card's shape, so this claim is what makes
+   *  the row a card when the transcript is read. */
   readonly card?: true
   /** The Dispatch message the live view drew the row as (`ClaudeAgentStreamDeps`, `tagFor`). The
    *  router keeps which message a row is for its newest rows only (`./user-turn-state`), and a
@@ -175,8 +177,12 @@ export interface ClaudeRowIdentity {
   readonly dispatchMessageId?: string
   /** The place the transcript follower gave the row on the conversation's timeline
    *  (`conversationPlace` from `@legion/pi-shared/agent-stream`), which the live view drew it at:
-   *  a read of the transcript gives the row this place, and every row after it rises from it. */
+   *  a read of the transcript gives the row this place. Every row after a whole place rises from
+   *  it; a slot (`slot`) moves none (`timelineStep`). */
   readonly place?: number
+  /** The follower gave `place` as a slot: the row, which takes no place of its own, was read
+   *  before the mod reported it. */
+  readonly slot?: true
   /** The sender the live view drew the row from. Its delivery decided it, by claims this session
    *  holds for its newest rows only (`appendedRow`), so a read of the transcript draws the row from
    *  this sender rather than deciding it again. An identity line can lack it; a read then decides
@@ -240,6 +246,13 @@ export interface ClaudeAgentStreamDeps {
    * A claimed row is either a tagged Dispatch user message or a card delivered by Envoy.
    */
   readonly appendedRow?: (row: string) => boolean
+  /**
+   * Who put in a pane's input row (`./legion-inbox`, `isPaneInput`), by the bridge's report of the
+   * row's input and the record of the line it names (`InboxNotifier`'s `senderOf`), asked by the
+   * row's own id. Absent outside a pane, and in a pane whose inbox keeps no records, where no
+   * record names any such row.
+   */
+  readonly paneSender?: (row: string) => PaneRowSender
 }
 
 export interface ClaudeAgentStream {
@@ -348,35 +361,31 @@ function isPersonOrigin(origin: ModAppendOrigin): boolean {
 }
 
 /**
- * Whether the mod's row `event` goes out as a task notification's summary alone (`projectAppend`):
- * a row by the delivery or notice door whose text holds a whole task notification Claude Code
- * wrote, however it is wrapped, from the engine or from an origin that names no sender
- * (`contextOrigin`), such as a queued command's unclassified one. A person's words stay theirs, and
- * a named sender, such as a peer session or a channel, keeps its row and its words: a source is
- * never inferred from the words in a message.
+ * The task notification Claude Code wrote (`taskNotificationIn`) that the mod's row `event`
+ * delivers, with the row's words and whether the notification is all of them, or undefined where
+ * it delivers none: only a row by the delivery or notice door from the engine or from an origin
+ * that names no sender (`contextOrigin`), such as a queued command's unclassified one, delivers
+ * one. A person's words stay theirs, and a named sender, such as a peer session or a channel,
+ * keeps its row and its words: a source is never inferred from the words in a message.
  */
-export function deliversTaskNotification(event: Extract<ModEvent, { kind: "append" }>): boolean {
-  return (
-    (event.door === "delivery" || event.door === "notice") &&
-    !isPersonOrigin(event.origin) &&
-    (event.origin.kind === "engine" || contextOrigin(event.origin) === undefined) &&
-    carriesTaskNotification(claudeRowText(event.message.content))
-  )
+function deliveredTaskNotification(
+  event: AppendEvent,
+): { readonly text: string; readonly bare: boolean } | undefined {
+  const { door, origin } = event
+  if (door !== "delivery" && door !== "notice") return undefined
+  if (isPersonOrigin(origin) || (origin.kind !== "engine" && contextOrigin(origin) !== undefined)) {
+    return undefined
+  }
+  const text = claudeRowText(event.message.content)
+  const shape = taskNotificationIn(text)
+  return shape === undefined ? undefined : { bare: shape === "bare", text }
 }
 
-/**
- * Whether the mod's row `event` is an attachment the engine delivered, which goes out without its
- * words (`projectAppend`): the transcript may project the row as an event of its own
- * (`readClaudeTranscriptEvent`), keeping only the words it makes public, while the mod's copy can
- * hold the rest. Such a row waits for its own line rather than going out early, so that event can
- * take its place. A task notification's summary branch takes its own rows.
- */
-export function isEngineAttachment(event: Extract<ModEvent, { kind: "append" }>): boolean {
-  return (
-    event.origin.kind === "engine" &&
-    event.message.type === "attachment" &&
-    !deliversTaskNotification(event)
-  )
+/** Whether the mod's row `event` is an attachment the engine delivered, whose public words are
+ *  only those the transcript's projection of its row shows (`readClaudeTranscriptEvent`): it waits
+ *  for its own line rather than going out early when a row reported after it is read. */
+export function isEngineAttachment(event: AppendEvent): boolean {
+  return event.origin.kind === "engine" && event.message.type === "attachment"
 }
 
 /** How Claude Code frames the row of a prompt a plugin submitted without `asUser`, in front of
@@ -496,18 +505,6 @@ function fromSender(message: StreamInput, sender: ClaudeRowSender, uuid: string)
   }
 }
 
-/** An older engine may deliver the task wrapper as a user-shaped row. Its persisted task input
- *  is the only public copy. A person quoting the same wrapper is not an engine delivery. */
-function isRuntimeTaskDelivery(event: Extract<ModEvent, { kind: "append" }>): boolean {
-  if (event.door !== "delivery" || event.origin.kind !== "engine") return false
-  const text = claudeRowText(event.message.content).trim()
-  return (
-    text.startsWith("<task-notification>") &&
-    text.endsWith("</task-notification>") &&
-    /<(?:task-id|tool-use-id|output-file|status)>/.test(text)
-  )
-}
-
 /** A terminal's whole escape sequence: a CSI (ESC `[` or its 8-bit byte, parameter bytes,
  *  intermediate bytes, one final byte), such as a colour; an OSC, DCS, SOS, PM or APC string
  *  (ESC `]`, `P`, `X`, `^` or `_`, or the 8-bit byte of each, up to BEL or ST), such as a title
@@ -570,6 +567,16 @@ const PANE_SEEDED_COMMAND = "/rename"
 function isPaneSeededRename(line: string): boolean {
   return line === PANE_SEEDED_COMMAND || line.startsWith(`${PANE_SEEDED_COMMAND} `)
 }
+
+/** The sender a pane's input row is drawn under where no record names who put it in
+ *  (`paneSender`): any client of the bridge's inbox can write a line, so the row's words name no
+ *  one. */
+export const PANE_SENDER_NOT_RECORDED =
+  "sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs"
+
+/** The sender of a pane's input row the bridge reports it put in itself, the daemon's task, or that
+ *  this plugin's record names as a phase reminder it wrote. */
+export const PANE_SENDER_LEGION = "Legion"
 
 /**
  * A streamed tool call's arguments as the publisher should render them. They arrive as JSON text
@@ -761,8 +768,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   ): Iterable<StreamInput> {
     const { door, message, origin, uuid } = event
     if (door === "response") return
-    // Use the persisted task record, which carries the timestamp and task origin.
-    if (origin.kind === "task-notification" || isRuntimeTaskDelivery(event)) return
     const timestamp = at
     const row = (
       role: "assistant" | "user",
@@ -846,28 +851,30 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       }
       return
     }
-    // A task notification Claude Code delivers is task bookkeeping around a summary, whatever wraps
-    // it: a queued command delivered mid-turn, or words after its close tag. Its row goes out as
-    // the transcript's own record of one shows it: the summary alone, under that record's source.
-    if (dispatchId === undefined && deliversTaskNotification(event)) {
-      const summary = taskSummary(claudeRowText(message.content))
-      yield {
-        id: uuid,
-        origin: "Claude Code task notification",
-        role: "event",
-        timestamp,
-        ...(summary !== undefined && {
-          content:
-            mode === "metadata" ? "" : capAgentStreamText(summary, AGENT_STREAM_LIMITS.partChars),
-        }),
+    // A row a Dispatch message names is the person's Send, whatever its words are (`tagFor`). Any
+    // other row Claude Code delivers as a task notification or as an attachment of its own goes
+    // out with no more than its row's projection in the transcript shows
+    // (`readClaudeTranscriptEvent`), and not at all where that projection is the record the
+    // follower publishes at the row's own time: a row of the task-notification origin, or the
+    // engine's bare wrapper by the delivery door.
+    if (dispatchId === undefined) {
+      if (origin.kind === "task-notification") return
+      const notification = deliveredTaskNotification(event)
+      if (notification?.bare === true && door === "delivery" && origin.kind === "engine") return
+      if (notification !== undefined) {
+        const projected = taskNotificationEvent(uuid, timestamp, notification.text)
+        yield mode === "metadata" && projected.content !== undefined
+          ? { ...projected, content: "" }
+          : projected
+        return
       }
-      return
-    }
-    // The transcript's own event of an engine attachment holds its public words; the mod's copy
-    // goes out without any, and with its sender, also where no follower reads the transcript.
-    if (isEngineAttachment(event)) {
-      yield { id: uuid, origin: contextOrigin(origin) ?? "Claude Code", role: "event", timestamp }
-      return
+      // Only the transcript holds an engine attachment's public words, which the follower's event
+      // brings; where it projects none, the row shows its sender alone.
+      if (isEngineAttachment(event)) {
+        if (isCommandBookkeeping(message.content) || eventText(message.content) === "") return
+        yield { id: uuid, origin: "Claude Code", role: "event", timestamp }
+        return
+      }
     }
     if (door === "command") {
       if (foreignMeta) return
@@ -943,40 +950,48 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       return
     }
     // A row this session wrote that a Dispatch message names is the person's own turn, but a card
-    // never is: a card that holds no body of its message is the card it is, below.
+    // never is: a card that holds no body of its message is the card it is, below. The mod stamps
+    // a person's Send it wrote as theirs (`person`), however its words open.
     const person =
-      personOrigin || (claimed && claimedCard === undefined && dispatchId !== undefined)
+      personOrigin ||
+      event.person === true ||
+      (claimed && claimedCard === undefined && dispatchId !== undefined)
     if (!person) {
       const contextDoor =
         door === "note" || door === "tool-message" || door === "delivery" || door === "notice"
+      // A pane's input row is named only by the bridge's report of its input and this plugin's
+      // record of the line that report names (`paneSender`): any client of the inbox can write a
+      // line of any words and shape, so neither names who put it in. A Dispatch tag or a card
+      // claim names the row first, and a Send's record draws it as the person's row, below.
+      const paneSender =
+        isPane &&
+        !claimed &&
+        claimedCard === undefined &&
+        dispatchId === undefined &&
+        isPaneInput(event)
+          ? (deps.paneSender?.(uuid) ?? { kind: "unrecorded" })
+          : undefined
+      const recordedCard =
+        paneSender?.kind === "card"
+          ? (paneCardText(message.content) ?? eventText(message.content))
+          : claimedCard
       const card =
         claimed ||
-        claimedCard !== undefined ||
+        recordedCard !== undefined ||
         (door === "prompt" && origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME)
-      // Bridge tasks and phase-hook inbox prompts share one native SDK text block, by the prompt
-      // door, or by the command door where a submitted one starts with a command tag. A Dispatch
-      // Send can have the same shape. UUID tags and pane card claims take precedence.
-      const block = message.content[0]
-      const legionText =
-        isPane &&
-        (door === "prompt" || (door === "command" && event.submitted === true)) &&
-        origin.kind === "unclassified" &&
-        message.type === "user" &&
-        message.isMeta !== true &&
-        dispatchId === undefined &&
-        !card &&
-        message.content.length === 1 &&
-        block?.type === "text" &&
-        typeof block["text"] === "string"
-          ? block["text"]
-          : undefined
-      const source = legionText === undefined ? contextOrigin(origin) : "Legion"
+      const paneOrigin =
+        paneSender?.kind === "unrecorded"
+          ? PANE_SENDER_NOT_RECORDED
+          : paneSender?.kind === "bridge" || paneSender?.kind === "reminder"
+            ? PANE_SENDER_LEGION
+            : undefined
+      const source = paneOrigin ?? contextOrigin(origin)
       if (card || contextDoor || source !== undefined) {
-        if (!card && legionText === undefined && isCommandBookkeeping(message.content)) return
+        if (!card && paneOrigin === undefined && isCommandBookkeeping(message.content)) return
         const projectedCard = card
-          ? cardEvent(message.content, door === "prompt", claimedCard)
+          ? cardEvent(message.content, door === "prompt", recordedCard)
           : undefined
-        const content = projectedCard?.content ?? legionText ?? eventText(message.content)
+        const content = projectedCard?.content ?? eventText(message.content)
         if (content === "") return
         const projected: AgentStreamEvent = {
           content,
@@ -1016,10 +1031,12 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // The card claim: the pane inbox's, or the card the mod wrote as this row and stamped with the
     // Dispatch message it delivers (`ModEvent`'s `dispatchMessageId` on a row this session claimed,
     // `appendedRow`). The prompt the composer took for a person's Send carries that stamp too, and
-    // is the person's own by its origin.
+    // is the person's own by its origin; a Send the mod wrote is the person's by its stamp
+    // (`person`), whatever its words open with.
     const claimedCard =
       paneCard ??
       (event.dispatchMessageId !== undefined &&
+      event.person !== true &&
       deps.appendedRow?.(uuid) === true &&
       !isPersonOrigin(event.origin)
         ? writtenCardText(event.message.content)

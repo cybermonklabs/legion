@@ -18,17 +18,17 @@ import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { PANE_SENDER_NOT_RECORDED } from "../src/agent-stream-claude"
 import { sessionAdmission } from "../src/channel-connection"
-import { AGENT_STREAM_SEEN_ROWS_MAX } from "../src/claude-placement"
+import { AGENT_STREAM_HELD_ROW_MS, AGENT_STREAM_HELD_ROWS_MAX } from "../src/claude-placement"
 import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"
 import { readClaudeTranscriptEvent, SLOTS_PER_MS } from "../src/claude-transcript-events"
-import { createChannelDelivery } from "../src/envoy-channel-server"
 import { waitForTranscript } from "../src/legion-claim"
-import { type BridgeTurn, trackPaneCards } from "../src/legion-inbox"
+import type { BridgeTurn } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
-import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import {
@@ -41,16 +41,12 @@ import {
   running,
   SESSION,
   settle,
+  taskNotificationText,
   watchRequest,
 } from "./agent-stream-harness"
-import {
-  FakeNats,
-  heldNotifier,
-  openDelivery,
-  useScratchState,
-  waitFor,
-} from "./channel-session-harness"
-import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
+import { FakeNats, useScratchState, waitFor } from "./channel-session-harness"
+import { AUTHOR, ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
+import { paneInbox } from "./pane-bridge"
 
 const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
@@ -86,62 +82,16 @@ function stopController(
   return { calls, controller, report: (turn: BridgeTurn | undefined) => report?.(turn) }
 }
 
-function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["routing"]) {
-  const { notifier, pending, written } = heldNotifier()
-  const paneCards = trackPaneCards(notifier, SESSION)
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, "/tmp"),
-    notifier: paneCards,
-    reply: async () => {},
-    ...(routing === undefined ? {} : { routing }),
-    stderr: () => {},
-  })
-  async function writeCard<T>(write: () => Promise<T>) {
-    const index = written.length
-    const accepted = write()
-    await settle()
-    // A frame the router reads first reaches the inbox after the router's own awaits.
-    await waitFor(async () => written.length > index, "the inbox to receive the card")
-    const input = written[index]
-    const ack = pending[index]
-    if (input?.blocks === undefined || ack === undefined) {
-      throw new Error("The inbox did not receive the card's blocks")
-    }
-    const { blocks } = input
-    expect(blocks).toHaveLength(2)
-    expect(blocks.map((block) => block["text"]).join("\n")).toBe(input.content)
-    return { ack, accepted, blocks, text: input.content }
-  }
+// The pane's inbox socket stands in for the bridge's (`./pane-bridge`), which Go binds and so holds
+// to the 107 bytes a socket path holds on Linux: it goes where its path fits (`socketRoot`).
+const bridgeDirectory = temporaryDirectories("claude-pane-bridge", {
+  root: socketRoot("agent-stream-control.test.ts's pane bridge", (root) =>
+    socketPathRefusal(join(root, "claude-pane-bridge-XXXXXX", "inbox.sock")),
+  ),
+})
 
-  return {
-    paneCards,
-    send(eventId: string, words: string) {
-      const subject = `notifications.agent.${SESSION}`
-      return writeCard(() =>
-        delivery.enqueue(
-          {
-            subject,
-            raw: JSON.stringify({
-              event_id: eventId,
-              issued_at: 1_760_000_000_000,
-              payload_summary: words,
-              source: "agent",
-              source_session: "sample-sender",
-              topic: subject,
-            }),
-          },
-          openDelivery,
-        ),
-      )
-    },
-    /** Delivers the frame `raw` as Envoy carried it on `subject`. */
-    frame(raw: string, subject = `notifications.agent.${SESSION}`) {
-      return writeCard(() => delivery.enqueue({ subject, raw }, openDelivery))
-    },
-    notice(content: string) {
-      return writeCard(() => delivery.notice(content, SESSION))
-    },
-  }
+function paneDeliveries(routing?: Parameters<typeof paneInbox>[1]) {
+  return paneInbox(bridgeDirectory(), routing)
 }
 
 function panePrompt(
@@ -193,11 +143,15 @@ function answer(turnId: string, text: string): Extract<ModEvent, { kind: "step" 
   }
 }
 
-test("pane Envoy card echoes become one native event before or after ACK", async () => {
-  const { paneCards, send } = paneDeliveries()
+// A pane card's row is the card the record of its line names, by the bridge's report of the
+// line's input, whether the row comes before the line's ACK or after it. A row of a card's shape
+// that no record names, as a line any client of the inbox writes, is no card and no person's row:
+// it takes the stated unknown.
+test("pane Envoy card echoes become one native event before or after ACK, and a row no record names takes the stated unknown", async () => {
+  const pane = await paneDeliveries()
   const live = running(undefined, SESSION, {
     isPane: true,
-    paneCards,
+    paneCards: pane.paneCards,
     tagFor: (row) => {
       if (row === "person") return "dispatch-person-message"
       return row === "dispatch-match" ? "dispatch-message" : undefined
@@ -206,46 +160,56 @@ test("pane Envoy card echoes become one native event before or after ACK", async
   try {
     await live.control(SESSION, watchRequest)
     const firstWords = "Keep the words as sent.\nEven the second line."
-    const first = await send("envoy-early", firstWords)
+    const first = await pane.send("envoy-early", firstWords)
     expect(first.text).toContain("reply_with:")
+    await pane.stranger("person")
+    await pane.stranger("other")
+    await first.wentIn("early-native")
     const early = panePrompt("early-native", 1_001, first.blocks)
+    const other = [
+      { text: "envoy:\n  from: other-sender", type: "text" },
+      { text: "  message: Different words.", type: "text" },
+    ]
     live.mod.push(
       panePrompt("person", 998, [{ text: first.text, type: "text" }]),
-      panePrompt("other", 999, [
-        { text: "envoy:\n  from: other-sender", type: "text" },
-        { text: "  message: Different words.", type: "text" },
-      ]),
+      panePrompt("other", 999, other),
       early,
       early,
     )
     await settle()
     const shown = () => conversation(live.frames(SESSION))
-    expect(shown().map(({ id }) => id)).toEqual(["u:person", "u:other", "e:early-native"])
+    expect(shown().map(({ id }) => id)).toEqual(["u:person", "e:other", "e:early-native"])
     expect(shown()[0]?.parts).toEqual([{ text: first.text, type: "text" }])
     expect(shown()[0]?.dispatchMessageId).toBe("dispatch-person-message")
-    first.ack.resolve()
+    expect(shown()[1]?.parts).toEqual([
+      { text: `${PANE_SENDER_NOT_RECORDED}:`, type: "text" },
+      { text: other.map(({ text }) => text).join("\n"), type: "text" },
+    ])
+    first.ack()
     expect(await first.accepted).toBe(true)
 
     const lateWords = "These words came through the queue."
-    const late = await send("envoy-late", lateWords)
-    late.ack.resolve()
+    const late = await pane.send("envoy-late", lateWords)
+    late.ack()
     expect(await late.accepted).toBe(true)
+    await late.wentIn("late-native")
     const lateRow = panePrompt("late-native", 1_002, late.blocks)
     live.mod.push(lateRow, lateRow)
     await settle()
 
     // A tag the router recorded makes no card the person's own: a card of another sender that
     // holds no body of a Dispatch message is that sender's card event.
-    const tagged = await send("envoy-tagged", "A card the router tagged.")
+    const tagged = await pane.send("envoy-tagged", "A card the router tagged.")
+    await tagged.wentIn("dispatch-match")
     live.mod.push(panePrompt("dispatch-match", 1_003, tagged.blocks))
-    tagged.ack.resolve()
+    tagged.ack()
     expect(await tagged.accepted).toBe(true)
     await settle()
 
     const messages = shown()
     expect(messages.map(({ id }) => id)).toEqual([
       "u:person",
-      "u:other",
+      "e:other",
       "e:early-native",
       "e:late-native",
       "e:dispatch-match",
@@ -266,18 +230,19 @@ test("pane Envoy card echoes become one native event before or after ACK", async
   } finally {
     live.runner.stop()
     live.mod.close()
+    await pane.close()
   }
 })
 
 // A person's Send this pane takes as a card: the Send was accepted, its relay closed before
 // Claude Code took it, and the moved reply left the frame for Envoy to send again
 // (`./envoy-channel-server.test.ts`), so the attempt is spent and the copy keeps its card
-// (`acceptUserTurn`). The card's delivery names the message, the pane's inbox keeps that id
-// beside the card it wrote, and the row Claude Code echoes for the card is drawn as the person's
-// own, in the words they sent, tagged with that message, live and on replay. A person's issue
-// message, whose card carries the same words and whose delivery names no message, stays the card
-// it is, and a row of the Send's card's very shape that no inbox wrote stays the person's row it
-// is, with no tag.
+// (`acceptUserTurn`). The card's delivery names the message, the pane's inbox keeps that id in
+// its record of the card's line, and the row the bridge reports that line went in as is drawn as
+// the person's own, in the words they sent, tagged with that message, live and on replay. A
+// person's issue message, whose card carries the same words and whose delivery names no message,
+// stays the card it is, and a row of the Send's card's very shape that no record names takes the
+// stated unknown, with no tag.
 test("a person's Send a pane takes as a card is drawn as their tagged row, in the words they sent", async () => {
   const send = {
     body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
@@ -305,19 +270,19 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
     taken: async () => undefined,
     warn: (text) => void warned.push(text),
   })
-  const { frame, paneCards } = paneDeliveries(() => ({ router, state }))
+  const pane = await paneDeliveries(() => ({ router, state }))
   const live = running(undefined, SESSION, {
     isPane: true,
     observe: (event) => router.observe(event),
-    paneCards,
+    paneCards: pane.paneCards,
     tagFor: (row) => state.messageOf(row),
   })
   try {
     await live.control(SESSION, watchRequest)
-    const card = await frame(personSendFrame({ ...send, session: SESSION }))
-    card.ack.resolve()
+    const card = await pane.frame(personSendFrame({ ...send, session: SESSION }))
+    card.ack()
     expect(await card.accepted).toBe(true)
-    const issue = await frame(
+    const issue = await pane.frame(
       issueMessageFrame({
         body: send.body,
         eventId: "envoy-issue",
@@ -325,8 +290,11 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
       }),
       ISSUE_MESSAGE_TOPIC,
     )
-    issue.ack.resolve()
+    issue.ack()
     expect(await issue.accepted).toBe(true)
+    await card.wentIn("send-native")
+    await issue.wentIn("issue-native")
+    await pane.stranger("copy-native")
     live.mod.push(
       panePrompt("send-native", 1_001, card.blocks),
       panePrompt("issue-native", 1_002, issue.blocks),
@@ -342,7 +310,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
         "u:send-native",
         send.messageId,
         [
-          { text: "Envoy message from alice:", type: "text" },
+          { text: `Envoy message from ${AUTHOR}:`, type: "text" },
           { text: send.body, type: "text" },
         ],
       ],
@@ -355,12 +323,15 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
         ],
       ],
       [
-        "u:copy-native",
+        "e:copy-native",
         undefined,
-        card.blocks.map((block) => ({ text: String(block["text"]), type: "text" as const })),
+        [
+          { text: `${PANE_SENDER_NOT_RECORDED}:`, type: "text" },
+          { text: card.text, type: "text" },
+        ],
       ],
     ])
-    expect(messages[0]?.sender).toBe("alice")
+    expect(messages[0]?.sender).toBe(AUTHOR)
     expect(warned).toEqual([
       `a frame names the Dispatch attempt 1 of message ${send.messageId}, which this session has already delivered; it arrives as a card`,
     ])
@@ -369,6 +340,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   } finally {
     live.runner.stop()
     live.mod.close()
+    await pane.close()
   }
 })
 
@@ -397,14 +369,15 @@ test.each([
 ] as const)(
   "a pane Envoy %s notice becomes one native event live and on replay",
   async (_kind, text) => {
-    const { paneCards, notice } = paneDeliveries()
-    const live = running(undefined, SESSION, { isPane: true, paneCards })
+    const pane = await paneDeliveries()
+    const live = running(undefined, SESSION, { isPane: true, paneCards: pane.paneCards })
     try {
       await live.control(SESSION, watchRequest)
-      const written = await notice(text)
+      const written = await pane.notice(text)
       expect(written.text).toBe(text)
-      written.ack.resolve()
+      written.ack()
       await written.accepted
+      await written.wentIn("notice-native")
 
       const row = panePrompt("notice-native", 1_001, written.blocks)
       live.mod.push(row, row)
@@ -427,50 +400,73 @@ test.each([
     } finally {
       live.runner.stop()
       live.mod.close()
+      await pane.close()
     }
   },
 )
 
-test("pane Envoy card expectations cannot survive handover or refusal", async () => {
-  const { paneCards, send } = paneDeliveries()
-  const live = running(undefined, SESSION, { followsSessionId: false, isPane: true, paneCards })
+// A claim by a card's words lapsed 30 s after its ACK, once more than 64 cards waited and at a
+// session move, and a card whose claim had lapsed was drawn as the viewer's own words. The record
+// of the card's line names its row by the bridge's report, which no time, count or move ends; the
+// clock is the test's, since nothing can hold a real row back that long on demand. A row of the
+// card's words that no record names takes the stated unknown, never the viewer's words.
+test("a pane card's row is drawn from its record after 30 s, behind 64 more cards and across a session move", async () => {
+  const pane = await paneDeliveries()
+  const live = running(undefined, SESSION, {
+    followsSessionId: false,
+    isPane: true,
+    paneCards: pane.paneCards,
+  })
   try {
     await live.control(SESSION, watchRequest)
-    const previous = await send("envoy-previous", "The first session's acknowledged delivery.")
-    previous.ack.resolve()
-    expect(await previous.accepted).toBe(true)
-    const pending = await send("envoy-pending", "The first session's delivery still waiting.")
-
+    const words = "A card whose row comes late."
+    const late = await pane.send("envoy-late", words)
+    jest.useFakeTimers()
+    try {
+      late.ack()
+      expect(await late.accepted).toBe(true)
+      jest.advanceTimersByTime(30_001)
+    } finally {
+      jest.useRealTimers()
+    }
+    for (let index = 0; index < 65; index += 1) {
+      const queued = await pane.send(`envoy-queued-${index}`, `Queued card ${index}.`)
+      queued.ack()
+      expect(await queued.accepted).toBe(true)
+    }
     live.mod.moveSession(CLEARED)
     await settle()
-    pending.ack.resolve()
-    expect(await pending.accepted).toBe(true)
-
-    const refused = await send("envoy-refused", "The bridge never took these words.")
-    refused.ack.reject(new Error("not taken"))
-    await expect(refused.accepted).rejects.toThrow("not taken")
+    await late.wentIn("late-native")
+    await pane.stranger("copy-native")
     live.mod.push(
-      panePrompt("old-ack", 1_000, previous.blocks),
-      panePrompt("old-pending", 1_001, pending.blocks),
-      panePrompt("refused", 1_002, refused.blocks),
+      panePrompt("late-native", 1_000, late.blocks),
+      panePrompt("copy-native", 1_001, late.blocks),
     )
     await settle()
 
-    const fresh = await send("envoy-fresh", "The new session's own delivery.")
-    live.mod.push(panePrompt("new-native", 1_003, fresh.blocks))
-    fresh.ack.resolve()
-    expect(await fresh.accepted).toBe(true)
-    await settle()
-
-    const expected = ["u:old-ack", "u:old-pending", "u:refused", "e:new-native"]
-    expect(conversation(live.frames(SESSION)).map(({ id }) => id)).toEqual(expected)
-    await live.control(SESSION, replayRequest, "_INBOX.pane-handover")
-    expect(
-      conversation(live.answered("_INBOX.pane-handover")?.frames ?? []).map(({ id }) => id),
-    ).toEqual(expected)
+    const messages = conversation(live.frames(SESSION))
+    expect(messages.map(({ id, parts }) => [id, parts])).toEqual([
+      [
+        "e:late-native",
+        [
+          { text: "Envoy message from sample-sender:", type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+      [
+        "e:copy-native",
+        [
+          { text: `${PANE_SENDER_NOT_RECORDED}:`, type: "text" },
+          { text: late.text, type: "text" },
+        ],
+      ],
+    ])
+    await live.control(SESSION, replayRequest, "_INBOX.pane-lapsed")
+    expect(conversation(live.answered("_INBOX.pane-lapsed")?.frames ?? [])).toEqual(messages)
   } finally {
     live.runner.stop()
     live.mod.close()
+    await pane.close()
   }
 })
 
@@ -1349,18 +1345,6 @@ interface Delivery {
   readonly shown: readonly unknown[]
 }
 
-/** A task notification of `id`, as Claude Code's builder writes one. */
-function taskNotification(id: string, after = ""): string {
-  return [
-    "<task-notification>",
-    `<task-id>${id}</task-id>`,
-    `<output-file>${PRIVATE_WORDS}</output-file>`,
-    "<status>completed</status>",
-    `<summary>The summary of ${id}.</summary>`,
-    `</task-notification>${after}`,
-  ].join("\n")
-}
-
 const DELIVERIES: Readonly<
   Record<
     | "an engine attachment"
@@ -1392,29 +1376,28 @@ const DELIVERIES: Readonly<
   "an engine task notification with words after it": (id, at) => {
     // Claude Code puts some notices' words after the wrapper, as a stalled shell's "Last output:".
     // A bare wrapper's mod copy is not drawn at all.
-    const text = taskNotification(id, `\nLast output:\n${PRIVATE_WORDS}`)
+    const text = taskNotificationText(
+      id,
+      PRIVATE_WORDS,
+      `The summary of ${id}.`,
+      `\nLast output:\n${PRIVATE_WORDS}`,
+    )
     return {
       report: { ...prompt(id, text), at, door: "delivery", origin: { kind: "engine" } },
-      line: journalLine(SESSION, id, at, {
-        message: { content: text, role: "user" },
-        origin: { kind: "task-notification" },
-        promptSource: "system",
-        turnOrigin: "task_notification",
-        type: "user",
-      }),
+      line: journalLine(SESSION, id, at, taskNotificationRow(text)),
       shown: [`e:${id}`, "Claude Code task notification:", `The summary of ${id}.`],
     }
   },
   // A task notification Claude Code enqueues with no origin, as for a task a person stopped, comes
   // mid-turn as a queued command whose origin names no source, inside a system reminder and its
-  // header. The transcript draws no event of it: its row shows the summary alone.
+  // header. The transcript's projection of its row shows the summary alone.
   "a queued task notification": (id, at) => {
     const text = [
       "<system-reminder>",
       "[SYSTEM NOTIFICATION - NOT USER INPUT]",
       "This is an automated background-task event, NOT a message from the user.",
       "",
-      taskNotification(id),
+      taskNotificationText(id, PRIVATE_WORDS, `The summary of ${id}.`),
       "</system-reminder>",
     ].join("\n")
     return {
@@ -1498,14 +1481,8 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
     })
 
     test("shows only what the transcript shows of it when Claude Code writes a row reported after it first", async () => {
-      const configDir = await transcriptState()
-      const path = transcriptPath(configDir, SESSION)
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, "")
-      const live = running(undefined, SESSION, {
-        now: () => 90_000,
-        transcript: { configDir, sessionId: SESSION },
-      })
+      const { options, path } = await followedSession()
+      const live = running(undefined, SESSION, options)
       const held = delivery("held", 1_001)
       try {
         await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
@@ -1539,23 +1516,17 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       }
     })
 
-    // More deliveries than the bound wait, each one a row the transcript projects itself.
-    test("goes out without the mod's words when more rows wait than the bound", async () => {
-      const configDir = await transcriptState()
-      const path = transcriptPath(configDir, SESSION)
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, "")
-      const live = running(undefined, SESSION, {
-        now: () => 90_000,
-        transcript: { configDir, sessionId: SESSION },
-      })
+    // More deliveries than the cap wait, each one a row the transcript projects itself.
+    test("goes out without the mod's words when more rows wait than the cap", async () => {
+      const { options, path } = await followedSession()
+      const live = running(undefined, SESSION, options)
       const oldest = delivery("oldest", 1_001)
       try {
         await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
         live.mod.push(
           oldest.report,
           ...Array.from(
-            { length: AGENT_STREAM_SEEN_ROWS_MAX },
+            { length: AGENT_STREAM_HELD_ROWS_MAX },
             (_, index) => delivery(`waiting-${index}`, 60_000 + index).report,
           ),
         )
@@ -1570,17 +1541,11 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       }
     })
 
-    test("keeps the mod's words off the wire while more deliveries than the bound come and go", async () => {
-      const configDir = await transcriptState()
-      const path = transcriptPath(configDir, SESSION)
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, "")
-      const live = running(undefined, SESSION, {
-        now: () => 90_000,
-        transcript: { configDir, sessionId: SESSION },
-      })
+    test("keeps the mod's words off the wire while more deliveries than the cap come and go", async () => {
+      const { options, path } = await followedSession()
+      const live = running(undefined, SESSION, options)
       const batches = 6
-      const perBatch = Math.ceil(AGENT_STREAM_SEEN_ROWS_MAX / (batches - 1))
+      const perBatch = Math.ceil(AGENT_STREAM_HELD_ROWS_MAX / (batches - 1))
       try {
         await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
         live.mod.push(
@@ -1592,7 +1557,7 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
           "the first read-through",
         )
         // Each batch's rows are written, and the follower reads them, before the next batch, so
-        // no more rows wait at once than the bound.
+        // no more rows wait at once than the cap.
         for (let batch = 1; batch <= batches; batch += 1) {
           const at = 2_000 + batch * perBatch
           const rows = Array.from({ length: perBatch }, (_, index) =>
@@ -1619,15 +1584,36 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       }
     })
 
-    test("goes out without the mod's words when the session moves before its row is written", async () => {
-      const configDir = await transcriptState()
-      const path = transcriptPath(configDir, SESSION)
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, "")
+    test("goes out without the mod's words when the bound passes before its row is written", async () => {
+      const { options, path } = await followedSession()
       const live = running(undefined, SESSION, {
-        now: () => 90_000,
-        transcript: { configDir, sessionId: SESSION },
+        ...options,
+        heldRowMs: AGENT_STREAM_HELD_ROW_MS,
       })
+      try {
+        await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+        jest.useFakeTimers()
+        try {
+          live.mod.push(delivery("bounded", 1_001).report, stepAt("turn", "A step.", 1_002, true))
+          await turnsUntil("the read-through", () =>
+            placesById(live.frames(SESSION)).has("a:turn:0"),
+          )
+          jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
+          await settle()
+        } finally {
+          jest.useRealTimers()
+        }
+        expect(placesById(live.frames(SESSION)).has("e:bounded")).toBe(true)
+        expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
+      } finally {
+        live.runner.stop()
+        live.mod.close()
+      }
+    })
+
+    test("goes out without the mod's words when the session moves before its row is written", async () => {
+      const { options, path } = await followedSession()
+      const live = running(undefined, SESSION, options)
       try {
         await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
         live.mod.push(delivery("moved", 1_001).report)
@@ -1977,20 +1963,9 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
     transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
   })
   const summary = "Background work finished."
-  const wrapper = [
-    "<task-notification>",
-    "<task-id>task-record</task-id>",
-    "<output-file>private-task-path</output-file>",
-    `<summary>${summary}</summary>`,
-    "</task-notification>",
-  ].join("\n")
+  const wrapper = taskNotificationText("task-record", "private-task-path", summary)
   try {
-    await live.control(SESSION, watchRequest)
-    // A row the watch's restore reads before the follower's catch-up ends reaches a viewer by a
-    // replay and never by a frame (`watchThenWrite`): the replay after the watch answers once that
-    // restore has read the transcript, which does not exist yet.
-    await live.control(SESSION, replayRequest, "_INBOX.watched")
-    await waitFor(async () => live.answered("_INBOX.watched") !== undefined, "the watch's restore")
+    await watchRestored(live)
     live.mod.push(
       {
         ...prompt("task", wrapper),
@@ -2013,13 +1988,7 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
         message: { content: "The user's input.", role: "user" },
         type: "user",
       }) +
-        journalLine(SESSION, "task", 1_002, {
-          message: { content: wrapper, role: "user" },
-          origin: { kind: "task-notification" },
-          promptSource: "system",
-          turnOrigin: "task_notification",
-          type: "user",
-        }) +
+        journalLine(SESSION, "task", 1_002, taskNotificationRow(wrapper)) +
         journalLine(SESSION, "after-steps", 1_005, {
           attachment: { type: "date" },
           rendered: [{ content: "Today is March 24." }],
@@ -3314,9 +3283,9 @@ function rising(frames: readonly AgentStreamFrame[]): boolean {
   )
 }
 
-/** The replay `live` answers on `reply`. */
-async function replayOf(live: Running, reply: string) {
-  await live.control(SESSION, replayRequest, reply)
+/** The replay `live` answers on `reply` for the conversation of `route`. */
+async function replayOf(live: Running, reply: string, route = SESSION) {
+  await live.control(route, replayRequest, reply)
   await waitFor(async () => live.answered(reply) !== undefined, reply)
   const answer = live.answered(reply)
   if (answer === undefined) throw new Error(`Expected a replay on ${reply}`)
@@ -3324,12 +3293,19 @@ async function replayOf(live: Running, reply: string) {
 }
 
 /**
- * Watches `route` on a transcript that holds nothing yet, writes `lines` once the watch's restore
- * has read it, and waits for the frame of `id`, the last row they hold. A row the transcript holds
- * before a watch reaches a viewer by the replay that follows the watch: a frame carries it only
- * when the follower reads it before the restore does. A row written after the restore has its
- * frame from the follower alone, so once that frame is out the follower is live.
+ * Watches `route`, and waits for the replay after the watch, which answers once the watch's
+ * restore has read the transcript. A row the transcript holds before a watch reaches a viewer by
+ * that replay: a frame carries it only when the follower reads it before the restore does. A row
+ * written after the restore has its frame from the follower alone.
  */
+async function watchRestored(live: Running, route = SESSION): Promise<void> {
+  await live.control(route, watchRequest)
+  await replayOf(live, "_INBOX.watched", route)
+}
+
+/** Watches `route` on a transcript that holds nothing yet (`watchRestored`), writes `lines`, and
+ *  waits for the frame of `id`, the last row they hold: once that frame is out the follower is
+ *  live. */
 async function watchThenWrite(
   live: Running,
   path: string,
@@ -3337,9 +3313,7 @@ async function watchThenWrite(
   id: string,
   route = SESSION,
 ): Promise<void> {
-  await live.control(route, watchRequest)
-  await live.control(route, replayRequest, "_INBOX.watched")
-  await waitFor(async () => live.answered("_INBOX.watched") !== undefined, "the watch's restore")
+  await watchRestored(live, route)
   await appendFile(path, lines)
   await waitFor(
     async () => conversation(live.frames(route)).some((message) => message.id === id),
@@ -3355,6 +3329,63 @@ async function pageOf(live: Running, before: string | null | undefined, reply: s
   const answer = live.answered(reply)
   if (answer === undefined) throw new Error(`Expected a page on ${reply}`)
   return answer
+}
+
+/** A session the live view follows: its configuration directory, its transcript, written empty,
+ *  the file of its rows' identities, and the options of a live view on it whose clock reads
+ *  90 000. */
+async function followedSession() {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  return {
+    configDir,
+    identities: join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`),
+    options: { now: () => 90_000, transcript: { configDir, sessionId: SESSION } },
+    path,
+  }
+}
+
+/**
+ * Expects later processes to draw the rows of the transcript at `path` where `expected` says: a
+ * restart's replay, and, where `last` names the transcript's last row, a later process's earlier
+ * page once a replay's worth of rows written after `last`, stamped from `from` on, push them out
+ * of its replay.
+ */
+async function expectDrawnAfterRestart(
+  path: string,
+  options: Parameters<typeof running>[2],
+  expected: { at: number; id: string }[],
+  last?: string,
+  from = 2_000,
+): Promise<void> {
+  const restarted = running(undefined, SESSION, options)
+  try {
+    await restarted.control(SESSION, watchRequest)
+    expect(rowPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
+  } finally {
+    restarted.runner.stop()
+    restarted.mod.close()
+  }
+  if (last === undefined) return
+  await appendFile(
+    path,
+    Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
+      contextLine(`later-${index}`, index === 0 ? last : `later-${index - 1}`, from + index),
+    ).join(""),
+  )
+  const paged = running(undefined, SESSION, options)
+  try {
+    await paged.control(SESSION, watchRequest)
+    const tail = await replayOf(paged, "_INBOX.paged")
+    expect(rowPlaces(tail.frames)[0]).toEqual({ at: from, id: "e:later-0" })
+    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
+    expect(rowPlaces(page.frames)).toEqual(expected)
+  } finally {
+    paged.runner.stop()
+    paged.mod.close()
+  }
 }
 
 // A row the mod appends goes out once the follower places its row, at that place, and never at
@@ -3389,7 +3420,7 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
     id: `e:later-${index}`,
   }))
   const typed = [{ text: "A typed prompt.", type: "text" }] as const
-  const pane = paneDeliveries()
+  const pane = await paneDeliveries()
   const live = running(undefined, SESSION, {
     isPane: true,
     now: () => 90_000,
@@ -3399,8 +3430,10 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
   try {
     await watchThenWrite(live, path, old, "e:old-context")
     const card = await pane.send("envoy-card", "The words of a card.")
-    card.ack.resolve()
+    card.ack()
     expect(await card.accepted).toBe(true)
+    await card.wentIn("card-row")
+    await pane.stranger("typed")
     live.mod.push(panePrompt("card-row", 60_000, card.blocks), panePrompt("typed", 60_001, typed))
     await settle()
     expect(placesById(live.frames(SESSION)).has("e:card-row")).toBe(false)
@@ -3438,12 +3471,14 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
   } finally {
     live.runner.stop()
     live.mod.close()
+    await pane.close()
   }
 
+  const restartedPane = await paneDeliveries()
   const restarted = running(undefined, SESSION, {
     isPane: true,
     now: () => 95_000,
-    paneCards: paneDeliveries().paneCards,
+    paneCards: restartedPane.paneCards,
     transcript: { configDir, sessionId: SESSION },
   })
   try {
@@ -3456,6 +3491,7 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
   } finally {
     restarted.runner.stop()
     restarted.mod.close()
+    await restartedPane.close()
   }
 })
 
@@ -3495,12 +3531,7 @@ function responseLine(uuid: string, parentUuid: string, at: number, text: string
 // response row, which Claude Code writes once the block ends and stamps later, takes that place,
 // so every snapshot, the placed step and a restart's replay give the step one place.
 test("a streamed step keeps one place from its first snapshot through its placement and a restart's replay", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const { identities, options, path } = await followedSession()
   const expected = [
     { at: 1_000, id: "e:ready" },
     { at: 5_000, id: "a:turn:0" },
@@ -3532,26 +3563,14 @@ test("a streamed step keeps one place from its first snapshot through its placem
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected)
 })
 
 // A row Claude Code writes after a step began and before the step's first row, stamped no earlier
 // than the step, stands at or above the place the step went out at, so the step's first row
 // stands after it: the step moves once, to stand after that row, and keeps that place.
 test("a row written between a step's start and its first row moves the step once to stand after it", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const { identities, options, path } = await followedSession()
   const expected = [
     { at: 1_000, id: "e:ready" },
     { at: 5_000, id: "e:between" },
@@ -3581,14 +3600,7 @@ test("a row written between a step's start and its first row moves the step once
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected)
 })
 
 /** Rows Claude Code writes that no frame draws, stamped `at`, the first linked to `parentUuid` and
@@ -3647,12 +3659,7 @@ function hiddenLines(
 // draws takes no place: the step keeps the place it went out at, live, in a restart's replay and
 // in a later process's earlier page.
 test("a hidden row written between a step's start and its first row leaves the step's `at` unchanged live, in a restart's replay and in a page", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const { identities, options, path } = await followedSession()
   const expected = [
     { at: 1_000, id: "e:ready" },
     { at: 5_000, id: "a:turn:0" },
@@ -3681,49 +3688,15 @@ test("a hidden row written between a step's start and its first row leaves the s
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
-
-  const { historyMessages } = AGENT_STREAM_LIMITS
-  await appendFile(
-    path,
-    Array.from({ length: historyMessages }, (_, index) =>
-      contextLine(
-        `later-${index}`,
-        index === 0 ? "answer-row" : `later-${index - 1}`,
-        6_000 + index,
-      ),
-    ).join(""),
-  )
-  const paged = running(undefined, SESSION, options)
-  try {
-    await paged.control(SESSION, watchRequest)
-    const tail = await replayOf(paged, "_INBOX.paged")
-    expect(idsAndPlaces(tail.frames)[0]).toEqual({ at: 6_000, id: "e:later-0" })
-    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
-    expect(idsAndPlaces(page.frames)).toEqual(expected)
-  } finally {
-    paged.runner.stop()
-    paged.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected, "answer-row", 6_000)
 })
 
 // Rows no frame draws, written in the millisecond of the drawn rows around them, take no place:
 // the next drawn row stands a millisecond after the drawn row before them, live, in a restart's
 // replay and in a later process's earlier page.
 test("a hidden row does not shift the places of later drawn rows live or in history", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  await mkdir(dirname(path), { recursive: true })
+  const { options, path } = await followedSession()
   const hidden = hiddenLines("ready", 1_000)
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
   const expected = [
     { at: 1_000, id: "e:ready" },
     { at: 1_001, id: "e:after" },
@@ -3740,33 +3713,7 @@ test("a hidden row does not shift the places of later drawn rows live or in hist
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
-
-  const { historyMessages } = AGENT_STREAM_LIMITS
-  await appendFile(
-    path,
-    Array.from({ length: historyMessages }, (_, index) =>
-      contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index),
-    ).join(""),
-  )
-  const paged = running(undefined, SESSION, options)
-  try {
-    await paged.control(SESSION, watchRequest)
-    const tail = await replayOf(paged, "_INBOX.paged")
-    expect(idsAndPlaces(tail.frames)[0]).toEqual({ at: 2_000, id: "e:later-0" })
-    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
-    expect(idsAndPlaces(page.frames)).toEqual(expected)
-  } finally {
-    paged.runner.stop()
-    paged.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected, "after")
 })
 
 /** A slash command's output as the mod reports it, stamped `at` by the mod's clock: a system row,
@@ -3805,12 +3752,7 @@ function outputLine(uuid: string, parentUuid: string | null, at: number, words: 
 // reads it there before its first line, as the transcript reader does, so the row after it
 // stands at one place live and after a restart.
 test("a row only the live view placed keeps its place and the next row's after a restart", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const { identities, options, path } = await followedSession()
   const expected = [
     { at: 1_000, id: "e:ready" },
     { at: 1_001, id: "e:output" },
@@ -3836,14 +3778,7 @@ test("a row only the live view placed keeps its place and the next row's after a
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected)
 })
 
 /** Whether no two messages stand at one place at any moment as `frames` go out in order: each
@@ -3864,12 +3799,7 @@ function neverShared(frames: readonly AgentStreamFrame[]): boolean {
 // so a restart's replay and a later process's earlier page give it the same place, above the row
 // before it and below the row after it, which keeps its own.
 test("a row the follower reads before its report keeps one place live, in a restart's replay and in a page, between the rows around it", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const { identities, options, path } = await followedSession()
   const live = running(undefined, SESSION, options)
   let expected: { at: number; id: string }[] = []
   try {
@@ -3907,45 +3837,14 @@ test("a row the follower reads before its report keeps one place live, in a rest
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
-
-  const { historyMessages } = AGENT_STREAM_LIMITS
-  await appendFile(
-    path,
-    Array.from({ length: historyMessages }, (_, index) =>
-      contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index),
-    ).join(""),
-  )
-  const paged = running(undefined, SESSION, options)
-  try {
-    await paged.control(SESSION, watchRequest)
-    const tail = await replayOf(paged, "_INBOX.paged")
-    expect(idsAndPlaces(tail.frames)[0]).toEqual({ at: 2_000, id: "e:later-0" })
-    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
-    expect(idsAndPlaces(page.frames)).toEqual(expected)
-  } finally {
-    paged.runner.stop()
-    paged.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected, "after")
 })
 
 // Two such rows, with a row nobody draws between them, each take a place of their own within the
 // millisecond after the row before them, in the order the transcript holds them, live and after a
 // restart; the row after them keeps its own place.
 test("two rows the follower reads before their reports keep distinct rising places live and after a restart", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const { identities, options, path } = await followedSession()
   const live = running(undefined, SESSION, options)
   let replayed: { at: number; id: string }[] = []
   try {
@@ -3984,14 +3883,7 @@ test("two rows the follower reads before their reports keep distinct rising plac
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(replayed)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, replayed)
 })
 
 // A row that takes a place only as the live view draws it, read before any row of the transcript
@@ -3999,12 +3891,7 @@ test("two rows the follower reads before their reports keep distinct rising plac
 // goes out there; a restart's replay and a later process's earlier page give it that place, and
 // the row after it keeps its own time.
 test("a row the follower reads before the transcript's first placed row and the mod reports after keeps one place live, in a restart's replay and in a page", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const { identities, options, path } = await followedSession()
   const live = running(undefined, SESSION, options)
   let expected: { at: number; id: string }[] = []
   try {
@@ -4042,33 +3929,7 @@ test("a row the follower reads before the transcript's first placed row and the 
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
-
-  const { historyMessages } = AGENT_STREAM_LIMITS
-  await appendFile(
-    path,
-    Array.from({ length: historyMessages }, (_, index) =>
-      contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index),
-    ).join(""),
-  )
-  const paged = running(undefined, SESSION, options)
-  try {
-    await paged.control(SESSION, watchRequest)
-    const tail = await replayOf(paged, "_INBOX.paged")
-    expect(idsAndPlaces(tail.frames)[0]).toEqual({ at: 2_000, id: "e:later-0" })
-    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
-    expect(idsAndPlaces(page.frames)).toEqual(expected)
-  } finally {
-    paged.runner.stop()
-    paged.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected, "after")
 })
 
 // A restart's restore draws every row that stands below the follower's cut. When the transcript
@@ -4077,12 +3938,7 @@ test("a row the follower reads before the transcript's first placed row and the 
 // it, which the live view draws, tells when the follower has read the row; the restart then reads
 // a transcript that holds the row alone.
 test("a restart whose transcript holds only a row read before its report draws that row at its slot", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+  const { identities, options, path } = await followedSession()
   const live = running(undefined, SESSION, options)
   let at = Number.NaN
   try {
@@ -4109,16 +3965,7 @@ test("a restart whose transcript holds only a row read before its report draws t
   }
   await writeFile(path, outputLine("output", null, 1_000, "Set model to sonnet"))
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual([
-      { at, id: "e:output" },
-    ])
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, [{ at, id: "e:output" }])
 })
 
 /** A note a plugin appends during a turn, as the mod reports it, stamped `at` by the mod's clock:
@@ -4160,28 +4007,22 @@ async function identityPlaces(
 
 // Claude Code writes a note a plugin appends during a request only with that request's response,
 // seconds after the mod reports it: the note's line follows a line stamped after it, and comes in
-// one write with the response's rows. The note's identity is noted without a place, then the
-// step's rows', then each again with the place the follower gives it. The turn can end before the
-// follower reads those rows: the follower's read past the turn's end places the note first. The note
-// goes out once, at that place, below the step that answers it, live, in a restart's replay and in
-// a later process's earlier page.
-test("a reported row whose transcript line the follower reads long after the report goes out once, at the follower's place, below the step that answers it", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
+// one write with the response's rows. Past the bound the note goes out where it arrived; once the
+// follower reads its line, the note moves once, to the place that line takes, below the step that
+// answers it, where a restart's replay and a later process's earlier page draw it too. The note's
+// identity is noted without a place, then the step's rows', then each again with the place the
+// follower gives it.
+test("a reported row whose transcript line comes long after the report goes out at the bound and moves once to the follower's place, below the step that answers it", async () => {
+  const { identities, options, path } = await followedSession()
   const words = "A plugin's note."
   const expected = [
     { at: 1_000, id: "e:ready" },
     { at: 1_101, id: "e:note" },
     { at: 1_500, id: "a:turn:0" },
   ]
-  const live = running(undefined, SESSION, options)
+  const live = running(undefined, SESSION, { ...options, heldRowMs: AGENT_STREAM_HELD_ROW_MS })
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
-    // The fake clock holds every timer from the report on, and moves past any a hold could end on.
     jest.useFakeTimers()
     try {
       live.mod.push(
@@ -4192,11 +4033,13 @@ test("a reported row whose transcript line the follower reads long after the rep
       await turnsUntil("the step that answers the note", () =>
         placesById(live.frames(SESSION)).has("a:turn:0"),
       )
-      jest.advanceTimersByTime(10_000)
+      jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
       await settle()
     } finally {
       jest.useRealTimers()
     }
+    // It went out where it arrived: after the newest row out, the step that answers it.
+    expect(placesById(live.frames(SESSION)).get("e:note")).toEqual([1_501])
     await waitFor(
       async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
       "the step's row noted without a place",
@@ -4223,7 +4066,7 @@ test("a reported row whose transcript line the follower reads long after the rep
       ["answer-row", 1_500],
     ])
     const places = placesById(live.frames(SESSION))
-    expect(places.get("e:note")).toEqual([1_101])
+    expect(places.get("e:note")).toEqual([1_501, 1_101])
     expect(places.get("a:turn:0")).toEqual([1_500])
     expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual(expected)
   } finally {
@@ -4231,37 +4074,7 @@ test("a reported row whose transcript line the follower reads long after the rep
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
-
-  const { historyMessages } = AGENT_STREAM_LIMITS
-  await appendFile(
-    path,
-    Array.from({ length: historyMessages }, (_, index) =>
-      contextLine(
-        `later-${index}`,
-        index === 0 ? "answer-row" : `later-${index - 1}`,
-        2_000 + index,
-      ),
-    ).join(""),
-  )
-  const paged = running(undefined, SESSION, options)
-  try {
-    await paged.control(SESSION, watchRequest)
-    const tail = await replayOf(paged, "_INBOX.paged")
-    expect(idsAndPlaces(tail.frames)[0]).toEqual({ at: 2_000, id: "e:later-0" })
-    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
-    expect(idsAndPlaces(page.frames)).toEqual(expected)
-  } finally {
-    paged.runner.stop()
-    paged.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected, "answer-row")
 })
 
 /** A prompt the mod reports at `at`, which waits for the place the follower gives its row. */
@@ -4269,21 +4082,15 @@ function reportedPrompt(uuid: string, at: number): Extract<ModEvent, { kind: "ap
   return { ...prompt(uuid, `The prompt ${uuid}.`), at }
 }
 
-// The rows that wait for the follower's place are bounded as the placement's other records are:
-// the oldest one pushed out of the bound goes out at the publisher's own place, and the rest wait.
-test("more than the bound of rows waiting for their place sends the oldest at the publisher's place", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const live = running(undefined, SESSION, {
-    now: () => 90_000,
-    transcript: { configDir, sessionId: SESSION },
-  })
+// The rows that wait for the follower's place are bounded: past the cap, the oldest goes out at the
+// publisher's own place, and the rest wait.
+test("more than the cap of rows waiting for their place sends the oldest at the publisher's place", async () => {
+  const { options, path } = await followedSession()
+  const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(
-      ...Array.from({ length: AGENT_STREAM_SEEN_ROWS_MAX + 1 }, (_, index) =>
+      ...Array.from({ length: AGENT_STREAM_HELD_ROWS_MAX + 1 }, (_, index) =>
         reportedPrompt(`waiting-${index}`, 60_000 + index),
       ),
     )
@@ -4304,14 +4111,8 @@ test("more than the bound of rows waiting for their place sends the oldest at th
 // No follower places a row once the session moves to a new id: a row still waiting for its place
 // goes out at the publisher's own place, under the id it was reported under.
 test("a row waiting for its place when the session moves goes out under the id it was reported under", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const live = running(undefined, SESSION, {
-    now: () => 90_000,
-    transcript: { configDir, sessionId: SESSION },
-  })
+  const { options, path } = await followedSession()
+  const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(reportedPrompt("waiting", 60_000))
@@ -4359,16 +4160,9 @@ test("a follower that cannot find the transcript sends the rows waiting for it a
 // the turn, and only then does Claude Code write the note, with the cut answer's rows. The note
 // waits for its line however the turn ended, and goes out once, at the follower's place.
 test("a note reported as its turn starts and written only at the turn's Stop goes out once, at the follower's place", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
+  const { identities, options, path } = await followedSession()
   const words = "A plugin's note."
-  const live = running(undefined, SESSION, {
-    now: () => 90_000,
-    transcript: { configDir, sessionId: SESSION },
-  })
+  const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(
@@ -4410,15 +4204,9 @@ test("a note reported as its turn starts and written only at the turn's Stop goe
 // after it, which Claude Code writes after it: here the next turn's. It goes out then, once, at the
 // publisher's own place, just before that row.
 test("a reported row the transcript never holds goes out at the publisher's place once the follower reads a row reported after it", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
+  const { options, path } = await followedSession()
   const next = "A note of the next turn."
-  const live = running(undefined, SESSION, {
-    now: () => 90_000,
-    transcript: { configDir, sessionId: SESSION },
-  })
+  const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(
@@ -4446,6 +4234,145 @@ test("a reported row the transcript never holds goes out at the publisher's plac
   }
 })
 
+// No row waits for its place past the bound (`AGENT_STREAM_HELD_ROW_MS`), whether Claude Code
+// writes it late or never: once the bound passes, a held prompt and a held engine attachment go
+// out where they arrived, the attachment with its sender and none of the mod's words. When the
+// attachment's line comes after all, the row moves once, to the place that line takes, with the
+// public words of the transcript's own event.
+test("a held row goes out where it arrived once the bound passes, without the mod's words, and moves once when its line comes", async () => {
+  const { options, path } = await followedSession()
+  const live = running(undefined, SESSION, { ...options, heldRowMs: AGENT_STREAM_HELD_ROW_MS })
+  const attachment = DELIVERIES["an engine attachment"]
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    jest.useFakeTimers()
+    try {
+      // The step goes out once the read-through the delivery asks for has ended, which is when the
+      // reported rows start to wait for their places.
+      live.mod.push(
+        attachment("held", 1_001).report,
+        reportedPrompt("prompt", 1_002),
+        stepAt("turn", "A step.", 1_003, true),
+      )
+      await turnsUntil("the read-through", () => placesById(live.frames(SESSION)).has("a:turn:0"))
+      jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS - 1)
+      await settle()
+      expect(idsAndPlaces(live.frames(SESSION)).map(({ id }) => id)).toEqual([
+        "e:ready",
+        "a:turn:0",
+      ])
+      jest.advanceTimersByTime(1)
+      await settle()
+    } finally {
+      jest.useRealTimers()
+    }
+    // Each goes out where it arrived: after the newest row out, the step.
+    expect(idsAndPlaces(live.frames(SESSION))).toEqual([
+      { at: 1_000, id: "e:ready" },
+      { at: 1_003, id: "a:turn:0" },
+      { at: 1_004, id: "e:held" },
+      { at: 1_005, id: "u:prompt" },
+    ])
+    expect(lastShown(live.frames(SESSION), "e:held")).toEqual(["e:held", "Claude Code:"])
+    await appendFile(path, attachment("held", 1_002).line)
+    await waitFor(
+      async () => placesById(live.frames(SESSION)).get("e:held")?.length === 2,
+      "the held row at the place its line takes",
+    )
+    expect(placesById(live.frames(SESSION)).get("e:held")).toEqual([1_004, 1_002])
+    expect(lastShown(live.frames(SESSION), "e:held")).toEqual([...attachment("held", 1_002).shown])
+    expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// Once the session's events end, no follower will place a held row: it goes out where it
+// arrived.
+test("a held row goes out where it arrived once the session's events end", async () => {
+  const { options, path } = await followedSession()
+  const live = running(undefined, SESSION, options)
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push(reportedPrompt("held", 1_002))
+    await settle()
+    expect(placesById(live.frames(SESSION)).has("u:held")).toBe(false)
+    live.mod.close()
+    await waitFor(async () => placesById(live.frames(SESSION)).has("u:held"), "the held row")
+    expect(idsAndPlaces(live.frames(SESSION))).toEqual([
+      { at: 1_000, id: "e:ready" },
+      { at: 1_002, id: "u:held" },
+    ])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// A stop closes the publisher before it stops the follower, so no held row goes out after it,
+// and a later process's replay draws each row Claude Code wrote at its place.
+test("no held row goes out after a stop, and a restart's replay draws each written row at its place", async () => {
+  const { options, path } = await followedSession()
+  const live = running(undefined, SESSION, options)
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push(reportedPrompt("held", 1_002))
+    await settle()
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+  await settle()
+  expect(placesById(live.frames(SESSION)).has("u:held")).toBe(false)
+  await appendFile(
+    path,
+    journalLine(SESSION, "held", 1_002, {
+      message: { content: "The prompt held.", role: "user" },
+      parentUuid: "ready",
+      type: "user",
+    }),
+  )
+  await expectDrawnAfterRestart(path, options, [
+    { at: 1_000, id: "e:ready" },
+    { at: 1_002, id: "u:held" },
+  ])
+})
+
+// Where no follower runs - its search for the transcript failed - nothing public holds an engine
+// attachment's words: its row shows its sender alone, and no word of the mod's copy.
+test("with no follower, an engine attachment shows its sender and no word of the mod's copy", async () => {
+  const configDir = await transcriptState()
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: {
+      configDir,
+      discover: () => Promise.reject(new Error("The transcript cannot be found.")),
+      sessionId: SESSION,
+    },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => live.warnings.some((warning) => warning.includes("could not find")),
+      "the failed search",
+    )
+    live.mod.push(DELIVERIES["an engine attachment"]("attachment", 1_001).report)
+    await waitFor(
+      async () => placesById(live.frames(SESSION)).has("e:attachment"),
+      "the attachment's row",
+    )
+    expect(lastShown(live.frames(SESSION), "e:attachment")).toEqual([
+      "e:attachment",
+      "Claude Code:",
+    ])
+    expect(JSON.stringify(live.frames(SESSION))).not.toContain(PRIVATE_WORDS)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 // Two rows in flight at once can be reported in one order and written in the other: the mod
 // reports another plugin's note as it enters the hook, and a composer prompt only once it is
 // stored.
@@ -4453,13 +4380,8 @@ test("a reported row the transcript never holds goes out at the publisher's plac
 // written before it; when the follower then reads the note's own line, the note moves to the place
 // that line takes, so live it ends where a restart's replay and a later process's page draw it.
 test("a row reported before a row written ahead of it ends at its transcript place live, in a restart's replay and in a page", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
+  const { identities, options, path } = await followedSession()
   const words = "A plugin's note."
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
   const expected = [
     { at: 1_000, id: "e:ready" },
     { at: 1_100, id: "u:prompt" },
@@ -4493,43 +4415,14 @@ test("a row reported before a row written ahead of it ends at its transcript pla
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
-
-  const { historyMessages } = AGENT_STREAM_LIMITS
-  await appendFile(
-    path,
-    Array.from({ length: historyMessages }, (_, index) =>
-      contextLine(`later-${index}`, index === 0 ? "note" : `later-${index - 1}`, 2_000 + index),
-    ).join(""),
-  )
-  const paged = running(undefined, SESSION, options)
-  try {
-    await paged.control(SESSION, watchRequest)
-    const tail = await replayOf(paged, "_INBOX.paged")
-    expect(idsAndPlaces(tail.frames)[0]).toEqual({ at: 2_000, id: "e:later-0" })
-    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
-    expect(idsAndPlaces(page.frames)).toEqual(expected)
-  } finally {
-    paged.runner.stop()
-    paged.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected, "note")
 })
 
 // Past the last slot of a millisecond, a row that takes no place of its own takes the next whole
 // place, and the transcript reader gives it that place too, so a row read there before its report
 // still keeps one place live and after a restart, between the rows around it.
 test("a row read before its report past the last slot of a millisecond keeps one place live and after a restart", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
+  const { identities, options, path } = await followedSession()
   const hidden = Array.from({ length: SLOTS_PER_MS - 1 }, (_, index) =>
     journalLine(SESSION, `todo-${index}`, 1_000, {
       attachment: { content: [], type: "todo" },
@@ -4537,8 +4430,6 @@ test("a row read before its report past the last slot of a millisecond keeps one
       type: "attachment",
     }),
   ).join("")
-  await writeFile(path, "")
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
   const live = running(undefined, SESSION, options)
   let replayed: { at: number; id: string }[] = []
   try {
@@ -4572,31 +4463,18 @@ test("a row read before its report past the last slot of a millisecond keeps one
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(replayed)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, replayed)
 })
 
 // The row a replay holds oldest is where its earlier page starts. When that row is one the
 // follower read before its report, and newer rows have since moved it out of the ring, the page
 // finds it where the replay put it, as the transcript places it, and answers the rows before it.
 test("a page from a cursor at a row the follower read before its report answers the rows before it", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
+  const { options, path } = await followedSession()
   const { historyMessages } = AGENT_STREAM_LIMITS
   const later = (index: number) =>
     contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index)
-  const live = running(undefined, SESSION, {
-    now: () => 90_000,
-    transcript: { configDir, sessionId: SESSION },
-  })
+  const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     await appendFile(
@@ -4633,15 +4511,8 @@ test("a page from a cursor at a row the follower read before its report answers 
 // first row, moves the step to just above it before the row goes out, so no two rows stand at one
 // place at any moment; the step's first row then keeps the step there.
 test("a row placed at a streamed step's place moves the step above it first, so no two rows share an `at` at any moment live", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const live = running(undefined, SESSION, {
-    now: () => 90_000,
-    transcript: { configDir, sessionId: SESSION },
-  })
+  const { identities, options, path } = await followedSession()
+  const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(stepAt("turn", "A draft.", 5_000, false), responseRow("answer-row", "An answer."))
@@ -4676,15 +4547,9 @@ test("a row placed at a streamed step's place moves the step above it first, so 
 // the row after it stands at the same place live and in an earlier page, which reads it back from
 // the transcript once the replay no longer holds it.
 test("a row with an odd parentUuid places live and in history alike", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  await mkdir(dirname(path), { recursive: true })
+  const { options, path } = await followedSession()
   const { historyMessages } = AGENT_STREAM_LIMITS
-  await writeFile(path, "")
-  const live = running(undefined, SESSION, {
-    now: () => 90_000,
-    transcript: { configDir, sessionId: SESSION },
-  })
+  const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(
       live,
@@ -4722,14 +4587,8 @@ test("a row with an odd parentUuid places live and in history alike", async () =
 // A row Claude Code wrote with no timestamp takes a place all the same, a millisecond after the
 // row before it, and its event shows there.
 test("a row with no timestamp is shown a millisecond after the row before it", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
-  const live = running(undefined, SESSION, {
-    now: () => 90_000,
-    transcript: { configDir, sessionId: SESSION },
-  })
+  const { options, path } = await followedSession()
+  const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(
       live,
@@ -4811,17 +4670,11 @@ function rowPlaces(frames: readonly AgentStreamFrame[]): { at: number; id: strin
 // One row Claude Code writes can carry two tool results. Both stand at the row's one place, live,
 // in a restart's replay and in its earlier page, and the next row stands a millisecond after it.
 test("a row with two tool results keeps one place for both and for the next row, live and after a restart's replay and page", async () => {
-  const configDir = await transcriptState()
-  const path = transcriptPath(configDir, SESSION)
-  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, "")
+  const { identities, options, path } = await followedSession()
   const results = [
     { content: "The first output.", tool_use_id: "call-1", type: "tool_result" },
     { content: "The second output.", tool_use_id: "call-2", type: "tool_result" },
   ]
-  const { historyMessages } = AGENT_STREAM_LIMITS
-  const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
   const expected = [
     { at: 1_000, id: "e:ready" },
     { at: 1_001, id: "t:call-1" },
@@ -4858,31 +4711,5 @@ test("a row with two tool results keeps one place for both and for the next row,
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
-  try {
-    await restarted.control(SESSION, watchRequest)
-    expect(rowPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
-  } finally {
-    restarted.runner.stop()
-    restarted.mod.close()
-  }
-
-  // Once newer rows fill the replay, the next process's earlier page holds the four rows.
-  await appendFile(
-    path,
-    Array.from({ length: historyMessages }, (_, index) =>
-      contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index),
-    ).join(""),
-  )
-  const paged = running(undefined, SESSION, options)
-  try {
-    await paged.control(SESSION, watchRequest)
-    const tail = await replayOf(paged, "_INBOX.paged")
-    expect(rowPlaces(tail.frames)[0]).toEqual({ at: 2_000, id: "e:later-0" })
-    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
-    expect(rowPlaces(page.frames)).toEqual(expected)
-  } finally {
-    paged.runner.stop()
-    paged.mod.close()
-  }
+  await expectDrawnAfterRestart(path, options, expected, "after")
 })

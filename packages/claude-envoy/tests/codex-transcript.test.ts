@@ -15,7 +15,9 @@ import {
   inboxContext,
   inboxDeliveries,
   putInbox,
+  recordFollowing,
   recordQueued,
+  startContext,
   takeInbox,
 } from "../src/codex/codex-inbox"
 import {
@@ -45,6 +47,14 @@ function eventsOf(path: string): CodexTranscriptEvent[] {
 function transcriptEvents(raw: string): CodexTranscriptEvent[] {
   return transcriptReader()(raw)
 }
+
+/** The headings a row shows under where no record of the plugin's names its sender. */
+const QUEUED_SENDER_NOT_RECORDED =
+  "sender not recorded: a person, another session, Dispatch or a notice"
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
 
 describe("transcriptReader", () => {
   test("reads a real Codex transcript into turns, paths, settings, context, messages and one tool call with its record", () => {
@@ -282,12 +292,10 @@ describe("transcriptReader", () => {
       type: "event_msg",
     })
     const inbox = join(directory, "long-cut")
-    recordQueued(
-      inbox,
-      words,
-      { content: "the whole message", dispatchMessageId: "long-send" },
-      QUEUED_AT,
-    )
+    recordQueued(inbox, queueClientId(QUEUED_AT + 40), words, {
+      content: "the whole message",
+      dispatchMessageId: "long-send",
+    })
     const read = transcriptReader(inboxDeliveries(inbox))
     const started = performance.now()
     const events = read(line)
@@ -450,7 +458,7 @@ describe("transcriptReader", () => {
     const took = performance.now() - started
 
     expect(events).toEqual([
-      { at, content: context, id: "long", kind: "event", origin: "Codex hook" },
+      { at, content: context, id: "long", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
     ])
     expect(took).toBeLessThan(1_000)
   })
@@ -519,22 +527,109 @@ describe("the sender of a row this plugin delivered", () => {
     expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
       { at, dispatchMessageId: "real-id-1", id: "hook:0", kind: "user", text: words },
     ])
-    // Read with no record of the delivery, the context is the hook's words, cut nowhere.
+    // Read with no record of the delivery, the context is the hook's words, cut nowhere, under a
+    // label that names no sender: Codex writes every hook's context so.
     expect(transcriptReader(inboxDeliveries(inboxes()))(hookLine(context))).toEqual([
-      { at, content: context, id: "hook", kind: "event", origin: "Codex hook" },
+      { at, content: context, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
     ])
   })
 
-  test("a Send codex queue was handed keeps its Dispatch tag live and after a restart, and the same words typed at the terminal stay untagged", () => {
+  // `main`'s hook left the files it took in `taken/` and no record of the context: the context
+  // the plugin would write for a run of those files is the rollout's, so the run names its
+  // messages; a context whose files are gone has no record and shows under the label.
+  test("a hook context with no record of its own is named from the surviving taken files that make it, and under the label once they are gone", async () => {
     const inbox = inboxes()
-    recordQueued(
-      inbox,
-      "Ship it.",
-      { content: "Ship it.", dispatchMessageId: "send-1", eventId: "event-1" },
-      QUEUED_AT,
-    )
+    const send = { content: "Mid-turn words", dispatchMessageId: "send-hook" }
+    const card = { content: "envoy:\n  from: peer\n  message: hello", eventId: "card-hook" }
+    const context = await hookContext(inbox, [send, card])
+    rmSync(join(inbox, "contexts"), { recursive: true })
+    const read = (): CodexTranscriptEvent[] =>
+      transcriptReader(inboxDeliveries(inbox))(hookLine(context))
+
+    expect(read()).toMatchObject([
+      { dispatchMessageId: "send-hook", id: "hook:0", kind: "user", text: "Mid-turn words" },
+      { card: true, content: "hello", id: "hook:1", kind: "event" },
+    ])
+    rmSync(join(inbox, "taken"), { recursive: true })
+    expect(read()).toEqual([
+      { at, content: context, id: "hook", kind: "event", origin: HOOK_SENDERS_NOT_RECORDED },
+    ])
+  })
+
+  // The plugin's SessionStart hooks record each context they write, the rest of one past Codex's
+  // cap included, which reaches the session as a later line: each shows as the plugin's hook's.
+  test("the plugin's SessionStart contexts, and the later line that carries the rest of one, show as its hook's", async () => {
+    const inbox = inboxes()
+    const short = "This Codex session reaches Dispatch through the `dispatch` tool."
+    expect(await startContext(inbox, short)).toBe(short)
+    const long = Array.from({ length: 2_000 }, (_, index) => `- ask ${index}`).join("\n")
+    const start = await startContext(inbox, long)
+    const [rest] = await takeInbox(inbox, "server")
+    if (rest === undefined) throw new Error("no later line holds the rest")
+    const restId = queueClientId(QUEUED_AT + 40)
+    recordQueued(inbox, restId, rest.item.content, rest.item)
+    const read = transcriptReader(inboxDeliveries(inbox))
+
+    expect(read(hookLine(short))).toEqual([
+      { at, content: short, id: "hook", kind: "event", origin: "Codex hook" },
+    ])
+    expect(read(hookLine(start))).toEqual([
+      { at, content: start, id: "hook", kind: "event", origin: "Codex hook" },
+    ])
+    expect(read(userMessageLine("rest", rest.item.content, restId))).toEqual([
+      { at, content: rest.item.content, id: "rest", kind: "event", origin: "Codex hook" },
+    ])
+  })
+
+  // On a rollout whose items carry no kind, a developer item is Codex's instructions or a hook's
+  // context, and only a record of the plugin's tells which.
+  test("a developer item of a rollout with no kinds is named by a record of the plugin's, else shows under the label", async () => {
+    const inbox = inboxes()
+    const context = await hookContext(inbox, [{ content: "Mid-turn words", eventId: "ev" }])
+    const kindless = (words: string): string =>
+      JSON.stringify({
+        payload: {
+          content: [{ text: words, type: "input_text" }],
+          id: "kindless",
+          role: "developer",
+          type: "message",
+        },
+        timestamp: "2026-11-14T00:00:00.000Z",
+        type: "response_item",
+      })
+    const read = transcriptReader(inboxDeliveries(inbox))
+
+    expect(read(kindless(context))).toEqual([
+      {
+        at,
+        card: true,
+        content: "Mid-turn words",
+        id: "kindless:0",
+        kind: "event",
+        origin: "Envoy message",
+      },
+    ])
+    expect(read(kindless("Use the installed plugins."))).toEqual([
+      {
+        at,
+        content: "Use the installed plugins.",
+        id: "kindless",
+        kind: "event",
+        origin: DEVELOPER_SENDERS_NOT_RECORDED,
+      },
+    ])
+  })
+
+  test("a Send the plugin queued keeps its Dispatch tag live and after a restart, by its line's very client id, and the same words typed at the terminal stay untagged", () => {
+    const inbox = inboxes()
+    const queued = queueClientId(QUEUED_AT + 40)
+    recordQueued(inbox, queued, "Ship it.", {
+      content: "Ship it.",
+      dispatchMessageId: "send-1",
+      eventId: "event-1",
+    })
     const lines = [
-      userMessageLine("queued", "Ship it.", queueClientId(QUEUED_AT + 40)),
+      userMessageLine("queued", "Ship it.", queued),
       userMessageLine("typed", "Ship it.", "8b73ada1-99dd-4315-9f41-a8da79cae2a5"),
     ]
     const rows = (read: (raw: string) => CodexTranscriptEvent[]): unknown[] =>
@@ -550,6 +645,105 @@ describe("the sender of a row this plugin delivered", () => {
       ["typed", undefined],
     ])
     expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
+  })
+
+  // `codex queue` gives its line a version-7 client id, as the plugin does its own. While the
+  // plugin follows the session it records every line it queues, so a line no record names was a
+  // person's hand-run `codex queue`; written while no record of following covers it, the line
+  // may be an older plugin's, and its sender is not recorded.
+  test("a hand-run codex queue of a recorded Send's words, just before and just after it, is the person's while the plugin follows the session, and under the label otherwise", () => {
+    const inbox = inboxes()
+    const send = queueClientId(QUEUED_AT + 40)
+    recordQueued(inbox, send, "Ship it.", { content: "Ship it.", dispatchMessageId: "send-1" })
+    const lines = [
+      userMessageLine("before", "Ship it.", queueClientId(QUEUED_AT + 20)),
+      userMessageLine("send", "Ship it.", send),
+      userMessageLine("after", "Ship it.", queueClientId(QUEUED_AT + 60)),
+    ]
+    const rows = (following: boolean): unknown[] =>
+      lines
+        .flatMap((line) => transcriptReader(inboxDeliveries(inbox, () => following))(line))
+        .map((event) =>
+          event.kind === "user"
+            ? [event.id, event.dispatchMessageId]
+            : event.kind === "event"
+              ? [event.id, event.origin]
+              : [],
+        )
+    const end = recordFollowing(inbox, "this process", QUEUED_AT)
+    expect(rows(true)).toEqual([
+      ["before", undefined],
+      ["send", "send-1"],
+      ["after", undefined],
+    ])
+    end()
+    // The record of following ended long after these lines: they stay the person's.
+    expect(rows(false)).toEqual(rows(true))
+    const later = inboxes()
+    recordQueued(later, send, "Ship it.", { content: "Ship it.", dispatchMessageId: "send-1" })
+    recordFollowing(later, "a process that has stopped", QUEUED_AT + 1_000)
+    expect(
+      lines
+        .flatMap((line) => transcriptReader(inboxDeliveries(later))(line))
+        .map((event) =>
+          event.kind === "user"
+            ? [event.id, event.dispatchMessageId]
+            : event.kind === "event"
+              ? [event.id, event.origin]
+              : [],
+        ),
+    ).toEqual([
+      ["before", QUEUED_SENDER_NOT_RECORDED],
+      ["send", "send-1"],
+      ["after", QUEUED_SENDER_NOT_RECORDED],
+    ])
+  })
+
+  // A rollout `main`'s plugin queued a Send into: a hand-run `codex queue` of the same words W
+  // went in first, and only once its turn had ended the Send, whose record holds the rollout's
+  // size before the run. Read in the rollout's order, each line with the byte it starts at, the
+  // record names the Send and never the earlier line of the same words.
+  test("main's record of a queued Send names the Send by its position, and not the earlier hand-run line of the same words", () => {
+    const state = join(directory, "main-records")
+    const inbox = join(state, "codex-inbox", "thread-1")
+    mkdirSync(join(state, "turns", "thread-1.queued"), { recursive: true })
+    const handRun = userMessageLine("hand-run", "Words W", queueClientId(QUEUED_AT + 10))
+    const turnEnded = JSON.stringify({
+      payload: { turn_id: "turn-1", type: "task_complete" },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "event_msg",
+    })
+    const send = userMessageLine("send", "Words W", queueClientId(QUEUED_AT + 5_000))
+    const rollout = [handRun, turnEnded, send]
+    const starts = rollout.map((_, index) =>
+      rollout.slice(0, index).reduce((bytes, line) => bytes + Buffer.byteLength(line) + 1, 0),
+    )
+    const afterByte = starts[2] ?? 0
+    writeFileSync(
+      join(state, "turns", "thread-1.queued", "record.json"),
+      JSON.stringify({
+        afterByte,
+        argument: "Words W",
+        order: 0,
+        take: { messageId: "send-w", sessionId: "thread-1" },
+      }),
+    )
+    const read = transcriptReader(inboxDeliveries(inbox))
+    const events = rollout.flatMap((line, index) => read(line, starts[index]))
+
+    expect(events.filter((event) => event.kind === "user" || event.kind === "event")).toEqual([
+      { at, content: "Words W", id: "hand-run", kind: "event", origin: QUEUED_SENDER_NOT_RECORDED },
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "send-w",
+        id: "send",
+        kind: "user",
+        take: { messageId: "send-w", sessionId: "thread-1" },
+        text: "Words W",
+        texts: ["Words W"],
+      },
+    ])
   })
 
   // A Dispatch message that arrives as a card - a person's Send whose attempt is spent, another
@@ -568,7 +762,7 @@ describe("the sender of a row this plugin delivered", () => {
 
   test("a Send codex queue was handed as a card is its tagged row, in its words, under its author, with its take", () => {
     const inbox = inboxes()
-    recordQueued(inbox, sendCard, sendAsCard, QUEUED_AT)
+    recordQueued(inbox, queueClientId(QUEUED_AT + 40), sendCard, sendAsCard)
     const line = userMessageLine("queued", sendCard, queueClientId(QUEUED_AT + 40))
 
     expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([
@@ -763,7 +957,7 @@ describe("the sender of a row this plugin delivered", () => {
     ],
   ] as const)("%s codex queue was handed carries its take on its row", (_label, item, row) => {
     const inbox = inboxes()
-    recordQueued(inbox, item.content, item, QUEUED_AT)
+    recordQueued(inbox, queueClientId(QUEUED_AT + 40), item.content, item)
     const line = userMessageLine("queued", item.content, queueClientId(QUEUED_AT + 40))
 
     expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([row])
@@ -781,7 +975,7 @@ describe("the sender of a row this plugin delivered", () => {
       const inbox = inboxes()
       const argument = fitArgument(longCard, join(inbox, "long-messages"))
       const item: CodexInboxItem = { ...sendAsCard, content: longCard }
-      recordQueued(inbox, argument, item, QUEUED_AT)
+      recordQueued(inbox, queueClientId(QUEUED_AT + 40), argument, item)
       return { argument, inbox }
     }
 
@@ -828,28 +1022,58 @@ describe("the sender of a row this plugin delivered", () => {
   const sessionMeta = (source: string): string =>
     JSON.stringify({ payload: { cwd: "/w", source }, type: "session_meta" })
   test.each([
-    ["of no recorded sender in an interactive session", "cli", undefined, unrecorded],
-    ["a person's, typed at the terminal", "cli", "8b73ada1-99dd-4315-9f41-a8da79cae2a5", undefined],
-    ["a person's, handed to codex queue", "vscode", queueClientId(QUEUED_AT), undefined],
-    ["of no recorded sender in a session codex exec started", "exec", undefined, unrecorded],
-    ["of no recorded sender where no session_meta was read", undefined, undefined, unrecorded],
-  ] as const)("a whole realtime delegation block is %s", (_label, source, clientId, origin) => {
-    const read = transcriptReader(inboxDeliveries(inboxes()))
-    if (source !== undefined) read(sessionMeta(source))
-    const events = read(userMessageLine("delegation", delegation, clientId))
-    expect(events).toEqual([
-      origin === undefined
-        ? {
-            at,
-            attachments: [],
-            id: "delegation",
-            kind: "user",
-            text: delegation,
-            texts: [delegation],
-          }
-        : { at, content: delegation, id: "delegation", kind: "event", origin },
-    ])
-  })
+    ["of no recorded sender in an interactive session", "cli", undefined, false, unrecorded],
+    [
+      "a person's, typed at the terminal",
+      "cli",
+      "8b73ada1-99dd-4315-9f41-a8da79cae2a5",
+      false,
+      undefined,
+    ],
+    [
+      "a person's, queued by hand while the plugin follows the session",
+      "vscode",
+      queueClientId(QUEUED_AT),
+      true,
+      undefined,
+    ],
+    [
+      "of no recorded sender, queued while no record of following covers it",
+      "vscode",
+      queueClientId(QUEUED_AT),
+      false,
+      QUEUED_SENDER_NOT_RECORDED,
+    ],
+    ["of no recorded sender in a session codex exec started", "exec", undefined, false, unrecorded],
+    [
+      "of no recorded sender where no session_meta was read",
+      undefined,
+      undefined,
+      false,
+      unrecorded,
+    ],
+  ] as const)(
+    "a whole realtime delegation block is %s",
+    (_label, source, clientId, followed, origin) => {
+      const inbox = inboxes()
+      if (followed) recordFollowing(inbox, "this process", QUEUED_AT - 1_000)
+      const read = transcriptReader(inboxDeliveries(inbox, () => followed))
+      if (source !== undefined) read(sessionMeta(source))
+      const events = read(userMessageLine("delegation", delegation, clientId))
+      expect(events).toEqual([
+        origin === undefined
+          ? {
+              at,
+              attachments: [],
+              id: "delegation",
+              kind: "user",
+              text: delegation,
+              texts: [delegation],
+            }
+          : { at, content: delegation, id: "delegation", kind: "event", origin },
+      ])
+    },
+  )
 
   // Neither the session's source, nor a block's place in its turn, nor the lines before it, such
   // as `thread_settings_applied` directly before `task_started`, name a sender: each whole block
@@ -951,7 +1175,7 @@ describe("the sender of a row this plugin delivered", () => {
     "a whole realtime delegation block codex queue was handed as %s keeps that sender",
     (_label, item, row) => {
       const inbox = inboxes()
-      recordQueued(inbox, delegation, item, QUEUED_AT)
+      recordQueued(inbox, queueClientId(QUEUED_AT + 40), delegation, item)
       const read = transcriptReader(inboxDeliveries(inbox))
       read(sessionMeta("exec"))
       const line = userMessageLine("queued", delegation, queueClientId(QUEUED_AT + 40))

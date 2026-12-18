@@ -908,7 +908,10 @@ describe("the session's settings", () => {
 // contract reads it: a field that does not check out goes out as no field, and the call as before.
 describe("a call the runtime adapter describes", () => {
   const commandOf = (args: unknown): string =>
-    typeof args === "object" && args !== null && "command" in args && typeof args.command === "string"
+    typeof args === "object" &&
+    args !== null &&
+    "command" in args &&
+    typeof args.command === "string"
       ? args.command
       : "";
   const describeTools = {
@@ -921,7 +924,11 @@ describe("a call the runtime adapter describes", () => {
             view: { command: commandOf(call.arguments), kind: "execute" as const },
           }
         : { kind: "teleport" as never, view: { kind: "read" as const, path: 7 as never } },
-    result: () => ({ endedAt: 70, status: "completed" as const, view: { exitCode: 0, kind: "execute" as const } }),
+    result: () => ({
+      endedAt: 70,
+      status: "completed" as const,
+      view: { exitCode: 0, kind: "execute" as const },
+    }),
   };
 
   test("its kind, title, status and views reach the frames, and a field that does not check out does not", () => {
@@ -942,7 +949,13 @@ describe("a call the runtime adapter describes", () => {
     );
     publisher.record(
       SUBJECT,
-      { content: [{ text: "a.txt", type: "text" }], role: "toolResult", timestamp: 70, toolCallId: "t1", toolName: "bash" },
+      {
+        content: [{ text: "a.txt", type: "text" }],
+        role: "toolResult",
+        timestamp: 70,
+        toolCallId: "t1",
+        toolName: "bash",
+      },
       false
     );
     const [message, result] = unstamped(published);
@@ -958,9 +971,18 @@ describe("a call the runtime adapter describes", () => {
         type: "tool-call",
         view: { command: "ls", kind: "execute" },
       },
-      { argsText: '{\n  "path": "a.txt"\n}', toolCallId: "t2", toolName: "read", type: "tool-call" },
+      {
+        argsText: '{\n  "path": "a.txt"\n}',
+        toolCallId: "t2",
+        toolName: "read",
+        type: "tool-call",
+      },
     ]);
-    expect(result.result).toMatchObject({ endedAt: 70, status: "completed", view: { exitCode: 0, kind: "execute" } });
+    expect(result.result).toMatchObject({
+      endedAt: 70,
+      status: "completed",
+      view: { exitCode: 0, kind: "execute" },
+    });
   });
 
   test("a cursor the adapter minted is answered by the adapter, and one it did not mint is not", async () => {
@@ -968,7 +990,12 @@ describe("a call the runtime adapter describes", () => {
     const publisher = new AgentStreamPublisher({
       answerCursor: (sessionID, body) => {
         asked.push(body);
-        return Promise.resolve({ frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL });
+        return Promise.resolve({
+          frames: [],
+          kind: "history",
+          session_id: sessionID,
+          v: AGENT_STREAM_PROTOCOL,
+        });
       },
       now: () => 1_000,
       publish: () => undefined,
@@ -976,7 +1003,12 @@ describe("a call the runtime adapter describes", () => {
     publisher.noteViewer();
     const cursor = publisher.mintCursor("child:ChronicPerch");
     if (cursor === undefined) throw new Error("no cursor");
-    expect(await publisher.answerHistory("s1", cursor)).toEqual({ frames: [], kind: "history", session_id: "s1", v: 1 });
+    expect(await publisher.answerHistory("s1", cursor)).toEqual({
+      frames: [],
+      kind: "history",
+      session_id: "s1",
+      v: 1,
+    });
     const forged = cursor.replace("ChronicPerch", "DefiniteSparrow");
     expect(await publisher.answerHistory("s1", forged)).toBeUndefined();
     expect(asked).toEqual(["child:ChronicPerch"]);
@@ -999,7 +1031,9 @@ describe("a call the runtime adapter describes", () => {
     expect(starts).toEqual([2]);
     expect(page.earlier).toBe("before:2");
     const texts = page.frames.map((frame) =>
-      frame.kind === "message" && frame.message.parts[0]?.type === "text" ? frame.message.parts[0].text : ""
+      frame.kind === "message" && frame.message.parts[0]?.type === "text"
+        ? frame.message.parts[0].text
+        : ""
     );
     expect(texts).toEqual(rows.slice(2).map((_, index) => `row ${index + 2}`));
     const ats = page.frames.map((frame) => (frame.kind === "message" ? frame.message.at : 0));
@@ -1511,6 +1545,65 @@ describe("a message the host has settled", () => {
     expect(frame?.kind === "message" && frame.message.parts).toEqual([
       { text: "Hello there", type: "text" },
     ]);
+  });
+
+  /** A row's event as a host sends its own copy of it, without the words it keeps private. */
+  const wordless = {
+    role: "event",
+    id: "row-1",
+    origin: "Claude Code",
+    timestamp: 50,
+  } satisfies AgentStreamEvent;
+  const worded = {
+    ...wordless,
+    origin: "Claude Code mcp_resource",
+    content: "The public words.",
+  } satisfies AgentStreamEvent;
+  const shown = (frames: readonly LiveFrame[]): unknown[] =>
+    frames.map((frame) =>
+      frame.kind === "message" ? [frame.message.at, frame.message.parts] : []
+    );
+
+  test("takes the words an event of its row that went out without any lacked, at its place, once", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, wordless, false, undefined, { at: 70 });
+    expect(publisher.record(SUBJECT, worded, false)).toBe(true);
+    expect(publisher.record(SUBJECT, { ...worded, content: "Other words." }, false)).toBe(false);
+
+    const words = [
+      70,
+      [
+        { text: "Claude Code mcp_resource:", type: "text" },
+        { text: "The public words.", type: "text" },
+      ],
+    ];
+    expect(shown(published)).toEqual([[70, [{ text: "Claude Code:", type: "text" }]], words]);
+    expect(shown(publisher.replay("s1").frames)).toEqual([words]);
+  });
+
+  test("takes the words a backfill brings for an event of its row that went out without any", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, wordless, false, undefined, { at: 70 });
+    publisher.backfill(SUBJECT, [{ event: worded, position: { at: 70 } }]);
+
+    expect(shown(published).at(-1)).toEqual([
+      70,
+      [
+        { text: "Claude Code mcp_resource:", type: "text" },
+        { text: "The public words.", type: "text" },
+      ],
+    ]);
+  });
+
+  test("is sent again by no backfill of a row a live frame already carried", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, worded, false, undefined, { at: 70 });
+    publisher.backfill(SUBJECT, [{ event: worded, position: { at: 70 } }]);
+
+    expect(published).toHaveLength(1);
   });
 });
 

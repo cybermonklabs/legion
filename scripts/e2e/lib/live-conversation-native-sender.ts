@@ -35,7 +35,7 @@ function inbox(runtime: NativeCodex, target: NativeCodexThread) {
 
 async function kept(file: string): Promise<Fields[]> {
   const record = fields(JSON.parse(await readFile(file, "utf8")));
-  return [...blocks(record.sent), ...blocks(record.items)];
+  return Array.isArray(record.items) ? blocks(record.items) : [record];
 }
 
 /** The deliveries waiting in the session's inbox for the running turn's PostToolUse hook. */
@@ -131,7 +131,8 @@ async function delivery(
   const record = await waitFor(
     "the installed plugin's queued-delivery fact",
     async () => {
-      const entries = await kept(join(inbox(runtime, target), "sent", `${digest(got)}.json`)).catch(
+      // The plugin keeps each line it queues under the very client id it gave the line.
+      const entries = await kept(join(inbox(runtime, target), "sent", `${clientId}.json`)).catch(
         (error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT") return [];
           throw error;

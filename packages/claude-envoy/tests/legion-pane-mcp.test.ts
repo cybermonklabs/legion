@@ -114,7 +114,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     },
   })
   const broker = new FakeNatsServer()
-  const inboxLines: { id: string; content: string }[] = []
+  const inboxLines: { id: string; content?: string; kind?: string }[] = []
   const inboxPath = join(root, "inbox.sock")
   const inbox = createServer((socket: Socket) => {
     let buffered = ""
@@ -122,7 +122,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     socket.on("data", (chunk: string) => {
       buffered += chunk
       for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, end)) as { id: string; content: string }
+        const line = JSON.parse(buffered.slice(0, end)) as (typeof inboxLines)[number]
         buffered = buffered.slice(end + 1)
         inboxLines.push(line)
         socket.write(`${JSON.stringify({ id: line.id, ok: true })}\n`)
@@ -198,7 +198,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
       "the pane to say it is ready",
       () => stderr,
-      untilTheGuard(),
     )
     expect(daemonCalls).toEqual([
       {
@@ -239,7 +238,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => roles.length > 0,
       "the pane to claim its role at its first turn",
       () => stderr,
-      untilTheGuard(),
     )
     // The claim names the process that made it — the one id this server minted and registers
     // with — so the listener holds the role for this `claude` alone (dispatch://INFRA-783).
@@ -293,14 +291,21 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
         payload_summary: "Start implementing",
       }),
     })
+    const deliveries = () => inboxLines.filter((line) => line.kind === undefined)
     await waitFor(
-      async () => inboxLines.length > 0,
+      async () => deliveries().length > 0,
       "the delivery to reach the inbox",
       () => stderr,
-      untilTheGuard(),
     )
-    expect(inboxLines[0]?.id).toBe("evt-legion-1")
-    expect(inboxLines[0]?.content).toContain("Start implementing")
+    // The pane writes each line under an id of its own, never the Envoy event's, which any client
+    // of the bus can write a line under, and asks the bridge for its report of each input.
+    const [delivered] = deliveries()
+    expect(delivered?.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    )
+    expect(delivered?.id).not.toBe("evt-legion-1")
+    expect(delivered?.content).toContain("Start implementing")
+    expect(inboxLines.filter((line) => line.kind === "inputs")).toHaveLength(1)
   } finally {
     await client.close().catch(() => undefined)
     inbox.close()

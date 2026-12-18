@@ -6,18 +6,18 @@ import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
 /**
- * The takes of the messages this plugin hands `codex queue`, whose return says only that Codex
- * stored a message, not that the session took it. The session takes a message where its rollout
- * holds the row Codex wrote for that run. So `queue` keeps the message's take with the words it
- * hands Codex before the run starts (`recordQueued`), the rollout's reader puts that take on the
- * row of the run (`CodexDeliveries.queued`, `transcriptReader`), and `observe` records it. A later
- * read of the rollout, after a restart, records each take again, which changes nothing where its
- * marker is already there.
+ * The takes of the messages this plugin queues, whose queue says only that Codex stored a line,
+ * not that the session took it. The session takes a message where its rollout holds the line Codex
+ * wrote for it. So `queue` gives each line a version-7 client id of its own and keeps the
+ * message's take under that id before the queue starts (`recordQueued`), the rollout's reader puts
+ * that take on the line that carries the id (`CodexDeliveries.queued`, `transcriptReader`), and
+ * `observe` records it. A later read of the rollout, after a restart, records each take again,
+ * which changes nothing where its marker is already there.
  */
 export interface CodexTakes {
-  /** Hands `item` to `codex queue` for the thread `thread`, as one argument it can take
-   *  (`fitArgument`), after keeping it in the thread's inbox. `transcriptPath` is the thread's
-   *  rollout, where its take is read. */
+  /** Queues `item` for the thread `thread`, as one input Codex takes (`fitArgument`), after
+   *  keeping it in the thread's inbox. `transcriptPath` is the thread's rollout, where its take
+   *  is read. */
   queue(
     command: CodexCommand,
     thread: string,
@@ -32,13 +32,14 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
   return {
     async queue(command, thread, item, transcriptPath) {
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
-      recordQueued(codexInboxDirectory(stateDirectory, thread), argument, item)
-      // The SessionStart hook excludes ephemeral threads, which have no rollout and cannot
-      // accept codex queue.
+      const clientId = Bun.randomUUIDv7()
+      recordQueued(codexInboxDirectory(stateDirectory, thread), clientId, argument, item)
+      // The SessionStart hook excludes ephemeral threads, which have no rollout and take no
+      // queued line.
       if (item.take !== undefined && transcriptPath === null) {
         warn("the Codex queue has no transcript path; no take can be recorded")
       }
-      await queueMessage(command, thread, argument)
+      await queueMessage(command, thread, argument, clientId)
     },
     observe(event) {
       if ((event.kind !== "user" && event.kind !== "event") || event.take === undefined) return

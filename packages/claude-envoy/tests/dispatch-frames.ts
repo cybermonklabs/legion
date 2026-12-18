@@ -10,6 +10,10 @@ import { legacyAgentSubject } from "@legion/contracts"
 /** The owner topic a person's message on issue CORE-1 is published on. */
 export const ISSUE_MESSAGE_TOPIC = "notifications.dispatch.issue.CORE-1.message"
 
+/** The id of the person who writes every message these frames carry, which the card's heading
+ *  names. */
+export const AUTHOR = "alice"
+
 /**
  * A person's direct Send of `body` to `session`, one attempt as the listener publishes it
  * (`listenerSend` in `./envoy-channel-server.test.ts`): a `message.created` event on no issue,
@@ -32,10 +36,10 @@ export function personSendFrame(send: {
     payload_summary: send.body.split("\n")[0],
     payload: JSON.stringify({
       event: {
-        actor: { id: "alice", kind: "user" },
+        actor: { id: AUTHOR, kind: "user" },
         issue_key: null,
         payload: {
-          author: { id: "alice", kind: "user" },
+          author: { id: AUTHOR, kind: "user" },
           body: send.body,
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
@@ -75,14 +79,14 @@ export function issueMessageFrame(message: {
       seq: 8,
       issue_key: "CORE-1",
       type: "message.created",
-      actor: { kind: "user", id: "alice" },
+      actor: { kind: "user", id: AUTHOR },
       notify: true,
       quiet: false,
       created_at: "2026-11-02T00:00:00Z",
       payload: {
         id: message.messageId,
         issue_key: "CORE-1",
-        author: { kind: "user", id: "alice" },
+        author: { kind: "user", id: AUTHOR },
         body: message.body,
         created_at: "2026-11-02T00:00:00Z",
       },

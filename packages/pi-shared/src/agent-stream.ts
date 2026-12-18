@@ -51,12 +51,12 @@ import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
+  adapterCursor,
   buildHistoryPage,
   ConversationOrder,
   type ConversationRow,
   compareHistory,
   type HistoryBoundary,
-  adapterCursor,
   historyCursor,
   historyTie,
   JSON_ARRAY_BYTES,
@@ -219,7 +219,8 @@ interface ReadableMessage {
 interface RingEntry extends OrderedHistoryEntry {
   readonly committed: boolean;
   readonly seq: number;
-  /** False once the host has settled this message; a settled entry is never replaced. */
+  /** False once the host has settled this message; a settled entry is never replaced, but for
+   *  the words of an event that went out with none (`bringsWords`). */
   readonly streaming: boolean;
   readonly message: ReadableMessage;
   /** The Dispatch message a user message delivered, when the caller says it is one: a person's
@@ -363,12 +364,18 @@ type AgentStreamPlanFrame = Extract<AgentStreamFrame, { kind: "plan" }>;
 type AgentStreamSubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>;
 
 /** The plan's first entries whose frame fits `stateFrameBytes`, the rest counted as left out. */
-function fitPlan(plan: AgentStreamPlan, frame: (plan: AgentStreamPlan) => unknown): AgentStreamPlan {
+function fitPlan(
+  plan: AgentStreamPlan,
+  frame: (plan: AgentStreamPlan) => unknown
+): AgentStreamPlan {
   const capped = capAgentStreamList(plan.entries, AGENT_STREAM_TOOL_LIMITS.planEntries);
   let entries = capped.items;
   let omitted = (plan.omitted ?? 0) + (capped.omitted ?? 0);
   const fitted = () => ({ entries, ...(omitted === 0 ? {} : { omitted }) });
-  while (entries.length > 0 && jsonBytes(frame(fitted())) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes) {
+  while (
+    entries.length > 0 &&
+    jsonBytes(frame(fitted())) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
+  ) {
     entries = entries.slice(0, -1);
     omitted += 1;
   }
@@ -383,7 +390,9 @@ function fitSubagents(
 ): readonly AgentStreamSubagent[] {
   let kept = subagents.slice(-AGENT_STREAM_TOOL_LIMITS.subagents);
   while (kept.length > 0 && jsonBytes(frame(kept)) > AGENT_STREAM_TOOL_LIMITS.stateFrameBytes) {
-    const finished = kept.findIndex((child) => child.state !== "running" && child.state !== "pending");
+    const finished = kept.findIndex(
+      (child) => child.state !== "running" && child.state !== "pending"
+    );
     kept = kept.filter((_, index) => index !== (finished === -1 ? 0 : finished));
   }
   return kept;
@@ -663,7 +672,9 @@ function renderArguments(value: unknown): string {
 
 /** The fields of `fields` that check out as the contract reads them, the title cut to one line's
  *  cap: what an adapter's table adds to a call. */
-function checkedCallFields(fields: AgentStreamToolCallFields | undefined): AgentStreamToolCallFields {
+function checkedCallFields(
+  fields: AgentStreamToolCallFields | undefined
+): AgentStreamToolCallFields {
   if (fields === undefined) return {};
   const kind = readAgentStreamToolKind(fields.kind);
   const status = readAgentStreamToolStatus(fields.status);
@@ -830,6 +841,16 @@ function* contentTexts(content: unknown): Iterable<string> {
 function* eventTexts(host: HostMessage): Iterable<string> {
   yield `${host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
   yield* contentTexts(host.content);
+}
+
+/** Whether the event `message` brings words to `previous`, a settled event of its row that went out
+ *  with none: a host can send its own copy of a row, without the words it keeps private, before
+ *  the record that holds the row's public words. */
+function bringsWords(previous: RingEntry | undefined, message: ReadableMessage): boolean {
+  if (previous?.message.role !== "event" || message.role !== "event") return false;
+  const [had] = contentTexts(previous.message.host.content);
+  const [brings] = contentTexts(message.host.content);
+  return had === undefined && brings !== undefined;
 }
 
 const TEXT_PART_BYTES = jsonBytes({ text: "", type: "text" });
@@ -1047,10 +1068,13 @@ export class AgentStreamPublisher {
    *  entries above it are placed again when the whole transcript is read. */
   #observedThrough = 0;
   #conversation: AgentStreamConversationFrame | undefined;
-  /** Keys the host has settled. A settled message is final; see the class note. */
+  /** Keys the host has settled. A settled message is final but for the words of an event that went
+   *  out with none (`bringsWords`); see the class note. */
   readonly #settled = new Set<string>();
-  /** When each message was last put on the wire, so a token storm costs one frame per
-   *  `snapshotIntervalMs` rather than one per delta. */
+  /** When `#show` last put each message on the wire, the clock of its snapshot throttle, so a token
+   *  storm costs one frame per `snapshotIntervalMs` rather than one per delta. `#publishHistory`,
+   *  which sends a replacement and a backfill, sets none: a key it lacks has had no `#show` frame
+   *  since it entered the ring, though a replay may have served it. */
   readonly #publishedAt = new Map<string, number>();
   /** The last sequence number handed out. Seeded from the clock, so it is monotonic across the
    *  session's processes as well as within one: see `SEQ_PER_MS`. `reset` never touches it. */
@@ -1267,9 +1291,13 @@ export class AgentStreamPublisher {
 
   /**
    * Fill in older events from an external journal scan without displacing held live rows. A row of
-   * the scan the ring already holds goes out with the scan's when no live frame has carried it: a
-   * restore of the transcript that ran first keeps such a row for replays alone (`restoreHistory`),
-   * and the scan is how a viewer already watching sees it.
+   * the scan the ring already holds goes out again, under a new `seq`, when no `#show` frame has
+   * carried it since it entered the ring (`#publishedAt`): a restore of the transcript that ran
+   * first keeps such a row for replays alone (`restoreHistory`), and the scan is how a viewer
+   * already watching sees it. What goes out is the ring's own entry, which may be the host's copy
+   * of the row rather than the scan's event, and which a replay serves already. Where the ring's
+   * entry is an event that went out without words and the scan's brings some (`bringsWords`), the
+   * scan's event takes its place.
    */
   backfill(subject: string, rows: readonly PositionedAgentStreamEvent[]): void {
     if (rows.length === 0) return;
@@ -1277,9 +1305,16 @@ export class AgentStreamPublisher {
     const held = new Map(this.#history);
     this.#history.clear();
     for (const { event, position } of rows) {
-      if (this.#keep(event, false, undefined, undefined, position).entry !== undefined) continue;
-      const key = readSlot(event, position.at)?.key;
-      const unsent = key === undefined ? undefined : held.get(key);
+      const slot = readSlot(event, position.at);
+      if (slot === null) continue;
+      const unsent = held.get(slot.key);
+      if (unsent !== undefined && bringsWords(unsent, slot.message)) {
+        this.#history.set(slot.key, unsent);
+      }
+      if (this.#keep(event, false, undefined, undefined, position).entry !== undefined) {
+        held.delete(slot.key);
+        continue;
+      }
       if (unsent !== undefined && !this.#publishedAt.has(unsent.key)) {
         held.set(unsent.key, { ...unsent, seq: ++this.#seq });
       }
@@ -1964,11 +1999,15 @@ export class AgentStreamPublisher {
     if (slot === null) return { moved: [] };
     const { key, message } = slot;
     const stillStreaming = message.role === "assistant" && streaming;
-    // The host's updates outlive its own `message_end`. Runtime events are immutable.
-    if ((stillStreaming || message.role === "event") && this.#settled.has(key)) {
+    const previous = this.#history.get(key);
+    // The host's updates outlive its own `message_end`. Runtime events are immutable, but for the
+    // words a copy that went out without any lacked.
+    if (
+      this.#settled.has(key) &&
+      (stillStreaming || (message.role === "event" && !bringsWords(previous, message)))
+    ) {
       return { moved: [] };
     }
-    const previous = this.#history.get(key);
     if (source === "update" && this.#cleared !== undefined && previous === undefined) {
       return { moved: [] };
     }
@@ -2178,7 +2217,11 @@ export class AgentStreamPublisher {
       const message =
         read === null
           ? null
-          : { ...read, timestamp: newest === undefined ? read.timestamp : Math.max(read.timestamp, newest + 1) };
+          : {
+              ...read,
+              timestamp:
+                newest === undefined ? read.timestamp : Math.max(read.timestamp, newest + 1),
+            };
       const key = message === null ? null : keyFor(message);
       if (message === null || key === null) {
         entries.push(undefined);
