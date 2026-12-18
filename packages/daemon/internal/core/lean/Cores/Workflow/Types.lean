@@ -221,6 +221,11 @@ structure Task where
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
   agentHeldByChildren : Bool := false
+  /-- The task's work is on main without its own pull request: its last passed head is an ancestor of the head of the
+  issue's base branch, from the ancestry read the engine makes (LEGION, 2026-12-17 23:45Z and 2026-12-18 00:51Z, R7:
+  "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
+  merge"). The one fact `onMain` reads beside the task's own pull request. -/
+  passedHeadOnMain : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

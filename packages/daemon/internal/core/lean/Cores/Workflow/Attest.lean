@@ -46,18 +46,28 @@ def stepsPassed (t : Task) : Bool :=
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
-/-- Go's `onMainByOwnPullRequest`: `t`'s work is already on main, read only from its own pull request having merged to
-main, whoever merged it: merged (`PullState`), and not into another issue's branch (`PullMergedIntoIssueBase`, which the
-engine decides when it records the merge), which is no merge of the task's work. LEGION's decision of 2026-12-16
-16:46Z, refined at 16:49Z, read only the merge; the spec at v105 (2026-12-17 04:15Z, R7 and R24) adds the base. -/
+/-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
+not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
+is no merge of the task's work. Since LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z this is no longer
+what "on main" means (`onMain`): a merge of the task's own pull request is one of the two ways its work reaches main. -/
 def onMainByOwnPullRequest (t : Task) : Bool :=
   t.pullState == PullRequestMerged && !t.pullMergedIntoIssueBase
 
+/-- Go's `onMain`: `t`'s work is already on main, by either way R7 names ("it merged by itself, or a person merged it
+outside Legion's merge"): its own pull request merged to main (`onMainByOwnPullRequest`), or its last passed head is an
+ancestor of the head of the issue's base branch (`passedHeadOnMain`, the fact the loader reads with each task from the
+engine's ancestry read). LEGION's decision of 2026-12-18 00:51Z: one per-task fact in one place, which `revocable`,
+`standsOnMain`, `onMainFailure`, `ownOnMainFailure`, the merge's gate, the settle's rejoins and holds, the late review,
+`returnsLacking` and `rejoinsUnread` all read. A squash merge leaves the passed head off main, so the merged own pull
+request counts on its own. -/
+def onMain (t : Task) : Bool :=
+  onMainByOwnPullRequest t || t.passedHeadOnMain
+
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
-verifying or done) and its work is not on main by its own pull request (`onMainByOwnPullRequest`: a merge into another
-issue's branch leaves it revocable, spec v105). -/
+verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
+leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
-  stepsPassed t && !onMainByOwnPullRequest t
+  stepsPassed t && !onMain t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
