@@ -4,7 +4,8 @@
 Usage: measure/table.py <users-rule.txt> <causes.tsv> <tables.md> <rows.json> <run>...
 
   users-rule.txt  .github/scripts/database-users.sh --rule at the base: package, tab, rule
-  causes.tsv      label, tab, why a target that did not pass failed (read from its test log)
+  causes.tsv      label, tab, why a target that did not pass failed (read from its test log); or a
+                  package, tab, a note for its row
   run             <id>=<reading.json>=<bazel log>: a later run's reading of a target replaces an
                   earlier one's, so a run that repeats targets is listed after the run it repeats;
                   <id>+ adds its readings to an earlier run's of the same target instead, for a run
@@ -63,7 +64,7 @@ class Sum:
 
     def add(self, label, run, t, outcome, cause):
         self.labels.append(label)
-        self.runs.add(run)
+        self.runs.update(run.split(", "))
         status = outcome[0] if outcome else "NO STATUS"
         self.outcome[status] += 1
         if status not in ("PASSED", "FLAKY"):
@@ -97,18 +98,20 @@ def secs(total, untimed):
     return text + (f" + {untimed} not timed" if untimed else "")
 
 
-def cells(name, rule, s):
+def cells(name, rule, s, extra=""):
     if not s.n["tests"] and all(st not in ("PASSED", "FLAKY") for st in s.outcome):
         reason = "; ".join(s.not_read)
-        return [name, rule, ", ".join(sorted(s.runs)), str(len(s.labels))] + [f"not read: {reason}"] * 9 + [""]
+        return [name, rule, ", ".join(sorted(s.runs)), str(len(s.labels))] + ["not read: no target passed (notes)"] * 10 + [reason]
     notes = []
     if s.not_read:
-        notes.append("not read: " + "; ".join(s.not_read))
+        notes.append("did not pass: " + "; ".join(s.not_read))
     for target, n, create_s, got_n, got_s in s.cross:
         verdict = "count matches" if n == got_n else f"count differs by {got_n - n:+d}"
         notes.append(f"{target}: storetest n={n} create_s={create_s:.3f}; log {got_n} dispatch_test_ databases in {got_s:.3f} s ({verdict})")
     if s.n["failed"]:
         notes.append(f"{s.n['failed']} failed statements counted in their buckets")
+    if extra:
+        notes.append(extra)
     tests = str(s.n["tests"]) + (f" ({s.n['tests_fail']} failed)" if s.n["tests_fail"] else "")
     return [name, rule, ", ".join(sorted(s.runs)), str(len(s.labels)), tests,
             str(s.n["clone"]), secs(s.s["clone"], s.untimed["clone"]),
@@ -126,15 +129,12 @@ HEADER = ["Package or API target", "Rule", "Run", "Targets", "Tests", "Clones", 
 
 
 def merged(a, b):
-    """One target's reading from two runs that ran different tests of it: counts and seconds add."""
+    """One target's reading from two runs, the second of which ran tests the first skipped: their
+    statements, seconds and checkpoints add; the test count stays the first run's, which counts
+    every test of the target once."""
     if a is None or b is None:
         return a or b
     out = json.loads(json.dumps(a))
-    if isinstance(b["tests"], dict):
-        tests = out["tests"] if isinstance(out["tests"], dict) else {}
-        for k, v in b["tests"].items():
-            tests[k] = tests.get(k, 0) + v
-        out["tests"] = tests
     for name, v in b["buckets"].items():
         mine = out["buckets"].setdefault(name, {"entries": 0, "statements": 0, "seconds": 0.0})
         for k in mine:
@@ -156,6 +156,7 @@ def main():
     users_path, causes_path, md_path, json_path = sys.argv[1:5]
     rule = dict(line.rstrip("\n").split("\t") for line in open(users_path) if line.strip())
     causes = dict(line.rstrip("\n").split("\t", 1) for line in open(causes_path) if line.strip())
+    notes = {k: v for k, v in causes.items() if not k.startswith("//")}
     targets, ran = {}, {}
     for spec in sys.argv[5:]:
         run, reading, log = spec.split("=")
@@ -191,7 +192,7 @@ def main():
                 run, t, o = targets[label]
                 s.add(label, run, t, o, causes.get(label))
             name = group[0] if pkg == API else pkg
-            rows.append(cells(name, rule[pkg], s))
+            rows.append(cells(name, rule[pkg], s, notes.get(pkg, "") if name == pkg else ""))
             data.append({"row": name, "package": pkg, "targets": group, "n": dict(s.n), "s": dict(s.s),
                          "untimed": dict(s.untimed), "not_read": s.not_read, "storetest": s.cross})
     with open(md_path, "w") as f:
