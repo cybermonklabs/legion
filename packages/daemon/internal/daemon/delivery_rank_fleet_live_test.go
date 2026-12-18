@@ -40,12 +40,14 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // rankEarlierDispatchDefault selects the earlier Dispatch release when
 // DELIVERY_RANK_EARLIER_DISPATCH_COMMIT is unset. The selected commit must be an ancestor of HEAD
 // and carry the reader's per-project rank route, project_rank_orders and the merge window's
-// stand-down on an unreadable setting. It must hold every migration file of HEAD except this
-// change's additions, byte-for-byte in HEAD's text, since a release refuses a database whose
-// migration it holds in another text (cmd/dispatch/README.md, "The limit").
-// build-dispatch-build.sh also requires a commit no older than rankFloorTag. The default is the
-// main this branch last merged: main edited 20261105121325_text_trees after 2a5eadb3, so that
-// earlier default no longer holds HEAD's text and refuses the branch's database.
+// stand-down on an unreadable setting. Each migration file it holds must be HEAD's file of that
+// version, byte-for-byte, since a release refuses a database whose migration it holds in another
+// text (cmd/dispatch/README.md, "The limit"). A migration HEAD adds after it, this change's own and
+// main's later ones (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier
+// release does not hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
+// build-dispatch-build.sh also requires a commit no older than rankFloorTag. The default is
+// c508a7cd, a main this branch merged: main edited 20261105121325_text_trees after 2a5eadb3, so
+// that earlier default no longer holds HEAD's text and refuses the branch's database.
 const rankEarlierDispatchDefault = "c508a7cd4444f8ebd6a666c30af3f7dc941b4723"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
