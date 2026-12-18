@@ -2894,9 +2894,7 @@ func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
 // saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
 // there for anything that is no uuid. It answers that 404 too, reading nothing, for the document
-// ctx marks as one its request's caller does not read (hidesDocument): every read of a document by
-// the id a route's path names starts here, which is how the hidden-document rule holds the
-// handler's answers (withinSeenDocument).
+// ctx marks as one its request's caller does not read (hidesDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	parsed, err := parseArtifactID(id)
 	if err != nil {

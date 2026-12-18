@@ -456,20 +456,13 @@ var (
 		order by a.id`
 )
 
-// askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
-// one, or 404 ASK_NOT_FOUND.
-func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	var held pgx.Rows
-	var err error
-	if markOf == "" {
-		held, err = q.Query(ctx, askV2ByIDRead, id)
-	} else {
-		held, err = q.Query(ctx, askV2MarkedByIDRead, id, markOf)
-	}
+// askV2ByID is the ask id names as askV2Rows reads it on q, or 404 ASK_NOT_FOUND.
+func (s *server) askV2ByID(ctx context.Context, q queryer, id string) ([]askV2, error) {
+	held, err := q.Query(ctx, askV2ByIDRead, id)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
-	rows, err := scanAskV2Rows(held, markOf != "")
+	rows, err := scanAskV2Rows(held, false)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +545,7 @@ func (s *server) readAskV2(r *http.Request, who model.Actor, id string, include 
 // the ask reads them on its own transaction before it commits (writtenAskV2), so a read that
 // fails rolls the write back.
 func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id, "")
+	rows, err := s.askV2ByID(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}

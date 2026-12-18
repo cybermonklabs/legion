@@ -1328,10 +1328,9 @@ func scanAskAnswers(rows pgx.Rows, askIDs []string) (map[string][]model.AskAnswe
 	return answers, nil
 }
 
-// askRowSelect and askRowWhere are what askRowStatement reads around the ask's identity event,
-// and askRowRead is the whole statement at the present. Each is named so the static guards read
-// its text where loadAsk sends it; the form at a cut writes the cut into the identity read
-// (events.AskOpenedEventIDSQL), so it is built where it is sent.
+// askRowSelect and askRowWhere are what the single-ask statement reads around the ask's identity
+// event (events.AskOpenedEventIDSQL), which writes the time ctx carries into it. Each is named so
+// the static guards read its text where loadAsk sends it.
 var (
 	askRowSelect = `
 		select ` + askReadColumns + `, `
@@ -1339,16 +1338,12 @@ var (
 		` + askReadFrom + `
 		where a.id = $1
 	`
-	askRowRead = askRowSelect + events.AskOpenedEventIDSQL(context.Background()) + askRowWhere
 )
 
 // askRowStatement reads one ask for a response, $1 its id, with its identity event at the time
-// ctx carries (events.AskOpenedEventIDSQL) in the same statement; scanAskRowRead decodes it.
+// ctx carries in the same statement; scanAskRowRead decodes it.
 func askRowStatement(ctx context.Context) string {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return askRowSelect + events.AskOpenedEventIDSQL(ctx) + askRowWhere
-	}
-	return askRowRead
+	return askRowSelect + events.AskOpenedEventIDSQL(ctx) + askRowWhere
 }
 
 // scanAskRowRead decodes askRowStatement's row. An ask no event opened is a broken invariant,
@@ -1369,10 +1364,7 @@ func scanAskRowRead(row pgx.Row) (model.Ask, error) {
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
 // ask.* event payloads, it carries WaitingOn for an open ask.
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return scanAskRowRead(q.QueryRow(ctx, askRowSelect+events.AskOpenedEventIDSQL(ctx)+askRowWhere, id))
-	}
-	return scanAskRowRead(q.QueryRow(ctx, askRowRead, id))
+	return scanAskRowRead(q.QueryRow(ctx, askRowSelect+events.AskOpenedEventIDSQL(ctx)+askRowWhere, id))
 }
 
 // pgx caches prepared plans by query text. State and ownership each have a fixed query, with the

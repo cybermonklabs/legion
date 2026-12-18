@@ -435,12 +435,11 @@ func (s *server) readAskListDetails(ctx context.Context, who model.Actor, asks [
 	return nil
 }
 
-// queueAskReadDetails is queueAskDetails for a read of asks a person is shown - the Inbox's rows,
-// an owner's asks, the issue read's open asks, the /api/v2 ask reads - which carries each ask's
-// rewrite too (text_rewrites.go). An event payload's asks carry no rewrite, so their read queues
-// none. A read at a cut queues no rewrite either: ask_rewrites keeps only each ask's newest run
-// and whether it still runs is a read of now, so a past-time answer leaves the rewrite out
-// (askFieldsAtTheCut).
+// queueAskReadDetails is queueAskDetails for a read of asks a person is shown - an owner's asks,
+// the issue read's open asks - which carries each ask's rewrite too (text_rewrites.go). An event
+// payload's asks carry no rewrite, so their read queues none. A read at a cut queues no rewrite
+// either: ask_rewrites keeps only each ask's newest run and whether it still runs is a read of
+// now, so a past-time answer leaves the rewrite out (askFieldsAtTheCut).
 func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
 	apply := queueAskDetails(ctx, b, who, asks)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -466,7 +465,7 @@ func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*mod
 }
 
 // loadAskReadDetails is loadAskDetails for a read a person is shown (queueAskReadDetails): an
-// owner's asks, the Inbox's rows and the /api/v2 ask reads.
+// owner's asks.
 func loadAskReadDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	return sendAskDetails(ctx, q, who, asks, queueAskReadDetails)
 }
