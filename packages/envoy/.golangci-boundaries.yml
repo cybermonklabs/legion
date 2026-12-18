@@ -1142,6 +1142,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/memorybudget/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
+            - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
@@ -1328,6 +1329,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/memorybudget/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
+            - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
@@ -1446,6 +1448,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/memorybudget$
             - github.com/sjawhar/envoy/internal/dispatch/retry$
             - github.com/sjawhar/envoy/internal/dispatch/modelpace$
+            - github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - github.com/sjawhar/envoy/internal/dispatch/prompttags$
             - github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc$
@@ -1616,6 +1619,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/memorybudget$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/retry$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelpace$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prompttags$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc$
@@ -2429,6 +2433,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/memorybudget/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
+            - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
@@ -2590,6 +2595,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/memorybudget/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
+            - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
             - '**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
