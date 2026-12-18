@@ -47,7 +47,7 @@ func settle(s State, at core.Time) (State, []Effect) {
 // waits for attestation at the merge's gate, which has not merged it (LEGION's decisions of
 // 2026-12-16 22:36Z and 22:53Z, INFRA-3570).
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && readLacksInput(s, t) && !onMainByOwnPullRequest(t) &&
+	return s.Attests && !s.Lingers && readLacksInput(s, t) && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t))
 }
 

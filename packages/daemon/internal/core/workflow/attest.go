@@ -171,25 +171,33 @@ func isDone(t Task) bool {
 	return t.State == TaskVerifying || t.State == TaskDone
 }
 
-// onMainByOwnPullRequest says whether t's work is already on main, read only from its own pull
-// request having merged (PullState), whoever merged it.
+// onMainByOwnPullRequest says whether t's own pull request merged (PullState), whoever merged it: one
+// of the two ways onMain reads.
 func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged
 }
 
-// revocable says whether a failure sends input t back to its last implementation step: its steps
-// passed and its work is not on main by its own pull request.
-func revocable(t Task) bool {
-	return stepsPassed(t) && !onMainByOwnPullRequest(t)
+// onMain says whether t's work is already on main, by either way R7 names: its own pull request merged
+// (onMainByOwnPullRequest), or its last passed head is an ancestor of the issue's base branch's head
+// (PassedHeadOnMain). It is the copy's onMain (Attest.lean; LEGION's decisions of 2026-12-18 00:51Z and
+// 03:00Z, INFRA-6532); every rule below that reads "on main" reads it.
+func onMain(t Task) bool {
+	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain
 }
 
-// standsOnMain says whether t's steps passed and its own pull request merged (onMainByOwnPullRequest),
-// whoever merged it. Its work is on main: no return can bring an input its head lacks (revocable is
-// false), and it holds no task that needs it nor the merge's gate (inputDone), so the issue reaches
-// verifying, whose checks raise a defect of main's. It is done only as any task is, through
-// finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
+// revocable says whether a failure sends input t back to its last implementation step: its steps
+// passed and its work is not on main (onMain).
+func revocable(t Task) bool {
+	return stepsPassed(t) && !onMain(t)
+}
+
+// standsOnMain says whether t's steps passed and its work is on main (onMain), whoever put it there.
+// No return can bring an input its head lacks (revocable is false), and it holds no task that needs it
+// nor the merge's gate (inputDone), so the issue reaches verifying, whose checks raise a defect of
+// main's. It is done only as any task is, through finishAttested (LEGION's decision of 2026-12-16
+// 22:42Z, INFRA-3570).
 func standsOnMain(t Task) bool {
-	return stepsPassed(t) && onMainByOwnPullRequest(t)
+	return stepsPassed(t) && onMain(t)
 }
 
 // inputDone says whether need holds no task that needs it, nor the merge's gate: it is done or
@@ -209,13 +217,12 @@ func failedOnceKept(s State, t Task, entry int64, kept []Attestation) []string {
 }
 
 // onMainFailure says whether t implements nothing and its failure fails at least one input, every
-// one of them on main by its own pull request: the failure is main's, and no return can take that
-// work back.
+// one of them on main (onMain): the failure is main's, and no return can take that work back.
 func onMainFailure(s State, t Task, entry int64, kept []Attestation) bool {
 	failed := failedOnceKept(s, t, entry, kept)
 	return !implements(t) && len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
 		input, _ := taskOf(s.Tasks, id)
-		return !onMainByOwnPullRequest(input)
+		return !onMain(input)
 	})
 }
 
