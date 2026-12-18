@@ -42,8 +42,19 @@ export function resolveModule(specifier: string, from: string, read: Read): stri
 // A computed module path is accepted only inside a callback that Playwright runs in the browser
 // (page.evaluate, evaluateHandle): delivery.e2e.ts imports the page's own ECharts chunk there,
 // by a URL read from the page, and that chunk is part of the declared web build. Refuse every
-// other computed path until its possible sources have been accounted for.
-export function dependencies(source: string, path: string): string[] {
+// other computed path until its possible sources have been accounted for: `accounted` says the
+// module's reads are declared (e2e/browser-reads.bzl, web/test-reads.bzl), which name every file
+// such a path can load. A template whose fixed head names a file and then a query
+// (`./timings.ts?${key}`, a fresh instance of one module) loads that file. With `runtimeOnly`, an
+// `import type` or `export type` declaration names nothing: Bun erases it before the module runs,
+// so the module it names is never loaded (a unit group's walk; a browser group's names it, as
+// e2e/browser-reads.bzl's table expects).
+export function dependencies(
+  source: string,
+  path: string,
+  accounted = false,
+  runtimeOnly = false
+): string[] {
   const file = ts.createSourceFile(
     path,
     source,
@@ -76,10 +87,14 @@ export function dependencies(source: string, path: string): string[] {
       result.push(argument.text);
       return;
     }
+    if (argument && ts.isTemplateExpression(argument) && argument.head.text.includes("?")) {
+      result.push(argument.head.text);
+      return;
+    }
     // A callback passed to Playwright's page.evaluate or evaluateHandle runs in the browser, so
     // its import() loads a module the served page offers, which every group declares as the
     // web build. Nothing in this process reads such a path.
-    if (argument && runsInBrowser(node)) return;
+    if (argument && (accounted || runsInBrowser(node))) return;
     const where = file.getLineAndCharacterOfPosition(node.getStart(file));
     throw new Error(
       `${path}:${where.line + 1}: unaccounted dynamic module path: ${node.getText(file)}`
@@ -89,7 +104,11 @@ export function dependencies(source: string, path: string): string[] {
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      !(
+        runtimeOnly &&
+        (ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly)
+      )
     )
       result.push(node.moduleSpecifier.text);
     if (
@@ -222,11 +241,74 @@ export function stubRoot(source: string, path: string): string {
   return roots[0];
 }
 
+/** How a walk treats what the browser groups' walk does not need: a workspace package imported by
+ *  name, and a module whose computed paths its declared reads account for. */
+export interface WalkOptions {
+  /** Each workspace package by its name: its directory, absolute. An import of the package or of
+   *  a subpath is walked into the file its `exports` give Bun (the `bun` condition), and its
+   *  manifest, which that resolution reads, joins the closure. Without it, as for the browser
+   *  groups, a package import is Bun's install's and the group's labels'. */
+  readonly workspaces?: ReadonlyMap<string, string>;
+  /** Whether a module's reads are declared, so that a computed import in it is accounted for. */
+  readonly accounted?: (path: string) => boolean;
+  /** Whether the walk follows only what runs: no `import type` or `export type` (dependencies). */
+  readonly runtimeOnly?: boolean;
+}
+
+/** The file a workspace package's `exports` (or `main`) give Bun for `subpath` (`.`, `./x`), and
+ *  the manifest, or undefined where the package exports no such subpath. */
+function workspaceModule(
+  dir: string,
+  subpath: string,
+  read: Read
+): { readonly module: string | undefined; readonly manifest: string } {
+  const manifest = join(dir, "package.json");
+  const source = read(manifest);
+  if (source === undefined) throw new Error(`Missing workspace manifest ${manifest}`);
+  const parsed = JSON.parse(source) as { exports?: unknown; main?: string; module?: string };
+  const pick = (value: unknown): string | undefined => {
+    if (typeof value === "string") return value;
+    if (value && typeof value === "object") {
+      for (const condition of ["bun", "browser", "import", "default", "types"]) {
+        const found = pick((value as Record<string, unknown>)[condition]);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  };
+  let target: string | undefined;
+  if (parsed.exports !== undefined) {
+    const map =
+      typeof parsed.exports === "object" &&
+      parsed.exports !== null &&
+      Object.keys(parsed.exports).some((key) => key.startsWith("."))
+        ? (parsed.exports as Record<string, unknown>)
+        : { ".": parsed.exports };
+    target = pick(map[subpath]);
+    for (const [key, value] of Object.entries(map)) {
+      if (target || !key.includes("*")) continue;
+      const [head = "", tail = ""] = key.split("*");
+      if (subpath.startsWith(head) && subpath.endsWith(tail)) {
+        target = pick(value)?.replace(
+          "*",
+          subpath.slice(head.length, subpath.length - tail.length)
+        );
+      }
+    }
+  } else if (subpath === ".") {
+    target = parsed.module ?? parsed.main ?? "./index";
+  } else {
+    target = subpath;
+  }
+  return { module: target && resolveModule(target, join(dir, "_"), read), manifest };
+}
+
 export function moduleClosure(
   roots: string[],
   read: Read,
   cache = new Map<string, string[]>(),
-  e2e?: string
+  e2e?: string,
+  options: WalkOptions = {}
 ): string[] {
   const seen = new Set<string>();
   const pending = [...roots];
@@ -238,10 +320,17 @@ export function moduleClosure(
       const source = read(path);
       if (source === undefined) throw new Error(`Missing module ${path}`);
       direct = [];
-      if (!path.endsWith(".json")) {
-        for (const specifier of dependencies(source, path)) {
+      // A manifest, a style sheet or another file a module imports is read, not walked.
+      if (/\.(?:[cm]?[jt]sx?)$/.test(path)) {
+        for (const named of dependencies(
+          source,
+          path,
+          options.accounted?.(path) ?? false,
+          options.runtimeOnly ?? false
+        )) {
+          // A query loads the file it follows as a fresh instance of the module.
+          const specifier = named.split("?")[0] ?? named;
           // The e2e workspace is also addressable by its package alias in tsconfig.base.json.
-          // Other package imports use Bun's install and the existing workspace labels.
           const alias = "@legion/dispatch-e2e/";
           if (specifier.startsWith(alias)) {
             if (!e2e) throw new Error(`${path}: no e2e root for ${specifier}`);
@@ -254,7 +343,20 @@ export function moduleClosure(
             direct.push(dependency);
             continue;
           }
-          if (!specifier.startsWith(".")) continue;
+          if (!specifier.startsWith(".")) {
+            // Other package imports use Bun's install and the existing workspace labels, unless
+            // the walk follows workspace packages.
+            const name = specifier.startsWith("@")
+              ? specifier.split("/").slice(0, 2).join("/")
+              : (specifier.split("/")[0] ?? specifier);
+            const dir = options.workspaces?.get(name);
+            if (!dir) continue;
+            const subpath = specifier === name ? "." : `./${specifier.slice(name.length + 1)}`;
+            const { module, manifest } = workspaceModule(dir, subpath, read);
+            if (!module) throw new Error(`${path}: ${name} exports no ${subpath} (${specifier})`);
+            direct.push(module, manifest);
+            continue;
+          }
           const dependency = resolveModule(specifier, path, read);
           if (!dependency) throw new Error(`${path}: unresolved relative module ${specifier}`);
           direct.push(dependency);
@@ -339,16 +441,34 @@ export function harnessModules(e2e: string): string[] {
   return [...modules].map((path) => relative(dirname(e2e), path)).sort();
 }
 
+/** A call that reads a file, lists a directory or starts a process: a module that makes one may
+ *  read what its imports do not name, so a unit closure holds it only with declared reads. */
+export const READS_FILES =
+  /\b(?:readFileSync|readdirSync|readFile|readdir|statSync|lstatSync|existsSync|cpSync|copyFileSync|createReadStream|spawnSync|execSync|execFileSync|spawn|execFile)\s*\(|\bBun\.(?:file|spawn|spawnSync|\$)\b|\bnew\s+Glob\s*\(/;
+
 /** What e2e/import-closure.bzl asks of its action, in the JSON file it writes. */
 export interface ClosureRequest {
   /** The directory, from the root, that holds the harness's e2e/ and the specs: packages/dispatch. */
   readonly directory: string;
-  readonly stack: Stack;
-  /** The group's specs, from the directory. */
+  /** The stack a browser group runs on, whose processes are roots of its closure; `none` for a
+   *  group of Bun unit tests, whose roots are its files and the lane's preloads. */
+  readonly stack: Stack | "none";
+  /** The group's specs (or test files), from the directory. */
   readonly specs: readonly string[];
-  /** What a module reads by path beside its imports (e2e/browser-reads.bzl): the module from the
-   *  directory, and each file it reads from the root. */
+  /** More roots for a group of unit tests: the lane's preloads, each a path from the directory or
+   *  a workspace package's specifier. */
+  readonly roots?: readonly string[];
+  /** Each workspace package whose imports the walk follows, by name: its directory from the root
+   *  (WalkOptions.workspaces). The browser groups name none. */
+  readonly workspaces?: Readonly<Record<string, string>>;
+  /** What a module reads by path beside its imports (e2e/browser-reads.bzl, web/test-reads.bzl):
+   *  the module from the directory, and each file it reads from the root. */
   readonly reads: Readonly<Record<string, readonly string[]>>;
+  /** For a unit-test group: each module, from the directory, whose reads by path are declared,
+   *  with or without files. The walk refuses a module of the closure that calls a file or process
+   *  API (READS_FILES) and is not one of them, so a module that reads a file this group's targets
+   *  would not hold, or walks a tree they would hold only part of, cannot join a closure unseen. */
+  readonly readers?: readonly string[];
   /** Each file the action declares: its path from the root, and its path from the execution root. */
   readonly files: Readonly<Record<string, string>>;
   /** The output directory, from the execution root. */
@@ -359,12 +479,46 @@ export interface ClosureRequest {
  *  each module of the closure reads by path. */
 export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
   const packageDir = join(root, request.directory);
-  const closure = groupClosure(
-    join(packageDir, "e2e"),
-    request.specs.map((spec) => join(packageDir, spec)),
-    request.stack,
-    read
-  );
+  const e2e = join(packageDir, "e2e");
+  const specs = request.specs.map((spec) => join(packageDir, spec));
+  let closure: string[];
+  if (request.stack === "none") {
+    const workspaces = new Map(
+      Object.entries(request.workspaces ?? {}).map(([name, dir]) => [name, join(root, dir)])
+    );
+    const readers = new Set(request.readers ?? []);
+    const options: WalkOptions = {
+      workspaces,
+      accounted: (path) => readers.has(relative(packageDir, path)),
+      runtimeOnly: true,
+    };
+    const roots = (request.roots ?? []).map((root_) => {
+      if (root_.startsWith(".") || !root_.startsWith("@")) return join(packageDir, root_);
+      const name = root_.split("/").slice(0, 2).join("/");
+      const dir = workspaces.get(name);
+      if (!dir) throw new Error(`root ${root_} names no workspace package of the request`);
+      const subpath = root_ === name ? "." : `./${root_.slice(name.length + 1)}`;
+      const { module, manifest } = workspaceModule(dir, subpath, read);
+      if (!module) throw new Error(`root ${root_}: ${name} exports no ${subpath}`);
+      return [module, manifest];
+    });
+    closure = moduleClosure([...roots.flat(), ...specs], read, new Map(), e2e, options);
+    const undeclared = closure.filter(
+      (path) =>
+        /\.(?:[cm]?[jt]sx?)$/.test(path) &&
+        !readers.has(relative(packageDir, path)) &&
+        READS_FILES.test(read(path) ?? "")
+    );
+    if (undeclared.length > 0) {
+      throw new Error(
+        `these modules of the closure call a file or process API and have no entry in web/test-reads.bzl:\n  ${undeclared
+          .map((path) => relative(packageDir, path))
+          .join("\n  ")}`
+      );
+    }
+  } else {
+    closure = groupClosure(e2e, specs, request.stack, read);
+  }
   const inputs = new Set<string>();
   for (const path of closure) {
     inputs.add(relative(root, path));

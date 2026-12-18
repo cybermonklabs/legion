@@ -18,6 +18,10 @@
  *  - `bun_script_test`: `command` where given, else `bun run <script, else name> <bun_args...>`.
  *  - `bun_test`: `bun run <script> <bun_args...>`, `script` being `test` where not given, and
  *    `bun test <bun_args...>` where `script = None`.
+ *  - `web_unit_groups` (`packages/dispatch/web-unit-groups.bzl`): one `bun_test` a directory of
+ *    its test files, each `bun run <script> <that directory's files>`. The files are a `glob` the
+ *    reader does not evaluate, so it reads `script` alone and records the one step
+ *    `bun run <script>`, `//<package>:bun_test_web_*`, the command each of those targets runs.
  *
  *  Each runs from `directory` where given (a path from the repository's root, `.` the root
  *  itself), else from the directory of its `BUILD.bazel`. */
@@ -28,7 +32,7 @@ import { join } from "node:path";
 export const BAZEL_PACKAGES = ["packages/dispatch", "packages/proof-editor"] as const;
 
 /** The Bun macros whose calls are targets the reader reads (`bazel/bun/defs.bzl`). */
-const MACROS = ["bun_script_test", "bun_test"] as const;
+const MACROS = ["bun_script_test", "bun_test", "web_unit_groups"] as const;
 type Macro = (typeof MACROS)[number];
 
 /** The attributes the reader takes a command from; it reads no other. */
@@ -157,6 +161,11 @@ function readCall(
     const read = literal(value.trim());
     if (read === undefined) return { refused: `${macro}'s ${key} is no literal: ${value.trim()}` };
     values.set(key, read);
+  }
+  if (macro === "web_unit_groups") {
+    const script = values.get("script");
+    if (typeof script !== "string") return { refused: "web_unit_groups has no string script" };
+    return { build, label: `//${pkg}:bun_test_web_*`, directory: pkg, words: ["bun", "run", script] };
   }
   const name = values.get("name");
   if (typeof name !== "string") return { refused: `${macro} has no string name` };

@@ -311,6 +311,7 @@ def bun_test(
         services = [],
         tools = [],
         images = [],
+        overlay = None,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -352,10 +353,13 @@ def bun_test(
         requires-docker (bazel/sh/defs.bzl): with-tools.sh loads each into the test's Docker
         before the runner runs. Each loads under the tag bazel/images/tags.bzl gives it, which
         env passes the tests to start rather than its digest, since a digest makes Docker pull.
+      overlay: the label of a directory whose files are each at their path from the root (a test
+        group's import closure, packages/dispatch/e2e/import-closure.bzl), copied onto the copy's
+        root in place of the directory itself; it joins data.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, **kwargs)
 
 def bun_script_test(
         name,

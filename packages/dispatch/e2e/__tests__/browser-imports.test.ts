@@ -256,3 +256,51 @@ test("the action copies each input's declared bytes and fails on an import of a 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+/** A package of unit tests (stack "none"), its workspace package, and its preload. */
+const unit: Record<string, string> = {
+  "p/web/a.test.ts": `import { s } from '@w/lib/sub'; import type { T } from './types';
+    import { fresh } from './timings.ts?one'; import './reads';`,
+  "p/web/types.ts": "export type T = 1;",
+  "p/web/timings.ts": "export const fresh = 1;",
+  "p/web/reads.ts": `import { readFileSync } from "node:fs"; readFileSync("fixture.json");`,
+  "p/web/preload.ts": "export {};",
+  "lib/package.json": JSON.stringify({
+    name: "@w/lib",
+    exports: { "./sub": { bun: "./src/sub.ts" } },
+  }),
+  "lib/src/sub.ts": "export const s = 1;",
+  "p/web/fixture.json": "{}",
+};
+const unitRequest: ClosureRequest = {
+  directory: "p",
+  stack: "none",
+  specs: ["web/a.test.ts"],
+  roots: ["web/preload.ts"],
+  workspaces: { "@w/lib": "lib" },
+  readers: ["web/reads.ts"],
+  reads: { "web/reads.ts": ["p/web/fixture.json"] },
+  files: {},
+  out: "",
+};
+const readUnit = (path: string) => unit[relative("/", path)];
+
+test("a unit group walks its preloads, workspace packages through their exports and queried files, and skips import type", () => {
+  expect(groupInputs(unitRequest, "/", readUnit)).toEqual([
+    "lib/package.json",
+    "lib/src/sub.ts",
+    "p/web/a.test.ts",
+    "p/web/fixture.json",
+    "p/web/preload.ts",
+    "p/web/reads.ts",
+    "p/web/timings.ts",
+  ]);
+  // A browser group's walk still names the module of an `import type`.
+  expect(dependencies(`import type { T } from './types';`, "/e2e/a.e2e.ts")).toEqual(["./types"]);
+});
+
+test("a unit group refuses a module that reads files with no declared reads", () => {
+  expect(() => groupInputs({ ...unitRequest, readers: [], reads: {} }, "/", readUnit)).toThrow(
+    "web/reads.ts"
+  );
+});

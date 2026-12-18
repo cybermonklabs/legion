@@ -9,12 +9,15 @@ load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
+load(":web/test-reads.bzl", "WEB_READS", "WEB_WIDE_TESTS")
+load(":web-unit-groups.bzl", "web_unit_groups")
 load(":web_build.bzl", "dispatch_web_build")
 
 # The package's `test` script is four `bun run`s: the contracts build (the cached harness
-# target's `before`), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), and
-# the harness lane (bun_test_harness's two tests). Each lane's `before` holds the script to
-# those four commands, so a command the script gains fails here rather than running in no target.
+# target's `before`), the web lane (the bun_test_web_<directory> targets, one a directory of its
+# files, and bun_test_web_wide), the sign-out lane (bun_test_web_sign_out), and the harness lane
+# (bun_test_harness's two tests). Each lane's `before` holds the script to those four commands, so
+# a command the script gains fails here rather than running in no target.
 _TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
 
 _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
@@ -65,31 +68,77 @@ _WEB_DATA = _LANE_DATA + glob([
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
-# Job test-arm64: the web lane (`bun run test:web web/src --path-ignore-patterns
-# web/src/app-sign-out.test.tsx`), eight workers in random order (bunfig.toml). Its
-# web/src/features/refs/surface-lists.test.ts reads the contract's stored texts out of
-# packages/contracts/src/dispatch-api.generated.ts, which the root postinstall writes; the install
-# of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so the lane writes it in its
-# copy first (GEN_API).
-bun_test(
-    name = "bun_test",
-    timeout = "long",
-    srcs = glob(
-        [
-            "web/**/*.test.ts",
-            "web/**/*.test.tsx",
-        ],
-        exclude = ["web/src/app-sign-out.test.tsx"],
-    ),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
-    bun_args = [
-        "web/src",
-        "--path-ignore-patterns",
-        "web/src/app-sign-out.test.tsx",
+# The web lane (`bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx`),
+# as one target a directory of its test files (web-unit-groups.bzl): each runs that directory's
+# files, eight workers in random order (bunfig.toml), in a copy that holds their import closure
+# (e2e/import-closure.bzl, stack "none": the files, the script's three preloads and every module
+# they import across the workspace packages, and what those modules read by path,
+# web/test-reads.bzl) and the package's configuration, not the whole package. An edit reruns the
+# directories whose files reach it. The tests that walk a tree or read files the table does not
+# name one by one (WEB_WIDE_TESTS) run in bun_test_web_wide over every file the lane holds, with
+# the API's generated texts (GEN_API), which web/src/features/refs/surface-lists.test.ts reads.
+_WEB_TESTS = glob(
+    [
+        "web/**/*.test.ts",
+        "web/**/*.test.tsx",
     ],
-    data = _WEB_DATA,
+    exclude = ["web/src/app-sign-out.test.tsx"],
+)
+
+# Every file a web test's import may name: the closure action reads these and no other file.
+filegroup(
+    name = "web_unit_closure_srcs",
+    testonly = True,
+    srcs = _WEB_DATA,
+)
+
+# Each file or target a web module reads by path (web/test-reads.bzl), a pattern globbed once here,
+# and the modules that read it, separated by spaces, as e2e_import_closure takes them.
+_WEB_READ_INPUTS = {
+    module: [
+        path
+        for entry in entries
+        for path in (glob([entry]) if "*" in entry else [entry])
+    ]
+    for module, entries in WEB_READS.items()
+}
+
+web_unit_groups(
+    before = _SAME_TEST_SCRIPT,
+    # The package's configuration, which Bun reads before any test: the scripts and their
+    # preloads, the test runner's options, and the module aliases.
+    data = [
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.base.json",
+        "tsconfig.json",
+        "web/tsconfig.app.json",
+        "web/tsconfig.scripts.json",
+        "web/tsconfig.test.json",
+    ],
+    readers = sorted(WEB_READS.keys()),
+    reads = {
+        path: " ".join([module for module, paths in _WEB_READ_INPUTS.items() if path in paths])
+        for path in {read: None for reads in _WEB_READ_INPUTS.values() for read in reads}
+    },
+    roots = [
+        "web/src/__tests__/register-dom.ts",
+        "web/src/__tests__/setup.ts",
+        "@legion/test-fixtures/row-deadline",
+    ],
     script = "test:web",
-    tags = ["cpu:8"],
+    srcs = [":web_unit_closure_srcs"],
+    tests = _WEB_TESTS,
+    wide = WEB_WIDE_TESTS,
+    wide_before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    workspaces = {
+        "@legion/cipher-client": "packages/cipher-client",
+        "@legion/contracts": "packages/contracts",
+        "@legion/dispatch-e2e": "packages/dispatch/e2e",
+        "@legion/envoy-client": "packages/envoy-client",
+        "@legion/proof-editor": "packages/proof-editor",
+        "@legion/test-fixtures": "packages/test-fixtures",
+    },
 )
 
 # Job test-arm64: the sign-out lane (`bun run test:web --timeout 410000
