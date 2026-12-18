@@ -435,7 +435,8 @@ go_sdk.from_file(go_work = "//:go.work")
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the
 # go.mod and go.sum files in `srcs` name, downloaded by a build action keyed on those files, in a
-# repository of its own. Each go.mod under bazel/tools says in its header why it is there.
+# repository of its own. The go.mod of each nats-server release under
+# bazel/tools/nats-server-modules says in its header why that release is there.
 go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_module_proxy_repository")
 
 go_module_proxy_repository(

@@ -80,10 +80,12 @@ Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`
 
 The Go families are keyed on the runner's OS and architecture and the Go version the family's
 module installs; go-envoy-infra also keys on the hash of its module files. A family's readers are
-the jobs that restore it: `git grep -n 'key: go-envoy-test-${{ runner.os' .github` finds each
-`actions/cache/restore` step of go-envoy-test, the step's name or the comment above it says what
-of its job reads the entry, and a YAML alias of such a step (`*restore-go-envoy-test`) restores it
-in another job of the same file. This note keeps no list of them.
+the jobs that restore it. This command prints each `actions/cache/restore` step of go-envoy-test,
+and the fill's save, whose key ends in `${{ github.sha }}`:
+`git grep -n 'key: go-envoy-test-${{ runner.os' -- .github/workflows .github/actions`.
+The step's name or the comment above it says what of its job reads the entry, and a YAML alias of
+such a step (`*restore-go-envoy-test`) restores it in another job of the same file. This note
+keeps no list of them.
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
@@ -1304,7 +1306,9 @@ Who can raise the limit, and what it costs:
 - Each repository gets 10 GB of cache storage with its plan, and GitHub bills the storage past 10 GB at 0.07 USD per GB-month, metered on each hour's peak, whenever the limit is above 10 GB.
   So the 50 GB limit costs at most 2.80 USD a month.
 
-The repository's total today is what `gh api repos/cybermonklabs/legion/actions/cache/usage` answers, and an entry's size is in its family's section; this note keeps no dated reading of either.
+go-envoy-darwin-vet adds one entry of about 0.77 GB (774,511,255 bytes in scratch run 49633076529), and two for the minutes between a fill's save and refill-superseded's delete ([the family](#what-the-go-envoy-darwin-vet-fill-builds)).
+On 2026-12-15 at 19:44:30Z the repository held 40,671,978,649 bytes in 549 entries (`gh api repos/cybermonklabs/legion/actions/cache/usage`), main's last entry of the deleted job's family (1,012,960,314 bytes) among them, which refill-superseded deletes after the first fill: with the new entry in its place that reading is about 40.43 GB, 9.6 GB under the 50 GB limit, and past the limit GitHub evicts first the entries read least recently, as above.
+On 2026-12-17 at 13:40:53Z the repository held 44,738,564,578 bytes in 1,136 entries (`gh api repos/cybermonklabs/legion/actions/cache/usage`), 5.3 GB under the limit.
 
 ## The prepush strace recorder
 

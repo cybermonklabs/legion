@@ -8,11 +8,10 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs.
-# A row that writes `own_pin: true` is its own pin: its installers, and for the rows a test reads
-# as a declared input the Bazel repository rule that fetches them (bazel/ci_tools.bzl's
-# ci_tools_archive, which MODULE.bazel names each such row to), read the row and hold no version of
-# their own. .github/scripts/check-ci-tools.sh refuses a row that writes no `own_pin: true` and
-# answers to none of the files below, and a row that writes it and answers to one of them as well.
+# A row that none of the files below pins, and that is no `-aarch64` row, is its own pin: its
+# installers, and for the rows a test reads as a declared input the Bazel repository rule that
+# fetches them (bazel/ci_tools.bzl's ci_tools_archive, which MODULE.bazel names each such row to),
+# read the row and hold no version of their own.
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
@@ -165,9 +164,6 @@ tools:
     name: crane
     # The version string, without the leading `v` its release tag carries.
     version: 0.22.1
-    # `true`: this row is its own pin (the header says what that means). A row whose version a file
-    # pins writes no own_pin, nor does an `-aarch64` row, which answers to the row of its base name.
-    own_pin: true
     # The one 64-hex sha256 both paths check, written bare: no `sha256:` prefix, because this one
     # literal goes into a `sha256sum` line and into a ghcr blob URL alike.
     digest: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
@@ -218,7 +214,6 @@ tools:
   # changie, which renders the changelog. .github/actions/install-changie installs it.
   - name: changie
     version: 1.26.0
-    own_pin: true
     digest: eab168c8287a6e91912e1c02e5260911232d945bfd3c89d8a0e1ace6bb7b6161
     digest_of: the release tarball changie_1.26.0_linux_amd64.tar.gz, whole
     primary_source: github-release
@@ -250,7 +245,6 @@ tools:
   # gotestsum, which records go test events. .github/actions/install-gotestsum installs it.
   - name: gotestsum
     version: 1.13.0
-    own_pin: true
     digest: 11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee
     digest_of: the release tarball gotestsum_1.13.0_linux_amd64.tar.gz, whole
     primary_source: github-release
@@ -382,7 +376,6 @@ tools:
   # as crane's and changie's are.
   - name: elan
     version: 4.2.4
-    own_pin: true
     digest: 42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
     digest_of: the release tarball elan-x86_64-unknown-linux-gnu.tar.gz, whole
     primary_source: github-release
@@ -497,7 +490,6 @@ tools:
   # Temurin's Java runtime for amd64. .github/actions/install-model-tools installs it for TLC and Apalache.
   - name: temurin-jre
     version: 21.0.13.1
-    own_pin: true
     digest: 18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0
     digest_of: the release tarball OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz, whole
     primary_source: github-release
@@ -576,7 +568,6 @@ tools:
   # measured on 2026-11-09.
   - name: pulumi-cli
     version: 3.268.0
-    own_pin: true
     digest: 903cafeaa9f6327e4bf53a8b7b99ae660f26198acfa804a2f982bf5de3f1de0b
     digest_of: the release tarball pulumi-v3.268.0-linux-x64.tar.gz, whole
     primary_source: pulumi-releases
@@ -731,7 +722,6 @@ tools:
   # records for this release asset.
   - name: bazel-diff
     version: 81.1.0
-    own_pin: true
     digest: 49fcf45491240eb414503f43fda673ffb310b05043dbf52b629f96bb1a57151e
     digest_of: the release binary bazel-diff-rust-linux-amd64, whole
     primary_source: github-release
@@ -771,7 +761,6 @@ tools:
   # release asset.
   - name: bazel-remote
     version: 2.6.4
-    own_pin: true
     digest: 6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876
     digest_of: the release binary bazel-remote-2.6.4-linux-amd64, whole
     primary_source: github-release
@@ -808,7 +797,6 @@ tools:
   # own SHA256SUMS gives for it.
   - name: nats-server
     version: 2.15.4
-    own_pin: true
     digest: f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85
     digest_of: the release tarball nats-server-v2.15.4-linux-amd64.tar.gz, whole
     primary_source: github-release
@@ -844,11 +832,10 @@ tools:
   # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
   # below for the repositories nats_server_2_10_29_linux_amd64 and nats_server_2_10_29_linux_arm64.
   # A row of its own name, because a second row named nats-server would be a second row of one
-  # name: the version is in the name. The digest is the one the
+  # name: the version is in the name, and the row is its own pin. The digest is the one the
   # release's own SHA256SUMS gives for this tarball.
   - name: nats-server-2.10.29
     version: 2.10.29
-    own_pin: true
     digest: e314da74a83a1d3876db8814c27eb990fe729640fd6452025b441bcede8390da
     digest_of: the release tarball nats-server-v2.10.29-linux-amd64.tar.gz, whole
     primary_source: github-release
@@ -880,12 +867,11 @@ tools:
   # ShellCheck 0.11.0, the release the actionlint image of .github/ci-images.yaml carries, as a
   # binary a test runs as a declared input in place of that image (bazel/tools/defs.bzl's
   # shellcheck tool). ci_tools_archive reads this row and the -aarch64 row below for the
-  # repositories shellcheck_linux_amd64 and shellcheck_linux_arm64. The release
+  # repositories shellcheck_linux_amd64 and shellcheck_linux_arm64. Its own pin. The release
   # publishes no checksum file; the digest is the one GitHub records for this release asset. The
   # tarball holds the binary at shellcheck-v0.11.0/shellcheck.
   - name: shellcheck
     version: 0.11.0
-    own_pin: true
     digest: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
     digest_of: the release tarball shellcheck-v0.11.0.linux.x86_64.tar.xz, whole
     primary_source: github-release
@@ -917,11 +903,10 @@ tools:
   # actionlint 1.7.12, the release of the actionlint image of .github/ci-images.yaml, as a binary a
   # test runs as a declared input in place of that image (bazel/tools/defs.bzl's actionlint tool).
   # ci_tools_archive reads this row and the -aarch64 row below for the repositories
-  # actionlint_linux_amd64 and actionlint_linux_arm64. The digest is the one the
+  # actionlint_linux_amd64 and actionlint_linux_arm64. Its own pin. The digest is the one the
   # release's own actionlint_1.7.12_checksums.txt gives; the tarball holds the binary at its top.
   - name: actionlint
     version: 1.7.12
-    own_pin: true
     digest: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
     digest_of: the release tarball actionlint_1.7.12_linux_amd64.tar.gz, whole
     primary_source: github-release
@@ -954,11 +939,10 @@ tools:
   # runs as a declared input in place of that image (bazel/tools/defs.bzl's squawk tool): the
   # musl build, which is statically linked, so no library of the runner's is read. ci_tools_archive
   # reads this row and the -aarch64 row below for the repositories squawk_linux_amd64 and
-  # squawk_linux_arm64. The release ships bare binaries and no checksum file; the
+  # squawk_linux_arm64. Its own pin. The release ships bare binaries and no checksum file; the
   # digest is the one GitHub records for this release asset.
   - name: squawk
     version: 2.75.0
-    own_pin: true
     digest: 52aca7f94616f2fee276d6815ed96d34f307e74227166a20ff3f7318d56369ca
     digest_of: the release binary squawk-linux-musl-x64, whole
     primary_source: github-release
@@ -993,11 +977,10 @@ tools:
   # plugin packs' build actions (bazel/bun/defs.bzl's bun_output tools) run
   # scripts/e2e/lib/pack-plugin.sh, which rewrites each manifest with it. The build is statically
   # linked, so no library of the runner's is read. ci_tools_archive reads this row and the -aarch64
-  # row below for the repositories jq_linux_amd64 and jq_linux_arm64. The release
+  # row below for the repositories jq_linux_amd64 and jq_linux_arm64. Its own pin. The release
   # ships bare binaries; the digest is the one the release's own sha256sum.txt gives.
   - name: jq
     version: 1.7.1
-    own_pin: true
     digest: 5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
     digest_of: the release binary jq-linux-amd64, whole
     primary_source: github-release
@@ -1030,11 +1013,10 @@ tools:
   # (the compose 2.12.2 image row of .github/ci-images.yaml ships it), as a binary a test runs as a
   # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
   # below for the repositories docker_compose_2_12_2_linux_amd64 and _linux_arm64. A row of its own
-  # name, the version in it. The release ships bare binaries; the digest is the one
+  # name, the version in it, and its own pin. The release ships bare binaries; the digest is the one
   # the release's own docker-compose-linux-x86_64.sha256 gives.
   - name: docker-compose-2.12.2
     version: 2.12.2
-    own_pin: true
     digest: 36d1728ce001c7f021294be43bdfa3f508038bb00886c34b0794f7731cc9bf4b
     digest_of: the release binary docker-compose-linux-x86_64, whole
     primary_source: github-release
@@ -1106,7 +1088,6 @@ tools:
   # gives for this zip.
   - name: natscli
     version: 0.5.2
-    own_pin: true
     digest: 9dddf92072bba154c11a08165718fb6ee42af1f25ce4f1bb284d2fc141abcff2
     digest_of: the release archive nats-0.5.2-linux-amd64.zip, whole
     primary_source: github-release
@@ -1141,7 +1122,6 @@ tools:
   # digest is the one the release's own checksums.txt gives for it.
   - name: prometheus-nats-exporter
     version: 0.20.2
-    own_pin: true
     digest: 209c87410e74eb6e9f7705735f5518a8b0459dda77acfe9db8c15021b08383af
     digest_of: the release tarball prometheus-nats-exporter-v0.20.2-linux-x86_64.tar.gz, whole
     primary_source: github-release
@@ -1176,7 +1156,6 @@ tools:
   # download of it on 2026-12-16 read the same.
   - name: shfmt
     version: 3.14.1
-    own_pin: true
     digest: 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf
     digest_of: the release binary shfmt_v3.14.1_linux_amd64, whole
     primary_source: github-release
@@ -1211,11 +1190,10 @@ tools:
   # as a declared input in place of the runner's own python3-yaml (bazel/tools/defs.bzl's pyyaml
   # tool). It is pure Python, so one source distribution serves both CPUs: ci_tools_archive reads
   # this row for the repository pyyaml and keeps the distribution's lib/ directory, the yaml
-  # package without the optional libyaml binding, which no script here asks for. The
+  # package without the optional libyaml binding, which no script here asks for. Its own pin. The
   # digest is the one PyPI records for this file.
   - name: pyyaml
     version: 6.0.3
-    own_pin: true
     digest: d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f
     digest_of: the source distribution pyyaml-6.0.3.tar.gz, whole
     primary_source: pypi

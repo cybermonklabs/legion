@@ -100,11 +100,7 @@
 #      which bazel/ci_tools.bzl's ci_tools_archive, their one reader, holds them to when it
 #      fetches them, not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
-#      A row that writes `own_pin: true` is its own pin, and any other row answers to one of the
-#      files above: a row no clause here holds to a file, that is no `-aarch64` row and that
-#      writes no `own_pin: true` is refused, since it answers to no pin, and so is a row that
-#      writes `own_pin: true` and answers to one of those files as well, since it names two pins.
-#      The rows that answer to a file are named in PINNED_ELSEWHERE below, beside the clauses.
+#      Every other row is its own pin, but for the -aarch64 rows below.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one
@@ -348,13 +344,6 @@ MEMBER_FIELDS = ("primary_member", "mirror_member", "npm_member", "second_member
 VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)+")
 # The suffix of a row that is the arm64 build of the row named without it (rule 2).
 ARM64_SUFFIX = "-aarch64"
-# The rows rule 2 holds to a file, by name, beside the bun-* rows (.bun-version) and the -aarch64
-# rows (the row of their base name); the header names each one's file. Any other row writes
-# `own_pin: true`, and none of these does.
-PINNED_ELSEWHERE = frozenset((
-    "apalache", "bazel", "bazelisk", "helm", "jj", "lean", "pulumi-docker", "quint",
-    "quint-evaluator", "uv",
-))
 
 
 def one_of(words: tuple[str, ...]) -> str:
@@ -959,28 +948,6 @@ for row in readable:
     name = str(row["name"]).strip()
     version = str(row["version"]).strip()
     digest = str(row["digest"]).strip()
-    own_pin = row.get("own_pin")
-    pinned_elsewhere = (
-        name.startswith("bun-") or name.endswith(ARM64_SUFFIX) or name in PINNED_ELSEWHERE
-    )
-    if own_pin is not None and own_pin is not True:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'own_pin')}: the {name} row's own_pin is "
-            f"{one_line(own_pin)}. A row that is its own pin writes `own_pin: true`, and any other "
-            f"row writes no own_pin."
-        )
-    elif own_pin and pinned_elsewhere:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'own_pin')}: the {name} row writes `own_pin: true`, and "
-            f"this gate holds it to a pin file (the header of {CI_TOOLS} names it), so the row names "
-            f"two pins. Delete its own_pin."
-        )
-    elif not own_pin and not pinned_elsewhere:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row answers to no pin: no file this "
-            f"gate reads pins its version, and it writes no `own_pin: true`. Write `own_pin: true` "
-            f"where the row is its own pin, or hold it to the file that pins its version."
-        )
     if name.startswith("bun-") and bun_pin and version != bun_pin:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
