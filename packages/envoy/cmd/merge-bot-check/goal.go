@@ -556,12 +556,15 @@ func goalCheckRepeats(numbers []int, search string, out *result) {
 // main's history does not hold is UNKNOWN; and a merge into another branch, whose merge commit
 // main does not hold, is listed in the report and outside the count. Anything
 // UNKNOWN names the pull request, never a merge dropped from merges a day or a merged pull request
-// read as still waiting; so is a number the search lists more than once.
-func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
+// read as still waiting; so is a number the search lists more than once. It reports whether every
+// merge time the waits read is known: false where the window's search was not read or a merge time
+// is unreadable, which could leave a merged pull request read as still waiting.
+func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTimesKnown bool) {
 	if r.Merged == nil {
 		out.unread("the window's merged pull requests were not read")
-		return
+		return false
 	}
+	mergeTimesKnown = true
 	goalCheckRepeats(r.Merged, "the window", out)
 	from, end := r.From, r.end()
 	facts := make(map[int]pullRequest, len(r.PullRequests))
@@ -575,8 +578,10 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
 		case !ok:
 			out.unread("#%d is in GitHub's merged search of the window and has no GitHub facts", number)
 		case pr.MergedAt == nil:
+			mergeTimesKnown = false
 			out.unread("#%d merge time is unreadable: GitHub's merged search lists it in the window, and its merged_at is null", number)
 		case !goalMerged(pr, from, end):
+			mergeTimesKnown = false
 			out.unread("#%d merge time is unreadable: GitHub's merged search lists it in the window, and its merged_at %s is outside it", number, pr.MergedAt.Format(time.RFC3339))
 		}
 	}
@@ -618,13 +623,17 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) {
 	if len(fastForwards) > 0 {
 		out.summary = append(out.summary, "merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: "+strings.Join(fastForwards, ", "))
 	}
+	return mergeTimesKnown
 }
 
 // checkGoal judges R10 over the window: the population of pull requests ready at any time in it
 // (goalPopulation), R10's rules on it (goalJudgePopulation), the share of group runs cancelled, and
 // each landing the merge journal links, its staging's exact-tree evidence against the main record
-// at its last merge (goalCheckLandings). A window with no ready pull request is UNKNOWN. The report
-// also gives the runner job-minutes of both weeks from the recorded job-minutes file
+// at its last merge (goalCheckLandings). A window with no ready pull request is UNKNOWN. An UNKNOWN
+// of the readiness records, the population or a merge time leaves R10's population rules unjudged;
+// one of the count of merges into main (the merged searches and main's history) leaves only the
+// floor unjudged, and the waits and the backlog, which do not read the count, are judged still.
+// The report also gives the runner job-minutes of both weeks from the recorded job-minutes file
 // (goalJobMinutes), which gate nothing.
 func checkGoal(r *goalRecord, _ options) result {
 	var out result
@@ -649,24 +658,29 @@ func checkGoal(r *goalRecord, _ options) result {
 			out.unread("group %s has no judgement, so which group is the latest at a time is unknown", g.ID)
 		}
 	}
+	readinessKnown := len(out.unknown) == 0
+	countStart := len(out.unknown)
 	if r.MergedBefore == nil {
 		out.unread("the week before's merged pull requests were not read")
 	}
 	goalCheckRepeats(r.MergedBefore, "the week before", &out)
 	onMain := goalOnMain(r)
-	goalCheckMerged(r, onMain, &out)
+	mergeTimesKnown := goalCheckMerged(r, onMain, &out)
 	before, merged := goalCheckHistory(r, &out)
+	countKnown := len(out.unknown) == countStart
 	readiness := newGoalReadiness(r.Groups, r.Stagings)
+	populationStart := len(out.unknown)
 	population, borrowed, ready := goalPopulation(r, readiness, onMain, &out)
+	populationKnown := readinessKnown && mergeTimesKnown && len(out.unknown) == populationStart
 	out.summary = append(out.summary, fmt.Sprintf("window %s to %s: %d ready pull requests; %d take their rank from another of their records, their first ready record having none",
 		from.Format(time.RFC3339), end.Format(time.RFC3339), len(population), borrowed))
 	switch {
 	case ready == 0:
 		out.unread("the window has no ready pull request")
-	case len(out.unknown) > 0:
+	case !populationKnown:
 		out.summary = append(out.summary, "R10's population rules are not judged: the population is UNKNOWN")
 	default:
-		goalJudgePopulation(r, readiness, population, merged, before, &out)
+		goalJudgePopulation(r, readiness, population, merged, before, countKnown, &out)
 	}
 	for _, week := range []struct {
 		name     string

@@ -124,6 +124,30 @@ func TestGoalRefusesAMergeIntoMainWhoseCommitGitHubGivesToAnother(t *testing.T) 
 	}
 }
 
+// Final10048's D3 plant: median-2h06m.json plus one direct push in the window. The push leaves the
+// count of merges unplaced, so merges a day and the floor are UNKNOWN and the week exits 3; the
+// median, the hourly readings and the backlog, which do not depend on the count, are judged still,
+// so the median's FAIL is reported.
+func TestGoalJudgesTheWaitsWhenOnlyTheCountIsUnplaced(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"goal", "--from-file", filepath.Join("testdata", "goal", "median-plus-direct-push.json")}, &stdout, &stderr)
+	report := stdout.String() + stderr.String()
+	for _, want := range []string{
+		"FAIL: top-ranked 10% median wait 2h6m0s exceeds 2h (1 of 3 ready pull requests)",
+		"UNKNOWN: commit d1d1d1d1d1d1 (committed 2026-12-10T05:00:00Z) on main's first-parent history at origin/main is the merge commit of no pull request",
+		"merges a day: UNKNOWN (main's first-parent history does not place every merge into main)",
+		"ready and not merged: 0 at the start, 0 at the end",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the report omits %q:\n%s", want, report)
+		}
+	}
+	if code != 3 || strings.Contains(report, "the population is UNKNOWN") || strings.Contains(report, "fall below the floor") {
+		t.Errorf("exit %d; want 3, the population judged and no floor judged:\n%s", code, report)
+	}
+}
+
 // The plan's top-starved.json is built in memory (goalTopStarvedRecord) and replayed from a file:
 // the highest-ranked ready pull request is unmerged all week while 700 lower-ranked ones each merge
 // within an hour, and the one failure is the hourly reading at which #1 has waited over 4 hours.

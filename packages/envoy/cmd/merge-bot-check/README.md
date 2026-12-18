@@ -122,10 +122,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   must name exactly one merged pull request, whose merge commit is that commit. No merged pull
   request (a direct push committed in the week before or the window), several, one whose merge
   commit is another commit or that carries no `merge_commit_sha`, or a read that failed gives
-  UNKNOWN naming the commit, and merges a day are not judged. History that cannot be read (no such
-  ref, git fails), whose tip is older than the window's end, or whose walk stops short, as a
-  shallow clone's does, gives UNKNOWN. goal records the history with each answer, so `--from-file`
-  replays them.
+  UNKNOWN naming the commit, and the floor is not judged; the waits and the backlog, which do not
+  read the count, are judged still, and the run exits 3. History that cannot be read (no such ref,
+  git fails), whose tip is older than the window's end, or whose walk stops short, as a shallow
+  clone's does, gives UNKNOWN. goal records the history with each answer, so `--from-file` replays
+  them.
   Merged pull requests also come from one GitHub search per day, `is:merged`, whatever their base;
   group runs come from separate push and merge-group queries per day. A day at GitHub's 1,000-result
   limit gives UNKNOWN rather than a partial verdict. Each pull request the window's merged search

@@ -403,10 +403,12 @@ func goalMedian(waits []time.Duration) time.Duration {
 // goalJudgePopulation applies R10's rules on the population: the top-ranked 10%'s median wait and
 // oldest hourly wait, merges a day against their floor, and the backlog of ready pull requests not
 // merged at the end against the start. merged and before are the merges into main of the window
-// and of the week before, as main's first-parent history counts them (goalCheckHistory). It also
-// reports the median wait of the merged ones. A readiness that is unknown at an hourly reading, at
-// the start or at the end makes that rule UNKNOWN only where it could change the rule's answer.
-func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []goalReady, merged, before int, out *result) {
+// and of the week before, as main's first-parent history counts them (goalCheckHistory); where
+// countKnown is false that count is UNKNOWN, so the floor is not judged and the other rules are. It
+// also reports the median wait of the merged ones. A readiness that is unknown at an hourly
+// reading, at the start or at the end makes that rule UNKNOWN only where it could change the
+// rule's answer.
+func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []goalReady, merged, before int, countKnown bool, out *result) {
 	from, end := r.From, r.end()
 	slices.SortFunc(population, goalRankOrder)
 	top := population[:(len(population)+9)/10]
@@ -496,9 +498,14 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 	if before == 0 {
 		floor += ", which cannot fail after a week before with no merges"
 	}
-	out.summary = append(out.summary, fmt.Sprintf("merges a day: %.2f; the week before's: %.2f; newly ready a day: %.2f; %s", mergesADay, beforeADay, newlyADay, floor))
-	if merged < newly && merged*7 < before*r.Days {
-		out.fail("merges a day %.2f fall below %s", mergesADay, floor)
+	switch {
+	case !countKnown:
+		out.summary = append(out.summary, fmt.Sprintf("the floor is not judged: the count of merges into main is UNKNOWN; newly ready a day: %.2f", newlyADay))
+	default:
+		out.summary = append(out.summary, fmt.Sprintf("merges a day: %.2f; the week before's: %.2f; newly ready a day: %.2f; %s", mergesADay, beforeADay, newlyADay, floor))
+		if merged < newly && merged*7 < before*r.Days {
+			out.fail("merges a day %.2f fall below %s", mergesADay, floor)
+		}
 	}
 
 	// No more are ready and not merged at the end than at the start. Those of unknown readiness at
