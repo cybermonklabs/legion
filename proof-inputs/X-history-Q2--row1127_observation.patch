@@ -1,0 +1,116 @@
+--- /dev/null
++++ b/internal/testnats/row1127_observation.go
+@@ -0,0 +1,113 @@
++package testnats
++
++// Observational overlay only. The existing relay still forwards every byte and owns all drops.
++// The pinned response gate still owns the hold. No test, assertion or production file is changed.
++import (
++	"bufio"
++	"bytes"
++	"encoding/base64"
++	"encoding/json"
++	"fmt"
++	"net"
++	"os"
++	"strings"
++	"sync"
++	"time"
++)
++
++type row1127Request struct {
++	kind string
++	key  string
++}
++
++var row1127Wire = struct {
++	sync.Mutex
++	start   time.Time
++	seq     int64
++	conns   map[net.Conn]int
++	pending map[net.Conn]map[string]row1127Request
++}{start: time.Now(), conns: make(map[net.Conn]int), pending: make(map[net.Conn]map[string]row1127Request)}
++
++func row1127Observe(conn net.Conn, fromServer bool, line string, payload []byte) {
++	// Exclude INFO/CONNECT (and all non-message traffic) BEFORE building or retaining any raw bytes.
++	fields := strings.Fields(line)
++	if len(fields) == 0 || (fields[0] != "PUB" && fields[0] != "HPUB" && fields[0] != "MSG" && fields[0] != "HMSG") {
++		return
++	}
++	row1127Wire.Lock()
++	defer row1127Wire.Unlock()
++	now := time.Now()
++	raw := append([]byte(line), payload...)
++	frame, err := readResponseGateFrame(bufio.NewReader(bytes.NewReader(raw)), fromServer)
++	if err != nil {
++		fmt.Fprintln(os.Stderr, "ROW1127 OBSERVATION ERROR: invalid complete relay frame")
++		return
++	}
++	id, ok := row1127Wire.conns[conn]
++	if !ok {
++		id = len(row1127Wire.conns) + 1
++		row1127Wire.conns[conn] = id
++		row1127Wire.pending[conn] = make(map[string]row1127Request)
++	}
++	row1127Wire.seq++
++	direction, kind, key := "c2s", "request", ""
++	body := frame.payload[frame.header:]
++	if !fromServer {
++		if strings.HasPrefix(frame.subject, "$KV.envoy_sessions.") {
++			key = strings.TrimPrefix(frame.subject, "$KV.envoy_sessions.")
++			kind = "setup_put_request"
++			if bytes.Contains(frame.payload[:frame.header], []byte("KV-Operation: DEL\r\n")) {
++				kind = "delete_request"
++			}
++		} else if strings.HasPrefix(frame.subject, "$JS.API.STREAM.MSG.GET.KV_envoy_sessions") {
++			var req struct { Last string `json:"last_by_subj"` }
++			if json.Unmarshal(body, &req) == nil {
++				key = strings.TrimPrefix(req.Last, "$KV.envoy_sessions.")
++				kind = "leader_confirmation_request"
++			}
++		} else if strings.Contains(frame.subject, ".CONSUMER.CREATE.") {
++			kind = "history_create_request"
++		}
++		if frame.reply != "" {
++			row1127Wire.pending[conn][frame.reply] = row1127Request{kind: kind, key: key}
++		}
++	} else {
++		direction, kind = "s2c", "reply"
++		if req, found := row1127Wire.pending[conn][frame.subject]; found {
++			key = req.key
++			delete(row1127Wire.pending[conn], frame.subject)
++			var answer struct {
++				Stream string `json:"stream"`
++				Seq uint64 `json:"seq"`
++				Error json.RawMessage `json:"error"`
++				Message struct { Headers []byte `json:"hdrs"` } `json:"message"`
++			}
++			if json.Unmarshal(body, &answer) == nil && len(answer.Error) == 0 {
++				if answer.Stream == "KV_envoy_sessions" && answer.Seq > 0 {
++					if req.kind == "setup_put_request" { kind = "setup_put_ack" }
++					if req.kind == "delete_request" { kind = "successful_delete" }
++				}
++				if req.kind == "leader_confirmation_request" && bytes.Contains(answer.Message.Headers, []byte("KV-Operation: DEL\r\n")) {
++					kind = "later_marker_confirmation"
++				}
++			}
++		}
++	}
++	event := struct {
++		Seq int64 `json:"seq"`
++		TSNS int64 `json:"ts_ns"`
++		MonoNS int64 `json:"mono_ns"`
++		ConnID int `json:"conn_id"`
++		Dir string `json:"dir"`
++		Kind string `json:"kind"`
++		Key string `json:"key,omitempty"`
++		RawB64 string `json:"raw_b64"`
++	}{row1127Wire.seq, now.UnixNano(), now.Sub(row1127Wire.start).Nanoseconds(), id, direction, kind, key,
++		base64.StdEncoding.EncodeToString(frame.raw)}
++	encoded, err := json.Marshal(event)
++	if err != nil {
++		fmt.Fprintln(os.Stderr, "ROW1127 OBSERVATION ERROR: encode native relay observation")
++		return
++	}
++	fmt.Fprintf(os.Stderr, "ROW1127 WIRE %s\n", encoded)
++}

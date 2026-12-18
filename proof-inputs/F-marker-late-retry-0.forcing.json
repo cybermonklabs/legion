@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-marker-late-retry-0--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-marker-late-retry-0--response-gate-add.patch"
+}

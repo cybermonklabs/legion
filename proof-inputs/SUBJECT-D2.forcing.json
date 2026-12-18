@@ -1,0 +1,3 @@
+{
+  "internal/session/delete.go": "SUBJECT-D2--delete.patch"
+}
