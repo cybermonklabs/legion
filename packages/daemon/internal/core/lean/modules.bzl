@@ -1105,6 +1105,7 @@ MODULES = {
         "Cores.Workflow.ProgressFact",
     ],
     "Cores.Workflow.ProgressCloseSettle": [
+        "Cores.Workflow.AttestHeadScope",
         "Cores.Workflow.ProgressCloseRead",
     ],
     "Cores.Workflow.ProgressCloseWhole": [
