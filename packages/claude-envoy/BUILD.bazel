@@ -11,13 +11,8 @@ _PACKAGE = glob(
 
 # What scripts/verify-build.sh and the scripts/build.ts it runs read: every file the published
 # plugin is built from, and
-# .github/scripts/release-push.sh, whose check-built it runs. The install's inputs too
-# (//:bun_install_inputs), not only its key: tests/build-inputs.test.ts probes the root manifest,
-# bun.lock, the patches and the manifest of each workspace package a bundle reads, and the packs
-# (`bun pm pack`, tests/pack-check.sh and the packed-plugin tests) resolve each `workspace:`
-# dependency through the manifest of the package it names.
+# .github/scripts/release-push.sh, whose check-built it runs.
 _BUILD_DATA = _PACKAGE + [
-    "//:bun_install_inputs",
     "//:reads_claude_envoy_build",
     "//.github/scripts:reads_claude_envoy_build",
     "//packages/contracts:daemon_api_fixtures",
@@ -28,6 +23,14 @@ _BUILD_DATA = _PACKAGE + [
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
+
+# What a target that packs or probes the install reads beside its data: the install's inputs
+# (//:bun_install_inputs), not only its key. tests/build-inputs.test.ts probes the root manifest,
+# bun.lock, the patches and the manifest of each workspace package a bundle reads, and the packs
+# (`bun pm pack`: tests/pack-check.sh and the packed-plugin tests) resolve each `workspace:`
+# dependency through the manifests of the install's workspaces. bun_test, bun_test_build_inputs
+# and pack hold it.
+_PACKS = ["//:bun_install_inputs"]
 
 # What the tests read beside the build's inputs: the release scripts they copy into roots of their
 # own and run (with scripts/daemon-contract.sh beside them), the marketplace manifests, the Claude
@@ -134,7 +137,7 @@ bun_test(
         exclude = _ALONE,
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    data = _TEST_DATA + _ALONE,
+    data = _TEST_DATA + _ALONE + _PACKS,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     store_in_copy = True,
@@ -196,7 +199,7 @@ bun_test(
     name = "bun_test_build_inputs",
     srcs = ["tests/build-inputs.test.ts"],
     bun_args = ["tests/build-inputs.test.ts"],
-    data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
+    data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
     tmpdir_left_empty = True,
@@ -213,7 +216,7 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_DATA + [
+    data = _BUILD_DATA + _PACKS + [
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
         "//:reads_claude_envoy",

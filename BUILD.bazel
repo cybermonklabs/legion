@@ -116,10 +116,10 @@ genrule(
     name = "bun_install_key",
     srcs = [":bun_install_inputs"],
     outs = ["bun-install-key.json"],
-    cmd = "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 DO_NOT_TRACK=1 $(execpath @bun//:bun) $(execpath //bazel/bun:install-key.ts) $@ $(SRCS)",
+    cmd = "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 DO_NOT_TRACK=1 $(execpath @bun) $(execpath //bazel/bun:install-key.ts) $@ $(SRCS)",
     tools = [
         "//bazel/bun:install-key.ts",
-        "@bun//:bun",
+        "@bun",
     ],
     visibility = ["//visibility:public"],
 )
