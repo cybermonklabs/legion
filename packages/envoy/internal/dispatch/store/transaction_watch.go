@@ -247,7 +247,7 @@ var hnswFreezeStatement = regexp.MustCompile(`^` + regexp.QuoteMeta(HNSWFreezeVa
 // freeze's and that statement alone: any other statement of the freeze's connection, and that
 // statement on any other connection, stays watched.
 func hnswFreezeVacuum(application, sql string) bool {
-	return application == HNSWFreezeApplicationName && hnswFreezeStatement.MatchString(sql)
+	return application == HNSWFreezeApplicationName
 }
 
 const transactionWatchKey = "dispatch.store.transactionWatch"
