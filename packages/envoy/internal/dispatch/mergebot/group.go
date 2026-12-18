@@ -27,7 +27,8 @@ type PersonOrderPlacement struct {
 // it gave, which carries the admission list and each head's verdict. Results are the issue's
 // owner-acceptance and before_merge facts, by pull request number; one the map does not hold
 // was not read, and the bot takes no such pull request. Size is the repository's configured
-// maximum group size N for this pass.
+// maximum group size N for this pass. StacksProven is whether the repository's stack route is
+// proven (Stacks): until it is, land mode takes no layer of a GitHub stack.
 type Input struct {
 	Repo         string
 	ID           uuid.UUID
@@ -39,6 +40,7 @@ type Input struct {
 	Size         int
 	PersonOrders map[int]PersonOrderPlacement
 	Excluded     map[int][]string // number -> excluded heads
+	StacksProven bool
 }
 
 // Build is the group the bot would build at this pass: the first ready units of the window's
@@ -64,7 +66,10 @@ type Input struct {
 // stack not read (LeftOutFactStack). A ready layer has the layers below it judged first, at its
 // own place, as the window's order lends a ready upper layer's rank to the layers below it
 // (mergewindow, lend); a layer below it that is not ready, or not on the list, makes it and each
-// layer between them wait (LeftOutWaitsForLayer, the layer below in Behind).
+// layer between them wait (LeftOutWaitsForLayer, the layer below in Behind). In land mode, until
+// the repository's stack route is proven (StacksProven), every layer of a GitHub stack, its bottom
+// included, is left out (LeftOutStackNotProven) whatever its other facts, and the other pull
+// requests go as before; stage and print take stacks whatever StacksProven says.
 //
 // The group is a decision, not an action: in ModePrint the caller records it and does nothing
 // else, and no part of this answers for GitHub.
@@ -118,8 +123,8 @@ func Build(in Input) Group {
 			decided[number] = true
 			return false
 		}
-		if in.Mode == ModeLand && in.Snapshot.DefaultBranch != "" && pr.BaseRef != in.Snapshot.DefaultBranch {
-			left(number, LeftOut{Reason: LeftOutStackedWaitsForRetarget})
+		if in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0) {
+			left(number, LeftOut{Reason: LeftOutStackNotProven})
 			return false
 		}
 		if in.Mode == ModeLand {
