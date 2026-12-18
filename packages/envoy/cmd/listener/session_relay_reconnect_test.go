@@ -148,7 +148,7 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 		t.Fatalf("open JetStream on the test's connection: %v", err)
 	}
 	second := listenerTestEnvelope(agent, "relay-test-"+id.New())
-	if _, err := js.Publish(agent, marshalListenerEnvelope(t, second)); err != nil {
+	if _, err := js.Publish(agent, marshalListenerEnvelope(t, second), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store a message on %s: %v", agent, err)
 	}
 	back := client.Connection().StatusChanged(natsgo.CONNECTED)
