@@ -1603,6 +1603,8 @@ var identifierFramedRoutes = map[string]string{
 	"/api/v1/me/replies":                  "api/replies.go:603 listMyReplies",
 	"/api/v2/me/threads":                  "api/v2_logs.go:588 listMyThreadsV2",
 	"/api/v2/asks":                        "api/v2_asks.go:741,769 listAsksV2",
+	"/api/v1/agents/states":               "api/agents.go:283 listAgentStates",
+	"/api/v2/agents/states":               "api/agents.go:283 listAgentStates",
 }
 
 // identifierFramedRoute is the pattern of the framed route (identifierFramedRoutes) a request
@@ -14857,14 +14859,15 @@ type identifierTakeOutSide struct {
 
 // identifierApplyTakeOuts takes each take-out's items out of its side: rows and whole tables,
 // calls (a notification is marked rather than removed, so the stream range keeps its sequence),
-// log lines, and amounts of counters. An item that does not exist, or that two take-outs name,
-// is a difference naming the entry, and so is a counter the take-out would lower below zero. Where
-// the scope rule bounds the comparison (scope), an item that holds a lone-CR identifier value is
-// not taken, nor are its take-out's counters lowered. Each item taken records its entry.
+// log lines or named attributes of them, and amounts of counters. An item that does not exist, or
+// that two take-outs name, is a difference naming the entry, and so is a counter the take-out would
+// lower below zero. Where the scope rule bounds the comparison (scope), an item that holds a lone-CR
+// identifier value is not taken, nor are its take-out's counters lowered. Each item taken records
+// its entry.
 func identifierApplyTakeOuts(takeOuts []identifierWToBTakeOut, sides [2]*identifierTakeOutSide, scope identifierComparisonConfig, res *identifierComparisonResult) {
 	names := [2]string{"left", "right"}
 	type taking struct{ entry, source string }
-	var rows, calls, lines [2]map[string]map[string]taking
+	var rows, calls, lines, lineAttrs [2]map[string]map[string]taking
 	var tables [2]map[string]taking
 	take := func(set *map[string]map[string]taking, group, item string, t taking) bool {
 		if *set == nil {
@@ -14951,6 +14954,8 @@ func identifierApplyTakeOuts(takeOuts []identifierWToBTakeOut, sides [2]*identif
 			}
 		}
 		switch {
+		case len(t.Lines) == 0 && len(t.Attrs) > 0:
+			fail("names log attributes and no line")
 		case len(t.Lines) == 0 && t.Stream != "":
 			fail("names log stream %s and no line", t.Stream)
 		case len(t.Lines) == 0:
@@ -14968,8 +14973,18 @@ func identifierApplyTakeOuts(takeOuts []identifierWToBTakeOut, sides [2]*identif
 					fail("%s log %s line %d is outside its stream of %d", names[s], t.Stream, i, len(stream))
 				case identifierLoneCRHeld(scope, stream[i].Attrs):
 					held = true
-				case !take(&lines[s], t.Stream, strconv.Itoa(i), by):
-					fail("%s log %s line %d is taken twice", names[s], t.Stream, i)
+				case len(t.Attrs) == 0:
+					if !take(&lines[s], t.Stream, strconv.Itoa(i), by) {
+						fail("%s log %s line %d is taken twice", names[s], t.Stream, i)
+					}
+				default:
+					for _, attr := range t.Attrs {
+						if _, has := stream[i].Attrs[attr]; !has {
+							fail("%s log %s line %d holds no attribute %s", names[s], t.Stream, i, attr)
+						} else if !take(&lineAttrs[s], t.Stream, strconv.Itoa(i)+"."+attr, by) {
+							fail("%s log %s line %d attribute %s is taken twice", names[s], t.Stream, i, attr)
+						}
+					}
 				}
 			}
 		}
@@ -15030,13 +15045,38 @@ func identifierApplyTakeOuts(takeOuts []identifierWToBTakeOut, sides [2]*identif
 			}
 			side.calls[log] = kept
 		}
-		for _, stream := range slices.Sorted(maps.Keys(lines[s])) {
-			taken := lines[s][stream]
+		streams := slices.Sorted(maps.Keys(lines[s]))
+		for stream := range lineAttrs[s] {
+			if _, whole := lines[s][stream]; !whole {
+				streams = append(streams, stream)
+			}
+		}
+		slices.Sort(streams)
+		for _, stream := range streams {
+			taken, attrs := lines[s][stream], lineAttrs[s][stream]
 			kept := make([]r4LogEntry, 0, len(side.logs[stream]))
 			for i, entry := range side.logs[stream] {
+				line := strconv.Itoa(i) + "."
 				if by, ok := taken[strconv.Itoa(i)]; ok {
 					record(fmt.Sprintf("log:%s(%s)[%d]", stream, names[s], i), by)
+					for _, key := range slices.Sorted(maps.Keys(attrs)) {
+						if strings.HasPrefix(key, line) {
+							res.Differences = append(res.Differences, fmt.Sprintf("compat rule %s take-out: %s log %s line %d is taken whole and by attributes", attrs[key].entry, names[s], stream, i))
+						}
+					}
 					continue
+				}
+				cloned := false
+				for _, key := range slices.Sorted(maps.Keys(attrs)) {
+					attr, ok := strings.CutPrefix(key, line)
+					if !ok {
+						continue
+					}
+					if !cloned {
+						entry.Attrs, cloned = maps.Clone(entry.Attrs), true
+					}
+					delete(entry.Attrs, attr)
+					record(fmt.Sprintf("log:%s(%s)[%d].%s", stream, names[s], i, attr), attrs[key])
 				}
 				kept = append(kept, entry)
 			}

@@ -531,6 +531,50 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 		}
 	})
 
+	t.Run("take-outs/r4-log-attributes", func(t *testing.T) {
+		entry := func(attrs ...string) r4LogEntry {
+			out := r4LogEntry{Attrs: map[string]any{"msg": "failed", "error": "e"}, Window: lWin}
+			for i := 0; i+1 < len(attrs); i += 2 {
+				out.Attrs[attrs[i]] = attrs[i+1]
+			}
+			return out
+		}
+		w := r4Observation{Role: "W", Window: lWin, Logs: map[string][]r4LogEntry{"loop": {entry()}}}
+		b := r4Observation{Role: "B", Window: rWin, Logs: map[string][]r4LogEntry{"loop": {entry("c", "1", "d", "2")}}}
+		attrs := identifierWToBTakeOut{Entry: "WB-21", Source: "costs", Side: 1, Stream: "loop", Lines: []int{0}, Attrs: []string{"c", "d"}}
+		compare := func(takeOuts ...identifierWToBTakeOut) identifierComparisonResult {
+			return compareR4WToB(w, b, withR4Rules(compareWToB, identifierWToBRules{TakeOuts: takeOuts}))
+		}
+		if res := compare(attrs); !res.Equal || !bound(res, "log:loop(right)[0].c", "compat", "WB-21:costs") || !bound(res, "log:loop(right)[0].d", "compat", "WB-21:costs") {
+			t.Fatalf("B's own attributes, taken out, must leave the line equal: %v %v", res.Differences, res.Bindings)
+		}
+		if _, kept := b.Logs["loop"][0].Attrs["c"]; !kept {
+			t.Fatal("a take-out must not change the observation it compares")
+		}
+		one := attrs
+		one.Attrs = []string{"c"}
+		if res := compare(one); !failsWith(res, "log:loop[0].d presence mismatch") {
+			t.Errorf("an attribute left on B must stay a difference: %v", res.Differences)
+		}
+		whole := identifierWToBTakeOut{Entry: "WB-21", Source: "line", Side: 1, Stream: "loop", Lines: []int{0}}
+		for _, c := range []struct {
+			name     string
+			takeOuts []identifierWToBTakeOut
+			text     string
+		}{
+			{"an-attribute-b-has-not", []identifierWToBTakeOut{{Entry: "WB-21", Side: 1, Stream: "loop", Lines: []int{0}, Attrs: []string{"e"}}}, "right log loop line 0 holds no attribute e"},
+			{"an-attribute-taken-twice", []identifierWToBTakeOut{attrs, one}, "right log loop line 0 attribute c is taken twice"},
+			{"a-line-taken-whole-and-by-attributes", []identifierWToBTakeOut{attrs, whole}, "right log loop line 0 is taken whole and by attributes"},
+			{"attributes-of-no-line", []identifierWToBTakeOut{{Entry: "WB-21", Side: 1, Stream: "loop", Attrs: []string{"c"}}}, "names log attributes and no line"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				if res := compare(c.takeOuts...); !failsWith(res, c.text) {
+					t.Fatalf("must fail naming %q: %v", c.text, res.Differences)
+				}
+			})
+		}
+	})
+
 	const keyOnly, projectKeyed = "notifications.dispatch.issue.K-1.issue.created", "notifications.dispatch.issue.P.K-1.issue.created"
 	note := func(seq int64, subject string, headers map[string]any) map[string]any {
 		if headers == nil {

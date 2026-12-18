@@ -165,10 +165,12 @@ var identifierWToBList = []identifierWToBEntry{
 // members to (identifierWToBCase.LeftAfter): the comments, mentions and deliveries a write's
 // recipients come from, the documents with the rows their approval state is derived from
 // (api/reviews.go applyApprovals: the newest review, the open approval asks, the newest version and
-// any retirement) and their deletions, the Inbox's threads, and the messages a reply's thread root
-// is found through. Only these tables' rows outlive a comparison's delta
-// (identifierRequestEffectDelta.AfterRows): an R4 window's snapshot reads every table of the
-// schema, and keeping it whole for every answer would multiply a shard's memory.
+// any retirement) and their deletions, the Inbox's threads, the messages a reply's thread root is
+// found through, the asks and projects an ask's asked-of person is read from, and a document's
+// question-map revisions, the rows a revision bump's fold keeps beside those it deletes. Only these
+// tables' rows outlive a comparison's delta (identifierRequestEffectDelta.AfterRows): an R4
+// window's snapshot reads every table of the schema, and keeping it whole for every answer would
+// multiply a shard's memory.
 var identifierWToBAfterTables = []string{
 	"artifact_deletions",
 	"artifact_retirements",
@@ -181,6 +183,8 @@ var identifierWToBAfterTables = []string{
 	"comment_mentions",
 	"comments",
 	"messages",
+	"projects",
+	"question_document_revisions",
 	"user_threads",
 }
 
@@ -209,6 +213,9 @@ type identifierWToBCase struct {
 // `return=representation; include="dispatch-recipients"`. LoneCRValues is each decoded value of an
 // identifier field of the request (H's identifier inventory) that holds a CR not followed by LF:
 // in a W-to-H comparison no entry lets through a difference whose value holds one of them.
+// WindowAnswers is how many answers' effects the answer's window holds where the case gives one
+// window to answers that share one flight, and so name the same events; zero or one is the
+// answer's own alone.
 type identifierWToBRequest struct {
 	Method, Pattern, Path, RawQuery string
 	Body                            []byte
@@ -219,6 +226,7 @@ type identifierWToBRequest struct {
 	Replay                          identifierWToBReplay
 	KeyOrigin                       identifierWToBReplay
 	LoneCRValues                    []string
+	WindowAnswers                   int
 }
 
 // identifierWToBFixture holds the values a case's fixture fixes that neither side's delta holds.
@@ -280,8 +288,9 @@ type identifierWToBPathRule struct {
 
 // identifierWToBTakeOut removes from one side (0 left, 1 right) items only that side holds, before
 // the comparison: calls of an answer's call log by index as captured, rows by key or a whole table,
-// lines of an R4 log stream by index, and amounts of that side's counters. Each item must exist
-// and be taken once; Source names what the entry takes, for the binding each removal records.
+// lines of an R4 log stream by index or, where Attrs names any, only those attributes of each line,
+// and amounts of that side's counters. Each item must exist and be taken once; Source names what
+// the entry takes, for the binding each removal records.
 type identifierWToBTakeOut struct {
 	Entry, Source string
 	Side          int
@@ -292,6 +301,7 @@ type identifierWToBTakeOut struct {
 	WholeTable    bool
 	Stream        string
 	Lines         []int
+	Attrs         []string
 	Probes        map[string]int64
 }
 
@@ -741,7 +751,14 @@ func identifierWToBScopeRefusalError(a identifierObservedAnswer) string {
 	if json.Unmarshal(a.Sent.Body, &body) != nil || body.State == "" {
 		return identifierWToBScopeRefusalText
 	}
-	return "this request's credential does not hold the person scope, which state " + body.State + " requires"
+	return identifierWToBStateScopeText(body.State)
+}
+
+// identifierWToBStateScopeText is the error W's v2 authorities gate gives a request to PUT
+// /api/v2/comments/{id}/state whose state is state (refuseMissingScope with the rule's text,
+// api/authorities_v2.go:129-130,192-193 at W).
+func identifierWToBStateScopeText(state string) string {
+	return "this request's credential does not hold the person scope, which state " + state + " requires"
 }
 
 // identifierWToBScopeRefusal reports whether a is the scope gate's refusal: 403

@@ -20,6 +20,7 @@
 #     [ISSUER_BIN=<dev-oidc-issuer>] \
 #     [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
+#     [IDENTIFIER_REFUSALS_CAPTURE_MEASURE=<positive integer, with IDENTIFIER_REFUSALS_GO_TEST_RUN>] \
 #     [IDENTIFIER_REFUSALS_SHARD=<proof shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> \
 #       RECOVERY_IMAGE=<repository>@sha256:<64 hex> RECOVERY_INDEX_DIGEST=sha256:<64 hex> \
 #       EXPECTED_TESTED_MAIN=<40-hex, complete mode>] \
@@ -130,6 +131,7 @@ issuer_bin=${ISSUER_BIN:-}
 warning_only=${WARNING_ONLY:-0}
 production_mode=${PRODUCTION_MODE:-0}
 dev_selector=${IDENTIFIER_REFUSALS_GO_TEST_RUN:-}
+capture_measure=${IDENTIFIER_REFUSALS_CAPTURE_MEASURE:-}
 go_test_timeout=${IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT:-}
 evidence_dir=${IDENTIFIER_REFUSALS_EVIDENCE_DIR:-}
 difference_inventory=${IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY:-}
@@ -332,6 +334,7 @@ if [ -n "$union_dir" ]; then
   begin union
   [ -z "$shard" ] || fail "IDENTIFIER_REFUSALS_UNION and IDENTIFIER_REFUSALS_SHARD cannot be set together: the union checks the shards that ran"
   [ -z "$dev_selector" ] || fail "IDENTIFIER_REFUSALS_UNION and IDENTIFIER_REFUSALS_GO_TEST_RUN cannot be set together"
+  [ -z "$capture_measure" ] || fail "IDENTIFIER_REFUSALS_UNION and IDENTIFIER_REFUSALS_CAPTURE_MEASURE cannot be set together"
   [ -d "$union_dir" ] || fail "IDENTIFIER_REFUSALS_UNION '$union_dir' is not a directory"
   for tool in go git tar; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -425,6 +428,8 @@ fi
 if [ -n "$shard" ]; then
   [ -z "$dev_selector" ] ||
     fail "IDENTIFIER_REFUSALS_SHARD and IDENTIFIER_REFUSALS_GO_TEST_RUN cannot be set together: a shard is a proof run, and the selector makes a run no proof"
+  [ -z "$capture_measure" ] ||
+    fail "IDENTIFIER_REFUSALS_SHARD and IDENTIFIER_REFUSALS_CAPTURE_MEASURE cannot be set together: a shard is a proof run, and the measurement makes a run no proof"
   is_shard "$shard" || fail "IDENTIFIER_REFUSALS_SHARD '$shard' is not a shard; the shards are: ${identifier_shards[*]}"
   [ -n "$evidence_dir" ] ||
     fail "IDENTIFIER_REFUSALS_SHARD needs IDENTIFIER_REFUSALS_EVIDENCE_DIR: the union reads the shard's record from there"
@@ -436,8 +441,17 @@ if [ -n "$shard" ]; then
   note "proof shard $shard of ${#identifier_shards[@]} (${identifier_shards[*]}): the proof is every shard at this head, tested main and these inputs, then IDENTIFIER_REFUSALS_UNION"
 fi
 
+if [ -n "$capture_measure" ]; then
+  [ -n "$dev_selector" ] ||
+    fail "IDENTIFIER_REFUSALS_CAPTURE_MEASURE needs IDENTIFIER_REFUSALS_GO_TEST_RUN: the measurement makes a run no proof"
+  [[ $capture_measure =~ ^[1-9][0-9]*$ ]] ||
+    fail "IDENTIFIER_REFUSALS_CAPTURE_MEASURE '$capture_measure' is not a positive integer"
+fi
+
 if [ -n "$dev_selector" ]; then
-  note "NON-PROOF development selector active: IDENTIFIER_REFUSALS_GO_TEST_RUN=$dev_selector"
+  measured=""
+  [ -z "$capture_measure" ] || measured=" IDENTIFIER_REFUSALS_CAPTURE_MEASURE=$capture_measure"
+  note "NON-PROOF development selector active: IDENTIFIER_REFUSALS_GO_TEST_RUN=$dev_selector$measured"
 fi
 
 if [ -n "$difference_inventory" ]; then
@@ -1273,6 +1287,7 @@ start_progress
     IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR="${evidence_dir:-$work/evidence}" \
     IDENTIFIER_REFUSALS_E2E_MANIFEST="$manifest" \
     IDENTIFIER_REFUSALS_E2E_DEV_SELECTOR="$dev_selector" \
+    IDENTIFIER_REFUSALS_E2E_CAPTURE_MEASURE="$capture_measure" \
     IDENTIFIER_REFUSALS_E2E_SHARD="$shard" \
     IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY="$difference_inventory" \
     IDENTIFIER_REFUSALS_PRIVATE_ANSWERS="$private_answers" \
