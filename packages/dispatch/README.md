@@ -63,7 +63,9 @@ Its accessible name does not wait for the remaining document blocks to finish bu
 An agent conversation's empty message box keeps a one-row height at every width.
 Its ordinary hint starts with the delivery mode, including while a phone's keyboard hides the footer.
 A pending session switch keeps its waiting hint instead.
-The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+The session name may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+The ordinary hint names only the delivery mode and recipient; the box carries no writing instructions and has no help control.
+The keyboard shortcuts that `?` opens list the box's keys under **Writing**; the [Keyboard](../../docs/site/src/content/docs/dispatch/keyboard.md) and [Agents](../../docs/site/src/content/docs/dispatch/agents.md) help pages explain them.
 A nonempty draft still grows to fit multiple lines.
 A redraw of the box while a keystroke is still being stored, such as a width change, keeps the reader's text and caret where they put them, also inside an open composition.
 With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
@@ -342,6 +344,11 @@ references the app and the scripts). To check one program by hand, run
 `bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
 program you changed).
 
+Shared list marks import no issue-page vocabulary.
+Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
+The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
+`bun web/scripts/today-chunks.ts dist` checks that boundary on a build made with `bun run build:web -- --manifest`.
+
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 
 A person runs these tools by hand:
@@ -472,7 +479,11 @@ for the stress issue, whose row the plain load's window does not draw, Dashboard
 the Inbox's first item opened and left, and the stress layer's approval of a spec and its
 Verification document opened by its own row, whatever item the Inbox lists first). A state is
 read once what it opened is drawn.
-At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at 1440 and 1920 px
+A route marked `fillsWidth` is read at 2560 and 3840 px too, and each of its readings also fails
+on a column that stops short of its room (`capped-column`): the page's own region narrower than
+the room beside navigation and open panels, or a block inside it narrower than the box that lays
+it out. A reading of such a route that compared no column fails too.
+At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at every wider width
 unless the route is marked `reuseWide`: it resizes such a page from 1280 px instead, where the
 reading there was 1280 px wide. After a resize it waits for the page to draw the new width and what
 its size observers and resize listeners draw for it in the next frame (`resizeDrawn`). Either way
@@ -502,7 +513,12 @@ the sheet that declares them never reached the page, or if the root's `Inter` te
 in DejaVu Sans; it loads no face its page does not draw. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
-case, and holds the instrument to reporting the one and not the other.
+case, and holds the instrument to reporting the one and not the other;
+`e2e/layout-measure-column.stub.e2e.ts` does the same for `capped-column`.
+The Delivery setup form and the machine login page's lookup error and looked-up login, states the
+layout recordings do not draw, are held to the column rule, and to no column running past the
+room, in their own real-stack rows (`e2e/delivery.e2e.ts`, `e2e/machine-login.e2e.ts`) through
+`expectColumnFills`.
 `e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's
 size observer has seen the new width and the frame it queued has drawn.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at

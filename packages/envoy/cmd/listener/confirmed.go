@@ -370,16 +370,19 @@ const (
 )
 
 // keepTellsNobody reports whether a copy this send kept would expire with no word to anyone: the
-// send asks to be kept, asks for no keep time, and its copy is bus.KeptCopyUnanswered, naming
-// no source session and delivering no Dispatch post. The walk that drops a copy at the end of
-// its keep window sends its dead letter to the copy's source session and to nobody else, and
-// tells Dispatch of a copy of its delivery of a post with an expiry notice (judgeKeptRoleCopy),
-// which Dispatch settles that delivery's attempt by. A copy kept for a time Dispatch chose is
-// owed a notice too, naming the original dedupe key and keep time. With the compatibility
-// setting off, a send that would tell nobody is refused rather than kept when its role has no
-// live holder and nothing is handed off (noHolder). Its sender learns at once that nothing waits
-// for the role. Dispatch's delivery of a post and a send that asks for a keep time can be kept
-// without a source session, since Dispatch hears of the copy's end.
+// send asks to be kept and its copy is bus.KeptCopyUnanswered, naming no source session,
+// delivering no Dispatch post and asking for no keep time under Dispatch's source. The walk that
+// drops a copy at the end of its keep window sends its dead letter to the copy's source session and
+// to nobody else, and tells Dispatch of a copy of its delivery of a post with an expiry notice
+// (judgeKeptRoleCopy), which Dispatch settles that delivery's attempt by. A copy kept for a time
+// Dispatch chose is owed a notice too, naming the original dedupe key and keep time. A Legion
+// daemon's publish that asks for a keep time names its own session as its source, so its copy is
+// owed a dead letter to that session; one that names no source session tells nobody, and is
+// refused as any such send is. With the compatibility setting off, a send that would tell nobody is
+// refused rather than kept when its role has no live holder and nothing is handed off (noHolder).
+// Its sender learns at once that nothing waits for the role. Dispatch's delivery of a post and
+// Dispatch's send that asks for a keep time can be kept without a source session, since Dispatch
+// hears of the copy's end.
 func (s *roleSend) keepTellsNobody() bool {
 	return s.keep && bus.ClassifyKeptCopyFor(s.item, s.retention.For) == bus.KeptCopyUnanswered
 }
@@ -563,6 +566,11 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
 			s.kept(result, kept)
+			return
+		}
+		if errors.Is(err, bus.ErrTooLarge) {
+			s.record.charge.keepFailed(err)
+			s.refused(err)
 			return
 		}
 		if notSent(err) || keepUnanswered(err) {
@@ -909,6 +917,12 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	// envelope is kept as it is here (keepRoleMessage), and the holder that is handed it later
 	// reads the same stamp this send's own 202 names.
 	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+	// The stamp can put the message itself past the physical bound. That refusal still precedes
+	// resolution, including when there will be no holder and no kept copy.
+	if err := d.client.TooLargeToPublish(send.item); err != nil {
+		send.refused(err)
+		return
+	}
 	budget, cancelBudget := d.clk().WithDeadline(ctx, arrived.Add(listenerSendRequestBudget))
 	firstCtx, cancelFirst := clock.WithShownDeadline(budget)
 	resolvedAt := d.delivery.now()
@@ -964,12 +978,25 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				send.windowEnded(inProcess)
 				return
 			}
-			send.attempts++
 			subject := contracts.LegacyAgentSubject(send.holder)
+			attempt, msgID := past.forward(forwarded, send.holder, subject)
+			// The sender is still waiting, so a forward whose relay frame would be past the max
+			// payload is refused here, the 413 the routes answer for the same rule
+			// (bus.Client.RelayFrameTooLarge), rather than stored for a holder that could be handed
+			// it only as the relay's notice. The forwards no sender waits on make no such check: the
+			// kept lane's walk hands on a copy the stream already holds, and the role lane's
+			// delivery a role message it took from its core-NATS subscription, whose publisher waits
+			// for no answer. A refusal there would answer no sender: it would end the forward as a
+			// delivery exception and hand the holder nothing, where the stored copy reaches its
+			// holder whole or as the relay's notice.
+			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, past.keep); err != nil {
+				send.refused(err)
+				return
+			}
+			send.attempts++
 			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
-			attempt, msgID := past.forward(forwarded, send.holder, subject)
 			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keep)
 			if err == nil {
 				send.record.charge.stored()

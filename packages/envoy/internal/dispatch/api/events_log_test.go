@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -51,18 +53,21 @@ func readEventLogBehindHorizon(t *testing.T, handler http.Handler, database *sto
 	return read.rows, read.byID
 }
 
-// The event log is every event whatever owns it: a project's own event, an issue's and a project
-// document's all appear, in id order, each exactly as its owner's event list serves it.
+// The global log lists every owner's events in id order, without reader-specific fields.
+// Owner pages preserve every original event byte and add the reader's document binding only
+// for events that carry post text.
 func TestEventLogPagesEveryEventAcrossOwnersInIDOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "CORE", "Logged issue", "A spec")
-	if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which path?",
 		"actor":    sessionActor(),
-	}); response.Code != http.StatusCreated {
+	})
+	if response.Code != http.StatusCreated {
 		t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
 	}
+	ask := decodeBody[model.Ask](t, response)
 	document := createProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 
 	owners := func(rows []eventLogRow) (sawProject, sawIssue, sawDocument bool) {
@@ -86,8 +91,25 @@ func TestEventLogPagesEveryEventAcrossOwnersInIDOrder(t *testing.T) {
 		if index > 0 && row.ID <= rows[index-1].ID {
 			t.Fatalf("event %d has id %d after id %d; want ascending ids", index, row.ID, rows[index-1].ID)
 		}
+		var fields struct {
+			QuestionDocument    json.RawMessage `json:"question_document"`
+			AskQuestionDocument json.RawMessage `json:"ask_question_document"`
+		}
+		if err := json.Unmarshal(logged[row.ID], &fields); err != nil {
+			t.Fatalf("decode logged event %d: %v", row.ID, err)
+		}
+		if len(fields.QuestionDocument) != 0 || len(fields.AskQuestionDocument) != 0 {
+			t.Fatalf("global event %d carries reader-specific fields: %s", row.ID, logged[row.ID])
+		}
 	}
 
+	// The ask is on the issue with no anchor, so its question resolves against the issue's spec
+	// for alice; no other event of either owner is of a post's text.
+	askDocument, err := json.Marshal(issue.PrimaryArtifactID)
+	if err != nil {
+		t.Fatalf("encode the spec's id: %v", err)
+	}
+	sawAsk := false
 	for _, owner := range []string{"/api/v1/issues/" + issue.Key + "/events", "/api/v1/artifacts/" + document.ID + "/events"} {
 		response := dispatchRequest(t, handler, http.MethodGet, owner, nil, "alice")
 		if response.Code != http.StatusOK {
@@ -98,14 +120,30 @@ func TestEventLogPagesEveryEventAcrossOwnersInIDOrder(t *testing.T) {
 			t.Fatalf("GET %s listed no events", owner)
 		}
 		for _, event := range listed {
-			var row eventLogRow
+			var row struct {
+				eventLogRow
+				Payload struct {
+					ID json.RawMessage `json:"id"`
+				} `json:"payload"`
+			}
 			if err := json.Unmarshal(event, &row); err != nil {
 				t.Fatalf("decode %s event %s: %v", owner, event, err)
 			}
-			if got, ok := logged[row.ID]; !ok || string(got) != string(event) {
-				t.Fatalf("event %d is %s on %s but %s in the event log", row.ID, event, owner, got)
+			got, ok := logged[row.ID]
+			if !ok {
+				t.Fatalf("event %d is %s on %s and not in the event log", row.ID, event, owner)
+			}
+			readerOnly := ""
+			if row.Type == "ask.opened" && string(row.Payload.ID) == `"`+ask.ID+`"` {
+				readerOnly, sawAsk = `,"question_document":`+string(askDocument), true
+			}
+			if want := strings.TrimSuffix(string(got), "}") + readerOnly + "}"; string(event) != want {
+				t.Fatalf("event %d is %s on %s, want %s: the event log's %s with the members its reader alone is answered", row.ID, event, owner, want, got)
 			}
 		}
+	}
+	if !sawAsk {
+		t.Fatalf("GET /api/v1/issues/%s/events listed no ask.opened event of ask %s", issue.Key, ask.ID)
 	}
 }
 

@@ -3,6 +3,7 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -51,7 +52,6 @@ import { buildProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
@@ -209,7 +209,7 @@ function CollapsedRootPreview({
         deleted={deleted}
         lines={lines}
         markdown={comment.body}
-        source={textSourceOf("comment", comment.id, comment.issue_key)}
+        source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
         surface="margin-thread-preview"
         tree={comment.body_tree}
         wholeText
@@ -240,6 +240,7 @@ function CommentBody({
   const deleted = postDeletion(comment);
   const suggestion = comment.suggestion;
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
+  const source = textSourceOf("comment", comment.id, comment.issue_key, comment.question_document);
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
     const item = { id: comment.id, kind: "comment" } as const;
@@ -281,7 +282,7 @@ function CommentBody({
           taskComments={WHOLE_TEXT}
           deleted={deleted}
           markdown={comment.body}
-          source={textSourceOf("comment", comment.id, comment.issue_key)}
+          source={source}
           surface="margin-comment-body"
           tree={comment.body_tree}
           wholeText
@@ -296,7 +297,7 @@ function CommentBody({
                 taskComments={WHOLE_TEXT}
                 deleted={deleted}
                 markdown={comment.body}
-                source={textSourceOf("comment", comment.id, comment.issue_key)}
+                source={source}
                 surface="margin-comment-body"
                 tree={comment.body_tree}
                 wholeText
@@ -560,7 +561,13 @@ export function ThreadCard({
           onSent={() => {}}
           owner={composerOwner(owner)}
           replyParent={root}
-          replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
+          replyTo={{
+            actor: root.author,
+            excerpt: "",
+            id: root.id,
+            parentKind: "comment",
+            questionDocument: root.question_document,
+          }}
         />
       </div>
     ) : null;
@@ -789,7 +796,12 @@ export function ThreadCard({
                               deleted={postDeletion(quoted)}
                               edited={quoted?.edited_at}
                               excerpt=""
-                              source={textSourceOf("comment", quoted?.id, quoted?.issue_key)}
+                              source={textSourceOf(
+                                "comment",
+                                quoted?.id,
+                                quoted?.issue_key,
+                                quoted?.question_document
+                              )}
                             />
                           )}
                           <CommentBody

@@ -2918,6 +2918,23 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Before a rollback to a build before this release, run `envoy-dispatch keyword-versions-restore`, which writes every narrowed version whole again and deletes every mark, and roll back only once it reports none left: exit 0 and `failed=0` (Database migrations, below).
   A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
 
+- **Board moves between equal neighbours.**
+  Each process registers its board rank lock order in `server_process_rank_lock_order`, keyed by its instance (migration `20261217112819_server_process_rank_lock_order`):
+  this build registers 1 (`processes.RankLockOrder`).
+  A move between two neighbours of one rank, in any projects, rewrites the run of that rank from the second neighbour on, so it takes the owner locks of the run and only then tries the board rank key of each project it rewrites (`boardrank.TryRankKeys`);
+  where one is held it rolls back, waits for that key alone in a transaction of its own (`boardrank.WaitKey`) and starts again.
+  It never waits for a rank key while it holds an owner lock, so it forms no cycle with a writer of either build, which takes its own project's rank lock before its owner locks.
+  It reads the run's new ranks under those locks (`boardrank.Allocate`) and writes them in the PATCH's write phase, just before the issue's own update (`boardrank.WriteRun`), so its transaction holds no transaction id through the close's document work, a session's write advice or the external-link read.
+  A move that names one neighbour also takes the owner lock of the issue on that neighbour's other side, where it lands (`boardrank.Plan.Owners`), so a move rewriting that issue at the same time finishes first;
+  where another issue stands there under its locks, it plans again (`boardrank.ErrPlanChanged`), and a move whose place changed three times under it answers 409 RANK_CONTENDED and changes nothing.
+  A process with no registration row, or a row at 0, counts as an earlier build.
+  While such a process is live (`processes.EarlierRankLockOrder`, over `processes.LiveWindow`), a move between equal neighbours answers 409 RANK_CONTENDED before it takes any lock and changes nothing;
+  every other move, and every create, takes the rank lock as before.
+  Admission writes the row in the same statement as `server_processes`, and deregistration and prune delete both in one statement;
+  the table has no foreign key, so its migration takes no lock on `server_processes`.
+  `twobuild_ranks_across_projects_test.go` (tag `twobuild`) holds this beside the rank-first release, legion-envoy-v35.129.0 (`RANK_FIRST_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt`), which takes its project's rank lock before its owner locks:
+  its move holding that lock while this build's equal move is refused before any lock, two equal moves of this build whose runs cross two projects, and that release starting, or serving with a lapsed row, while an equal move holds one owner lock and waits for another, each with no deadlock in either build's log.
+
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
   Each process registers the owner lock protocol it serialises those writers by (`server_processes.owner_lock_protocol`, migration `20261115100924_server_processes_owner_lock_protocol`): a build that takes the owner's row first and holds it to its commit, as every build before that migration does, reads the column's default 0, and a build that takes the owner's advisory lock first (`store.LockOwner`) registers 1.
@@ -3385,6 +3402,7 @@ The pass records each try in the database (`doc_settlements_pending.tried_at`), 
 **The comment-list warm-up** (`api.Background.WarmCommentLists`, `internal/dispatch/api/comment_list_warm.go`) runs once in each process, with no lease, since each process keeps its comment lists in its own memory.
 After a random wait under 30 s, so that the two processes of a deploy do not build at once, it reads the issues with an event in the last 7 days and at least 10 comments, the largest first, at most 200.
 It builds each one's browser list (display trees, no `?artifact=` scope) as a read would, one at a time, and after each build waits as long as the build took, so it holds at most half of one connection.
+No request names a reader there, so it builds each list for a reader that proves no author; a reader's first read of the list builds again only the rows whose documents another reader may read otherwise (The document a text resolves against, below).
 It stops at the end of that list, when the process shuts down, or when the kept lists hold three quarters of their bound, and logs `dispatch: warmed comment lists` with how many lists it built (`lists`), how many it counted (`counted`) and its time (`elapsed_ms`).
 It runs as the server's detached work, so shutdown waits for the build in flight to end before the database pool closes.
 A list it could not build is logged at WARN and left to its first read.
@@ -3557,7 +3575,7 @@ Nothing else keeps a merged head's runs once its record expires.
 A redelivery of a settlement whose mark had in fact landed costs one settle that publishes nothing.
 Each hand-back is the process's own answer to the durable rather than the stop's, so it is made only while the process still holds the durable's hold and the hold records the deliver subject the envelope arrived on:
 a process whose hold has lapsed publishes nothing, and the next holder's take-over, which recreates the durable at its ack floor or keeps it, hands it that envelope once.
-Once the stop has begun, it is withheld too unless NATS has taken the stop's drain on a live link and answers within `bus.ConnLockWait` (100 ms) that the connection is connected (`intakeDelivery.handBackOwn`), since a stop waits for the handler that makes it.
+Once the stop has begun, it is withheld too unless NATS has taken the stop's drain on a live link and the bus reads the connection as up (`intakeDelivery.handBackOwn`, `bus.ConnectionUp`), since a stop waits for the handler that makes it.
 Outside any stop, the hand-back is published; on a reconnecting link between attempts it is refused at once (the bus sets no reconnect buffer) with an INFO line, and the envelope comes back after the durable's ack wait (`intakeTuning.ackWait`, 5 min) rather than after 10 s.
 While an attempt holds nats.go's lock, the publish waits until the attempt ends.
 A message whose acknowledgement NATS refused is handed back the same way.
@@ -3574,6 +3592,9 @@ The messages in their handlers get until the stop's deadline
 — to finish and be acknowledged; the handlers still running then are given up, their GitHub calls cancelled, and their messages negatively acknowledged.
 Only then does it negatively acknowledge the held messages, so NATS redelivers them at once to the next holder, which can then not start a pull request's or run's next message while this process still works on the one before it.
 The stop's drain and unsubscribe, and the acknowledgements and hand-backs of the handlers it waits for, whether begun before the stop or after, each wait for NATS at most `bus.ConnLockWait` (100 ms), since nats.go holds its connection lock through a reconnect's dial and handshake: a call NATS has not taken by then goes on without its caller (`callNATS`).
+The drain wait and the hand-back rule read the connection as the bus does (`bus.ConnectionUp`): when nats.go's lock keeps a status read waiting past `bus.ConnLockWait`, the read answers from the connection's reported status.
+A write holding the lock on a connection nats.go still reports connected neither cuts the drain wait short nor withholds a hand-back.
+A reconnect attempt still reads down after about 100 ms, since nats.go reports it reconnecting before the attempt takes the lock.
 A hand-back publish NATS has not taken in that time is published once NATS takes it (`intakeDelivery.publishHandBack`).
 The run loop releases the hold only once every hand-back the stop published has reached the server, which a flush of up to 1 s confirms (`heldDurable.handBacksReached`).
 With one still pending at the stop's deadline, or a flush that does not answer, `Run` returns and the hold stays renewing on a goroutine of its own (`heldDurable.finalizeHandBacks`).
@@ -3591,6 +3612,7 @@ The watcher ends once the delivery's stop has sealed it with nothing handed back
 The sever reaches the connection without the bus client's own lock, which a caller holds while it waits for nats.go's, and a socket whose write failed is reset when nats.go closes it, so its unsent bytes are dropped too.
 Dispatch shutdown closes that client, which resets each socket that still carries an unconfirmed hand-back, then waits for the finalizer to release the hold through the still-open pool.
 Each intake's client writes with a 5 s deadline (`delivery.IntakeWriteDeadline`, nats.go's `FlusherTimeout`), where nats.go's default is a minute: a write to a frozen link holds nats.go's connection lock, and `Client.Close` and nats.go's ping timer wait for that lock.
+The frozen link reads down once that deadline fails the stalled write and nats.go reports the connection reconnecting.
 A reconnect attempt through a frozen link holds the lock too, through its dial and its handshake, each bounded by the bus's 5 s connect timeout.
 `Client.Close` waits behind each write queued on that lock, each up to 5 s while the link takes no byte, so no fixed time bounds the close (`delivery.IntakeWriteDeadline` says why).
 The close and the release normally finish inside the shutdown reserve, and after the close the finalizer can spend up to the [intake hold renewal interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) releasing the hold.
@@ -3598,14 +3620,15 @@ A process killed before that ends the renewal with its connection, and the stand
 a hand-back that reached the server after a standby had recreated the durable would move that message's pending entry on the standby's consumer.
 Every one of those answers, a given-up handler's, a held message's and one a refused acknowledgement makes alike, passes one rule (`intakeDelivery.handBack`).
 Outside any stop, the hand-back is published; one made while a write holds nats.go's lock is left running and lands when the lock frees, and one on a reconnecting link is refused at once and comes back after the ack wait.
-Once the stop has begun it is withheld unless NATS took the stop's drain on a live link, and after that, withheld when NATS does not answer within `bus.ConnLockWait` that the connection is connected:
-nothing then says when the server has the subscription's interest gone, and a hand-back would wait for the reconnect.
+Once the stop has begun it is withheld unless NATS took the stop's drain on a live link, and after that, withheld when the bus reads the connection as down (`bus.ConnectionUp`):
+nothing then says when the server has the subscription's interest gone, or a hand-back would wait for the reconnect.
 It is withheld too once the hold's loss deadline has passed, as the two hand-backs above are:
 from that moment the durable the answer names may be one a take-over has recreated or kept, where it would move the new holder's pending entry for that message and have it delivered a second time.
 A holder whose stop runs on past the lapse — one frozen and resumed, one whose handler was given up a margin after the deadline — begins no new hand-back, and the take-over hands messages it left outstanding to the new holder once, whether it recreates the durable at its ack floor or keeps it.
 A hand-back that began before the lapse may still be waiting on NATS, and the hold is released only once each such hand-back has reached the server, as above.
-Last it waits for a drain it began to end, cut short by that deadline or by a read of whether NATS is connected, made every 10 ms while it waits, that does not answer within `bus.ConnLockWait` or answers that it is not: nats.go ends a drain under its connection lock, which a reconnect attempt holds.
-Cut short, it unsubscribes, with an ERROR line, and what nats.go had buffered for the subscription is not handed back and waits for the take-over; on a slow but healthy link, one read that takes over 100 ms does that.
+Last it waits for a drain it began to end, bounded by its own deadline (`intakeTuning.drainWait`, nats.go's `DefaultDrainTimeout`) and the stop's context, and cut short when the bus reads the connection as down, checked every 10 ms while it waits.
+Taking the client's next connection-event channel is still bounded separately by `bus.ConnLockWait` (`callNATS`), since a call of the client's can hold its lock while it waits for nats.go's; a take that does not answer also cuts the wait short.
+Cut short, it unsubscribes, with an ERROR line, and what nats.go had buffered for the subscription is not handed back and waits for the take-over.
 Once the stop's drain has ended, or it has unsubscribed, no hand-back of that subscription begins any more (`intakeDelivery.seal`):
 an unsubscribe does not wait for a subscription callback that is still running, and a callback handing back a message the client had buffered is either admitted and counted before the run loop decides to release the hold, which then waits for it, or withholds its hand-back (`intakeDelivery.admitHandBack`).
 The run loop then releases the durable's hold once its hand-backs have reached the server, so a standby takes it over at once rather than at the hold's lapse.
@@ -4969,7 +4992,7 @@ A plain `create index` inside the runner's transaction, it holds `SHARE` on `ask
 the build waits out a write of a follower already open and holds off a new one for that moment, while reads are not held, and the table is small.
 One index on an existing column refuses no row and rewrites none.
 
-Migration `20261101182426_asks_issue_key` creates `asks_issue_key` on `asks (issue_key)`, for the read of every ask of one issue that `GET /api/v1/issues/{key}/asks` makes with no state filter (`api/asks.go` `listIssueAsksQueryAll`) and for the reference closure's read of an issue's asks.
+Migration `20261101182426_asks_issue_key` creates `asks_issue_key` on `asks (issue_key)`, for the read of every ask of one issue that `GET /api/v1/issues/{key}/asks` makes with no state filter (`api/asks.go` `readerIssueAsksQueryAll`) and for the reference closure's read of an issue's asks.
 No index served either: `asks_open` (`0001`) is partial on `state = 'open'`, which a read asking for every state cannot use, and every other index of `asks` is keyed on something else, so both scanned the table.
 The read orders by `created_at, id` within the issue, so `(issue_key, created_at, id)` would be strictly better
 — the index would answer the order too and leave the plan no sort
@@ -4987,7 +5010,7 @@ A plain `create index` inside the runner's transaction, it holds `SHARE` on `mes
 message writes wait, reads do not, and on 2026-10-30 `messages` held 5,810 rows and 20 MiB.
 
 Migration `20261101182440_drop_asks_open_artifact` drops `asks_open_artifact`, `asks (artifact_id) where state = 'open' and artifact_id is not null` (`0009`).
-It was built for the one read that lists a document's open asks (`api/asks.go` `listArtifactAsksQueryOpen`), and that read uses `asks_artifact_id` (`0032`) instead, which a plan test holds it to;
+It was built for the one read that lists a document's open asks (`api/asks.go` `readerArtifactAsksQueryOpen`), and that read uses `asks_artifact_id` (`0032`) instead, which a plan test holds it to;
 the index audit of 2026-10-25 found `asks_open_artifact` unused from 2026-10-16 to 2026-10-25.
 An index nothing reads is write cost on every ask that opens, closes or changes its document, and one more plan for the planner to cost on every read of `asks`.
 The drop is a contracting change, and the expand-then-contract rule does not hold it to the next release:
@@ -5090,6 +5113,13 @@ They run inside the app's startup allowance of 30 minutes, 180 startup probes 10
 On the table census of 2026-11-28, `refs` held 991,424 rows and `block_refs` 1,303,188; that census gives no count for `ask_block_refs`, `comment_block_refs` or `message_block_refs`, and no build of the five indexes was timed on production's tables.
 Each build reads its table twice and sorts only the rows whose `to_kind` is a block kind.
 To keep that work off the boot, an operator builds the five indexes before the deploy, running each migration's `create index concurrently if not exists` statement by hand outside a transaction against the production database; each migration's `if not exists` then finds a valid index of its name on its table, builds nothing, and records its version.
+
+Migration `20261217112819_server_process_rank_lock_order` creates `server_process_rank_lock_order`, keyed by the process's `instance`, with `rank_lock_order bigint not null`, which this build registers as 1 ("Two builds at once", above).
+Admission writes it in the same statement as `server_processes`; deregistration and prune delete both in one statement.
+The table has no foreign key, default or backfill, so the migration reads and locks no existing table.
+
+Migrations `20261217112820_issues_rank_order` and `20261217112821_issues_project_rank_order` build `issues_rank_order` on `issues (rank, created_at, key collate "C")` and `issues_project_rank_order` on `issues (project_key, rank, created_at, key collate "C")`, the one board order across every project and within one project, `concurrently` and recovered from a failed build as `20261117100010` is; each `.down.sql` drops its index `concurrently`.
+A page of `GET /api/v1/issues?order=rank` or `GET /api/v2/issues?sort=rank` reads one of them in order to the page's limit, where it sorted every issue before; `issues_project_rank` (`project_key, rank`) stays for the readers that use it.
 
 Migration `20261117100015_events_session_titles` creates `events_session_title`, the function and the constraint trigger `after insert on events`, `deferrable initially deferred`, that writes each titled event of a session actor into `20261117100008`'s table under `on conflict (session_id) do update … where excluded.titled_at > session_titles.titled_at`.
 So the newest titled event keeps the title, and an event that carries no title takes none away.
@@ -6758,7 +6788,7 @@ A tab of an issue that is a view of the issue, as the dashboard's pages file (`p
 The name of a typed block's `block[]` attribute is an edge kind too:
 each block the attribute points at is an edge of that kind from the typed block (migration `20261101144855`, Database migrations above).
 `GET /api/v1/references?to=<ref>` lists everything that points at a node and `?from=<ref>` everything it points to, cross-project.
-A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/visibility.go`, names the kinds it knows).
+A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (per-kind `declareNodeKind` declarations in `refs` name the kinds it knows; `refs/visibility.go` holds final initialization and lookup).
 The migration refuses to run when an ask or comment anchor carries a non-uuid `artifact_id`.
 
 Each block of a document is a node of the graph too (migration `0121`).
@@ -6855,13 +6885,32 @@ for an ask or comment written on a document the version its anchor names, for a 
 and `state` and `visibility`, the node's state (`live`, `gone`, `proposed`, `settled` or `overtaken`) and who reads it (`project`, or `author` for a node reserved for its author, which its author alone reads), as the node and tuple store holds them, and `live` and `project` for a node the store holds no row of.
 A reply that names a block is part of that block.
 A fact Dispatch never recorded is `[]` for an actor list and `null` for a time, a parent or a version, and `state` and `visibility` always hold a value:
-a component's makers are never recorded and its times only from this release on, a document block's maker, and a block ask's version, are known only when the block is in the document's first version or Dispatch indexed the version before the one that first held it, and a comment block's making time is not known for a block found at the first indexing of a comment already edited by then (each kind's loader, which `nodeRegistry` in `refs/visibility.go` names, reads its sources).
+a component's makers are never recorded and its times only from this release on, a document block's maker, and a block ask's version, are known only when the block is in the document's first version or Dispatch indexed the version before the one that first held it, and a comment block's making time is not known for a block found at the first indexing of a comment already edited by then (each kind's loader, named by its `declareNodeKind` declaration beside the loader in `refs`, reads its sources).
 A session's facts are the ones its row in the node and tuple store records: its maker and its making time, with `changed_by` and `changed_at` equal to them, since the store records no later change, and no parent (`loadStoreNodes`, `refs/graph.go`).
 A node's `kind` is one of the kinds a read of the graph answers, the kinds the server's read registry holds a loader for (`refs.ResolvableKinds`), and the OpenAPI document closes `GraphNode.kind` over them, so a reader that meets a kind it does not know, a newer build's, skips that node.
 The registry's `supertag` and `attribute`, the block schema's nodes, have a predicate and no loader, so no answer carries a node of either kind and the enum leaves them out.
 Migrations `0130`-`0134` (Database migrations above) add what the facts read:
 the version current when an unanchored comment or ask is written on a document, recorded at insert and filled for the rows already stored, and `component_facts`, which every import keeps.
 `dispatch read` prints the facts of the node it reads on a `Node:` line, before `Referenced by:`.
+
+### The document a text resolves against
+
+A `#id` in the text of a comment, an ask or a message names a question block of one document, which `refs.ScopeOf` decides for each reader: the document the text names itself, else up its reply chain, else its issue's spec, as far as that reader may see each step.
+Every HTTP read that gives a page such a text names that document beside it, for the caller, as `question_document`: the document's id, or `null` where the text resolves against no document for the caller.
+Each nested text carries its own: a reply, the block a reply answers (`reply_block.question_document`, the scope of the item that holds the block), a graph node's `parent`, a search hit, a person's node, and each candidate of an `ID_AMBIGUOUS` refusal.
+The batched names read, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets`, names no document: a page draws each member's name with no text source.
+An entry of `GET /api/v1/issues/{key}/decisions` names it for the ask its `node` names, whose question, options and answer it holds, and an answered ask's row of that read's `decisions` member and of the `items` of `GET /api/v2/issues/{key}/decisions`, whose `text` and `heading` are the ask's question, names its entry's; a decision's entry and its row, a block of the document it stands in (`document`), name none, as no reading under the entry does.
+An event of a post on `GET /api/v1/issues/{key}/events`, `GET /api/v1/artifacts/{id}/events` and their `/api/v2` forms carries the member at its top level for the post its payload's `id` names, and a comment's event that quotes the question of the ask it replies to carries `ask_question_document` for that ask, whose document may differ from the comment's;
+both are read at every read, so an event stored before this member existed is named as one stored after, and neither is stored in a payload or carried by the live feed, whose frames every subscriber shares.
+On these reader-specific text reads, an answer without the member is an older server's, from which a page falls back to asking the text's source.
+Each read names the document in a statement it already sends (`refs.ScopeColumn`, `refs.ScopeColumnByKind`), so no read sends a statement or makes a round trip more for it.
+
+A kept comment list (`GET /api/v1/issues/{key}/comments`, `GET /api/v1/artifacts/{id}/comments` and their `/api/v2` pages) and a kept page of an issue's events are each one caller's own:
+the ETag hashes the caller's credential (`refs.VisibilityArg`) beside the list's watermark, or, for a page of events, the evidence of every input of each listed text's document, read in the validator's own statement (`refs.ScopeEvidenceByKind`): each comment of its reply chain, an intermediate reply its caller may not see included, the document it names, the ask it replies to, its issue's spec, and the newest visibility record of each of those nodes.
+A comment list's watermark moves with every write of those inputs: the store's triggers mark each comment whose document the write decides (migration `20261218021151_comment_list_scope_marks`), so the validator of a list and of each page of it reads no comment, and a `304` costs the same at any length.
+So an ETag one reader was given is answered neither `304` nor the bytes kept for that reader when another sends it, and a visibility change written with no event still moves the ETag.
+The rows a process keeps between builds of a comment list are no one reader's: each build reads again the comments marked since the kept list, and each kept row whose documents another reader may read otherwise (`refs.CommentScopesReaderBound`) that a build for another reader made, so a row is answered to a reader only once that reader's document for it has been read, and nothing else is read for its document.
+At a past time a page reads its rows as they stood and each document's visibility as it stands now (`asof.CutReadTables`).
 
 ## Search
 
@@ -7735,13 +7784,13 @@ Dispatch writes one line per served request, always, with no setting to turn it 
 It is written at INFO when the request ends, through the process's own logger:
 
 ```
-time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token
+time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token
 ```
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line, so the fault shows under its own route as when that read is sent alone (`accesslog.Member`).
 Its `route` is the single read's pattern and its `path` the read's path without its query, its `status`, `elapsed_ms` and `bytes` are the member's, and `member_of` names the read of several's route.
 Its caller, host and addresses are the request's.
-It carries no `db_ms`, `db_calls`, `db_wait_ms` or `roster_wait_ms`: the request's own line counts the member's store time.
+It carries no `db_ms`, `db_calls`, `db_wait_ms`, `roster_wait_ms` or `github_calls`: the request's own line counts the member's store time and its requests to GitHub.
 A member answered below `500` writes no line, and nor does a member of a request its client closed.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
 
@@ -7850,6 +7899,15 @@ Each item below names a field of the line, then what it holds.
   The milliseconds the request spent reading the listener's session list for a `route_status` or an agents list (`readRouteRoster`): its read of the stored copy every process shares, and any wait for a fetch from the listener when that copy is older than 5 s.
   `0` when the request read no roster, as a list with no routed issue does.
   The read of the stored copy is a statement, so its time is in `db_ms` and `db_calls` too.
+
+- `github_calls`
+
+  How many requests the request sent to GitHub on its own context, through each of Dispatch's GitHub clients (`accesslog.GitHubTransport`): the App's REST and GraphQL calls, its installation lookups and token mints, the web app's GitHub reads (`/api/github/rest/`), and the account link's code exchange, refresh, `/user` read and revocation.
+  A redirect the client follows is two requests, and a revalidation GitHub answers `304` is one; an answer a client serves from its cache, and a request a rate limit holds before it is sent, count none.
+  A cached lookup's shared fetch counts on the line of the request that started it, and on none of those that wait on it, while that request still waits on it.
+  The fetch runs on after that request stops waiting, its client gone or its deadline passed, and a request it sends once that request's line is written counts on no line.
+  The download of an artifact from the storage GitHub redirects to is no request to GitHub, and counts none.
+  `0` when the request sent none; work Dispatch runs on a context of its own adds nothing (`accesslog.Timing` lists it).
 
 - `credential`
 
@@ -8778,7 +8836,9 @@ go test -tags memory -count=1 -timeout 60m ./cmd/dispatch        # resident memo
 go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, one database
 bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
+bash scripts/build-dispatch-build.sh --commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461 --out "$TMPDIR/dispatch-rank-first"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
+  DISPATCH_RANK_FIRST_BUILD="$TMPDIR/dispatch-rank-first" \
   go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
 ```
 

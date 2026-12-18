@@ -35,7 +35,9 @@ var commentListWarm = commentListWarmPlan{active: 7 * 24 * time.Hour, minComment
 // plan.minComments comments, the largest first, up to plan.lists of them, while the kept lists
 // hold less than three quarters of their bound. After each build it waits as long as the build
 // took, so it holds at most half of one connection. It builds what a read would build
-// (commentListAnswer), so the next read of the list builds from the kept one. It waits and reads
+// (commentListAnswer), so the next read of the list builds from the kept one. No request names a
+// reader here, so it builds as everyReader: the first read of each reader builds again only the
+// rows whose documents another reader may read otherwise (updateCommentList). It waits and reads
 // the time on the server's clock. It stops when ctx ends; a list it could not build is logged and
 // left to its first read.
 //
@@ -75,7 +77,7 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 		owner := issueOwner(key)
 		basis, err := s.readCommentListBasis(ctx, owner)
 		if err == nil {
-			_, err = s.commentListAnswer(ctx, owner, "", key, true, basis)
+			_, err = s.commentListAnswer(ctx, everyReader, owner, "", key, true, basis)
 		}
 		if ctx.Err() != nil {
 			return

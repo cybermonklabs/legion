@@ -6,6 +6,7 @@ import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldChoice, heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import {
@@ -40,7 +41,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
-import { Timestamp } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsSubmitButton } from "./classes";
@@ -200,7 +200,7 @@ function TokenScopeChoices<Id extends DispatchTokenScope>({
             />
             {scope.label}
           </label>
-          <p className={`mt-0.5 max-w-xs text-xs ${textMutedOnSurface}`}>{scope.allows}</p>
+          <p className={`mt-0.5 text-xs ${textMutedOnSurface}`}>{scope.allows}</p>
         </div>
       ))}
     </div>

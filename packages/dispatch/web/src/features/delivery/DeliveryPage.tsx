@@ -6,9 +6,9 @@ import { isDeliveryNotConfigured } from "../../api/client";
 import { queryString } from "../../api/paths";
 import { deliveryMeasuresQuery, deliveryTimelineQuery } from "../../api/queries";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
@@ -852,7 +852,7 @@ export function DeliveryPage(): ReactNode {
       </header>
 
       {notConfigured ? (
-        <section aria-labelledby="delivery-setup-heading" className="max-w-4xl">
+        <section aria-labelledby="delivery-setup-heading">
           <h2
             className={`text-base font-semibold ${textPrimaryOnCanvas}`}
             id="delivery-setup-heading"

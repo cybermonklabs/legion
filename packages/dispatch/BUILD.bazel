@@ -26,6 +26,7 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 _LANE_LABELS = [
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
     "//packages/proof-editor:srcs",
@@ -363,14 +364,18 @@ bun_script_test(
 # The guidance group finds citations in every tracked file; the names group
 # (web/scripts/census/groups/names.ts) reads the imports of every tracked file and greps them all
 # for the package's old name, since a file anywhere in the repository can break two of its rules;
-# the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
-# as the native census does, with the install, whose typescript the names group parses imports
-# with, in this test's private copy.
+# the scripts group reads workflows, guides and both packages; the list-parts group reads the
+# tracked production sources of web/src and the one list table (web/src/components/list/parts.json),
+# and refuses a second drawing of a list part. Keep the whole tree and its index, as the native
+# census does, with the install, whose typescript the names and list-parts groups parse with, in
+# this test's private copy.
 bun_script_test(
     name = "census_structure",
     bun_args = [
         "--group",
         "guidance",
+        "--group",
+        "list-parts",
         "--group",
         "names",
         "--group",
@@ -379,6 +384,24 @@ bun_script_test(
     data = ["//:tree"],
     git_index = True,
     script = "census:structure",
+)
+
+# The design rules (`bun run census:ui`, web/scripts/census/groups/design.ts) over the tracked
+# source of web/src and packages/proof-editor/src, compiled against web/src/styles.css with the
+# install's Tailwind: a finding outside the pending list fails. Its data is what the run reads, so
+# a change elsewhere reuses its result.
+bun_script_test(
+    name = "census_design",
+    data = glob([
+        "web/scripts/census/**",
+        "web/design-pending/**",
+        "web/src/**",
+    ]) + [
+        "//packages/design:srcs",
+        "//packages/proof-editor:srcs",
+    ],
+    git_index = True,
+    script = "census:ui",
 )
 
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
@@ -1341,7 +1364,8 @@ filegroup(
         "scripts/shell-quote.ts",
         "tsconfig.json",
         "//packages/proof-editor:srcs",
-        # The harness takes its port keepers' socket root from @legion/test-fixtures/socket-root.
+        # The harness takes its port keepers' socket root from @legion/test-fixtures/socket-root,
+        # and a Firefox launch its profile's directory from @legion/test-fixtures/memory-root.
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],
@@ -1378,6 +1402,15 @@ filegroup(
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = ["web/src/features/agent-view/renderable-frame.ts"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The Codex release and install the Codex leg sources from beside it, which
+# scripts/e2e/envoy-session-delivery.sh sources too and the scan of the e2e scripts
+# (scripts/e2e/lib/source-scan.ts) reads through it, for //scripts/e2e/lib:bun_test.
+filegroup(
+    name = "reads_scripts_e2e_lib_shell",
+    srcs = ["e2e/acceptance/outside-agent-codex-install.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 

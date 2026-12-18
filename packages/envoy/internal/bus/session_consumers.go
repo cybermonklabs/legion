@@ -416,6 +416,12 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.drainBegun = observe
 }
 
+// SetAckWait makes every consumer this handle creates or updates use wait for its acknowledgement
+// window, in place of SessionConsumerAckWait. It is a seam for tests that keep automatic
+// redelivery beyond their deadline; nothing else sets it. It is set once, before the handle
+// creates or updates any consumer; nothing reads the field while it is written.
+func (s *SessionConsumers) SetAckWait(wait time.Duration) { s.ackWait = wait }
+
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its
 // session's messages before one is acked, in place of SessionConsumerMaxAckPending: an edge
 // listener holds its sessions' frames in flight to what a relay socket buffers for a client
@@ -432,23 +438,21 @@ func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.
 // replacing until ctx ends: a relay frame on a session's DeliverSubject, which the stream does not
 // store, so it travels on the connection the frame's message was pulled and is answered on.
 //
-// A frame whose headers and data together are past the server's max payload is refused before it
-// is sent, as ErrTooLarge naming both sizes: a stored message that fits the limit alone can still
-// make such a frame once the relay adds its headers, and every send of it is refused again. A
-// frame the connection dropped under after the wait is refused as ErrReconnecting (Reconnecting).
+// A frame whose headers and data together are past the server's max payload is refused before the
+// wait for a connection (Client.checkSend), as ErrTooLarge naming its size and the bound
+// (*MessageTooLargeError): a stored message that fits the limit alone can still make such a frame
+// once the relay adds its headers, and every send of it is refused again. nats.go's own refusal,
+// which a frame meets only when the client had not read the bound of the server it reached, is
+// named the same way (Client.refused). A frame the connection dropped under after the wait is
+// refused as ErrReconnecting (Reconnecting).
 func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
+	if err := s.client.checkSend(msg); err != nil {
+		return err
+	}
 	if err := s.client.ensureConnWithContext(ctx); err != nil {
 		return err
 	}
-	conn := s.client.Connection()
-	err := conn.PublishMsg(msg)
-	if errors.Is(err, nats.ErrMaxPayload) {
-		// nats.go weighs the headers and the data against the limit; Size counts the subject
-		// and the reply too.
-		return fmt.Errorf("%w: a frame of %d bytes, headers included, against the server's max payload of %d bytes",
-			ErrTooLarge, msg.Size()-len(msg.Subject)-len(msg.Reply), conn.MaxPayload())
-	}
-	return Reconnecting(err)
+	return s.client.refused(s.client.Connection().PublishMsg(msg), msg)
 }
 
 // NewInbox names a new inbox on the connection, under its inbox prefix (WithInboxPrefix): the
@@ -505,8 +509,7 @@ type SessionConsumerStart struct {
 	// acked for days is recreated from AckFloor+1 and not from StartSeq (the listener restores a
 	// consumer a delete took, sessionDelivery.deleteConsumer). A restart that keeps the consumer
 	// it found (RestartAtFloor's keepAtFloor, KeepListed) answers the sequence after that floor as
-	// StartSeq, so there too AckFloor is StartSeq-1. Every start a relay runs from carries it
-	// (cmd/listener relayPassedSet.prune).
+	// StartSeq, so there too AckFloor is StartSeq-1.
 	AckFloor uint64
 }
 
@@ -761,7 +764,10 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		// certain once the delete lands, so it is reported then, before the create: a create that
 		// fails leaves the next call to create the consumer at the pending start with the filter
 		// it is given, and that call reads no deleted consumer to count against.
-		passedOver = s.passedOverBy(ctx, name, info, filters, startSeq)
+		passedOver, err = s.passedOverBy(ctx, name, info, filters, startSeq)
+		if err != nil {
+			return SessionConsumerStart{}, err
+		}
 		s.setPendingStart(name, startSeq)
 		if err := s.delete(ctx, name); err != nil {
 			// A delete with no answer may have landed: it is read back, and the loss reported
@@ -1404,7 +1410,10 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 	}
 	// nats-server goes on from the consumer's position with the new filters, so a message the
 	// consumer has not delivered on a subject they drop is never delivered.
-	passedOver := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
+	passedOver, err := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
+	if err != nil {
+		return false, err
+	}
 	if _, err := s.upsert(ctx, name, next, "update"); err != nil {
 		return false, err
 	}
@@ -1492,10 +1501,11 @@ func (s *SessionConsumers) reportUnansweredDelete(ctx context.Context, sessionID
 // from stream sequence from on, read on the subject itself (pendingOn), so the count is that
 // subject's own whatever the new filter adds or keeps. A subject a new one contains, as
 // notifications.team.foo replaced by notifications.team.>, passes nothing over, and a subject
-// with no message waiting on it is left out. It reads nothing when no narrowed hook is set.
-func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *jetstream.ConsumerInfo, filters []string, from uint64) map[string]uint64 {
+// with no message waiting on it is left out. A connection loss returns no counts, so the caller
+// retries before it changes the filter. It reads nothing when no narrowed hook is set.
+func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *jetstream.ConsumerInfo, filters []string, from uint64) (map[string]uint64, error) {
 	if s.narrowed == nil {
-		return nil
+		return nil, nil
 	}
 	var dropped []string
 	for _, subject := range append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject) {
@@ -1505,11 +1515,15 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 	}
 	passedOver := map[string]uint64{}
 	for _, subject := range dropped {
-		if pending := s.pendingOn(ctx, name, subject, from); pending > 0 {
+		pending, err := s.pendingOn(ctx, name, subject, from)
+		if err != nil {
+			return nil, err
+		}
+		if pending > 0 {
 			passedOver[subject] = pending
 		}
 	}
-	return passedOver
+	return passedOver, nil
 }
 
 // passedOverConsumerPrefix begins the name of the consumer pendingOn counts through, in place of
@@ -1519,9 +1533,10 @@ const passedOverConsumerPrefix = "p-"
 
 // pendingOn is how many messages the stream holds on subject from stream sequence from on: it
 // creates a consumer of its own on the stream, filtering on subject alone and starting at from,
-// reads the count the server answers it has to deliver (NumPending), and deletes it. A count that
-// cannot be read is logged and answered as 0, so the change of the filter it was read for goes on.
-func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) uint64 {
+// reads the count the server answers it has to deliver (NumPending), and deletes it. A connection
+// loss is returned for the caller's unlocked retry; any other failure is logged and answered as 0,
+// so the filter change goes on.
+func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) (uint64, error) {
 	counter := passedOverConsumerPrefix + strings.TrimPrefix(name, sessionConsumerPrefix)
 	info, err := s.upsert(ctx, counter, jetstream.ConsumerConfig{
 		Name:              counter,
@@ -1534,15 +1549,18 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, 
 		Replicas:          1,
 	}, "create")
 	if err != nil {
+		if errors.Is(err, ErrRequestLostWithConnection) {
+			return 0, err
+		}
 		s.logger.Warn("bus: the messages a session consumer's filter change passes over on a subject could not be counted",
 			slog.String("consumer", name), slog.String("subject", subject), slog.String("error", err.Error()))
-		return 0
+		return 0, nil
 	}
 	if err := s.delete(ctx, counter); err != nil {
 		s.logger.Warn("bus: the consumer that counted a subject's messages was not deleted; the server removes it once it is idle",
 			slog.String("consumer", counter), slog.String("error", err.Error()))
 	}
-	return info.NumPending
+	return info.NumPending, nil
 }
 
 // updated is the correction of current, a session consumer's configuration as the server answers

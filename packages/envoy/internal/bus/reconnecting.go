@@ -184,13 +184,16 @@ func alreadyWatched(ctx context.Context) bool {
 // fails reports the connection reconnecting again while the call's send waits for nats.go's lock,
 // which nats.go holds through the attempt (nats.go@v1.55.0 nats.go:3554-3587). Either answer comes
 // without the call's own bound; the loss says the request may have been sent, though nothing was,
-// and its caller answers it as it answers any loss. A connection nothing follows yet, as for the
-// first watched call after the client connects or after it dialled a replacement for a closed
-// connection, gives the caller's goroutine no life to take, and following the connection waits
-// for nats.go's connection lock (lifeOf). So the call's own goroutine follows it and takes its
-// life right before the send, and hands that life to the goroutine that reads the watch, which
-// waits for it: until the call has taken it, the call has sent nothing, and the caller's wait is
-// still bounded by ctx. A call on a connection nats.go has closed takes no life, since no report of
+// and its caller answers it as it answers any loss. A client follows each connection it installs
+// (followStatus), but a call can come before that follow has registered the connection's life
+// (lifeOf): the install of a background dial follows its connection on a goroutine of its own, and
+// the install of a replacement for a closed connection follows it only once the replacement is
+// already the client's connection, within its caller's context, which can end first. A connection
+// nothing follows gives the caller's goroutine no life to take, and following it waits for
+// nats.go's connection lock (lifeOf). So the call's own goroutine follows it and takes its life
+// right before the send, and hands that life to the goroutine that reads the watch, which waits
+// for it: until the call has taken it, the call has sent nothing, and the caller's wait is still
+// bounded by ctx. A call on a connection nats.go has closed takes no life, since no report of
 // nats.go's ends a closed connection's life: while the client still serves with that connection,
 // the watch follows it as watchOwnedConnection reads it, and nats.go's answer for the close is the
 // loss (closedUnder); a connection the client has replaced is owned by no client, and a call on it
@@ -573,10 +576,11 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // confirmPublished), a window request's read before its send, which its own deadline bounds
 // (window.observeToSend), a request's read of the connection it watches for a loss and its
 // registration of that connection's status listener (watchConnectionWithin: requestConfirmed,
-// RequestCore, RequestOnConnection), the read that names a request's error (namedOn), and the read
-// of the connection's advertised max payload (advertisedMaxPayload) by a publish before its send
-// (checkEnvelopePayload) and by the early check of an envelope past the cached limit
-// (TooLargeToPublish).
+// RequestCore, RequestOnConnection), and the read that names a request's error (namedOn). The read
+// of the installed connection's max payload (readPayloadLimit) takes the same rule, but no caller's
+// ctx bounds it: payloadLimit makes it under context.Background(), which readPayloadLimit bounds by
+// ConnLockWait, so every size check (checkSend, TooLargeToPublish) answers within that wait
+// whatever is left of its caller's ctx.
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after

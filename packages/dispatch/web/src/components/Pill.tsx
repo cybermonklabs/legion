@@ -1,4 +1,11 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type HTMLAttributes,
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { ArtifactApproval } from "../api/types";
 import {
@@ -11,7 +18,6 @@ import {
   pageStatusDoneText,
   pageWaitingChip,
   statusPill,
-  statusPillDot,
   surfaceMutedStrongBg,
 } from "../theme/classes";
 import {
@@ -119,15 +125,16 @@ export function Pill({
   children,
   className,
   tone = "label",
-}: {
+  ...attributes
+}: HTMLAttributes<HTMLSpanElement> & {
   children: ReactNode;
-  className?: string;
   tone?: PillTone;
 }): ReactNode {
   const page = usePageWords();
   const { ref, wrapped } = usePillWrapped(page !== null);
   return (
     <span
+      {...attributes}
       className={`${pillClassName(tone, page !== null, page !== null, wrapped)} ${className ?? ""}`}
       ref={ref}
     >
@@ -139,23 +146,13 @@ export function Pill({
 export function LabelPill({
   children,
   selected = false,
-}: {
+  ...attributes
+}: HTMLAttributes<HTMLSpanElement> & {
   children: ReactNode;
   selected?: boolean;
 }): ReactNode {
-  return <Pill tone={selected ? "selected-label" : "label"}>{children}</Pill>;
-}
-
-export function StatusPill({ children }: { children: ReactNode }): ReactNode {
-  const page = usePageWords();
   return (
-    <Pill className="gap-1.5 font-semibold tracking-wide uppercase" tone="status">
-      {/* Inside `NoTooltips` the dot is the page's quiet grey, as neutral there as `main`'s
-          slate is here: it names no state, the word beside it does. */}
-      <span
-        aria-hidden="true"
-        className={`size-1.5 rounded-full ${page === null ? statusPillDot : "bg-page-quiet"}`}
-      />
+    <Pill {...attributes} tone={selected ? "selected-label" : "label"}>
       {children}
     </Pill>
   );

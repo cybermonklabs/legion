@@ -171,15 +171,16 @@ type Deps struct {
 	Logger *slog.Logger
 	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
 	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
-	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
-	// compaction commits on a transaction of its own, on the compaction pool, which no caller's
-	// rollback reaches, so a caller that must write nothing sets it: cmd/dispatch's decisions step
-	// under --dry-run, whose own transactions roll back, and whose step refuses a dry run through a
-	// service that schedules compaction (ErrDryRunSchedulesCompaction). A room's close and a
-	// compaction sweep the caller runs still compact (servicePersistenceAdapter.Compact,
-	// RunCompactionSweep), so such a caller holds no room and runs no sweep: the dry run forks each
-	// document it writes from the store (coldFork).
-	// kept for one release: decisions-step
+	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction).
+	// The queue's check of a document and its compaction run on the compaction pool, the
+	// compaction on a transaction of its own, which no caller's rollback reaches. Two callers set
+	// it: cmd/dispatch's decisions step under --dry-run, which must write nothing, whose own
+	// transactions roll back, and whose step refuses a dry run through a service that schedules
+	// compaction (ErrDryRunSchedulesCompaction); and the api package's text-read cost test, whose
+	// counted server must send no statement of its own on its store while a read is counted. A
+	// room's close and a compaction sweep the caller runs still compact
+	// (servicePersistenceAdapter.Compact, RunCompactionSweep), so the dry run holds no room and
+	// runs no sweep: it forks each document it writes from the store (coldFork).
 	NoCompactionQueue bool
 }
 
@@ -1251,7 +1252,6 @@ func New(deps Deps) *Service {
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
 	// returns at its next take, and every note after finds the queue shut.
-	// kept for one release: decisions-step
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}
@@ -3937,14 +3937,18 @@ func (s *Service) failRoom(room string, cause error) {
 }
 
 // failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
-// (evictFailed), which closes the room's sockets. It logs the failure and its cause once,
-// whichever of its callers made it; some of them log a cause of their own first, as livewrite.go
-// and the settlement retry above do.
+// (evictFailed), which closes the room's sockets. It logs the failure once, whichever of its
+// callers made it, naming its cause by class alone (roomFailureClass), with a database answer's
+// SQLSTATE code (roomFailureSQLState): a cause's message can quote the document, an update or a
+// credential. The room keeps the cause itself (state.failed), which every refusal of the failed
+// room wraps (failureLocked). Some callers log an error of their own, with its message, before
+// they fail the room with it, as the publish of a committed live write (publishLiveWrite) and the
+// settlement retry above do.
 func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	if state.failed != nil {
 		return
 	}
-	s.log().Warn("dispatch: a document room failed", "room", room, "error", LoggedError(cause))
+	s.log().Warn("dispatch: a document room failed", "room", room, "error", roomFailureClass(cause), roomFailureSQLState(cause))
 	state.failed = cause
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
@@ -4006,9 +4010,10 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		// A room that stays failed is otherwise visible only in its callers' 503s, which
 		// reach no server log at all: the refusal is what the server knows about the
-		// failure, so it names the room and the cause it refused for.
+		// failure, so it names the room and the class of the cause it refused for
+		// (roomFailureClass), as the room's failure did.
 		s.log().Warn("dispatch: refuse a transaction's operation on a failed document room",
-			"room", room, "error", LoggedError(failure))
+			"room", room, "error", roomFailureClass(failure), roomFailureSQLState(failure))
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}
 	if ctx.Value(withoutRecoveryWait{}) != nil {

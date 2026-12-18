@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -17,17 +18,20 @@ const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
 //go:embed routes-2026-10-26-1719Z.txt
 var defaultRouteMixText string
 
-// route is one GET of a route-mix file:
+// route is one read of a route-mix file:
 //
-//	<weight> <caller> <identity: person|agent> GET <path template>
+//	<weight> <caller> <identity: person|agent> <GET|GET-IF> <path template>
 //
-// Its name in summaries and tables is "<caller> GET <template>".
+// Its name in summaries and tables is "<caller> <method> <template>", so a GET-IF route and the
+// GET route of the same template are two routes. A GET-IF route is a conditional read: it sends
+// the ETag of its reader's previous answer at the rendered URL as If-None-Match (sendRoute).
 type route struct {
-	Name     string
-	Weight   float64
-	Caller   string
-	Person   bool
-	Template string
+	Name        string
+	Weight      float64
+	Caller      string
+	Person      bool
+	Conditional bool
+	Template    string
 	// holes are the template's placeholders, in the order it uses them, and need what the route
 	// needs of the proposal it lands on under a loop seed (loopPlaceholders). A route that uses
 	// no loop placeholder needs loopNeedAny, which every proposal serves.
@@ -131,9 +135,10 @@ func loadRouteMix(path string) (routeMix, error) {
 }
 
 // parseRouteMix reads a route-mix file. Blank lines and lines starting with # are skipped. A
-// method other than GET (writes are the event generator's), a missing or extra field, a weight
-// that is not a positive number, an identity other than person or agent, a template that is not
-// a path, an unknown placeholder and a repeated route are refused with their line number.
+// method other than GET and GET-IF (writes are the event generator's), a missing or extra field,
+// a weight that is not a positive number, an identity other than person or agent, a template
+// that is not a path, an unknown placeholder and a repeated route are refused with their line
+// number.
 func parseRouteMix(source, text string) (routeMix, error) {
 	m := routeMix{Source: source}
 	seen := map[string]int{}
@@ -148,7 +153,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		}
 		f := strings.Fields(line)
 		if len(f) != 5 {
-			return fail("has %d fields, want 5: <weight> <caller> <person|agent> GET <path template>", len(f))
+			return fail("has %d fields, want 5: <weight> <caller> <person|agent> <GET|GET-IF> <path template>", len(f))
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
 		if err != nil || !finite(w) || w <= 0 {
@@ -162,8 +167,8 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		default:
 			return fail("identity %q is neither person nor agent", f[2])
 		}
-		if f[3] != "GET" {
-			return fail("method %q is refused: only GET routes are requests (writes are the event generator's)", f[3])
+		if f[3] != http.MethodGet && f[3] != conditionalMethod {
+			return fail("method %q is refused: only GET and %s routes are requests (writes are the event generator's)", f[3], conditionalMethod)
 		}
 		lits, holes, err := checkTemplate(f[4])
 		if err != nil {
@@ -173,8 +178,8 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Person: person,
-			Template: f[4], holes: holes, lits: lits, need: need}
+		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Person: person,
+			Conditional: f[3] == conditionalMethod, Template: f[4], holes: holes, lits: lits, need: need}
 		if first, dup := seen[r.Name]; dup {
 			return fail("repeats route %q of line %d", r.Name, first)
 		}
