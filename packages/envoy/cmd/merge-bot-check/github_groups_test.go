@@ -199,6 +199,9 @@ func TestGithubGroupsChecksEachRule(t *testing.T) {
 		{name: "a failure of another App after a stop", fixture: "refused-merge", plant: func(r *githubGroupsRecord) { r.Group.Stops[0].App.ID = 15368 }, says: "#3: the bot's merge-bot success stands"},
 		{name: "a stop posted on another head", fixture: "refused-merge", plant: func(r *githubGroupsRecord) { r.Group.Stops[0].HeadSHA = other }, says: "#3: the bot's merge-bot success stands"},
 		{name: "a stop posted as success", fixture: "refused-merge", plant: func(r *githubGroupsRecord) { r.Group.Stops[0].Conclusion = "success" }, says: "#3: the bot's merge-bot success stands"},
+		// A stop of any fail class (cievidence) blocks the required check as failure does.
+		{name: "a stop posted as timed_out sets the success back", fixture: "refused-merge", plant: func(r *githubGroupsRecord) { r.Group.Stops[0].Conclusion = "timed_out" }, says: "#3: GitHub answered its merge 405", not: "#3: the bot's merge-bot success stands"},
+		{name: "a stop posted as neutral leaves the success standing", fixture: "refused-merge", plant: func(r *githubGroupsRecord) { r.Group.Stops[0].Conclusion = "neutral" }, says: "#3: the bot's merge-bot success stands"},
 		{name: "a stop of another check", fixture: "refused-merge", plant: func(r *githubGroupsRecord) { r.Group.Stops[0].Name = "ci-ok" }, says: "#3: the bot's merge-bot success stands"},
 		{name: "a stop posted before the success", fixture: "refused-merge", plant: func(r *githubGroupsRecord) {
 			r.Group.Stops[0].CompletedAt = step(r, 3).Post.CompletedAt.Add(-time.Millisecond)
