@@ -69,7 +69,7 @@ bun_test(
 # @legion/test-fixtures.
 bun_test(
     name = "bun_test_worker_tar",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (10 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["worker-tar.test.ts"],
     bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
     data = glob(["testdata/worker-tar/**"]) + [
@@ -122,7 +122,7 @@ bun_script_test(
 # keep
 harness_test(
     name = "gofmt",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (10 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "//.github/scripts:gofmt-check.sh",
     args = ["scripts/e2e/lib"],
     data = glob(["*.go"]) + ["//:go_work"],

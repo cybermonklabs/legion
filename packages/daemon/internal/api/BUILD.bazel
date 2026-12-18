@@ -523,6 +523,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_merge_order_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -544,7 +545,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_census_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 147.6 s
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",

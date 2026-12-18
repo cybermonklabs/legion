@@ -25,6 +25,7 @@ go_binary(
 
 go_test(
     name = "cipher-refgen_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "auth_test.go",
         "codes_test.go",

@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "going_test",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (1 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "answerer_charge_test.go",
         "answerer_test.go",

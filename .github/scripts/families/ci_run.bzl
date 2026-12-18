@@ -40,6 +40,7 @@ def ci_run_targets():
     # captured cold and flaky shapes.
     harness_test(
         name = "leg_evidence_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "leg-evidence.test.sh",
         data = [
             "leg-evidence.sh",
@@ -50,6 +51,7 @@ def ci_run_targets():
 
     harness_test(
         name = "daily_report_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "daily-report.test.sh",
         data = [
             "daily-report.sh",
@@ -85,6 +87,7 @@ def ci_run_targets():
     # over manifests written as the targets job writes them.
     harness_test(
         name = "leg_selection_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "leg_selection.test.sh",
         data = ["leg_selection.py"],
     )
@@ -92,6 +95,7 @@ def ci_run_targets():
     # Job test-arm64: the Postgres service settings and their read-back.
     harness_test(
         name = "postgres_service_settings_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "postgres-service-settings.test.sh",
         data = [
             "fetch-main-history.sh",
@@ -118,6 +122,7 @@ def ci_run_targets():
     # //bazel/go:defs.bzl's go_vet_darwin runs for each set.
     harness_test(
         name = "go_build_tags_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "go-build-tags.test.sh",
         data = [
             "go-vet-tool.sh",
@@ -165,6 +170,7 @@ def ci_run_targets():
     # base, a CI_COMPARISON_KIND of another value, and no base at all each refuse.
     harness_test(
         name = "with_legion_base_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "with-legion-base.test.sh",
         data = [
             "test-lib.sh",
@@ -177,6 +183,7 @@ def ci_run_targets():
     # pgrep stand-ins).
     harness_test(
         name = "fetch_main_history_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "fetch-main-history.test.sh",
         data = [
             "fetch-main-history.sh",
@@ -207,6 +214,7 @@ def ci_run_targets():
     # (LEGION_RUNNER_TOOLS), and no network, so its result is cached (cacheable).
     harness_test(
         name = "disk_watch_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "disk_watch.test.sh",
         data = [
             "disk_watch.py",
@@ -225,6 +233,7 @@ def ci_run_targets():
     # Envoy's go.mod too.
     harness_test(
         name = "go_cache_working_set_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "go-cache-working-set.test.sh",
         data = [
             "go-cache-working-set.sh",
@@ -334,6 +343,7 @@ def ci_run_targets():
     # (--rules) it hands every check, a new one for each run.
     harness_test(
         name = "graph_checks_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "graph-checks.test.sh",
         data = [
             "graph-checks.sh",
@@ -344,6 +354,7 @@ def ci_run_targets():
     # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
     harness_test(
         name = "graph_inputs_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "graph-inputs.test.sh",
         data = [
             "ci-targets/targets.py",

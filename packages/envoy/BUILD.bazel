@@ -1045,7 +1045,7 @@ sh_library(
 # keep
 harness_test(
     name = "merge_window_image_test",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "merge-window-image.test.sh",
     data = ["merge-window-image.sh"],
 )
@@ -1060,7 +1060,7 @@ harness_test(
 # keep
 step_test(
     name = "smoke_image",
-    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "docker",
         "buildx",
@@ -1116,7 +1116,7 @@ step_test(
 # keep
 step_test(
     name = "smoke_image_notices",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         "packages/envoy/smoke-image-notices.sh",
@@ -1139,7 +1139,7 @@ step_test(
 # keep
 harness_test(
     name = "smoke_image_notices_test",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "smoke-image-notices.test.sh",
     data = ["smoke-image-notices.sh"],
 )
@@ -1402,7 +1402,7 @@ step_test(
 # keep
 step_test(
     name = "operating_limits_linked",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         ".github/scripts/check-operating-limits-linked.sh",
@@ -1456,7 +1456,7 @@ step_test(
 # keep
 step_test(
     name = "edited_migrations",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (151 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",

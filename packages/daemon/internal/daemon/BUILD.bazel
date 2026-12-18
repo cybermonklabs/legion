@@ -523,7 +523,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group3_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 415.8 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -541,7 +541,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group4_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 347.0 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -559,7 +559,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group5_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 446.4 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -582,7 +582,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 84.6 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -605,7 +605,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 46.8 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -653,7 +653,7 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 221.8 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "daemon_test",
     args = [
         "-test.run",
@@ -710,7 +710,7 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 325.3 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     args = [
         "$(rootpath :daemon_step_models_chain_test_inner)",
         "-test.run",
@@ -764,6 +764,7 @@ with_tools_test(
 # keep
 harness_test(
     name = "step_models_chain_run_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "step-models-chain-run.test.sh",
     data = ["step-models-chain-run.sh"],
 )

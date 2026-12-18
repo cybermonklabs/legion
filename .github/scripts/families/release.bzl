@@ -83,7 +83,7 @@ def release_targets():
     # the network, so the result is reused until an input changes.
     tool_harness_test(
         name = "release_push_test",
-        timeout = "moderate",
+        timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "release-push.test.sh",
         data = [
             "ci-tools.sh",
@@ -112,6 +112,7 @@ def release_targets():
     # cache.
     harness_test(
         name = "release_push_host_keys_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "release-push-host-keys.test.sh",
         data = [
             "release-push.sh",
@@ -124,6 +125,7 @@ def release_targets():
     # Job test-arm64: the release version bump.
     harness_test(
         name = "release_bump_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "release-bump.test.sh",
         data = [
             "release-bump.sh",
@@ -135,6 +137,7 @@ def release_targets():
     # PyYAML.
     tool_harness_test(
         name = "check_changelog_fragments_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-changelog-fragments.test.sh",
         data = [
             "check-changelog-fragments.py",
@@ -310,7 +313,7 @@ def release_targets():
     # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
     harness_test(
         name = "check_legion_release_paths",
-        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 35.3 s
+        timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-legion-release-paths.sh",
         checkout = True,
         data = _RELEASE_PUSH + [

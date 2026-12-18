@@ -117,6 +117,7 @@ def tree_checks_targets():
     # Job test-arm64: the plugin-name check.
     harness_test(
         name = "check_plugin_names_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-plugin-names.test.sh",
         data = [
             "check-plugin-names.sh",
@@ -127,6 +128,7 @@ def tree_checks_targets():
     # Job test-arm64: the kept-for-one-release list check.
     harness_test(
         name = "check_kept_for_one_release_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-kept-for-one-release.test.sh",
         data = [
             "check-kept-for-one-release.sh",
@@ -138,6 +140,7 @@ def tree_checks_targets():
     # app's own TypeScript.
     harness_test(
         name = "check_fireevent_reasons_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-fireevent-reasons.test.sh",
         data = [
             "check-fireevent-reasons.sh",
@@ -150,6 +153,7 @@ def tree_checks_targets():
     # own, and its last over the TypeScript of the Dispatch web app and the proof editor.
     harness_test(
         name = "check_readers_place_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-readers-place.test.sh",
         data = [
             "check-readers-place.sh",
@@ -192,6 +196,7 @@ def tree_checks_targets():
     # Job test-arm64: the private-names sweep.
     harness_test(
         name = "private_names_sweep_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "private-names-sweep.test.sh",
         data = [
             "private-names-sweep.sh",
@@ -202,6 +207,7 @@ def tree_checks_targets():
     # Job test-arm64: the repository path derivation.
     harness_test(
         name = "repo_paths_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "repo-paths.test.sh",
         data = [
             "repo-paths.sh",
@@ -213,6 +219,7 @@ def tree_checks_targets():
     # repositories; a stand-in Squawk).
     harness_test(
         name = "squawk_migrations_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "squawk-migrations.test.sh",
         data = [
             "squawk-migrations.sh",
@@ -224,6 +231,7 @@ def tree_checks_targets():
     # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
     harness_test(
         name = "dispatch_modules_mode_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "dispatch-modules-mode.test.sh",
         data = [
             "dispatch-modules-mode.sh",
@@ -250,12 +258,12 @@ def tree_checks_targets():
             tools = ["pyyaml"],
         )
 
-    # check_ci_images_tree's longest passing run in CI, 2026-12-13 to 18, was 45.5 s, so it
-    # takes moderate; the others' were at most 22.0 s (check_kept_for_one_release), so short.
+    # Every check of the loop keeps main's moderate: this package changed after the measurement,
+    # and no run has passed the current tree (check_ci_images_tree ran up to 45.5 s before it).
     for name, command in _CHECKOUT_CHECKS.items():
         harness_test(
             name = name,
-            timeout = "moderate" if name == "check_ci_images_tree" else None,
+            timeout = "moderate",
             src = command[0],
             args = command[1:],
             checkout = True,
@@ -306,7 +314,7 @@ def tree_checks_targets():
     # install writes into the checkout, and reads every Dockerfile of the tree.
     harness_test(
         name = "check_image_build_inputs",
-        timeout = "moderate",
+        timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-image-build-inputs.sh",
         checkout = True,
         data = ["//:tree"],
@@ -319,6 +327,7 @@ def tree_checks_targets():
     # registry to resolve what the lockfile does not hold: requires-network.
     bun_script_test(
         name = "check_bun_lock",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         command = [
             "bash",
             ".github/scripts/check-bun-lock.sh",
@@ -342,6 +351,7 @@ def tree_checks_targets():
     # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
     harness_test(
         name = "check_daemon_api_contract",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "with-legion-base.sh",
         args = [
             "DAEMON_API_CONTRACT_BASE",

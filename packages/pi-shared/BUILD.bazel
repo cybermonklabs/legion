@@ -50,7 +50,7 @@ bun_test(
 # shorter ends it.
 bun_test(
     name = "bun_test_jj_attribution",
-    timeout = "long",  # main's timeout kept: its rows changed after the measurement (1 added), and no run has passed the current rows
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["src/jj-attribution.test.ts"],
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,

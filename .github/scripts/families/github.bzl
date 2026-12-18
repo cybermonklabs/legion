@@ -47,6 +47,7 @@ def github_targets():
     # Job test-arm64: the reader of the record the harness pool stamps.
     harness_test(
         name = "harness_case_times_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "harness_case_times.test.sh",
         data = [
             "harness_case_times.py",
@@ -58,6 +59,7 @@ def github_targets():
     # what it downloads and hands the reader, and the refusals before the reader runs.
     harness_test(
         name = "ci_ok_browser_rows_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "ci-ok-browser-rows.test.sh",
         data = [
             "ci-ok-browser-rows.sh",
@@ -70,6 +72,7 @@ def github_targets():
     # stand-in merge-bot-check).
     harness_test(
         name = "ci_ok_untouched_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "ci-ok-untouched.test.sh",
         data = [
             "ci-ok-untouched.sh",
@@ -83,6 +86,7 @@ def github_targets():
     # head.
     harness_test(
         name = "quality_report_post_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "quality-report-post.test.sh",
         data = [
             "gh-read.sh",
@@ -96,6 +100,7 @@ def github_targets():
     # conclusion, the marker and conclusion it posts, and the permanent and transient refusals.
     harness_test(
         name = "post_check_run_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "post-check-run.test.sh",
         data = [
             "gh-read.sh",
@@ -111,6 +116,7 @@ def github_targets():
     # (fetch-main-history.sh) made whole.
     harness_test(
         name = "find_pr_payload_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "find-pr-payload.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -126,6 +132,7 @@ def github_targets():
     # (packages/envoy/mergegroupcancel) answers alike over the shared table.
     harness_test(
         name = "merge_group_cancels_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "merge-group-cancels.test.sh",
         data = [
             "merge-group-cancels.sh",
@@ -138,6 +145,7 @@ def github_targets():
     # served through file://, a stand-in gh), and the steps of ci.yaml that run it.
     harness_test(
         name = "group_held_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "group-held.test.sh",
         data = [
             "group-held.sh",
@@ -150,6 +158,7 @@ def github_targets():
     # histories.
     harness_test(
         name = "main_bypass_check_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
             "main-bypass-check.sh",
@@ -164,6 +173,7 @@ def github_targets():
     # repository served through file:// for build mode's git reads.
     harness_test(
         name = "cache_superseded_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "cache-superseded.test.sh",
         data = [
             "cache-superseded.sh",

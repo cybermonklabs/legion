@@ -96,7 +96,7 @@ bun_test(
 # with the web lane's preloads, copy and generated texts.
 bun_test(
     name = "bun_test_web_sign_out",
-    timeout = "long",  # main's timeout kept: its rows changed after the measurement (12 added), and no run has passed the current rows
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["web/src/app-sign-out.test.tsx"],
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     bun_args = [
@@ -137,7 +137,7 @@ _BLACKHOLE_TESTS = [
 # same reading.
 bun_test(
     name = "bun_test_harness_cached",
-    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (12 added), and no run has passed the current rows
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = glob(
         ["e2e/**/*.test.ts"],
         exclude = _BLACKHOLE_TESTS,
@@ -177,7 +177,7 @@ bun_test(
 # rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
 bun_test(
     name = "bun_test_harness_blackhole",
-    timeout = "long",  # main's timeout kept: its rows changed after the measurement (12 added), and no run has passed the current rows
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = _BLACKHOLE_TESTS,
     before = _SAME_TEST_SCRIPT,
     bun_args = [
@@ -358,7 +358,7 @@ bun_script_test(
 # among them, with the install's typescript, and reads nothing else.
 bun_script_test(
     name = "check_editor_imports",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (12 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bun",
         "packages/dispatch/web/scripts/check-editor-imports.ts",
@@ -392,7 +392,7 @@ bun_script_test(
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
 bun_script_test(
     name = "check_clones_test",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (12 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         "packages/dispatch/scripts/check-clones-ci.test.sh",
@@ -836,7 +836,7 @@ e2e_import_closure(
 
 bun_script_test(
     name = "import_closure_fixture_test",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (12 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         "e2e/__tests__/fixtures/import-closure/check-closure.sh",
@@ -916,8 +916,8 @@ _REAL_BROWSER_DATA = [
             lane.replace("-", "_"),
             group["number"],
         ),
-        # The browser rows changed after the measurement (12 added), and no run has passed the
-        # current rows, so the pull-request lane's groups keep main's long. CI's passing runs of
+        # This package changed after the measurement, and no run has passed the current tree, so
+        # the pull-request lane's groups keep main's long. CI's passing runs of
         # 2026-12-13 to 18: the full lane's real-stack groups and the stub group (both lanes) up to
         # 845.2 s (e2e_full_shard_20), so eternal; the full lane's split groups up to 412.8 s, so
         # long.
@@ -1158,7 +1158,7 @@ step_test(
 [
     step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
-        # Its rows changed after the measurement (12 added), and no run has passed the current rows,
+        # This package changed after the measurement, and no run has passed the current tree,
         # so both keep main's eternal; previous ran up to 168.7 s and first-rollout up to 108.0 s in
         # CI's passing runs of 2026-12-13 to 18.
         timeout = "eternal",

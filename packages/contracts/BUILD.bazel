@@ -68,6 +68,7 @@ bun_script_test(
 # own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
 bun_script_test(
     name = "build",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     data = glob(
         ["**"],
         exclude = _GENERATED,
@@ -79,6 +80,7 @@ bun_script_test(
 # pipes each through the host's gofmt (on PATH) and compares it with the committed file.
 bun_script_test(
     name = "check_go",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     data = glob(
         ["**"],
         exclude = _GENERATED,

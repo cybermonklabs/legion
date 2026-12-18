@@ -79,6 +79,7 @@ def images_targets():
     # lock, browser image and image list.
     tool_harness_test(
         name = "check_playwright_version_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-playwright-version.test.sh",
         data = [
             "check-playwright-version.sh",
@@ -94,6 +95,7 @@ def images_targets():
     # Job test-arm64: the frozen Bun workspace manifest check.
     harness_test(
         name = "check_bun_workspace_manifests_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-bun-workspace-manifests.test.sh",
         data = [
             "check-bun-workspace-manifests.sh",
@@ -104,6 +106,7 @@ def images_targets():
     # Job test-arm64: the zod version check.
     harness_test(
         name = "check_zod_version_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-zod-version.test.sh",
         data = [
             "check-zod-version.sh",
@@ -114,6 +117,7 @@ def images_targets():
     # Job test-arm64: the gh version check.
     harness_test(
         name = "check_gh_version_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-gh-version.test.sh",
         data = [
             "check-gh-version.sh",
@@ -124,6 +128,7 @@ def images_targets():
     # Job test-arm64: the gitleaks version check.
     harness_test(
         name = "check_gitleaks_version_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-gitleaks-version.test.sh",
         data = [
             "check-gitleaks-version.sh",
@@ -152,6 +157,7 @@ def images_targets():
     # declared Bun.
     tool_harness_test(
         name = "check_image_build_inputs_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-image-build-inputs.test.sh",
         data = [
             "check-image-build-inputs.sh",
@@ -187,6 +193,7 @@ def images_targets():
     # mode, which reads the pins of every file of CI's reach.
     harness_test(
         name = "mirror_ci_images_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "mirror-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
@@ -213,6 +220,7 @@ def images_targets():
     # tool list.
     harness_test(
         name = "fetch_ci_tool_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "fetch-ci-tool.test.sh",
         data = [
             "ci-tools.sh",
@@ -253,6 +261,7 @@ def images_targets():
     # Job test-arm64: the tool fallback rig.
     harness_test(
         name = "ci_tools_proof_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "ci-tools-proof.test.sh",
         data = [
             "ci-tools.sh",
@@ -280,6 +289,7 @@ def images_targets():
     # first on PATH hold that the check runs none of them.
     harness_test(
         name = "check_azure_cli_lock_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-azure-cli-lock.test.sh",
         data = [
             "check-azure-cli-lock.sh",
@@ -293,6 +303,7 @@ def images_targets():
     # step out of the worker image's workflow.
     harness_test(
         name = "worker_image_contract_order_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "worker-image-contract-order.test.sh",
         data = ["//:.github/workflows/worker-image.yaml"],
     )
@@ -301,6 +312,7 @@ def images_targets():
     # tag names (a stand-in docker and gh).
     harness_test(
         name = "worker_image_keep_tag_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "worker-image-keep-tag.test.sh",
         data = [
             "test-lib.sh",
@@ -334,6 +346,7 @@ def images_targets():
     # the sandbox mounts that read-only, so no-sandbox.
     harness_test(
         name = "testcontainers_links_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "testcontainers_links.test.sh",
         data = [
             "go_build_tags.py",
@@ -348,6 +361,7 @@ def images_targets():
     # own.
     harness_test(
         name = "check_go_work_sum_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-go-work-sum.test.sh",
         data = [
             "check-go-work-sum.sh",
@@ -394,6 +408,7 @@ def images_targets():
     # copies into the package run outside Bazel, in .github/workflows/image-publish.yaml.
     harness_test(
         name = "check_ci_images_package",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-ci-images.sh",
         args = ["package"],
         data = _CI_IMAGES_PACKAGE_DATA,
@@ -426,7 +441,7 @@ def images_targets():
     # are part of this test; its workspace and cache are private.
     step_test(
         name = "proof_sdk_offline",
-        timeout = "moderate",
+        timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         command = [
             "bash",
             ".github/scripts/proof-sdk-offline.sh",

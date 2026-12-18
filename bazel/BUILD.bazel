@@ -44,6 +44,7 @@ harness_test(
 # each wrapper held as what it runs.
 harness_test(
     name = "coverage_list_bep_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "coverage-list-bep.test.sh",
     data = [
         "bazel_patterns.py",
@@ -60,6 +61,7 @@ harness_test(
 # architecture, each filled over its own class population.
 harness_test(
     name = "cache_fill_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "cache-fill.test.sh",
     data = [
         "cache-fill.sh",
@@ -99,6 +101,7 @@ harness_test(
 # clone's written, and a commit no one holds refused.
 harness_test(
     name = "change_base_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "change-base.test.sh",
     data = [
         "change-base.sh",

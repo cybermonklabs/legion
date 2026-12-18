@@ -677,7 +677,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_walks_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 206.8 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "docs_test",
     args = [
         "-test.run",
@@ -699,7 +699,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_block_path_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 380.6 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "docs_test",
     args = [
         "-test.run",
@@ -725,6 +725,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_alone_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "docs_test",
     args = [
         "-test.run",
@@ -745,7 +746,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_norace_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 375.1 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "docs_test",
     args = [
         "-test.run",

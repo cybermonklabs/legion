@@ -142,7 +142,7 @@ bun_script_test(
 # Find the label in the run's bazel-bep-* ordinary/bep.json, then its test.outputs beside test.log.
 bun_script_test(
     name = "pack",
-    timeout = "moderate",  # main's timeout kept: its rows changed after the measurement (7 added), and no run has passed the current rows
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         "scripts/pack-check.sh",
@@ -176,7 +176,7 @@ _STALL_ENV = {
 # route-answers, so the copy assembles the API document first, as for bun_test (GEN_API).
 bun_test(
     name = "bun_test_stall",
-    timeout = "long",  # main's timeout kept: its rows changed after the measurement (7 added), and no run has passed the current rows
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["extensions/envoy.test.ts"],
     before = GEN_API,
     bun_args = [
@@ -201,7 +201,7 @@ bun_test(
 # extensions/role-topics.test.ts, as bun_test_stall runs envoy.test.ts).
 bun_test(
     name = "bun_test_role_topics",
-    timeout = "long",  # main's timeout kept: its rows changed after the measurement (7 added), and no run has passed the current rows
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["extensions/role-topics.test.ts"],
     bun_args = ["extensions/role-topics.test.ts"],
     data = _STALL_DATA,

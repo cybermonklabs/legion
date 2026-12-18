@@ -30,7 +30,7 @@ go_library(
 
 go_test(
     name = "tools_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 90.0 s
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "all_test.go",
         "depcruise_test.go",

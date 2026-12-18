@@ -2371,7 +2371,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
-    timeout = "long",  # main's timeout kept: its rows changed after the measurement (23 added), and no run has passed the current rows
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -2424,7 +2424,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_repository_walk_test",
-    timeout = "long",  # main's timeout kept: its rows changed after the measurement (23 added), and no run has passed the current rows
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -2532,7 +2532,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_claim_model_test",
-    timeout = "eternal",  # main's timeout kept: its rows changed after the measurement (23 added), and no run has passed the current rows
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
