@@ -266,7 +266,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			mark := len(trace.statements())
 			var err error
 			if row.meaning {
-				_, err = served.runMeaningSearch(row.ctx, row.parameters, queryVector())
+				_, err = served.runMeaningSearch(row.ctx, row.parameters, readyEmbedding(queryVector()))
 			} else {
 				_, err = served.runKeywordSearch(row.ctx, row.parameters, searchStatementBound)
 			}
