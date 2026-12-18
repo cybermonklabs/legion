@@ -286,8 +286,8 @@ const daemonClientSource = "packages/daemon/internal/dispatch/client.go"
 // The count of what daemonClientSource writes through today, which daemonClientWriteRoutes holds
 // the client to, so a write route added to the client, or taken out of it, is seen here.
 const (
-	daemonClientWriteRouteCount = 14
-	daemonClientWriteCallCount  = 17
+	daemonClientWriteRouteCount = 15
+	daemonClientWriteCallCount  = 18
 )
 
 // daemonClientTransports is the *HTTPClient methods through which the daemon's client sends a
