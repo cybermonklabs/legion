@@ -58,9 +58,12 @@ func readRunInfo(artifacts, id, event string) (runInfo, error) {
 	return info, nil
 }
 
-// sample is the largest sum of executed attempts over the target's shards in one run.
+// sample is the largest sum of executed attempts over the target's shards in one run, and the
+// cores it held: the 90th percentile of its leg's process samples over the shards that ran there
+// (legCores), 0 where the leg kept none.
 type sample struct {
-	pack float64
+	pack  float64
+	cores float64
 }
 
 // runRead is what one run's streams hold.
@@ -156,6 +159,10 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 			return nil, fmt.Errorf("run %s: UNKNOWN: %s's ordinary/bep.json holds no test result for %d label(s) of its part: %s, so its samples would be partial",
 				id, entry.leg.artifact, len(missing), strings.Join(missing[:min(len(missing), 5)], ", "))
 		}
+		cores, err := legCores(filepath.Join(filepath.Dir(path), "proc-samples.jsonl"))
+		if err != nil {
+			return nil, fmt.Errorf("run %s: %s: %w", id, rel, err)
+		}
 		for label, byShard := range shards {
 			var total float64
 			for _, seconds := range byShard {
@@ -167,9 +174,53 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 				r.samples[label] = s
 			}
 			s.pack = max(s.pack, total)
+			// Every shard of a target carries the same TEST_TARGET, so the sampler counts them in
+			// one group: the cores of one shard, which is what a leg's packing reserves, are that
+			// group's over the shards the leg ran.
+			s.cores = max(s.cores, cores[strings.TrimPrefix(label, "@@")]/float64(len(byShard)))
 		}
 	}
 	return r, nil
+}
+
+// procSample is one line of a leg's process samples (.github/scripts/proc_sampler.py): each
+// running test's cores over the interval, first in its group.
+type procSample struct {
+	Groups map[string][]float64 `json:"groups"`
+}
+
+// legCores is each test's nearest-rank 90th percentile of the cores its processes held over the
+// samples that saw it, from a leg's proc-samples.jsonl; none where the leg kept no such file, as
+// a leg of a run from before the sampler did not.
+func legCores(path string) (map[string]float64, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string][]float64{}
+	for number, line := range bytes.Split(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var s procSample
+		if err := json.Unmarshal(line, &s); err != nil {
+			return nil, fmt.Errorf("proc-samples.jsonl line %d: %w", number+1, err)
+		}
+		for group, values := range s.Groups {
+			if strings.HasPrefix(group, "//") && len(values) > 0 {
+				seen[group] = append(seen[group], values[0])
+			}
+		}
+	}
+	cores := map[string]float64{}
+	for label, values := range seen {
+		slices.Sort(values)
+		cores[label] = values[int(math.Ceil(0.9*float64(len(values))))-1]
+	}
+	return cores, nil
 }
 
 // leg is one leg the run started: the artifact it owes and the labels of its part.

@@ -22,17 +22,9 @@ def _owner_external(name, external, why, network = False):
     _require(not [tag for tag in tags if tag in SANDBOX_EXITS and not (network and tag == "requires-network")], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
     _require(("requires-network" in tags) == network, "%s %s requires-network, want it %s, got %r" % (name, "has" if "requires-network" in tags else "lacks", "present" if network else "absent", tags))
 
-def _owner_outside(name, why):
-    """The service owner `name`, tagged no-sandbox, keeps it and is external, cacheable or not, with
-    no block-network, which only a sandbox gives (bazel/go/services.bzl's service_test_tags)."""
-    tags = native.existing_rule(name)["tags"]
-    _require("no-sandbox" in tags, "%s lost its no-sandbox: %s, got %r" % (name, why, tags))
-    _require("external" in tags, "%s is cacheable, want external: %s, got %r" % (name, why, tags))
-    _require("block-network" not in tags, "%s has block-network outside the sandbox, got %r" % (name, tags))
-
 def shell_service_contract():
     for name, external, why in [
-        ("service_deadline_test", True, "its local and requires-network say it reads what no key holds, and an exit other than no-sandbox still leaves it in the sandbox"),
+        ("service_deadline_test", True, "its local and requires-network say it reads what no key holds"),
         ("no_exit_service_test", False, "it has no sandbox exit"),
     ]:
         public = native.existing_rule(name)
@@ -70,6 +62,42 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         cacheable = True,
+    )
+    # A shared part runs its base's binary, compiled once, and its tools are its own: the base names
+    # none, and the part runs that binary under with-tools.sh with the Go it declares.
+    go_test(
+        name = "shared_tools_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        deadline = 65,
+        shared_inner = True,
+        cacheable = True,
+    )
+    go_test_part(
+        name = "shared_tools_part_test",
+        of = "shared_tools_base_test",
+        args = ["-test.run", "^TestTools$$"],
+        shared = True,
+        tools = ["go"],
+    )
+    # The other direction: a base with tools whose shared part names none. The part runs the base's
+    # inner, which holds no tool variable, so it runs with no tools (TestNoTools checks the variables).
+    go_test(
+        name = "shared_tooled_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        deadline = 65,
+        shared_inner = True,
+        cacheable = True,
+        tools = ["go"],
+    )
+    go_test_part(
+        name = "shared_untooled_part_test",
+        of = "shared_tooled_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        shared = True,
     )
     go_test_part(
         name = "explicit_external_test",
@@ -210,18 +238,6 @@ def wrapper_contract_tests():
         job_services = ["postgres_pg_stat"],
         tags = [],
     )
-
-    # service_test_tags' one exception: an owner tagged no-sandbox stays outside the sandbox and
-    # external, cacheable or not. An owner tagged with another exit (service_pipeline_test,
-    # cacheable_service_test) still runs in the sandbox, as every owner without no-sandbox does.
-    go_test_part(
-        name = "no_sandbox_service_test",
-        of = "service_pipeline_test",
-        args = ["-test.run", "^TestNoTools$$"],
-        tags = ["no-sandbox"],
-        cacheable = True,
-    )
-    _owner_outside("no_sandbox_service_test", "an owner tagged no-sandbox keeps it, and cacheable does not lift its external")
     go_test_part(
         name = "no_service_part_test",
         of = "service_pipeline_test",
@@ -256,10 +272,10 @@ def wrapper_contract_tests():
         _require([label for label in inner_data if label.endswith(":test_files")], name + " inner lost its package's test_files")
         _require(not [label for label in inner_data if label.endswith(":all_files")], name + " inner holds all_files, which it does not declare")
     for name, external, why in [
-        ("service_pipeline_test", True, "its local says it reads what no key holds, and an owner without no-sandbox still runs in the sandbox"),
+        ("service_pipeline_test", True, "its local says it reads what no key holds"),
         ("service_part_test", True, "a part takes its owner's external"),
         ("network_service_test", True, "cacheable does not lift requires-network's external"),
-        ("cacheable_service_test", False, "cacheable lifts local's external, and an owner without no-sandbox still runs in the sandbox"),
+        ("cacheable_service_test", False, "cacheable lifts local's external"),
         ("tagged_service_test", False, "it has no sandbox exit"),
         ("external_service_test", True, "cacheable does not lift an explicit external"),
         ("job_service_test", True, "it reads a job's server, whose state no key holds"),
@@ -296,6 +312,15 @@ def wrapper_contract_tests():
     _require("external" in native.existing_rule("network_cacheable_test")["tags"], "cacheable removed requires-network protection")
     _require("external" in native.existing_rule("pipeline_test")["tags"], "undeclared inputs lost their external protection")
     _require(native.existing_rule("full_deadline_test")["timeout"] == "long", "480 s deadline lost its Bazel timeout category")
+    shared = native.existing_rule("shared_tools_part_test")
+    _require(str(shared["srcs"][0]).endswith("//bazel/sh:deadline.sh"), "a shared part with tools lost its outer deadline")
+    _require(shared["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :shared_tools_base_test_inner)", "a shared part with tools does not run its base's binary under with-tools.sh, got %r" % (shared["env"].get("LEGION_WRAPPED_TEST"),))
+    _require("LEGION_TOOL_PATH" in shared["env"], "a shared part lost the tools it names")
+    _require("LEGION_TOOL_PATH" in native.existing_rule("shared_tooled_base_test")["env"], "a base with tools lost them")
+    untooled = native.existing_rule("shared_untooled_part_test")
+    _require("LEGION_TOOL_PATH" not in untooled["env"], "a shared part that names no tools took its base's")
+    _require("LEGION_WRAPPED_TEST" not in untooled["env"], "a shared part that names no tools runs under with-tools.sh")
+    _require(not native.existing_rule("shared_tools_part_test_inner"), "a shared part with tools compiled a binary of its own")
     plain = native.existing_rule("plain_test")
     _require(plain["kind"] == "go_test", "an unwrapped test gained a wrapper")
     _require(list(plain["args"]) == ["-test.paniconexit0", "-test.run", "^TestNoTools$$"], "an unwrapped test's args changed")

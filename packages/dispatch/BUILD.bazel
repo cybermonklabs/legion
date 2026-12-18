@@ -26,6 +26,7 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 _LANE_LABELS = [
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
     "//packages/proof-editor:srcs",
@@ -89,6 +90,8 @@ bun_test(
     data = _WEB_DATA,
     script = "test:web",
     tags = ["cpu:8"],
+    # clone-gate.test.ts runs jscpd, a node script.
+    tools = ["node"],
 )
 
 # Job test-arm64: the sign-out lane (`bun run test:web --timeout 410000
@@ -170,6 +173,12 @@ bun_test(
     git_index = True,
     script = "test:harness",
     tags = ["cpu:8"],
+    # The Playwright command module-timing-collector.test.ts runs is a node script, and
+    # pg-url.test.ts connects through its relay with psql.
+    tools = [
+        "node",
+        "postgresql",
+    ],
 )
 
 # These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
@@ -381,6 +390,24 @@ bun_script_test(
     script = "census:structure",
 )
 
+# The design rules (`bun run census:ui`, web/scripts/census/groups/design.ts) over the tracked
+# source of web/src and packages/proof-editor/src, compiled against web/src/styles.css with the
+# install's Tailwind: a finding outside the pending list fails. Its data is what the run reads, so
+# a change elsewhere reuses its result.
+bun_script_test(
+    name = "census_design",
+    data = glob([
+        "web/scripts/census/**",
+        "web/design-pending/**",
+        "web/src/**",
+    ]) + [
+        "//packages/design:srcs",
+        "//packages/proof-editor:srcs",
+    ],
+    git_index = True,
+    script = "census:ui",
+)
+
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
 bun_script_test(
     name = "check_clones_test",
@@ -400,7 +427,8 @@ bun_script_test(
 # @dispatch_clone_base (bazel/change_base.bzl), which MODULE.bazel keys on LEGION_BASE_SHA: the key
 # holds the baseline's bytes at the base, not the base's commit id, so a new base whose baseline
 # is the same leaves the result cached. The wrapper makes the copy a repository of its own, so the
-# test reads no history or index of the checkout's.
+# test reads no history or index of the checkout's. The scan itself is jscpd, a node script: node
+# is the declared tool, first on PATH.
 bun_script_test(
     name = "check_clones",
     command = [
@@ -409,6 +437,7 @@ bun_script_test(
     ],
     data = _LANE_DATA + ["@dispatch_clone_base//:base"],
     env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_clone_base//:base)"},
+    tools = ["node"],
 )
 
 # What the web app's build reads: what every target reads but e2e/, every test file of web/, and
@@ -436,10 +465,12 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tools = ["node"],
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
-# hands it to them as DISPATCH_E2E_WEB_DIST): `bun run build:web` on the pinned Bun
+# hands it to them as DISPATCH_E2E_WEB_DIST) and this tree's own build carries as its web/
+# (//packages/envoy/cmd/dispatch:dispatch_current_build): `bun run build:web` on the pinned Bun
 # (bazel/bun/defs.bzl, bun_build), from what the build reads. The stamp of its entry chunk
 # (web/vite.config.ts#__DISPATCH_BUILD__) is a constant: Vite reads DISPATCH_BUILD before GITHUB_SHA
 # and the clock, so one tree builds the same bytes in every run and under every commit that holds
@@ -452,6 +483,7 @@ bun_build(
     env = {"DISPATCH_BUILD": "bazel"},
     out_dir = "web/dist",
     script = "build:web",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # The historical web app the full lane's live-socket rows serve beside this tree's

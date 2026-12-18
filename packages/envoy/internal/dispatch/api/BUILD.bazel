@@ -138,11 +138,14 @@ go_library(
         "issue_design_gates.go",
         "issue_due_date.go",
         "issue_event_fields.go",
+        "issue_list_rank.go",
+        "issue_list_route_status.go",
         "issue_map.go",
         "issue_map_layout.go",
         "issue_page.go",
         "issue_parent.go",
         "issue_patch.go",
+        "issue_patch_rank.go",
         "issue_queries.go",
         "issue_rank.go",
         "issue_references.go",
@@ -843,6 +846,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
@@ -864,6 +868,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/issuelist",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
@@ -882,7 +887,6 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
-        "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -939,11 +943,18 @@ REPOSITORY_WALKS = [
     "TestNoProjectionRowIsWrittenWithoutTheStore",
 ]
 
-# The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
-# the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
-# publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
-# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
-DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
+# The tests that run the declared bun: TestAReadingIsAChildNodeOfTheDecisionItReads runs this
+# tree's dispatch command, packages/envoy-client/bin/dispatch.ts (runDispatchCLI), and
+# check_states_publish_test.go's two parse what they publish with packages/contracts' schema. bun
+# resolves their imports from the node_modules bun_checkout publishes into the checkout, which no
+# sandbox holds, so they run in api_dispatch_cli_test alone, whose data holds envoy-client's and
+# the contracts' sources: api_test skips them, deal_test_groups.py deals them to no group, and a
+# group part whose group holds one leaves it out of its -test.run.
+DISPATCH_CLI = [
+    "TestAReadingIsAChildNodeOfTheDecisionItReads",
+    "TestTheSetFormNamesAHeadsChecks",
+    "TestTheStoredChangeNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason",
+]
 
 # The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
 # each search statement reads with and without its access tests. While another database on the
@@ -965,12 +976,18 @@ NORACE_COUNTED = [
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
-# The untagged module-wide source scans (moduleSources in module_source_test.go) that walk
-# packages/envoy: run in api_source_guards_test beside the //go:build !race source guards so
-# api_test and its race legs do not carry //packages/envoy:tree.
+# The untagged scans of files outside this package's import closure that open no database: the
+# module-wide walks (moduleSources in module_source_test.go), the scan of ../routes
+# (api_codes_test.go), the I1 inventory's walk of internal/dispatch and cmd/dispatch-seed
+# (own_dismiss_test.go) and the cipher-refgen's reading of the broker's packages
+# (v2_broker_refusals_test.go). They run in api_source_guards_test beside the //go:build !race
+# source guards, so api_test and its race legs do not carry the module's files or the refgen.
 MODULE_SOURCE_GUARDS = [
+    "TestEveryWriteIntoAThreadIsListedWithTheRouteThatReachesIt",
     "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
+    "TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters",
     "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
+    "TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers",
 ]
 
 go_test(
@@ -1664,6 +1681,13 @@ go_test(
         "quote_spans_not_counted_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
+        "rank_across_projects_list_test.go",
+        "rank_across_projects_lock_test.go",
+        "rank_across_projects_rig_test.go",
+        "rank_across_projects_scale_test.go",
+        "rank_across_projects_test.go",
+        "rank_close_refusal_test.go",
+        "rank_route_status_test.go",
         "rank_test.go",
         "read_class_drive_rig_test.go",
         "read_class_drive_seed_test.go",
@@ -2018,8 +2042,8 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks, module-wide source guards, tests that need no database, the dispatch
-    # command's test and the access-plan check, each a part of its own below.
+    # repository walks, the source guards, tests that need no database, the bun tests and the
+    # access-plan check, each run by a part below.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
@@ -2050,27 +2074,23 @@ go_test(
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
-        # check_states_publish_test.go imports src/index.ts under Bun; srcs also holds the
-        # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
-        # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
-        "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
-        # The Go source the tests read: the cipher-refgen below parses the broker's packages,
-        # following imports to every non-test Go file; module_source_test.go parses every one
-        # of the module; api_codes_test.go reads ../routes, ask_event_scope_test.go
-        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery,
+        # The Go files of other packages the tests parse, each a package this test already
+        # depends on: delivery_live_issue_facts_test.go reads ../delivery,
         # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts,
-        # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
-        # Hold the module's go_tree so none of those directories needs a hand-kept list.
-        "//packages/envoy:go_tree",  # keep
-        # readBrokerReference runs this cipher-refgen (CIPHER_REFGEN, in env below).
-        "//packages/envoy/cmd/cipher-refgen",  # keep
+        # and ask_event_scope_test.go ../textversions/rules.go.
+        "//packages/envoy/internal/dispatch/delivery:go_files",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
+        "//packages/envoy/internal/dispatch/legion:go_files",  # keep
+        "//packages/envoy/internal/dispatch/legion/legiontest:go_files",  # keep
+        "//packages/envoy/internal/dispatch/legion/metrics:go_files",  # keep
+        "//packages/envoy/internal/dispatch/legionfacts:go_files",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/textversions:go_files",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
@@ -2086,30 +2106,22 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = {
-        "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
         # The mergewindow harness's git runs in repositories of the test's own: no file of the
         # runner's configures it.
         "GIT_CONFIG_NOSYSTEM": "1",
     },  # keep
-    # Service identities come from runtime.bazelrc, never env_inherit: an inherited client value
-    # would override that file's value. Only the runner identity is inherited.
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
-    # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
-    # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
-    # is reused until an input changes. Its race binary's resident memory reached 7.1 GB in a
-    # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
+    # Its tests open their databases on a Postgres of their own (bazel/postgres:server) and read
+    # the repository's files from their runfiles, so its result is reused until an input changes.
+    # Its race binary's resident memory reached 7.1 GB in a test-arm64 leg, so Bazel reserves that
+    # much of the runner's memory while it runs. cpu:3: its race binary held 2.11 cores on average
+    # and 2.98 at the 90th percentile over seven CI legs that sampled it (runs 50008656244,
+    # 50030843705 among them), while Bazel counted it as 1.
     services = ["postgres"],  # keep
     tags = [
+        "cpu:3",
         "resources:memory:7500",
         "slow",
-    ],  # keep
-    # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree).
-    tools = [
-        "bun",
-        "bun_checkout",
-        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/agentloop",
@@ -2281,19 +2293,26 @@ go_test(
     ],
 )
 
-# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test,
-# which start their own Postgres or take api_test's and run at or under 600 s uncached in
-# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s. A part
-# gives these in place of the tags it would inherit.
-_API_PART_TAGS = ["resources:memory:7500"]
+# The memory api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test each
+# reserve, in place of api_test's 7,500 MB (they run at or under 600 s uncached, so none takes
+# api_test's slow): its peak resident memory, summed over the test and the Postgres it starts, plus
+# about 30%. Peaks over a CI leg's 2 s samples, the larger of test-arm64 (run 49977685670) and
+# test-x86_64 (run 49977702968): 1,166 MB, 1,530 MB, 2,479 MB and 1,870 MB. A summed resident size
+# counts a page that processes share once for each, so it is above what the part holds (its
+# proportional set size peaked at 618, 604, 2,019 and 1,631 MB). At 7,500 MB of the 8,000 a leg's
+# tests share, a part ran beside no test that reserves more than 500 MB, and api_dispatch_cli_test
+# waited 750 s for api_test (test-arm64 leg 1 of run 49969380027).
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each takes the database-skip count over its own run (check). Each leaves the dispatch command's
-# test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
-# one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
-# -test.run makes it compile the group's whole pattern again for every test and subtest it
-# matches. Tools belong to each target. Both are slow: .github/ci/test-times.json measures them
-# above 600 s uncached.
+# Each takes the database-skip count over its own run (check). Each leaves the bun tests and the
+# access-plan check out of its -test.run list wherever its group puts them, and names no
+# -test.skip: go test keeps one compiled pattern (testing/internal/testdeps.MatchString), so a
+# -test.skip beside the -test.run makes it compile the group's whole pattern again for every test
+# and subtest it matches. Tools belong to each target. Both are slow: .github/ci/test-times.json
+# measures them above 600 s uncached. cpu:4: each race binary held the runner, 2.62 and 2.50 cores
+# on average and 3.79 and 3.73 at the 90th percentile over six CI legs that sampled it, while Bazel
+# counted it as 1; api_group1_test ran past its 900 s deadline in test-arm64 leg 2 of run
+# 50030843705 after starting beside three other tests.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2306,13 +2325,9 @@ go_test_part(
     deadline = 900,
     race = "on",
     tags = [
+        "cpu:4",
         "resources:memory:7500",
         "slow",
-    ],
-    tools = [
-        "bun",
-        "bun_checkout",
-        "source_tree",
     ],
 )
 
@@ -2328,15 +2343,11 @@ go_test_part(
     deadline = 900,
     race = "on",
     tags = [
+        "cpu:4",
         "resources:memory:7500",
         "slow",
     ],
-    tools = [
-        "bun",
-        "bun_checkout",
-        "postgresql",
-        "source_tree",
-    ],
+    tools = ["postgresql"],
 )
 
 # The access-plan check (ACCESS_PLAN) alone, on a Postgres of its own (api_test's postgres service,
@@ -2352,14 +2363,16 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
     race = "on",
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:3200"],
 )
 
-# The dispatch command's test (DISPATCH_CLI) in the race build, on api_test's Postgres: the
-# declared bun runs packages/envoy-client/bin/dispatch.ts from the tree of the files declared here
-# (source_tree), with the node_modules bun_checkout publishes into that tree. Its data is that
-# command's, so an edit to envoy-client reaches this part and no other part of api_test. It gives
-# its own tags, api_test's without slow (_API_PART_TAGS): no test-times row measures it above 600 s.
+# The tests that run the declared bun (DISPATCH_CLI) in the race build, on api_test's Postgres: bun
+# runs packages/envoy-client/bin/dispatch.ts and the contracts' schema from the tree of the files
+# declared here (source_tree), with the node_modules bun_checkout publishes into that tree. Its
+# data is theirs, so an edit to envoy-client or to the contracts' sources reaches this part and no
+# other part of api_test, except src/dispatch-api*.ts, which api_test's data also holds. It gives
+# its own tags, api_test's without slow (_API_PART_TAGS): no test-times row measures it above
+# 600 s.
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
@@ -2377,7 +2390,7 @@ go_test_part(
     deadline = 900,
     env = {},
     race = "on",
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:2500"],
     tools = [
         "bun",
         "bun_checkout",
@@ -2462,7 +2475,7 @@ go_test_part(
     deadline = 480,
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
     services = ["postgres_pg_stat"],
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:1500"],
 )
 
 # Four of the six tests the race build cannot run, in the plain build, at full size and on the
@@ -2486,13 +2499,15 @@ go_test_part(
         ]),
     ],
     deadline = 480,
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:2000"],
 )
 
 # The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
 # builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
-# in the tree of the module's files (source_tree). Its data replaces api_test's, so it also holds
-# the cipher-refgen api_test's env names (CIPHER_REFGEN).
+# in the tree of the module's files (source_tree). cpu:3: Bazel does not count the CPUs of the go
+# builds a test starts, and this part's processes held 2.93 cores at their 90th percentile over the
+# four CI legs that sampled it; beside it, workflow_test ran to its 900 s deadline (leg 7 of run
+# 49981496383, against 200 to 470 s in other runs).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2501,12 +2516,12 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = [
-        "//packages/envoy:tree",
-        "//packages/envoy/cmd/cipher-refgen",
-    ],
+    data = ["//packages/envoy:tree"],
     deadline = 480,
-    tags = ["resources:memory:7500"],
+    tags = [
+        "cpu:3",
+        "resources:memory:7500",
+    ],
     tools = [
         "go",
         "source_tree",
@@ -2535,8 +2550,10 @@ go_test_part(
 
 # The source guards: the //go:build !race guards and the untagged module-wide source scans
 # (MODULE_SOURCE_GUARDS): they list and type-check packages with the declared go and module proxy
-# in the tree of the module's files (source_tree). Carrying //packages/envoy:tree here alone keeps
-# unrelated edits under packages/envoy/ off the other api_test parts.
+# in the tree of the module's files (source_tree), and run the cipher-refgen CIPHER_REFGEN names.
+# Carrying //packages/envoy:tree and the refgen here alone keeps unrelated edits under
+# packages/envoy/ off the other api_test parts. cpu:3, as api_norace_counted_test: its go lists and
+# type-checks held 2.58 cores at their 90th percentile over the four CI legs that sampled it.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2578,11 +2595,17 @@ go_test_part(
         ":commands_go_srcs",
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
+        "//packages/envoy/cmd/cipher-refgen",
     ],
     deadline = 900,
-    env = {},
+    env = {
+        "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
+    },
     services = [],
-    tags = ["resources:memory:7500"],
+    tags = [
+        "cpu:3",
+        "resources:memory:7500",
+    ],
     tools = [
         "go",
         "source_tree",
@@ -2639,8 +2662,7 @@ filegroup(
 )
 
 # The command the source guards list and type-check with the host go (cmd/dispatch via `go list`),
-# as its sources (bazel/go:srcs.bzl): they run no binary Bazel built, so a run of them compiles
-# none.
+# as its sources (bazel/go:srcs.bzl).
 # keep
 go_srcs(
     name = "commands_go_srcs",

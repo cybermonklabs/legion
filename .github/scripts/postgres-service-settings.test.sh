@@ -89,6 +89,7 @@ case $1 in
       case $setting in
         fsync | full_page_writes | synchronous_commit) value=off ;;
         max_connections) value=1055 ;;
+        superuser_reserved_connections) value=3 ;;
         max_prepared_transactions) value=10 ;;
         pg_textsearch.compress_segments) value=off ;;
         shared_memory_size) value=171MB ;;
@@ -149,13 +150,13 @@ run_script() {
 # run [VAR=value ...] -- <arguments>: run_script with the script beside this file.
 run() { run_script "$script" "$@"; }
 
-all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1055 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
+all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1055 superuser_reserved_connections=3 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
 
 echo "case: --command prints the server's command line"
 run -- --command
 check "exits 0" "$(is "$status" 0)"
 check "prints postgres and one -c per setting, in the read-back's order" \
-  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off")"
+  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c superuser_reserved_connections=3 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a server on every setting, with a 1 GiB /dev/shm"
@@ -251,7 +252,7 @@ echo "case: an answer with a line missing"
 run FAKE_PG_LINES=3 -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "says how many lines it read for how many settings" \
-  "$(contains "$out" '^::error::postgres: the server in c0ffee answered 3 lines for 7 settings')"
+  "$(contains "$out" '^::error::postgres: the server in c0ffee answered 3 lines for 8 settings')"
 check "prints no read-back line" "$(is "$(contains "$out" '^postgres: c0ffee:')" false)"
 
 echo "case: a docker inspect that fails"
