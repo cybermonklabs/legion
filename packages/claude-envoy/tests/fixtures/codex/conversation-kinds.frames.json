@@ -1199,6 +1199,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
     "seq": 1794614360000057,
@@ -1281,7 +1282,10 @@
           "argsText": "{}",
           "toolCallId": "context-remaining-call",
           "toolName": "get_context_remaining",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "other",
+          "status": "in_progress",
+          "startedAt": 1794614356057
         }
       ],
       "role": "assistant",
@@ -1298,7 +1302,9 @@
       "isError": false,
       "output": "You have 10000 tokens left in this context window.",
       "toolCallId": "context-remaining-call",
-      "toolName": "get_context_remaining"
+      "toolName": "get_context_remaining",
+      "status": "completed",
+      "endedAt": 1794614356058
     },
     "seq": 1794614360000062,
     "v": 1,
@@ -1399,7 +1405,15 @@
           "argsText": "{\n  \"cmd\": \"echo step\"\n}",
           "toolCallId": "call_20",
           "toolName": "exec_command",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "execute",
+          "title": "echo step",
+          "status": "in_progress",
+          "startedAt": 1794614358668,
+          "view": {
+            "command": "echo step",
+            "kind": "execute"
+          }
         }
       ],
       "role": "assistant",
@@ -1457,7 +1471,9 @@
       "isError": false,
       "output": "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
       "toolCallId": "call_20",
-      "toolName": "exec_command"
+      "toolName": "exec_command",
+      "status": "completed",
+      "endedAt": 1794614358858
     },
     "seq": 1794614360000070,
     "v": 1,
@@ -1473,7 +1489,10 @@
           "argsText": "\"*** Begin Patch\\n*** End Patch\"",
           "toolCallId": "custom-call",
           "toolName": "apply_patch",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "edit",
+          "status": "in_progress",
+          "startedAt": 1794614358859
         }
       ],
       "role": "assistant",
@@ -1490,7 +1509,16 @@
       "isError": false,
       "output": "No files changed.",
       "toolCallId": "custom-call",
-      "toolName": "apply_patch"
+      "toolName": "apply_patch",
+      "status": "completed",
+      "endedAt": 1794614358860,
+      "images": [
+        {
+          "bytes": 13,
+          "cursor": "minted",
+          "mimeType": "image/png"
+        }
+      ]
     },
     "seq": 1794614360000072,
     "v": 1,
@@ -1506,7 +1534,16 @@
           "argsText": "{\n  \"type\": \"exec\",\n  \"command\": [\n    \"/bin/sh\",\n    \"-lc\",\n    \"printf shell\"\n  ],\n  \"timeout_ms\": 1000,\n  \"working_directory\": \"/work/new-project\",\n  \"env\": {},\n  \"user\": null\n}",
           "toolCallId": "shell-call",
           "toolName": "local_shell",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "execute",
+          "title": "printf shell",
+          "status": "in_progress",
+          "startedAt": 1794614358861,
+          "view": {
+            "command": "printf shell",
+            "kind": "execute",
+            "cwd": "/work/new-project"
+          }
         }
       ],
       "role": "assistant",
@@ -1523,7 +1560,9 @@
       "isError": false,
       "output": "shell",
       "toolCallId": "shell-call",
-      "toolName": "local_shell"
+      "toolName": "local_shell",
+      "status": "completed",
+      "endedAt": 1794614358862
     },
     "seq": 1794614360000074,
     "v": 1,
@@ -1539,7 +1578,15 @@
           "argsText": "{\n  \"execution\": \"client\",\n  \"arguments\": {\n    \"query\": \"find the project tool\"\n  }\n}",
           "toolCallId": "search-call",
           "toolName": "tool_search",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "search",
+          "title": "find the project tool",
+          "status": "in_progress",
+          "startedAt": 1794614358863,
+          "view": {
+            "kind": "search",
+            "query": "find the project tool"
+          }
         }
       ],
       "role": "assistant",
@@ -1556,7 +1603,9 @@
       "isError": false,
       "output": "{\"status\":\"completed\",\"execution\":\"client\",\"tools\":[{\"type\":\"function\",\"name\":\"project_lookup\",\"description\":\"Look up a project.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}",
       "toolCallId": "search-call",
-      "toolName": "tool_search"
+      "toolName": "tool_search",
+      "status": "completed",
+      "endedAt": 1794614358864
     },
     "seq": 1794614360000076,
     "v": 1,
@@ -1572,7 +1621,11 @@
           "argsText": "{\n  \"type\": \"search\",\n  \"query\": \"Codex rollout format\"\n}",
           "toolCallId": "web-search",
           "toolName": "web_search",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "fetch",
+          "title": "Codex rollout format",
+          "status": "in_progress",
+          "startedAt": 1794614358865
         }
       ],
       "role": "assistant",
@@ -1589,7 +1642,9 @@
       "isError": false,
       "output": "completed",
       "toolCallId": "web-search",
-      "toolName": "web_search"
+      "toolName": "web_search",
+      "status": "completed",
+      "endedAt": 1794614358865
     },
     "seq": 1794614360000078,
     "v": 1,
@@ -1605,7 +1660,10 @@
           "argsText": "{\n  \"revised_prompt\": \"A tiny blue square\"\n}",
           "toolCallId": "image-generation",
           "toolName": "image_generation",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "other",
+          "status": "in_progress",
+          "startedAt": 1794614358866
         }
       ],
       "role": "assistant",
@@ -1622,7 +1680,9 @@
       "isError": false,
       "output": "[image]",
       "toolCallId": "image-generation",
-      "toolName": "image_generation"
+      "toolName": "image_generation",
+      "status": "completed",
+      "endedAt": 1794614358866
     },
     "seq": 1794614360000080,
     "v": 1,
@@ -1662,6 +1722,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
     "seq": 1794614360000082,
@@ -1680,6 +1741,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
     "seq": 1794614360000083,
@@ -1698,6 +1760,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
     "seq": 1794614360000084,
@@ -1986,6 +2049,710 @@
       "streaming": false
     },
     "seq": 1794614360000098,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362011,
+      "id": "01a28853-92c9-7170-a813-77e4ccba9404",
+      "parts": [
+        {
+          "text": "Write a to-do list of three items with your plan tool: read a.txt, count its letters, report. Mark each item as you go. Then start one subagent with your subagent tool and ask it to print the date with a shell command; wait for it. Reply DONE.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000099,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362100,
+      "id": "fc_0eac7406cc65c6c4016b24f29c588c87d290af681cce8c422d",
+      "parts": [
+        {
+          "argsText": "{\n  \"objective\": \"To-do: 1. read a.txt; 2. count its letters; 3. report the result.\"\n}",
+          "toolCallId": "call_O9p2Fs7LAdkQJbcr910vxDcx",
+          "toolName": "create_goal",
+          "type": "tool-call",
+          "kind": "other",
+          "title": "To-do: 1. read a.txt; 2. count its letters; 3. report the result.",
+          "status": "in_progress",
+          "startedAt": 1794614362100
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000100,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614362116,
+      "isError": false,
+      "output": "{\"goal\":{\"threadId\":\"01a1d759-d095-7453-9f17-07e18e58c9be\",\"objective\":\"To-do: 1. read a.txt; 2. count its letters; 3. report the result.\",\"status\":\"active\",\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1794614362,\"updatedAt\":1794614362},\"remainingTokens\":null,\"completionBudgetReport\":null}",
+      "toolCallId": "call_O9p2Fs7LAdkQJbcr910vxDcx",
+      "toolName": "create_goal",
+      "status": "completed",
+      "endedAt": 1794614362116
+    },
+    "seq": 1794614360000101,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362120,
+      "id": "e:fco_01a28853-b463-7010-8651-6be8fe1bbeea",
+      "parts": [
+        {
+          "text": "Codex goal:",
+          "type": "text"
+        },
+        {
+          "text": "To-do: 1. read a.txt; 2. count its letters; 3. report the result.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000102,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362200,
+      "id": "fc_0eac7406cc65c6c4016b24f29eebfc87d29ad06e466c7678fe",
+      "parts": [
+        {
+          "argsText": "{\n  \"cmd\": \"sed -n '1,200p' a.txt\",\n  \"workdir\": \"/work/new-project\",\n  \"yield_time_ms\": 10000,\n  \"max_output_tokens\": 20000\n}",
+          "toolCallId": "call_MEgyvPMz2OEj88wOPk6Pnqrk",
+          "toolName": "exec_command",
+          "type": "tool-call",
+          "kind": "execute",
+          "title": "sed -n '1,200p' a.txt",
+          "status": "in_progress",
+          "startedAt": 1794614362200,
+          "view": {
+            "command": "sed -n '1,200p' a.txt",
+            "kind": "execute",
+            "cwd": "/work/new-project"
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000103,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362204,
+      "id": "fc_0eac7406cc65c6c4016b24f29eec0c87d2aa9fc3cae28774cf",
+      "parts": [
+        {
+          "argsText": "{\n  \"message\": \"Run a shell command to print the current date, then report the command output briefly. Do not edit files.\",\n  \"fork_context\": false\n}",
+          "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+          "toolName": "spawn_agent",
+          "type": "tool-call",
+          "kind": "subagent",
+          "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+          "status": "in_progress",
+          "startedAt": 1794614362204,
+          "view": {
+            "kind": "subagent",
+            "tasks": [
+              {
+                "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files."
+              }
+            ]
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000104,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614362271,
+      "isError": false,
+      "output": "alpha\n",
+      "toolCallId": "call_MEgyvPMz2OEj88wOPk6Pnqrk",
+      "toolName": "exec_command",
+      "status": "completed",
+      "endedAt": 1794614362265,
+      "view": {
+        "kind": "execute",
+        "exitCode": 0
+      }
+    },
+    "seq": 1794614360000105,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000106,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "pending",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000107,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "pending",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "toolCount": 0,
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000108,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "running",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "startedAt": 1794614362287,
+        "toolCount": 0,
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614362294,
+      "isError": false,
+      "output": "{\"agent_id\":\"01a28853-bd72-7e81-abef-00f93d2243c0\",\"nickname\":\"Aquinas\"}",
+      "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      "toolName": "spawn_agent",
+      "status": "completed",
+      "endedAt": 1794614362287,
+      "view": {
+        "children": ["01a28853-bd72-7e81-abef-00f93d2243c0"],
+        "kind": "subagent"
+      }
+    },
+    "seq": 1794614360000109,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000110,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "running",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "startedAt": 1794614362287,
+        "toolCount": 1,
+        "activity": "date",
+        "recentCalls": [
+          {
+            "toolName": "exec_command",
+            "kind": "execute",
+            "title": "date",
+            "status": "in_progress"
+          }
+        ],
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000111,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "running",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "startedAt": 1794614362287,
+        "toolCount": 1,
+        "activity": "date",
+        "recentCalls": [
+          {
+            "toolName": "exec_command",
+            "kind": "execute",
+            "title": "date",
+            "status": "completed"
+          }
+        ],
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000112,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "running",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "startedAt": 1794614362287,
+        "toolCount": 1,
+        "activity": "`date` output:",
+        "recentCalls": [
+          {
+            "toolName": "exec_command",
+            "kind": "execute",
+            "title": "date",
+            "status": "completed"
+          }
+        ],
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000113,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "completed",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "startedAt": 1794614362287,
+        "endedAt": 1794614364893,
+        "toolCount": 1,
+        "activity": "`date` output:",
+        "recentCalls": [
+          {
+            "toolName": "exec_command",
+            "kind": "execute",
+            "title": "date",
+            "status": "completed"
+          }
+        ],
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614364900,
+      "id": "fc_0eac7406cc65c6c4016b24f2a1629c87d2bb21cdf9b7193ae0",
+      "parts": [
+        {
+          "argsText": "{\n  \"targets\": [\n    \"01a28853-bd72-7e81-abef-00f93d2243c0\"\n  ],\n  \"timeout_ms\": 120000\n}",
+          "toolCallId": "call_kQHISmugl0v6Uvu2ZjvgX2CJ",
+          "toolName": "wait_agent",
+          "type": "tool-call",
+          "kind": "subagent",
+          "status": "in_progress",
+          "startedAt": 1794614364900
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000114,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000115,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "completed",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "outcome": "`date` output:\n\n```text\nFri Dec 18 08:45:20 UTC 2026\n```",
+        "startedAt": 1794614362287,
+        "endedAt": 1794614364893,
+        "toolCount": 1,
+        "activity": "`date` output:",
+        "recentCalls": [
+          {
+            "toolName": "exec_command",
+            "kind": "execute",
+            "title": "date",
+            "status": "completed"
+          }
+        ],
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614364955,
+      "isError": false,
+      "output": "{\"status\":{\"01a28853-bd72-7e81-abef-00f93d2243c0\":{\"completed\":\"`date` output:\\n\\n```text\\nFri Dec 18 08:45:20 UTC 2026\\n```\"}},\"timed_out\":false}",
+      "toolCallId": "call_kQHISmugl0v6Uvu2ZjvgX2CJ",
+      "toolName": "wait_agent",
+      "status": "completed",
+      "endedAt": 1794614364950
+    },
+    "seq": 1794614360000116,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365000,
+      "id": "fc_09817813a7b9076c016b24f235884487d0a98243d4b7cd43a2",
+      "parts": [
+        {
+          "argsText": "{\n  \"target\": \"01a28853-bd72-7e81-abef-00f93d2243c0\"\n}",
+          "toolCallId": "call_wOOUdPCjcrHhG19jX5dhrGCA",
+          "toolName": "close_agent",
+          "type": "tool-call",
+          "kind": "subagent",
+          "status": "in_progress",
+          "startedAt": 1794614365000
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000117,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365016,
+      "isError": false,
+      "output": "{\"previous_status\":{\"completed\":\"`date` output:\\n\\n```text\\nFri Dec 18 08:45:20 UTC 2026\\n```\"}}",
+      "toolCallId": "call_wOOUdPCjcrHhG19jX5dhrGCA",
+      "toolName": "close_agent",
+      "status": "completed",
+      "endedAt": 1794614365008
+    },
+    "seq": 1794614360000118,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365100,
+      "id": "ctc_02e116ec3b49f5cb016b160f8e778c87d2b55c1f8df931e278",
+      "parts": [
+        {
+          "argsText": "\"text(await tools.exec_command({cmd:\\\"printf 'tool-%s-0.171.0' 42\\\"}))\\n\"",
+          "toolCallId": "call_9a620f207cae455ca01459dc29b0215c",
+          "toolName": "exec",
+          "type": "tool-call",
+          "kind": "other",
+          "status": "in_progress",
+          "startedAt": 1794614365100
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000119,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365173,
+      "id": "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      "parts": [
+        {
+          "argsText": "{\n  \"command\": \"printf 'tool-%s-0.171.0' 42\",\n  \"cwd\": \"/work\"\n}",
+          "toolCallId": "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+          "toolName": "exec_command",
+          "type": "tool-call",
+          "kind": "execute",
+          "title": "printf 'tool-%s-0.171.0' 42",
+          "status": "completed",
+          "startedAt": 1794614365173,
+          "view": {
+            "command": "printf 'tool-%s-0.171.0' 42",
+            "kind": "execute",
+            "cwd": "/work"
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000120,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365174,
+      "isError": false,
+      "output": "tool-42-0.171.0",
+      "toolCallId": "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      "toolName": "exec_command",
+      "status": "completed",
+      "endedAt": 1794614365173,
+      "view": {
+        "kind": "execute",
+        "exitCode": 0
+      }
+    },
+    "seq": 1794614360000121,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365181,
+      "isError": false,
+      "output": "Script completed\nWall time 0.1 seconds\nOutput:\n\n{\"chunk_id\":\"061626\",\"wall_time_seconds\":0.000021742,\"exit_code\":0,\"original_token_count\":4,\"output\":\"tool-42-0.171.0\"}",
+      "toolCallId": "call_9a620f207cae455ca01459dc29b0215c",
+      "toolName": "exec",
+      "status": "completed",
+      "endedAt": 1794614365181
+    },
+    "seq": 1794614360000122,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365200,
+      "id": "fc_pinned_ask",
+      "parts": [
+        {
+          "argsText": "{\n  \"questions\": [\n    {\n      \"id\": \"report_format\",\n      \"header\": \"Report\",\n      \"question\": \"How should I report the letter count?\",\n      \"options\": [\n        {\n          \"label\": \"One line (Recommended)\",\n          \"description\": \"Reply with the count alone.\"\n        },\n        {\n          \"label\": \"Table\",\n          \"description\": \"Show each letter and its count.\"\n        }\n      ]\n    }\n  ]\n}",
+          "toolCallId": "call_pinned_ask",
+          "toolName": "request_user_input",
+          "type": "tool-call",
+          "kind": "question",
+          "title": "How should I report the letter count?",
+          "status": "in_progress",
+          "startedAt": 1794614365200,
+          "view": {
+            "kind": "question",
+            "question": {
+              "choices": ["One line (Recommended)", "Table"],
+              "question": "How should I report the letter count?"
+            }
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000123,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365300,
+      "isError": false,
+      "output": "{\"answers\":{\"report_format\":{\"answers\":[\"One line (Recommended)\"]}}}",
+      "toolCallId": "call_pinned_ask",
+      "toolName": "request_user_input",
+      "status": "completed",
+      "endedAt": 1794614365300
+    },
+    "seq": 1794614360000124,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365400,
+      "id": "fc_pinned_view",
+      "parts": [
+        {
+          "argsText": "{\n  \"path\": \"/work/new-project/dot.png\"\n}",
+          "toolCallId": "call_pinned_view",
+          "toolName": "view_image",
+          "type": "tool-call",
+          "kind": "read",
+          "title": "/work/new-project/dot.png",
+          "status": "in_progress",
+          "startedAt": 1794614365400,
+          "view": {
+            "kind": "read",
+            "path": "/work/new-project/dot.png"
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000125,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365420,
+      "isError": false,
+      "output": "",
+      "toolCallId": "call_pinned_view",
+      "toolName": "view_image",
+      "status": "completed",
+      "endedAt": 1794614365410,
+      "images": [
+        {
+          "bytes": 70,
+          "cursor": "minted",
+          "mimeType": "image/png"
+        }
+      ]
+    },
+    "seq": 1794614360000126,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365430,
+      "id": "ctc_02795eeaf0b47d42016b2510de582c87d0954c8ad8d4e2df0e",
+      "parts": [
+        {
+          "argsText": "\"*** Begin Patch\\n*** Update File: a.txt\\n@@\\n-alpha\\n+beta\\n*** End Patch\\n\"",
+          "toolCallId": "call_DAtCPmQujRArVuK5DtfyGDxA",
+          "toolName": "apply_patch",
+          "type": "tool-call",
+          "kind": "edit",
+          "title": "a.txt",
+          "status": "in_progress",
+          "startedAt": 1794614365430,
+          "view": {
+            "kind": "edit",
+            "path": "a.txt"
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000127,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365445,
+      "isError": false,
+      "output": "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nM a.txt\n",
+      "toolCallId": "call_DAtCPmQujRArVuK5DtfyGDxA",
+      "toolName": "apply_patch",
+      "status": "completed",
+      "endedAt": 1794614365437,
+      "view": {
+        "diff": {
+          "files": [
+            {
+              "hunks": [
+                {
+                  "lines": [
+                    {
+                      "kind": "removed",
+                      "text": "alpha"
+                    },
+                    {
+                      "kind": "added",
+                      "text": "beta"
+                    }
+                  ],
+                  "newStart": 1,
+                  "oldStart": 1
+                }
+              ],
+              "path": "/work/new-project/a.txt"
+            }
+          ]
+        },
+        "kind": "edit"
+      }
+    },
+    "seq": 1794614360000128,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365500,
+      "id": "msg_pinned_done",
+      "parts": [
+        {
+          "text": "DONE",
+          "type": "text"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false,
+      "model": "openai/standin-model"
+    },
+    "seq": 1794614360000129,
     "v": 1,
     "publishedAt": 1794614360000
   }

@@ -1022,6 +1022,23 @@ which holds where each row's line is in the file and no words (`src/codex/codex-
 digest and the row it draws against what the live view drew. A rollout that was replaced or cut
 short gets no page, and the plugin says why on its standard error.
 
+The live view draws each of a Claude Code session's tool calls by its kind (`src/claude-tool-kinds.ts`): `Read` reads, `Write`, `Edit`, `MultiEdit` and `NotebookEdit` edit, `Bash` executes, `Grep` and `Glob` search, `WebFetch` and `WebSearch` fetch, the task tools and `TodoWrite` update the to-do list, `Task` and `Agent` start a subagent, `AskUserQuestion` asks, and every other tool is `other`.
+A call's title is Claude Code's own description where its arguments give one, else its path, pattern or URL; its view comes from its arguments, and its result's from the result row's `toolUseResult`, such as an edit's `structuredPatch`.
+Claude Code 2.1.310 records no exit code for a `Bash` result, so a command's result carries its output alone.
+The pinned to-do list folds the task tools' updates of the session and of each subagent, in the order Claude Code applied them (`src/claude-session-records.ts`).
+A subagent's create carries no record of its task's id, so the plugin reads it from Claude Code's task store, `<Claude config>/tasks/<native session id>/`, which is also the list a session taken up again pins.
+Each subagent is found by its meta file beside the transcript (`<native session id>/subagents/agent-<agent id>.meta.json`, whose `toolUseId` names its call) or by its call's result (`toolUseResult.agentId`), and its own rows are followed while it runs.
+Its state, outcome and times come from its own records alone, never from its call's result, which stays on the call's row: it ends with its final response (`stop_reason: "end_turn"`), with its meta file's `finished`, or, where it runs in the background, with its task notification, and its outcome is its own last words.
+A subagent with no end record reads running while the session runs, and incomplete once the session's events end; one read from an earlier process's records reads incomplete until a row of its own arrives.
+Its entry carries a cursor that **Load earlier turns** of its transcript sends back, and the plugin answers with pages of the subagent's rows, finding the subagent among the ones the session's records hold.
+An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read from the transcript's row, one piece of a page's budget at a time.
+
+The live view draws each of a Codex session's tool calls by its kind (`src/codex/codex-tool-kinds.ts`); its title and view come from its arguments, and its result's status, end and view from the record Codex completes for it (`item_completed`).
+A code-mode script's nested call is a call and a result of its own at its record's place.
+An output Codex writes with no call, such as the thread goal's objective, shows under the name its record gives.
+Each subagent is followed in its own rollout (`src/codex/codex-subagents.ts`), with a cursor for its rows; its state and outcome come from its own rollout and from later wait or close records, never from the spawn call's record, which only links it to its call.
+A picture carries a cursor for its bytes.
+
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
 timestamps, stream step IDs, visibility flags, whether a row is an Envoy card this session

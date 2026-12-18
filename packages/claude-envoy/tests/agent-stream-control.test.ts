@@ -841,6 +841,12 @@ test("Claude renders native context and one compaction summary in live and repla
     // none, so the boundary stands at the 14th.
     const compactions = replay.filter((message) => message.id === "e:compact")
     expect(compactions.map((message) => message.at)).toEqual([1_013])
+    // The compaction alone is a compaction; every other event stays a notice.
+    expect(
+      replay.flatMap((message) =>
+        message.eventKind === undefined ? [] : [[message.id, message.eventKind]],
+      ),
+    ).toEqual([["e:compact", "compaction"]])
     expect(replay.map((message) => message.parts)).toEqual(
       [
         ["Claude Code model identity:", "Native model"],

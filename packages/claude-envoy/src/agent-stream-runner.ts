@@ -22,7 +22,9 @@ import {
 import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
+import { ClaudeSessionRecords } from "./claude-session-records"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
+import { claudeToolDescriber } from "./claude-tool-kinds"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import {
   type ClaudeTranscriptFollower,
@@ -178,6 +180,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     : (link.sessionId() ?? options.transcript?.sessionId)
   options.paneCards?.move(runtimeSession)
   let transcript: ClaudeTranscriptFollower | undefined
+  /** What the followed transcript's own records say: the to-do list, the subagents and images. */
+  let records: ClaudeSessionRecords | undefined
   /** One read-through at a time. Hold only projected rows, never the mod's raw events. */
   let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
   let awaitsSessionEvent =
@@ -213,12 +217,20 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     warn,
     answer: answerControl,
     history: async (request, forSession) => {
-      const page = await publisher.history(forSession, request.before)
+      const page = await publisher.answerHistory(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
     },
     interrupt: answerInterrupt,
   })
-  const publisher = new AgentStreamPublisher({
+  const publisher: AgentStreamPublisher = new AgentStreamPublisher({
+    answerCursor: async (sessionID, body) => records?.answerCursor(sessionID, body),
+    describeTools: claudeToolDescriber(
+      {
+        planView: (toolCallId) => records?.planView(toolCallId),
+        resultView: (toolCallId) => records?.resultView(toolCallId),
+      },
+      (body) => publisher.mintCursor(body),
+    ),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
@@ -332,6 +344,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const read = journalRead
     transcript = undefined
     journalRead = undefined
+    records?.stop()
+    records = undefined
     try {
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
@@ -349,9 +363,18 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       return
     }
     const current = (): boolean => !control.stopped && transcript === owner
+    const owned = new ClaudeSessionRecords({
+      configDir: options.transcript.configDir,
+      framesSubject,
+      publisher,
+      sessionId: runtimeSession,
+      warn,
+    })
     const owner = followClaudeTranscriptEvents({
       backfill: (rows, through) => {
-        if (current()) placement.backfill(rows, through)
+        if (!current()) return
+        placement.backfill(rows, through)
+        owned.caughtUp()
       },
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
@@ -359,6 +382,12 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         : { discover: options.transcript.discover }),
       failed: () => {
         if (current()) stopTranscript()
+      },
+      found: (path) => {
+        if (current()) owned.transcript(path)
+      },
+      observe: (row, at) => {
+        if (current()) owned.row(row, at)
       },
       place: (uuid, time, takesPlace, ownEvent) =>
         current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
@@ -370,6 +399,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       warn,
     })
     transcript = owner
+    if (owner === undefined) owned.stop()
+    else records = owned
   }
 
   const readThrough = (): void => {
@@ -583,7 +614,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     // attached a viewer gets an empty history rather than the ring.
     const wantsReplay = request.type === "replay" && replying
     const arming = !publisher.watched
-    const bare = wantsReplay && arming ? JSON.stringify(publisher.replay(forSession)) : undefined
+    const bare =
+      wantsReplay && arming
+        ? JSON.stringify(publisher.replay(forSession, request.frames))
+        : undefined
     publisher.noteViewer()
     viewerAttached = true
     const reader = nativeTranscript
@@ -594,10 +628,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publisher.publishReplacement(agentStreamFramesSubject(forSession))
     }
     if (!wantsReplay || arming) return bare
-    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession))
+    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession, request.frames))
     return attempt.then(() => {
       if (nativeTranscript !== reader) return undefined
-      return JSON.stringify(publisher.replay(forSession))
+      return JSON.stringify(publisher.replay(forSession, request.frames))
     })
   }
 
@@ -719,6 +753,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   void reading
     .finally(() => {
       try {
+        // The session's events end with its process: a subagent still running ends with it.
+        records?.ended()
         stopTranscript()
       } finally {
         if (!isPane) {

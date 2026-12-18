@@ -3,7 +3,11 @@ import { constants, type Stats } from "node:fs"
 import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
+import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_REPLAY_TIMEOUT_MS,
+  type AgentStreamToolResultView,
+} from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
@@ -23,6 +27,7 @@ import {
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
+import { claudeResultView } from "./claude-tool-kinds"
 import {
   claudeResponseRow,
   claudeTimelineRow,
@@ -998,7 +1003,14 @@ function indexedBodies(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
 ) {
-  let lastAppend: { readonly row: NativeRow; readonly event: AppendEvent } | undefined
+  let lastAppend:
+    | {
+        readonly row: NativeRow
+        readonly event: AppendEvent
+        /** The row's `toolUseResult`, where the row holds one result, which it records. */
+        readonly record: unknown
+      }
+    | undefined
   return async (message: NativeMessage): Promise<StreamInput> => {
     if (message.role === "assistant") {
       const { group, role, streamId, timestamp } = message
@@ -1022,6 +1034,7 @@ function indexedBodies(
         return {
           role: "event",
           id: message.id,
+          eventKind: "compaction",
           origin: message.origin,
           timestamp,
           ...(content === undefined ? {} : { content }),
@@ -1039,9 +1052,15 @@ function indexedBodies(
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
-      lastAppend = { event: input.event, row }
+      const results = input.event.message.content.filter((block) => block.type === "tool_result")
+      lastAppend = {
+        event: input.event,
+        record: results.length === 1 ? data["toolUseResult"] : undefined,
+        row,
+      }
     }
     let { event } = lastAppend
+    let resultView: AgentStreamToolResultView | undefined
     if (message.role === "toolResult") {
       const block = event.message.content[message.index]
       if (block === undefined || block["tool_use_id"] !== message.toolCallId) {
@@ -1053,6 +1072,7 @@ function indexedBodies(
         message: { ...event.message, content: [block] },
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
       }
+      resultView = claudeResultView(tool, lastAppend.record)
     }
     const claimedCard =
       message.role !== "toolResult" && message.card === true
@@ -1066,7 +1086,7 @@ function indexedBodies(
       tagOf(row.uuid),
       message.role === "toolResult" ? undefined : message.sender,
     )) {
-      return body
+      return resultView === undefined || body.role !== "toolResult" ? body : { ...body, resultView }
     }
     throw new Error("an indexed append no longer produces a message")
   }

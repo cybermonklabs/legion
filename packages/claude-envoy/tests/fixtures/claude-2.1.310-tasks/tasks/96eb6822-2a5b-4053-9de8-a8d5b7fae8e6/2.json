@@ -1,0 +1,9 @@
+{
+  "id": "2",
+  "subject": "Count its letters",
+  "description": "Count the letters in the content from a.txt",
+  "activeForm": "Counting letters",
+  "status": "completed",
+  "blocks": [],
+  "blockedBy": []
+}

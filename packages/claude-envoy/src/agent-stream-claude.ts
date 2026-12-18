@@ -16,6 +16,7 @@ import {
   AGENT_STREAM_LIMITS,
   type AgentStreamCommand,
   type AgentStreamDeliveredMessage,
+  type AgentStreamToolResultView,
   agentStreamCardOrigin,
   capAgentStreamText,
   isTypableCommandName,
@@ -47,6 +48,7 @@ import {
   claudeRowText,
   isCommandBookkeeping,
 } from "./claude-rows"
+import { type ClaudeImage, claudeImages } from "./claude-tool-kinds"
 import {
   carriesTaskNotification,
   isPrivateAttachment,
@@ -91,7 +93,7 @@ export const CLAUDE_EFFORT_LEVELS = [
 /** One content part as the publisher reads one (`conversationParts` in
  *  `@legion/pi-shared/agent-stream`): a `text`, a `thinking`, a `toolCall`, or any other `type`,
  *  which the publisher renders as the literal `[<type>]`. */
-interface ClaudeStreamPart {
+export interface ClaudeStreamPart {
   readonly type: string
   readonly text?: string
   readonly thinking?: string
@@ -117,6 +119,11 @@ export interface ClaudeStreamMessage {
   readonly toolCallId?: string
   readonly toolName?: string
   readonly isError?: boolean
+  /** On a tool result read from the transcript, what only its row's record says
+   *  (`claudeResultView`); a live result's comes from the session's records instead. */
+  readonly resultView?: AgentStreamToolResultView
+  /** The images the row holds, by where their bytes are, never the bytes (`claudeImages`). */
+  readonly images?: readonly ClaudeImage[]
 }
 
 export type StreamInput = ClaudeStreamMessage | AgentStreamEvent
@@ -760,13 +767,17 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     const row = (
       role: "assistant" | "user",
       content: readonly ClaudeStreamPart[],
-    ): ClaudeStreamMessage => ({
-      content,
-      role,
-      tag: uuid,
-      timestamp,
-      streamId: claudeRowStreamId(role, uuid),
-    })
+    ): ClaudeStreamMessage => {
+      const images = role === "user" ? claudeImages(uuid, undefined, message.content) : undefined
+      return {
+        content,
+        role,
+        tag: uuid,
+        timestamp,
+        streamId: claudeRowStreamId(role, uuid),
+        ...(images === undefined ? {} : { images }),
+      }
+    }
     // These rows record runtime or transport metadata, not conversation events.
     if (
       message.name === "prompt_snapshot" ||
@@ -822,6 +833,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         // A tool result's slot is its call's id; a block naming none joins no call, and the
         // publisher would drop it.
         if (typeof toolCallId !== "string") continue
+        const images = claudeImages(uuid, toolCallId, block["content"])
         yield {
           content: mode === "metadata" ? "" : claudeRowText(block["content"]),
           isError: block["is_error"] === true,
@@ -829,6 +841,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           timestamp: at,
           toolCallId,
           ...(origin.tool === undefined ? {} : { toolName: origin.tool }),
+          ...(images === undefined ? {} : { images }),
         }
       }
       return

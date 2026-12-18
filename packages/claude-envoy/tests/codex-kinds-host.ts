@@ -46,9 +46,11 @@ const BASELINE_ROOT = "CODEX_KIND_BASELINE_ROOT"
  *  the test hands each one on untouched. */
 type CodexKindsEvent = object
 
-/** The live view's stream, as the test drives it. */
+/** The live view's stream, as the test drives it: a checkout from before subagents were followed
+ *  takes no subagent's events. */
 interface CodexKindsStream {
   event(event: CodexKindsEvent): void
+  childEvent?(thread: string, path: string, event: CodexKindsEvent): void
   stop(): void
 }
 

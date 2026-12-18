@@ -791,6 +791,15 @@ export interface ClaudeTranscriptFollowing {
   ) => AgentStreamPosition | undefined
   readonly record: (row: PositionedAgentStreamEvent) => void
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
+  /** Takes the path the follower found the transcript at, before it reads the first line. */
+  readonly found?: (path: string) => void
+  /** Takes each row of the transcript, in file order, with where it is in the file, before the
+   *  follower places it: what a row's records say is known when a row waiting for its place goes
+   *  out. */
+  readonly observe?: (
+    row: Record<string, unknown>,
+    at: { readonly start: number; readonly length: number },
+  ) => void
   readonly warn: (message: string) => void
   /** Called once if the search for the transcript fails, after which the follower places no row. */
   readonly failed: () => void
@@ -807,6 +816,8 @@ export function followClaudeTranscriptEvents({
   configDir,
   discover = waitForTranscript,
   failed,
+  found,
+  observe,
   place,
   ready,
   record,
@@ -837,6 +848,7 @@ export function followClaudeTranscriptEvents({
   void Promise.all([discover(configDir, sessionId, abort.signal), ready])
     .then(([path]) => {
       if (abort.signal.aborted) return
+      found?.(path)
       follower = followTranscript(
         path,
         (line, at) => {
@@ -849,6 +861,7 @@ export function followClaudeTranscriptEvents({
             return
           }
           const row = fields(raw)
+          if (row !== undefined) observe?.(row, { length: at.body.length, start: at.start })
           const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline
@@ -876,7 +889,13 @@ export function followClaudeTranscriptEvents({
             // Claude writes the summary separately. Publish once, with the boundary's position
             // and timestamp, even when the summary is written later or stamped earlier.
             compaction = {
-              event: { id, origin: "Claude Code compaction", role: "event", timestamp: time },
+              event: {
+                eventKind: "compaction",
+                id,
+                origin: "Claude Code compaction",
+                role: "event",
+                timestamp: time,
+              },
               position,
             }
             return

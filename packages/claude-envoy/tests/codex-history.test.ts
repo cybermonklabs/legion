@@ -8,6 +8,7 @@ import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
+  type AgentStreamImagePiece,
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
@@ -146,6 +147,16 @@ function keyOf(frame: RowFrame): string {
 /** What a frame shows of its row: everything but the frame's own number on the wire. */
 function shown(frame: RowFrame): unknown {
   return frame.kind === "message" ? frame.message : frame.result
+}
+
+/** `value` with each cursor a host minted for a picture's bytes as one word: each host signs its
+ *  cursors with a key of its own. */
+function minted(value: unknown): unknown {
+  return JSON.parse(
+    JSON.stringify(value, (key, field) =>
+      key === "cursor" && typeof field === "string" ? "minted" : field,
+    ),
+  )
 }
 
 /** What the last frame of each row shows, by the row, in the order the rows were first shown. */
@@ -326,9 +337,13 @@ describe("a Codex rollout whose older rows are past the replay", () => {
       "e:inbox-wrapper:1",
       "idle-dispatch",
       "e:idle-envoy",
-      // A tool call and its result.
+      // A tool call and its result, and a code-mode script's nested call and its result.
       "fc_20",
       "t:call_20",
+      "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      "t:exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      // The thread goal's objective, an output Codex writes with no call.
+      "e:fco_01a28853-b463-7010-8651-6be8fe1bbeea",
       // Codex's notes for a local file, held until the UserMessage that tells them apart.
       "e:local-image-unread-input:1",
       "e:local-audio-format-input:1",
@@ -356,9 +371,11 @@ describe("a Codex rollout whose older rows are past the replay", () => {
   })
 
   test("a restarted host reads the same rollout into the same replay and pages, and refuses the cursor of the host before it", () => {
-    expect(rows(restartedReplay.frames).map(shown)).toEqual(rows(replay.frames).map(shown))
-    expect(restartedPages.map((page) => rows(page.frames).map(shown))).toEqual(
-      pages.map((page) => rows(page.frames).map(shown)),
+    expect(minted(rows(restartedReplay.frames).map(shown))).toEqual(
+      minted(rows(replay.frames).map(shown)),
+    )
+    expect(minted(restartedPages.map((page) => rows(page.frames).map(shown)))).toEqual(
+      minted(pages.map((page) => rows(page.frames).map(shown))),
     )
     expect(oldCursorAnswers).toEqual([])
   })
@@ -405,6 +422,61 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
     const all = [...older(pages), ...rows(replay.frames)]
     expect(all.map(keyOf)).toEqual([...live.keys()])
     expect(all.map(shown)).toEqual([...live.values()])
+    expect(host.warnings).toEqual([])
+  } finally {
+    await host.stop()
+  }
+})
+
+const CHILD_THREAD = "01a28853-bd72-7e81-abef-00f93d2243c0"
+/** The picture the committed rollout's `view_image` output holds, as base64. */
+const PICTURE =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+test("follows the subagent's own rollout beside the session's, and answers its rows and a picture's bytes through the cursors the frames carry", async () => {
+  const directory = directories()
+  const path = join(
+    directory,
+    "rollout-2026-11-13T23-59-00-01a1d759-d095-7453-9f17-07e18e58c9be.jsonl",
+  )
+  const inbox = join(directory, "inbox")
+  await writeFile(path, rollout(kinds))
+  await writeFile(
+    join(directory, `rollout-2026-11-13T23-59-22-${CHILD_THREAD}.jsonl`),
+    readFileSync(join(FIXTURES, "rollout-kinds-child.jsonl")),
+  )
+  await keepDeliveries(inbox)
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, inbox)
+    const subagent = await until("the subagent's own rollout read to its end", () => {
+      const last = host.frames().findLast((frame) => frame.kind === "subagents")
+      const entry = last?.kind === "subagents" ? last.subagents[0] : undefined
+      return entry?.recentCalls?.[0]?.status === "completed" && entry.state === "completed"
+        ? entry
+        : undefined
+    })
+    expect(subagent).toMatchObject({
+      id: CHILD_THREAD,
+      toolCallId: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      toolCount: 1,
+    })
+    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(subagent.transcript ?? ""))
+    expect(rows(page.frames).map(keyOf)).toEqual([
+      "01a28853-bd90-7c21-b09c-099bd1cbeb9e",
+      "fc_067d557cc854685d016b24f2a02fc887d1a8df3d5eb615e34d",
+      "t:call_BxV0vFyWvCVfcALdOMM87UiS",
+      "msg_067d557cc854685d016b24f2a16afc87d1b2daf1c98c5cbdc6",
+    ])
+    const result = rows(host.frames()).findLast(
+      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "call_pinned_view",
+    )
+    const image = result?.kind === "tool-result" ? result.result.images?.[0] : undefined
+    expect(image).toMatchObject({ bytes: 70, mimeType: "image/png" })
+    const piece = await host.ask<AgentStreamImagePiece>(historyRequest(image?.cursor ?? ""))
+    expect(piece).toEqual({ data: PICTURE, kind: "image", session_id: SESSION, v: 1 })
+    expect(Buffer.from(piece.data, "base64")).toHaveLength(70)
     expect(host.warnings).toEqual([])
   } finally {
     await host.stop()

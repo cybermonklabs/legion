@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import {
   type AgentStreamDeliveredMessage,
   agentStreamCardOrigin,
@@ -35,13 +36,22 @@ import { threadIdShape } from "./codex-thread-id"
  * rollout tells the two apart. So that block is drawn whole as an event under
  * `NO_RECORDED_SENDER` (`isRealtimeDelegation`). Codex's own note for a local picture or sound it
  * could not attach is an item of the person's message, which that UserMessage tells apart
- * (`attachmentNote`). Turn boundaries and settings update session state;
- * bookkeeping and the system prompt never become rows.
- * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0.
+ * (`attachmentNote`). A call Codex ran is its tool call, the record Codex completes for it
+ * (`item_completed`: a command, a file change, an image view, a subagent call) and its output; a
+ * code-mode script's nested calls have only that record. An output Codex writes with no call,
+ * such as the thread goal's objective, shows under the name its record gives. Turn boundaries and
+ * settings update session state; bookkeeping and the system prompt never become rows.
+ * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0 and 0.171.0.
  */
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
-  | { readonly kind: "turn-ended"; readonly turnId: string | undefined; readonly at: number }
+  | {
+      readonly kind: "turn-ended"
+      readonly turnId: string | undefined
+      readonly at: number
+      /** The turn was stopped (`turn_aborted`) rather than completed. */
+      readonly aborted?: true
+    }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
   | {
       readonly kind: "settings"
@@ -68,6 +78,8 @@ export type CodexTranscriptEvent =
       /** A completed UserMessage's local pictures and sounds; absent on a row the hook
        *  delivered. */
       readonly attachments?: readonly CodexLocalAttachment[]
+      /** A completed UserMessage's pictures given inline. */
+      readonly images?: readonly CodexImage[]
     }
   | {
       /** A person's message with an item shaped as Codex's note for a local file: the rows of
@@ -88,6 +100,8 @@ export type CodexTranscriptEvent =
       readonly paths?: readonly string[]
       /** The take the session records at this row, as a person's row's `take` is. */
       readonly take?: TakenMessage
+      /** What kind of row the runtime records: a compaction, which the view draws as a divider. */
+      readonly eventKind?: "compaction"
       readonly at: number
     }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
@@ -105,7 +119,77 @@ export type CodexTranscriptEvent =
       readonly callId: string
       readonly output: string
       readonly at: number
+      /** The output's own id, which names its row where no call of the session's names its
+       *  `callId`. */
+      readonly id?: string
+      /** The pictures the output holds inline. */
+      readonly images?: readonly CodexImage[]
     }
+  | {
+      /** The record Codex completed for a call (`item_completed`), by its id: the call's
+       *  `call_id` for a call of the model's own, a new id for a code-mode script's nested call. */
+      readonly kind: "tool-item"
+      readonly id: string
+      readonly item: CodexToolItem
+      readonly at: number
+    }
+
+/** A call as Codex records it once run (`item_completed`, protocol/src/items.rs), with when it
+ *  ran where the record says. */
+export type CodexToolItem = {
+  readonly startedAt?: number
+  readonly endedAt?: number
+} & (
+  | {
+      readonly type: "command"
+      /** The script of a shell's `-c` or `-lc` argument vector, else the vector joined. */
+      readonly command: string
+      readonly cwd?: string
+      readonly output: string
+      readonly exitCode?: number
+      readonly status?: string
+    }
+  | {
+      readonly type: "file-change"
+      readonly changes: readonly CodexFileChange[]
+      readonly status?: string
+    }
+  | { readonly type: "image-view"; readonly path: string }
+  | {
+      readonly type: "collab"
+      /** `spawn_agent`, `wait`, `close_agent` or another of Codex's multi-agent tools. */
+      readonly tool: string
+      readonly status?: string
+      readonly prompt?: string
+      readonly agents: readonly CodexAgentRecord[]
+    }
+)
+
+/** One file a patch changed, as Codex records it (`FileChange`, protocol/src/protocol.rs). */
+export interface CodexFileChange {
+  readonly path: string
+  readonly change: "add" | "delete" | "update"
+  /** The file's content for an added or deleted file, its unified diff for an updated one. */
+  readonly text: string
+}
+
+/** A subagent a multi-agent call names: its thread, its nickname and, where the call reports it,
+ *  its state (`AgentStatus`: `pending_init`, `running`, `completed`, `errored`, `shutdown`,
+ *  `not_found`) with the words a finished one ended with. */
+export interface CodexAgentRecord {
+  readonly thread: string
+  readonly nickname?: string
+  readonly status?: string
+  readonly message?: string
+}
+
+/** A picture a record holds inline as a data URL: its type, its size in bytes and the place of
+ *  its part in the record, where a read of the line finds its bytes again (`lineImage`). */
+export interface CodexImage {
+  readonly mimeType: string
+  readonly bytes: number
+  readonly part: number
+}
 
 /** A local file a person's message attaches, by the media Codex reads it as: a completed
  *  UserMessage's `local_image` or `local_audio` item (protocol/src/user_input.rs:34-43). */
@@ -163,6 +247,221 @@ function outputText(output: unknown): string {
   const asRecord = record(output)
   if (asRecord !== undefined) return contentText(asRecord["content"] ?? asRecord["body"])
   return contentText(output)
+}
+
+/** A tool call's output as its list of content parts, where Codex wrote one. */
+function outputParts(output: unknown): readonly unknown[] | undefined {
+  if (Array.isArray(output)) return output
+  const asRecord = record(output)
+  const parts = asRecord?.["content"] ?? asRecord?.["body"]
+  return Array.isArray(parts) ? parts : undefined
+}
+
+const DATA_URL = "data:"
+const BASE64_MARK = ";base64,"
+
+/** A picture Codex inlines as a data URL of base64 bytes (`data:<type>;base64,<bytes>`): its
+ *  type, its bytes as base64, and their size once decoded. */
+function dataImage(
+  url: unknown,
+): { readonly mimeType: string; readonly data: string; readonly bytes: number } | undefined {
+  if (typeof url !== "string" || !url.startsWith(DATA_URL)) return undefined
+  const mark = url.indexOf(BASE64_MARK)
+  if (mark <= DATA_URL.length) return undefined
+  const data = url.slice(mark + BASE64_MARK.length)
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
+  return {
+    bytes: Math.max(0, Math.floor((data.length * 3) / 4) - padding),
+    data,
+    mimeType: url.slice(DATA_URL.length, mark),
+  }
+}
+
+/** The pictures an output's parts hold inline (`input_image`), each by its part's place. */
+function outputImages(output: unknown): CodexImage[] | undefined {
+  const images: CodexImage[] = []
+  for (const [part, value] of (outputParts(output) ?? []).entries()) {
+    const item = record(value)
+    const image = item?.["type"] === "input_image" ? dataImage(item["image_url"]) : undefined
+    if (image !== undefined) images.push({ bytes: image.bytes, mimeType: image.mimeType, part })
+  }
+  return images.length === 0 ? undefined : images
+}
+
+/** The type and base64 bytes of the picture at `part` of the rollout line `raw`: of a tool
+ *  output's parts, or of a completed UserMessage's input (`CodexImage.part`). */
+export function lineImage(
+  raw: string,
+  part: number,
+): { readonly mimeType: string; readonly data: string } | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  const line = record(parsed)
+  const payload = record(line?.["payload"])
+  const item = record(payload?.["item"])
+  const parts =
+    line?.["type"] === "event_msg" && item?.["type"] === "UserMessage"
+      ? item["content"]
+      : outputParts(payload?.["output"])
+  const found = Array.isArray(parts) ? record(parts[part]) : undefined
+  const type = found?.["type"]
+  const image =
+    type === "input_image" || type === "image" ? dataImage(found?.["image_url"]) : undefined
+  return image === undefined ? undefined : { data: image.data, mimeType: image.mimeType }
+}
+
+function finite(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+/** A Rust `Duration` as Codex writes it (`{secs, nanos}`), in milliseconds. */
+function durationMs(value: unknown): number | undefined {
+  const duration = record(value)
+  const secs = finite(duration?.["secs"])
+  const nanos = finite(duration?.["nanos"])
+  return secs === undefined || nanos === undefined ? undefined : secs * 1000 + nanos / 1e6
+}
+
+/** The command a command record ran: the script of a shell's `-c` or `-lc` argument vector, as
+ *  Codex runs each model command (`/bin/bash -lc <script>`), else the vector joined. */
+export function commandLine(argv: unknown): string | undefined {
+  if (typeof argv === "string") return argv
+  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((arg) => typeof arg === "string")) {
+    return undefined
+  }
+  const [, flag, script] = argv as string[]
+  if (argv.length === 3 && (flag === "-c" || flag === "-lc") && script !== undefined) return script
+  return argv.join(" ")
+}
+
+/** A directory as a command record names it: a `file://` URL in 0.171.0, a path before. */
+function localPath(value: unknown): string | undefined {
+  const written = text(value)
+  if (written === undefined || !written.startsWith("file://")) return written
+  try {
+    return fileURLToPath(written)
+  } catch {
+    return written
+  }
+}
+
+/** The files a file-change record lists, by path: an added or deleted file with its content,
+ *  an updated one with its unified diff (`FileChange`, protocol/src/protocol.rs). */
+function fileChanges(value: unknown): CodexFileChange[] {
+  const changes: CodexFileChange[] = []
+  for (const [path, raw] of Object.entries(record(value) ?? {})) {
+    const change = record(raw)
+    const type = change?.["type"]
+    const written = text(type === "update" ? change?.["unified_diff"] : change?.["content"])
+    if ((type === "add" || type === "delete" || type === "update") && written !== undefined) {
+      changes.push({ change: type, path, text: written })
+    }
+  }
+  return changes
+}
+
+/** The subagents a multi-agent record names, each once, in the order it names them, with the
+ *  nickname and the state the record gives. A state is a word (`running`) or an object of one
+ *  word that holds the words a finished subagent ended with (`{"completed": …}`). */
+function agentRecords(item: Json): CodexAgentRecord[] {
+  const nicknames = new Map<string, string>()
+  for (const raw of Array.isArray(item["receiver_agents"]) ? item["receiver_agents"] : []) {
+    const agent = record(raw)
+    const thread = text(agent?.["thread_id"])
+    const nickname = text(agent?.["agent_nickname"])
+    if (thread !== undefined && nickname !== undefined) nicknames.set(thread, nickname)
+  }
+  const states = record(item["agents_states"]) ?? {}
+  const threads = new Set<string>()
+  for (const raw of Array.isArray(item["receiver_thread_ids"]) ? item["receiver_thread_ids"] : []) {
+    if (typeof raw === "string") threads.add(raw)
+  }
+  for (const thread of [...nicknames.keys(), ...Object.keys(states)]) threads.add(thread)
+  return [...threads].map((thread) => {
+    const state = states[thread]
+    const nickname = nicknames.get(thread)
+    const [status, words] =
+      typeof state === "string"
+        ? [state, undefined]
+        : (Object.entries(record(state) ?? {})[0] ?? [undefined, undefined])
+    const message = text(words)
+    return {
+      thread,
+      ...(nickname !== undefined && { nickname }),
+      ...(status !== undefined && { status }),
+      ...(message !== undefined && { message }),
+    }
+  })
+}
+
+/** The record of a call Codex ran that an `item_completed` holds, read at `at`, or undefined for
+ *  a kind of record that is no call this reader shows. Its times are the record's own, else its
+ *  end at the line's time and its start its duration before. */
+function toolItem(item: Json, payload: Json, at: number): CodexToolItem | undefined {
+  const endedAt = finite(payload["completed_at_ms"]) ?? (at === UNDATED_LINE_AT ? undefined : at)
+  const ran = durationMs(item["duration"])
+  const startedAt =
+    finite(payload["started_at_ms"]) ??
+    (endedAt === undefined || ran === undefined ? undefined : endedAt - ran)
+  const times = {
+    ...(startedAt !== undefined && { startedAt }),
+    ...(endedAt !== undefined && { endedAt }),
+  }
+  const status = text(item["status"])
+  switch (item["type"]) {
+    case "CommandExecution": {
+      const command = commandLine(item["command"])
+      if (command === undefined) return undefined
+      const cwd = localPath(item["cwd"])
+      const exitCode = item["exit_code"]
+      return {
+        ...times,
+        command,
+        output: text(item["aggregated_output"]) ?? "",
+        type: "command",
+        ...(cwd !== undefined && { cwd }),
+        ...(typeof exitCode === "number" && Number.isSafeInteger(exitCode) && { exitCode }),
+        ...(status !== undefined && { status }),
+      }
+    }
+    case "FileChange":
+      return {
+        ...times,
+        changes: fileChanges(item["changes"]),
+        type: "file-change",
+        ...(status !== undefined && { status }),
+      }
+    case "ImageView": {
+      const path = text(item["path"])
+      return path === undefined ? undefined : { ...times, path, type: "image-view" }
+    }
+    case "CollabAgentToolCall": {
+      const tool = text(item["tool"])
+      if (tool === undefined) return undefined
+      const prompt = text(item["prompt"])
+      return {
+        ...times,
+        agents: agentRecords(item),
+        tool,
+        type: "collab",
+        ...(prompt !== undefined && { prompt }),
+        ...(status !== undefined && { status }),
+      }
+    }
+    default:
+      return undefined
+  }
+}
+
+/** The sender of an output Codex wrote with no call, by the name its record gives: the thread
+ *  goal's objective that `create_goal` or `thread/goal/set` set (`goal_objective`). */
+function uncalledOrigin(name: string | undefined): string {
+  if (name === "goal_objective") return "Codex goal"
+  return name === undefined ? "Codex tool output" : `Codex ${name}`
 }
 
 /** The time the reader gives a line that holds no timestamp of its own: the epoch, so its row
@@ -552,13 +851,19 @@ export function attachmentNote(
   return undefined
 }
 
-/** A completed UserMessage's own texts and local files: its `content` is the person's input, each
- *  item tagged by its `type` (protocol/src/items.rs:80-86, protocol/src/user_input.rs:11-55). */
-function userInput(content: unknown): { texts: string[]; attachments: CodexLocalAttachment[] } {
+/** A completed UserMessage's own texts, local files and inline pictures: its `content` is the
+ *  person's input, each item tagged by its `type` (protocol/src/items.rs:80-86,
+ *  protocol/src/user_input.rs:11-55). */
+function userInput(content: unknown): {
+  texts: string[]
+  attachments: CodexLocalAttachment[]
+  images?: CodexImage[]
+} {
   const texts: string[] = []
   const attachments: CodexLocalAttachment[] = []
-  for (const part of Array.isArray(content) ? content : []) {
-    const item = record(part)
+  const images: CodexImage[] = []
+  for (const [part, value] of (Array.isArray(content) ? content : []).entries()) {
+    const item = record(value)
     const type = item?.["type"]
     if (type === "text") {
       const words = text(item?.["text"])
@@ -568,9 +873,12 @@ function userInput(content: unknown): { texts: string[]; attachments: CodexLocal
       if (path !== undefined) {
         attachments.push({ media: type === "local_image" ? "image" : "audio", path })
       }
+    } else if (type === "image") {
+      const image = dataImage(item?.["image_url"])
+      if (image !== undefined) images.push({ bytes: image.bytes, mimeType: image.mimeType, part })
     }
   }
-  return { attachments, texts }
+  return { attachments, texts, ...(images.length > 0 && { images }) }
 }
 
 /** What Codex writes for `&`, `<`, `>`, `"` and `'` in a value it puts in an XML element
@@ -755,7 +1063,16 @@ function contextEvents(
       kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
-    return [{ at, content: words, id: itemId, kind: "event", origin }]
+    return [
+      {
+        at,
+        content: words,
+        id: itemId,
+        kind: "event",
+        origin,
+        ...(kind === "compaction.summary" && { eventKind: "compaction" as const }),
+      },
+    ]
   })
   const carried =
     named.length === 0
@@ -795,8 +1112,19 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
       typeof line["ordinal"] === "number"
         ? `codex-line-${line["ordinal"]}`
         : `codex-${text(line["timestamp"]) ?? "undated"}-${createHash("sha256").update(raw).digest("hex").slice(0, 16)}`)
-  const event = (origin: string, content?: string): CodexTranscriptEvent[] => [
-    { at, id: id(), kind: "event", origin, ...(content === undefined ? {} : { content }) },
+  const event = (
+    origin: string,
+    content?: string,
+    eventKind?: "compaction",
+  ): CodexTranscriptEvent[] => [
+    {
+      at,
+      id: id(),
+      kind: "event",
+      origin,
+      ...(content === undefined ? {} : { content }),
+      ...(eventKind === undefined ? {} : { eventKind }),
+    },
   ]
   const kind = text(payload["type"])
   switch (line["type"]) {
@@ -808,11 +1136,21 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
-        return [{ at, kind: "turn-ended", turnId: text(payload["turn_id"]) }]
+        const turnId = text(payload["turn_id"])
+        return [
+          { at, kind: "turn-ended", turnId, ...(kind === "turn_aborted" && { aborted: true }) },
+        ]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
-        if (item?.["type"] !== "UserMessage") return []
+        if (item === undefined) return []
+        if (item["type"] !== "UserMessage") {
+          const itemId = text(item["id"])
+          const tool = itemId === undefined ? undefined : toolItem(item, payload, at)
+          return itemId === undefined || tool === undefined
+            ? []
+            : [{ at, id: itemId, item: tool, kind: "tool-item" }]
+        }
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
         const clientId = text(item["client_id"])
@@ -846,7 +1184,7 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
     case "inter_agent_communication":
       return event(agentOrigin(payload["author"]), text(payload["content"]))
     case "compacted":
-      return event("Codex compaction", text(payload["message"]))
+      return event("Codex compaction", text(payload["message"]), "compaction")
     case "response_item": {
       if (kind === "message") {
         const kinds = contentKinds(payload)
@@ -870,8 +1208,9 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
       if (kind === "agent_message") {
         return event(agentOrigin(payload["author"]), contentText(payload["content"]))
       }
+      // An encrypted compaction keeps no words a person can read: it is a divider alone.
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
-        return event("Codex compaction")
+        return event("Codex compaction", undefined, "compaction")
       }
       if (kind === "configuration_update") {
         const effort = text(record(payload["reasoning"])?.["effort"])
@@ -938,7 +1277,11 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         kind === "tool_search_output"
       ) {
         const callId = text(payload["call_id"])
-        if (callId === undefined) return []
+        if (callId === undefined) {
+          return kind === "function_call_output"
+            ? event(uncalledOrigin(text(payload["name"])), outputText(payload["output"]))
+            : []
+        }
         const output =
           kind === "tool_search_output"
             ? JSON.stringify({
@@ -947,7 +1290,17 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
                 tools: payload["tools"],
               })
             : outputText(payload["output"])
-        return [{ at, callId, kind: "tool-result", output }]
+        const images = kind === "tool_search_output" ? undefined : outputImages(payload["output"])
+        return [
+          {
+            at,
+            callId,
+            id: id(),
+            kind: "tool-result",
+            output,
+            ...(images !== undefined && { images }),
+          },
+        ]
       }
       return []
     }

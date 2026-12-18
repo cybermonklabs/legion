@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamFrame,
+  type AgentStreamHistoryPage,
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
@@ -28,6 +29,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { historyRequest, replayRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 // The reader and stream under test: this checkout's, or those of the checkout that
 // CODEX_KIND_BASELINE_ROOT names (./codex-kinds-host).
@@ -40,6 +42,11 @@ const ROLLOUT = join(FIXTURES, "rollout-kinds.jsonl")
 const rolloutBytes = readFileSync(ROLLOUT)
 const lines = rolloutBytes.toString("utf8").trimEnd().split("\n")
 const rollout = lines.map((raw) => JSON.parse(raw))
+/** The rollout of the subagent the committed rollout's pinned-release turn starts: its own
+ *  thread, cut from a recorded Codex 0.171.0 session. */
+const CHILD = join(FIXTURES, "rollout-kinds-child.jsonl")
+const CHILD_THREAD = "01a28853-bd72-7e81-abef-00f93d2243c0"
+const childLines = readFileSync(CHILD, "utf8").trimEnd().split("\n")
 
 type RowFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>
 interface ExpectedRow {
@@ -54,7 +61,28 @@ interface ExpectedRow {
   readonly reasoning?: string
   /** The content item whose words the row shows, where its entry's items are rows of their own. */
   readonly item?: number
+  /** What kind of row the runtime records, on a runtime event. */
+  readonly eventKind?: "compaction"
+  /** What the table of kinds says of a call beyond its name: its kind, title, status, start and
+   *  view. */
+  readonly fields?: Readonly<Record<string, unknown>>
+  /** What a result says beyond its output: its final status, end, view and images. */
+  readonly result?: Readonly<Record<string, unknown>>
 }
+
+/** A time of the committed rollout's last turns, `23:59:<seconds>` on its day. */
+const pinnedAt = (seconds: string): number => Date.parse(`2026-11-13T23:59:${seconds}Z`)
+/** The output a function call's output entry `id` of the committed rollout holds. */
+const recordedOutput = (id: string): string =>
+  rollout.find((line) => line.payload.id === id)?.payload.output
+const PINNED_PROMPT =
+  "Write a to-do list of three items with your plan tool: read a.txt, count its letters, report. Mark each item as you go. Then start one subagent with your subagent tool and ask it to print the date with a shell command; wait for it. Reply DONE."
+const GOAL = "To-do: 1. read a.txt; 2. count its letters; 3. report the result."
+const SUBAGENT_TASK =
+  "Run a shell command to print the current date, then report the command output briefly. Do not edit files."
+const NESTED_COMMAND = "printf 'tool-%s-0.171.0' 42"
+const QUESTION = "How should I report the letter count?"
+const PICTURE = "/work/new-project/dot.png"
 
 // This is the expected conversation, not a list of the reader's events or a copy of its switch.
 // Each key names the source entry in the committed rollout, and an entry with no id of its own,
@@ -151,7 +179,9 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       text: "<realtime_delegation>\n  <input>Answer the delegated realtime question about [local path].</input>\n  <transcript_delta>user: What changed in [local path]?</transcript_delta>\n</realtime_delegation>",
     },
   ],
-  "compacted#65": [{ id: "codex-line-65", origin: "Codex compaction", text: "" }],
+  "compacted#65": [
+    { id: "codex-line-65", origin: "Codex compaction", text: "", eventKind: "compaction" },
+  ],
   "inter-agent-fragment": [
     {
       origin: "Codex agent message from /root/explorer",
@@ -184,7 +214,19 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   "idle-dispatch": [{ role: "user", text: "Idle Dispatch words", dispatch: "dispatch-idle" }],
-  fc_20: [{ role: "assistant", tool: "exec_command", call: "call_20" }],
+  fc_20: [
+    {
+      role: "assistant",
+      tool: "exec_command",
+      call: "call_20",
+      fields: {
+        kind: "execute",
+        title: "echo step",
+        status: "in_progress",
+        view: { kind: "execute", command: "echo step" },
+      },
+    },
+  ],
   "inbox-wrapper": [
     {
       id: "inbox-wrapper:0",
@@ -206,11 +248,46 @@ const expected: Record<string, readonly ExpectedRow[]> = {
         "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
     },
   ],
-  custom: [{ role: "assistant", tool: "apply_patch", call: "custom-call" }],
-  "custom-output": [{ tool: "apply_patch", call: "custom-call", output: "No files changed." }],
-  "local-shell": [{ role: "assistant", tool: "local_shell", call: "shell-call" }],
+  custom: [
+    { role: "assistant", tool: "apply_patch", call: "custom-call", fields: { kind: "edit" } },
+  ],
+  // The picture an output holds goes out as its type and size and a cursor for its bytes.
+  "custom-output": [
+    {
+      tool: "apply_patch",
+      call: "custom-call",
+      output: "No files changed.",
+      result: {
+        images: [{ bytes: 13, cursor: expect.any(String), mimeType: "image/png" }],
+        status: "completed",
+      },
+    },
+  ],
+  "local-shell": [
+    {
+      role: "assistant",
+      tool: "local_shell",
+      call: "shell-call",
+      fields: {
+        kind: "execute",
+        title: "printf shell",
+        view: { kind: "execute", command: "printf shell", cwd: "/work/new-project" },
+      },
+    },
+  ],
   "shell-output": [{ tool: "local_shell", call: "shell-call", output: "shell" }],
-  "tool-search": [{ role: "assistant", tool: "tool_search", call: "search-call" }],
+  "tool-search": [
+    {
+      role: "assistant",
+      tool: "tool_search",
+      call: "search-call",
+      fields: {
+        kind: "search",
+        title: "find the project tool",
+        view: { kind: "search", query: "find the project tool" },
+      },
+    },
+  ],
   "tool-search-output": [
     {
       tool: "tool_search",
@@ -220,7 +297,12 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   "web-search": [
-    { role: "assistant", tool: "web_search", call: "web-search" },
+    {
+      role: "assistant",
+      tool: "web_search",
+      call: "web-search",
+      fields: { kind: "fetch", title: "Codex rollout format" },
+    },
     { tool: "web_search", call: "web-search", output: "completed" },
   ],
   "image-generation": [
@@ -233,10 +315,12 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       id: "codex-line-95",
       origin: "Codex compaction",
       text: "Compacted the work in [local path] and [local path].",
+      eventKind: "compaction",
     },
   ],
-  compaction: [{ origin: "Codex compaction", text: "" }],
-  "context-compaction": [{ origin: "Codex compaction", text: "" }],
+  // An encrypted compaction keeps no words: a divider alone.
+  compaction: [{ origin: "Codex compaction", text: "", eventKind: "compaction" }],
+  "context-compaction": [{ origin: "Codex compaction", text: "", eventKind: "compaction" }],
   configuration_update: [{ origin: "Codex configuration update", text: "Reasoning effort: high" }],
   final: [{ role: "assistant", text: "Finished the three turns." }],
   "user-bundle": [
@@ -273,6 +357,248 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
     { role: "user", text: "Transcribe this FLAC recording." },
   ],
+  // The pinned release (`.codex-pin`, 0.171.0), cut from recorded sessions: each call's kind,
+  // title and view from its arguments, and its result's final status, end and view from the
+  // record Codex completes for the call (`item_completed`). A record of a call of the model's own
+  // draws no row of its own; a code-mode script's nested call is a call and a result of its own.
+  // No recorded session asked a question or viewed a picture, so those two calls and their outputs
+  // are written as Codex 0.171.0's tools define them.
+  "01a28853-92c9-7170-a813-77e4ccba9404": [{ role: "user", text: PINNED_PROMPT }],
+  fc_0eac7406cc65c6c4016b24f29c588c87d290af681cce8c422d: [
+    {
+      role: "assistant",
+      tool: "create_goal",
+      call: "call_O9p2Fs7LAdkQJbcr910vxDcx",
+      fields: { kind: "other", title: GOAL, status: "in_progress", startedAt: pinnedAt("22.100") },
+    },
+  ],
+  "fco_01a28853-b46d-7db3-ad65-c775b256e0b0": [
+    {
+      tool: "create_goal",
+      call: "call_O9p2Fs7LAdkQJbcr910vxDcx",
+      output: recordedOutput("fco_01a28853-b46d-7db3-ad65-c775b256e0b0"),
+      result: { status: "completed", endedAt: pinnedAt("22.116") },
+    },
+  ],
+  // The thread goal's objective, an output Codex writes with no call, under the name it records.
+  "fco_01a28853-b463-7010-8651-6be8fe1bbeea": [{ origin: "Codex goal", text: GOAL }],
+  fc_0eac7406cc65c6c4016b24f29eebfc87d29ad06e466c7678fe: [
+    {
+      role: "assistant",
+      tool: "exec_command",
+      call: "call_MEgyvPMz2OEj88wOPk6Pnqrk",
+      fields: {
+        kind: "execute",
+        title: "sed -n '1,200p' a.txt",
+        status: "in_progress",
+        startedAt: pinnedAt("22.200"),
+        view: { kind: "execute", command: "sed -n '1,200p' a.txt", cwd: "/work/new-project" },
+      },
+    },
+  ],
+  fc_0eac7406cc65c6c4016b24f29eec0c87d2aa9fc3cae28774cf: [
+    {
+      role: "assistant",
+      tool: "spawn_agent",
+      call: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      fields: {
+        kind: "subagent",
+        title: SUBAGENT_TASK,
+        status: "in_progress",
+        view: { kind: "subagent", tasks: [{ title: SUBAGENT_TASK }] },
+      },
+    },
+  ],
+  // The command's own output, exit code and end, from its record.
+  "fco_01a28853-bd6e-7d03-80de-33fea0fa3ed7": [
+    {
+      tool: "exec_command",
+      call: "call_MEgyvPMz2OEj88wOPk6Pnqrk",
+      output: "alpha\n",
+      result: {
+        status: "completed",
+        endedAt: 1_794_614_362_265,
+        view: { kind: "execute", exitCode: 0 },
+      },
+    },
+  ],
+  "fco_01a28853-bd86-7ed2-a40d-9928223e9f12": [
+    {
+      tool: "spawn_agent",
+      call: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      output: recordedOutput("fco_01a28853-bd86-7ed2-a40d-9928223e9f12"),
+      result: {
+        status: "completed",
+        endedAt: 1_794_614_362_287,
+        view: { kind: "subagent", children: [CHILD_THREAD] },
+      },
+    },
+  ],
+  fc_0eac7406cc65c6c4016b24f2a1629c87d2bb21cdf9b7193ae0: [
+    {
+      role: "assistant",
+      tool: "wait_agent",
+      call: "call_kQHISmugl0v6Uvu2ZjvgX2CJ",
+      fields: { kind: "subagent", status: "in_progress" },
+    },
+  ],
+  "fco_01a28853-c7b5-79f0-99f3-81dab5648455": [
+    {
+      tool: "wait_agent",
+      call: "call_kQHISmugl0v6Uvu2ZjvgX2CJ",
+      output: recordedOutput("fco_01a28853-c7b5-79f0-99f3-81dab5648455"),
+      result: { status: "completed", endedAt: 1_794_614_364_950 },
+    },
+  ],
+  fc_09817813a7b9076c016b24f235884487d0a98243d4b7cd43a2: [
+    {
+      role: "assistant",
+      tool: "close_agent",
+      call: "call_wOOUdPCjcrHhG19jX5dhrGCA",
+      fields: { kind: "subagent", status: "in_progress" },
+    },
+  ],
+  "fco_01a28852-225e-7090-bff6-4a32757378ba": [
+    {
+      tool: "close_agent",
+      call: "call_wOOUdPCjcrHhG19jX5dhrGCA",
+      output: recordedOutput("fco_01a28852-225e-7090-bff6-4a32757378ba"),
+      result: { status: "completed", endedAt: 1_794_614_365_008 },
+    },
+  ],
+  ctc_02e116ec3b49f5cb016b160f8e778c87d2b55c1f8df931e278: [
+    {
+      role: "assistant",
+      tool: "exec",
+      call: "call_9a620f207cae455ca01459dc29b0215c",
+      fields: { kind: "other", status: "in_progress" },
+    },
+  ],
+  // The command a code-mode script ran, which Codex records only as its record.
+  "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034": [
+    {
+      id: "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      role: "assistant",
+      tool: "exec_command",
+      call: "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      fields: {
+        kind: "execute",
+        title: NESTED_COMMAND,
+        status: "completed",
+        startedAt: 1_794_614_365_173,
+        view: { kind: "execute", command: NESTED_COMMAND, cwd: "/work" },
+      },
+    },
+    {
+      tool: "exec_command",
+      call: "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      output: "tool-42-0.171.0",
+      result: {
+        status: "completed",
+        endedAt: 1_794_614_365_173,
+        view: { kind: "execute", exitCode: 0 },
+      },
+    },
+  ],
+  "ctco_01a24e2c-c59b-7843-b4a1-01c3384070a3": [
+    {
+      tool: "exec",
+      call: "call_9a620f207cae455ca01459dc29b0215c",
+      output:
+        'Script completed\nWall time 0.1 seconds\nOutput:\n\n{"chunk_id":"061626","wall_time_seconds":0.000021742,"exit_code":0,"original_token_count":4,"output":"tool-42-0.171.0"}',
+      result: { status: "completed", endedAt: pinnedAt("25.181") },
+    },
+  ],
+  fc_pinned_ask: [
+    {
+      role: "assistant",
+      tool: "request_user_input",
+      call: "call_pinned_ask",
+      fields: {
+        kind: "question",
+        title: QUESTION,
+        view: {
+          kind: "question",
+          question: { question: QUESTION, choices: ["One line (Recommended)", "Table"] },
+        },
+      },
+    },
+  ],
+  fco_pinned_ask: [
+    {
+      tool: "request_user_input",
+      call: "call_pinned_ask",
+      output: recordedOutput("fco_pinned_ask"),
+      result: { status: "completed" },
+    },
+  ],
+  fc_pinned_view: [
+    {
+      role: "assistant",
+      tool: "view_image",
+      call: "call_pinned_view",
+      fields: { kind: "read", title: PICTURE, view: { kind: "read", path: PICTURE } },
+    },
+  ],
+  fco_pinned_view: [
+    {
+      tool: "view_image",
+      call: "call_pinned_view",
+      output: "",
+      result: {
+        status: "completed",
+        endedAt: 1_794_614_365_410,
+        images: [{ bytes: 70, cursor: expect.any(String), mimeType: "image/png" }],
+      },
+    },
+  ],
+  // A patch a recorded session applied: its file from its arguments, the lines it changed,
+  // numbered, from Codex's record of the change.
+  ctc_02795eeaf0b47d42016b2510de582c87d0954c8ad8d4e2df0e: [
+    {
+      role: "assistant",
+      tool: "apply_patch",
+      call: "call_DAtCPmQujRArVuK5DtfyGDxA",
+      fields: {
+        kind: "edit",
+        status: "in_progress",
+        title: "a.txt",
+        view: { kind: "edit", path: "a.txt" },
+      },
+    },
+  ],
+  "ctco_01a288c9-e587-7c50-9040-103e5bb19f2c": [
+    {
+      tool: "apply_patch",
+      call: "call_DAtCPmQujRArVuK5DtfyGDxA",
+      output: recordedOutput("ctco_01a288c9-e587-7c50-9040-103e5bb19f2c"),
+      result: {
+        endedAt: 1_794_614_365_437,
+        status: "completed",
+        view: {
+          diff: {
+            files: [
+              {
+                hunks: [
+                  {
+                    lines: [
+                      { kind: "removed", text: "alpha" },
+                      { kind: "added", text: "beta" },
+                    ],
+                    newStart: 1,
+                    oldStart: 1,
+                  },
+                ],
+                path: "/work/new-project/a.txt",
+              },
+            ],
+          },
+          kind: "edit",
+        },
+      },
+    },
+  ],
+  msg_pinned_done: [{ role: "assistant", text: "DONE" }],
 }
 
 const cases = rollout.map((line, index) => {
@@ -460,9 +786,21 @@ function writeEvidence(
   )
 }
 
+/** `frames` with each cursor the host minted (a picture's, a subagent's transcript) as one word: a
+ *  publisher signs each with a key of its own, so no two hosts mint the same one. */
+function minted<T>(frames: T): T {
+  return JSON.parse(
+    JSON.stringify(frames, (key, value) =>
+      (key === "cursor" || key === "transcript") && typeof value === "string" ? "minted" : value,
+    ),
+  )
+}
+
 let live: AgentStreamFrame[]
 let perLine: RowFrame[][]
 let restarted: AgentStreamReplay
+let restartedState: AgentStreamReplay
+let childPage: AgentStreamHistoryPage | undefined
 beforeAll(async () => {
   const evidence = evidenceFile()
   const host = await viewer()
@@ -474,7 +812,23 @@ beforeAll(async () => {
     // own, and share only what the session's inbox kept.
     const read = transcriptReader(inboxDeliveries(kindsInbox))
     const reread = transcriptReader(inboxDeliveries(kindsInbox))
+    const childRead = transcriptReader(NO_DELIVERIES)
+    const childReread = transcriptReader(NO_DELIVERIES)
+    const childAt = childLines.map((raw) => Date.parse(JSON.parse(raw).timestamp))
+    let child = 0
+    /** Hands both hosts each line of the subagent's rollout written before `before`, as the
+     *  rollout's follower hands it on (`followRollout`). */
+    const feedChild = (before: number): void => {
+      for (; child < childLines.length && (childAt[child] ?? 0) < before; child += 1) {
+        const raw = childLines[child] ?? ""
+        for (const event of childRead(raw)) host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+        for (const event of childReread(raw)) {
+          restart.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+        }
+      }
+    }
     for (const [index, raw] of lines.entries()) {
+      feedChild(Date.parse(rollout[index].timestamp))
       const before = host.nats.published.length
       for (const event of read(raw)) host.stream.event(event)
       for (const event of reread(raw)) restart.stream.event(event)
@@ -483,6 +837,7 @@ beforeAll(async () => {
         perLine[line]?.push(frame)
       }
     }
+    feedChild(Number.POSITIVE_INFINITY)
     live = host.frames()
     await restart.watch()
     restart.nats.emit(
@@ -496,8 +851,23 @@ beforeAll(async () => {
     const reply = restart.nats.published.find((entry) => entry.subject === "_INBOX.kinds")
     if (reply === undefined) throw new Error("the replay had no reply")
     restarted = JSON.parse(new TextDecoder().decode(reply.data))
+    // A viewer that reads the state frames names them, and opens the subagent's own rows
+    // through the cursor its entry carries.
+    const ask = async (body: object, inbox: string): Promise<string> => {
+      restart.nats.emit(agentStreamControlSubject(SESSION), JSON.stringify(body), inbox)
+      return await until(`the answer on ${inbox}`, () => restart.nats.repliesOn(inbox)[0])
+    }
+    restartedState = JSON.parse(
+      await ask({ ...replayRequest, frames: ["subagents"] }, "_INBOX.kinds-state"),
+    )
+    const transcript = restartedState.frames.flatMap((frame) =>
+      frame.kind === "subagents" ? frame.subagents : [],
+    )[0]?.transcript
+    if (transcript !== undefined) {
+      childPage = JSON.parse(await ask(historyRequest(transcript), "_INBOX.kinds-child"))
+    }
     if (process.env["UPDATE_CODEX_FRAMES"] === "1")
-      writeFileSync(FRAMES, `${JSON.stringify(live, null, 2)}\n`)
+      writeFileSync(FRAMES, `${JSON.stringify(minted(live), null, 2)}\n`)
     // Before any case reads them, so a host that fails cases still leaves what it published.
     if (evidence !== undefined) writeEvidence(evidence, live, restarted)
   } finally {
@@ -517,7 +887,7 @@ describe("the Codex conversation while a viewer watches", () => {
       if (row.output !== undefined) {
         expect(frame).toMatchObject({
           kind: "tool-result",
-          result: { toolName: row.tool, toolCallId: row.call, output: row.output },
+          result: { toolName: row.tool, toolCallId: row.call, output: row.output, ...row.result },
         })
         continue
       }
@@ -528,11 +898,13 @@ describe("the Codex conversation while a viewer watches", () => {
       expect(message.dispatchMessageId).toBe(row.dispatch)
       if (id !== "configuration_update")
         expect(message.id).toBe(`${row.origin ? "e:" : ""}${row.id ?? id}`)
-      if (row.origin !== undefined)
+      if (row.origin !== undefined) {
         expect(message.parts[0]).toEqual({
           type: "text",
           text: `${row.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
         })
+        expect(message.eventKind).toBe(row.eventKind)
+      }
       if (row.text !== undefined) {
         const parts = row.origin === undefined ? message.parts : message.parts.slice(1)
         expect(parts).toEqual(row.text === "" ? [] : [{ type: "text", text: row.text }])
@@ -549,7 +921,12 @@ describe("the Codex conversation while a viewer watches", () => {
       }
       if (row.tool !== undefined)
         expect(message.parts).toEqual([
-          expect.objectContaining({ type: "tool-call", toolName: row.tool, toolCallId: row.call }),
+          expect.objectContaining({
+            type: "tool-call",
+            toolName: row.tool,
+            toolCallId: row.call,
+            ...row.fields,
+          }),
         ])
       if (row.reasoning !== undefined)
         expect(message.parts).toEqual([{ type: "reasoning", text: row.reasoning }])
@@ -600,7 +977,7 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
   expect(replay).toHaveLength(rows.length)
   const messages = (frames: readonly RowFrame[]): unknown[] =>
     frames.map((frame) => (frame.kind === "message" ? frame.message : frame.result))
-  expect(messages(replay)).toEqual(messages(rows))
+  expect(minted(messages(replay))).toEqual(minted(messages(rows)))
   for (const [id, dispatchMessageId] of [
     ["idle-dispatch", "dispatch-idle"],
     ["inbox-wrapper:0", "dispatch-hook"],
@@ -613,9 +990,343 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
 
 test("publishes the committed browser frames without writing a fixture during a normal run", () => {
   expect(
-    live,
+    minted(live),
     "UPDATE_CODEX_FRAMES=1 bun test tests/codex-conversation-kinds.test.ts rewrites fixtures/codex/conversation-kinds.frames.json",
   ).toEqual(JSON.parse(readFileSync(FRAMES, "utf8")))
+})
+
+type SubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>
+const SUBAGENT_OUTCOME = "`date` output:\n\n```text\nFri Dec 18 08:45:20 UTC 2026\n```"
+
+// The subagent the pinned-release turn starts: from its `spawn_agent` call's record, its own
+// rollout and the later multi-agent records, keyed by its thread and linked to the call that
+// started it, never from that call's status or output.
+test("lists the spawned subagent linked to its spawn call, pending, then running, then completed, with its own calls", () => {
+  const lists = live
+    .filter((frame): frame is SubagentsFrame => frame.kind === "subagents")
+    .map((frame) => frame.subagents)
+  const states = lists.map((list) => list.map((entry) => entry.state).join())
+  expect(states.filter((state, index) => state !== states[index - 1])).toEqual([
+    "pending",
+    "running",
+    "completed",
+  ])
+  expect(minted(lists.at(-1))).toEqual([
+    {
+      activity: "`date` output:",
+      agent: "Aquinas",
+      endedAt: pinnedAt("24.893"),
+      id: CHILD_THREAD,
+      outcome: SUBAGENT_OUTCOME,
+      recentCalls: [
+        { kind: "execute", status: "completed", title: "date", toolName: "exec_command" },
+      ],
+      startedAt: pinnedAt("22.287"),
+      state: "completed",
+      title: SUBAGENT_TASK,
+      toolCallId: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      toolCount: 1,
+      transcript: "minted",
+    },
+  ])
+})
+
+test("a replay after a restart carries the subagents only to a viewer that names their frame, as the live view last showed them", () => {
+  expect(restarted.frames.some((frame) => frame.kind === "subagents")).toBe(false)
+  const last = live.findLast((frame): frame is SubagentsFrame => frame.kind === "subagents")
+  const state = restartedState.frames.find(
+    (frame): frame is SubagentsFrame => frame.kind === "subagents",
+  )
+  expect(minted(state?.subagents)).toEqual(minted(last?.subagents))
+})
+
+test("pages the subagent's own rows, read from its rollout, through the cursor its entry carries", () => {
+  const rows = rowFrames(childPage?.frames ?? [])
+  expect(
+    rows.map((frame) =>
+      frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
+    ),
+  ).toEqual([
+    "01a28853-bd90-7c21-b09c-099bd1cbeb9e",
+    "fc_067d557cc854685d016b24f2a02fc887d1a8df3d5eb615e34d",
+    "t:call_BxV0vFyWvCVfcALdOMM87UiS",
+    "msg_067d557cc854685d016b24f2a16afc87d1b2daf1c98c5cbdc6",
+  ])
+  expect(rows[1]).toMatchObject({
+    message: {
+      parts: [
+        {
+          kind: "execute",
+          title: "date",
+          toolName: "exec_command",
+          type: "tool-call",
+          view: { command: "date", cwd: "/work/new-project", kind: "execute" },
+        },
+      ],
+    },
+  })
+  expect(rows[2]).toMatchObject({
+    result: {
+      output: "Fri Dec 18 08:45:20 UTC 2026\n",
+      status: "completed",
+      view: { exitCode: 0, kind: "execute" },
+    },
+  })
+  expect(childPage?.earlier).toBeUndefined()
+})
+
+// The record of the call that started a child links it and names its task; what the child is
+// doing comes from its own records alone, whatever that record says of it.
+test("reads a subagent's state from its own rollout and later records, never from its spawn call's record: one that record says completed reads pending, then running while its own turn runs", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    const spawn = {
+      payload: {
+        item: {
+          agents_states: { [CHILD_THREAD]: { completed: "Already done." } },
+          id: "call_spawn",
+          prompt: "Print the date.",
+          receiver_agents: [{ agent_nickname: "Aquinas", thread_id: CHILD_THREAD }],
+          receiver_thread_ids: [CHILD_THREAD],
+          status: "completed",
+          tool: "spawn_agent",
+          type: "CollabAgentToolCall",
+        },
+        type: "item_completed",
+      },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "event_msg",
+    }
+    const listed = (): unknown =>
+      host.frames().findLast((frame): frame is SubagentsFrame => frame.kind === "subagents")
+        ?.subagents
+    for (const event of read(JSON.stringify(spawn))) host.stream.event(event)
+    expect(listed()).toEqual([
+      {
+        agent: "Aquinas",
+        id: CHILD_THREAD,
+        state: "pending",
+        title: "Print the date.",
+        toolCallId: "call_spawn",
+      },
+    ])
+    // The child's own rollout: its session and its turn's start, and no end yet.
+    for (const raw of childLines.slice(0, 2)) {
+      for (const event of read(raw)) host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+    }
+    expect(minted(listed())).toEqual([
+      {
+        agent: "Aquinas",
+        id: CHILD_THREAD,
+        startedAt: pinnedAt("22.287"),
+        state: "running",
+        title: "Print the date.",
+        toolCallId: "call_spawn",
+        toolCount: 0,
+        transcript: "minted",
+      },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+/** A real Codex 0.171.0 rollout whose thread goal `thread/goal/set` set: Codex writes the goal's
+ *  objective at the head of each turn, as an output with no call (`goal_objective`). */
+const GOAL_ROLLOUT = join(FIXTURES, "rollout-0.171.0-goal.jsonl")
+const GOAL_WORDS = "T2501-GOAL: keep each answer to one sentence."
+
+test("shows each goal objective Codex 0.171.0 writes at a turn's head in its place, with its words under Codex goal, live and after a reload", async () => {
+  const goalLines = readFileSync(GOAL_ROLLOUT, "utf8").trimEnd().split("\n")
+  const host = await viewer()
+  const restart = await viewer(1_800_000_000_000)
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    const reread = transcriptReader(NO_DELIVERIES)
+    for (const raw of goalLines) {
+      for (const event of read(raw)) host.stream.event(event)
+      for (const event of reread(raw)) restart.stream.event(event)
+    }
+    await restart.watch()
+    restart.nats.emit(
+      agentStreamControlSubject(SESSION),
+      JSON.stringify(replayRequest),
+      "_INBOX.goal",
+    )
+    const replay: AgentStreamReplay = JSON.parse(
+      await until("the goal rollout's replay", () => restart.nats.repliesOn("_INBOX.goal")[0]),
+    )
+    const goal = [
+      { text: `Codex goal${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+      { text: GOAL_WORDS, type: "text" },
+    ]
+    for (const frames of [rowFrames(host.frames()), rowFrames(replay.frames)]) {
+      const rows = shownRows(frames)
+      expect(rows.map((row) => row.id)).toEqual([
+        "e:fco_01a2881e-381a-7f43-87c1-82d577c98f7d",
+        "e:msg_01a2881e-3833-7272-ab67-1258df392826",
+        "01a2881e-3d12-7930-9b67-cb1fa2cbe862",
+        "msg_0f3c1db0c482232d016b24e4ee5b6487d0b6b6dc8e6154b325",
+        "e:fco_01a2881e-44a5-73b2-84f8-845d0e38c267",
+      ])
+      expect(rows[0]?.parts).toEqual(goal)
+      expect(rows[4]?.parts).toEqual(goal)
+    }
+  } finally {
+    host.stream.stop()
+    restart.stream.stop()
+    await host.nats.close()
+    await restart.nats.close()
+  }
+})
+
+const functionCall = (id: string, name: string, args: object): object => ({
+  type: "response_item",
+  payload: {
+    arguments: JSON.stringify(args),
+    call_id: `call_${id}`,
+    id: `fc_${id}`,
+    name,
+    type: "function_call",
+  },
+})
+
+test("draws a call whose turn ended with no result again, in its place, as incomplete", async () => {
+  const frames = await rowsFor([
+    turnStarted("turn-stopped"),
+    functionCall("stopped", "exec_command", { cmd: "sleep 60" }),
+    {
+      type: "event_msg",
+      payload: { reason: "interrupted", turn_id: "turn-stopped", type: "turn_aborted" },
+    },
+  ])
+  const drawn = frames.flatMap((frame) =>
+    frame.kind === "message" && frame.message.id === "fc_stopped" ? [frame.message] : [],
+  )
+  expect(drawn.map((message) => message.parts)).toEqual([
+    [expect.objectContaining({ kind: "execute", status: "in_progress", title: "sleep 60" })],
+    [expect.objectContaining({ kind: "execute", status: "incomplete", title: "sleep 60" })],
+  ])
+  expect(drawn[1]?.at).toBe(drawn[0]?.at)
+})
+
+// A command still running when Codex hands the model its first output completes its record when
+// it exits, after that output.
+test("draws a command's result again with the record Codex completed after its output: the command's own output, its exit code and its failure", async () => {
+  const frames = await rowsFor([
+    functionCall("late", "exec_command", { cmd: "make test" }),
+    {
+      type: "response_item",
+      payload: {
+        call_id: "call_late",
+        id: "fco_late",
+        output: "Process running with session ID 7\n",
+        type: "function_call_output",
+      },
+    },
+    {
+      type: "event_msg",
+      payload: {
+        completed_at_ms: 1_794_614_405_000,
+        item: {
+          aggregated_output: "1 failed\n",
+          command: ["/bin/bash", "-lc", "make test"],
+          cwd: "file:///work/new-project",
+          exit_code: 2,
+          id: "call_late",
+          status: "failed",
+          type: "CommandExecution",
+        },
+        started_at_ms: 1_794_614_400_000,
+        type: "item_completed",
+      },
+    },
+  ])
+  const results = frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame.result] : []))
+  expect(results).toHaveLength(2)
+  expect(results[0]).toMatchObject({
+    isError: false,
+    output: "Process running with session ID 7\n",
+    status: "completed",
+  })
+  expect(results[1]).toMatchObject({
+    at: results[0]?.at,
+    endedAt: 1_794_614_405_000,
+    isError: true,
+    output: "1 failed\n",
+    status: "failed",
+    view: { exitCode: 2, kind: "execute" },
+  })
+})
+
+test("shows an output whose call no row of the session names under Codex tool output, with its words", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        call_id: "call_never_made",
+        id: "fco_orphan",
+        output: "Orphan words.",
+        type: "function_call_output",
+      },
+    },
+  ])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:fco_orphan",
+      parts: [
+        { text: `Codex tool output${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+        { text: "Orphan words.", type: "text" },
+      ],
+    },
+  ])
+})
+
+const patchCall = (id: string, patch: string): object => ({
+  type: "response_item",
+  payload: {
+    call_id: `call_${id}`,
+    id: `ctc_${id}`,
+    input: patch,
+    name: "apply_patch",
+    type: "custom_tool_call",
+  },
+})
+
+test("shows the lines of a patch that only adds a file from its arguments, from the new file's first line", async () => {
+  const frames = await rowsFor([
+    patchCall("add", "*** Begin Patch\n*** Add File: notes.md\n+# Notes\n+first\n*** End Patch"),
+  ])
+  expect(frames[0]?.kind === "message" && frames[0].message.parts).toEqual([
+    expect.objectContaining({
+      kind: "edit",
+      view: {
+        diff: {
+          files: [
+            {
+              hunks: [
+                {
+                  lines: [
+                    { kind: "added", text: "# Notes" },
+                    { kind: "added", text: "first" },
+                  ],
+                  newStart: 1,
+                  oldStart: 0,
+                },
+              ],
+              path: "notes.md",
+            },
+          ],
+        },
+        kind: "edit",
+        path: "notes.md",
+      },
+    }),
+  ])
 })
 
 const legacyContexts = [

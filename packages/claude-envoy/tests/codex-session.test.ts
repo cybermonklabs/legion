@@ -313,7 +313,7 @@ function fakeConnection() {
   const control = (type: string, reply?: string): void => {
     for (const queue of queues) {
       queue.push({
-        data: new TextEncoder().encode(JSON.stringify({ type })),
+        data: new TextEncoder().encode(JSON.stringify({ type, v: 1 })),
         ...(reply === undefined ? {} : { reply }),
       })
     }
@@ -384,9 +384,14 @@ describe("the Codex live view", () => {
     expect(messages[2]?.["parts"]).toEqual([
       {
         argsText: '{\n  "cmd": "ls"\n}',
+        kind: "execute",
+        startedAt: 13,
+        status: "in_progress",
+        title: "ls",
         toolCallId: "c1",
         toolName: "exec_command",
         type: "tool-call",
+        view: { command: "ls", kind: "execute" },
       },
     ])
     expect(messages[3]).toMatchObject({ dispatchMessageId: "message-2" })

@@ -47,7 +47,7 @@ function transcriptEvents(raw: string): CodexTranscriptEvent[] {
 }
 
 describe("transcriptReader", () => {
-  test("reads a real Codex transcript into turns, paths, settings, context, messages and one tool call", () => {
+  test("reads a real Codex transcript into turns, paths, settings, context, messages and one tool call with its record", () => {
     const events = eventsOf(FIXTURE)
     expect(events.map((event) => event.kind)).toEqual([
       "paths",
@@ -68,6 +68,7 @@ describe("transcriptReader", () => {
       "settings",
       "user",
       "tool-call",
+      "tool-item",
       "event",
       "tool-result",
       "assistant",
@@ -87,6 +88,23 @@ describe("transcriptReader", () => {
       id: "fc_20",
       kind: "tool-call",
       name: "exec_command",
+    })
+    // The record Codex completed for the call: the command it ran, where, its own output, its
+    // exit code and its times, from the record's structured fields.
+    expect(events.find((event) => event.kind === "tool-item")).toEqual({
+      at: Date.parse("2026-11-13T23:59:18.724Z"),
+      id: "call_20",
+      item: {
+        command: "echo step",
+        cwd: "/work",
+        endedAt: 1_794_614_358_724,
+        exitCode: 0,
+        output: "step\n",
+        startedAt: 1_794_614_358_724,
+        status: "completed",
+        type: "command",
+      },
+      kind: "tool-item",
     })
     const result = events.find((event) => event.kind === "tool-result")
     expect(result).toMatchObject({ callId: "call_20", kind: "tool-result" })
@@ -126,7 +144,12 @@ describe("transcriptReader", () => {
       type: "event_msg",
     })
     expect(transcriptEvents(line)).toEqual([
-      { at: Date.parse("2026-11-14T00:00:00.000Z"), kind: "turn-ended", turnId: "t1" },
+      {
+        aborted: true,
+        at: Date.parse("2026-11-14T00:00:00.000Z"),
+        kind: "turn-ended",
+        turnId: "t1",
+      },
     ])
   })
 
@@ -143,7 +166,9 @@ describe("transcriptReader", () => {
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
       type: "event_msg",
     })
-    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+    expect(transcriptEvents(line)).toEqual([
+      { aborted: true, at: 0, kind: "turn-ended", turnId: "t1" },
+    ])
   })
 
   // The reader runs in the session's Envoy server over each line of the rollout, live and again

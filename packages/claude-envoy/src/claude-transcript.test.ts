@@ -349,6 +349,9 @@ test("native response blocks group by message ID, tool results attach, and only 
     text("same answer"),
   ])
   expect(messages[3]?.parts).toEqual([text("typed mid-turn")])
+  expect(
+    messages.flatMap(({ eventKind, id }) => (eventKind === undefined ? [] : [[id, eventKind]])),
+  ).toEqual([["e:cut", "compaction"]])
   const results = frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame.result] : []))
   expect(results).toHaveLength(1)
   expect(results[0]).toMatchObject({
