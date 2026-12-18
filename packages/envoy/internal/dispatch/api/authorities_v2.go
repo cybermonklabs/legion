@@ -3,7 +3,7 @@ package api
 // authorities_v2.go holds a /api/v2 request to the authority each state, field and query value
 // needs (R1.8 of dispatch://INFRA-2946/spec; R1 of dispatch://INFRA-4071/spec). A route's own
 // scopes, which every request to it needs, are those its caller rule implies (callerRule.scopes,
-// of callerPerson and callerPersonApprove), which the caller gate enforces (gateCallerRule); a
+// of callerPerson and callerPersonApprove), which the caller gate enforces (gateCallerScopes); a
 // scope only one value of a request needs is a rule of its Authorities column, and
 // gateV2Authorities refuses a request whose credential lacks it before the handler runs, so the
 // table, not a handler, says who may do what.

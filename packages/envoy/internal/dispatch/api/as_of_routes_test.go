@@ -10,6 +10,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -121,7 +123,8 @@ func asOfNotServedMessage(name string) string {
 // caller rule admits: the person alice by the test identity's header, whose credential holds
 // every scope a row asks for, or the shared agent token on a row whose rule refuses a person
 // (asTheRuleAdmits), or reader, a listed reader's service-account token, on the project
-// repositories' row, so the probe reaches the as_of gate behind the caller gate.
+// repositories' row, or coveredRepositoriesReader on the covered repositories' rows, so the probe
+// reaches the as_of gate behind the caller gate.
 func asOfProbe(route apiRoute, query, reader string) *http.Request {
 	target := readOnlyProbePath(route.Pattern)
 	if query != "" {
@@ -129,14 +132,24 @@ func asOfProbe(route apiRoute, query, reader string) *http.Request {
 	}
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(routeProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
-	if route.Caller.Kind == callerProjectRepositoryReader {
+	switch route.Caller.Kind {
+	case callerProjectRepositoryReader:
 		request.Header.Set("Authorization", "Bearer "+reader)
-	} else {
+	case callerServiceAlone:
+		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, coveredRepositoriesReader))
+	default:
 		request.Header.Set(asTheRuleAdmits(route))
 	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
+
+// coveredRepositoriesReader is a caller the covered repositories' rule admits
+// (callerServiceAlone): a verified service-account token, carried on a walk's request as a caller
+// already decided. A walk's server that lists a project repositories' reader resolves such a token
+// on that route alone (servesServiceToken), and no other credential a walk presents is one the
+// rule admits.
+var coveredRepositoriesReader = resolvedCaller{actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: serviceAccountCredential}}
 
 // cutRecorder is a row's handler replaced: it counts its runs and keeps the cut each run's
 // context carried, empty for a run with none.

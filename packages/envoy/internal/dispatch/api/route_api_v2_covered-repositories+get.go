@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerSignedIn},
+		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerServiceAlone},
 		Sight: sightOpenOnly,
 		// Reads pull_request_heads and projects in one statement, for two service credentials alone.
 		Read: readNoHistory,

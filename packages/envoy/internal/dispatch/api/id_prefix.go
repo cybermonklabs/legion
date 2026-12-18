@@ -109,7 +109,7 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // first, and the prefix is refused here.
 //
 // Nothing is read for a caller that did not authenticate: the caller gate outside this layer
-// refuses such a caller on every route with an id in its path (gateCallerRule), and the caller
+// refuses such a caller on every route with an id in its path (gateCallerScopes), and the caller
 // this reads is the one that gate admitted (admittedCaller).
 func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.IDs == nil {

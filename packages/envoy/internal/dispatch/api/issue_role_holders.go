@@ -273,15 +273,16 @@ func legionRoleTokenOf(key, role string) string {
 // records as itself, legion-daemon:<P>. Only a broker token proves that session, so the request's
 // broker token must prove the actor's session, name the project P and hold legion-status. A
 // credential that proves no session, such as the shared token, cannot write as another project's
-// daemon by naming its session in the body.
+// daemon by naming its session in the body. It reads the caller the route's caller gate admitted
+// (admittedCallerOf); a request that carries none writes no issue's records.
 func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) bool {
 	if actor.Kind != "session" {
 		return false
 	}
 	if actor.ID == legionDaemonSessionOf(key) {
-		caller, _, err := s.optionalActor(r)
+		caller, _, ok := admittedCallerOf(r)
 		switch {
-		case err != nil || caller.Credential.Holds(model.ScopePerson):
+		case !ok || caller.Credential.Holds(model.ScopePerson):
 			return false
 		case credentialProvesSession(caller):
 			return caller.ID == actor.ID && caller.Credential.Holds(model.ScopeLegionStatus)

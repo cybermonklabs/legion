@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -140,15 +139,12 @@ func viewerReads(viewer model.Viewer, project string) bool {
 // callerViewer is the projects the caller the route's caller gate admitted may read now
 // (viewerAt), for a helper that writes no refusal of its own and so holds no writer for
 // admittedCaller: the request's one read where the request carries it. It reads that caller as
-// callerHoldsScope does, through optionalActor, which answers the caller the gate carries on the
-// request's context and resolves no credential. Its context masks the access-log line
-// (accesslog.Detached), as a socket's heartbeat does (whileCallerResolves), so a context that
-// carries no caller, whose caller is resolved again, cannot replace the session the line names
-// with the token alone.
+// callerHoldsScope does (admittedCallerOf), and answers a request that carries none the server's
+// own fault (errNoAdmittedCaller).
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
-	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
-	if err != nil {
-		return model.Viewer{}, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return model.Viewer{}, errNoAdmittedCaller
 	}
 	return s.viewerAt(r.Context(), caller)
 }
@@ -255,15 +251,10 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 
 // requestReader is the caller actingReader reads, for a helper that holds the request behind the
 // caller gate and writes no refusal of its own, and so holds no writer for admittedCaller. It reads
-// that caller as callerHoldsScope does, through optionalActor, which answers the caller the gate
-// carries on the request's context and resolves no credential. A request that carries none and
-// whose credential does not resolve reads as the zero actor, which proves no author and so reads
-// no author-private node.
+// that caller as callerHoldsScope does (admittedCallerOf). A request that carries none reads as the
+// zero actor, which proves no author and so reads no author-private node.
 func (s *server) requestReader(r *http.Request) model.Actor {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return model.Actor{}
-	}
+	actor, _, _ := admittedCallerOf(r)
 	return actor.Recorded()
 }
 

@@ -91,16 +91,17 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // putIssuePlanFrom is the write both versions make of the plan of one run of an issue, input its
-// body: the writer the route's caller rule held to the issue's daemon (recordWriter), then the write,
+// body: the writer the route's caller rule held to the issue's daemon (requireActor), then the write,
 // answering the plan. unchanged is /api/v2's no-op rule (dispatch://INFRA-4071/spec R8), asked of
 // the plan the issue already holds under the id, read on the pool before the write: where it
 // answers true, the plan is answered as it stands and nothing is written. /api/v1 passes nil, and
 // writes.
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
-	actor, key, ok := s.recordWriter(w, r, input.Actor)
+	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
+	key := r.PathValue("key")
 	if unchanged != nil {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			held, found, err := workflowstore.PlanOfIssue(r.Context(), s.deps.Store.Pool, key, id.String())

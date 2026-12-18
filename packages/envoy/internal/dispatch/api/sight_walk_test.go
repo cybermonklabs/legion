@@ -486,9 +486,9 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			for _, login := range []string{sightRestricted, sightOutsider} {
 				if refusesEveryBrowser(route.Caller) {
 					response := f.serve(route, call, login)
-					if !answersCode(gateRefusalOf(response).Code, route.Caller.Refusal) {
+					if !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
 						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.target, login,
-							response.Code, response.Body.String(), route.Caller.Refusal)
+							response.Code, response.Body.String(), route.Caller.refusalCode())
 					}
 					if route.Sight != sightPath || call.short {
 						checkLeaks(route, call, login, response)

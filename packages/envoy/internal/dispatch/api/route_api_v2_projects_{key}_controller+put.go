@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Caller: callerRule{Kind: callerSignedIn},
+		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Caller: callerRule{Kind: callerProjectController},
 		Sight: sightPath,
 		Description: "Publish a Legion controller by sending its ID in session, or publish null to revoke it. " +
 			"Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). " +

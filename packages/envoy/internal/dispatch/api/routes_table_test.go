@@ -708,18 +708,21 @@ func routeProbeBodyAs(route apiRoute, session string) string {
 
 // authRefusal reports whether a response is the server turning the caller away for what its
 // credential is, under the route's caller rule: 401; a 403 OAUTH_SCOPE_REQUIRED, a credential
-// that holds none of the scopes the row needs; a 403 under the rule's own Refusal, which the
-// caller gate answers a caller the rule does not admit (route_callers.go): a person at a browser
-// on a bearer route (REPLY_FORBIDDEN, ACCEPT_FORBIDDEN, HANDOFF_FORBIDDEN), a credential that holds
-// person, or a writer that is no daemon of the path's issue, on a Legion daemon's route
-// (STEP_WRITER, ROLE_HOLDER_FORBIDDEN), a credential that is no CI job's results token
-// (RESULTS_SCOPE_REQUIRED), one that names no author (GOING_ASKER_NAMES_NOBODY), a session that
-// follows or unfollows for another (FOLLOWER_FORBIDDEN), a credential that is no browser's on a
-// browser's row (BROWSER_SIGN_IN_REQUIRED), and one that is no listed service account's on the read
-// of a project's repositories (PROJECT_REPOSITORY_READER_REQUIRED); and, on a callerOwnSession
-// route, a 403 SESSION_SCOPE, a credential that proved a session other than the path's. The same
-// code from a route whose rule names none of them is a handler's check of a value of the request,
-// not a refusal of the caller, and so are other 4xx/5xx: the handler proceeding past the gate on
+// that holds none of the scopes the row needs, or a session's removal of another session's
+// subscription on a subscription remover's route; a 403 under the rule's own code
+// (callerRule.refusalCode), which the caller gate answers a caller the rule does not admit
+// (route_callers.go): a person at a browser on a bearer route (REPLY_FORBIDDEN, ACCEPT_FORBIDDEN,
+// HANDOFF_FORBIDDEN), a credential that holds person, or a writer that is no daemon of the path's
+// issue, on a Legion daemon's route (STEP_WRITER, ROLE_HOLDER_FORBIDDEN), a credential that is no
+// CI job's results token (RESULTS_SCOPE_REQUIRED), one that names no author
+// (GOING_ASKER_NAMES_NOBODY), a session that follows or unfollows for another (FOLLOWER_FORBIDDEN),
+// a credential that is no browser's on a browser's row (BROWSER_SIGN_IN_REQUIRED), one that is no
+// listed service account's on the read of a project's repositories
+// (PROJECT_REPOSITORY_READER_REQUIRED), and one that names a person or a project on the read of
+// the covered repositories (SERVICE_CALLER_REQUIRED); and, on a callerOwnSession route, a 403
+// SESSION_SCOPE, a credential that proved a session other than the path's. The same code from a
+// route whose rule names none of them is a handler's check of a value of the request, not a
+// refusal of the caller, and so are other 4xx/5xx: the handler proceeding past the gate on
 // placeholder input.
 func authRefusal(response *httptest.ResponseRecorder, rule callerRule) (bool, string) {
 	switch response.Code {
@@ -730,8 +733,8 @@ func authRefusal(response *httptest.ResponseRecorder, rule callerRule) (bool, st
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
-		if answersCode(body.Code, apicode.OAuthScopeRequired) ||
-			!rule.Refusal.IsZero() && answersCode(body.Code, rule.Refusal) ||
+		if code := rule.refusalCode(); answersCode(body.Code, apicode.OAuthScopeRequired) ||
+			!code.IsZero() && answersCode(body.Code, code) ||
 			rule.Kind == callerOwnSession && answersCode(body.Code, apicode.SessionScope) {
 			return true, "403 " + body.Code
 		}
@@ -782,7 +785,8 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // person's sign-in cookie, the deployment's shared bearer token and a person's own tokens, so
 // neither the declaration nor GET /api/v1 can describe a route the server refuses (or admits)
 // differently. Every rule but callerNone refuses the anonymous request, and each kind is held to
-// what its caller gate does (gateCallerRule, gateCallerRuleLate):
+// what its caller gate does (gateCallerScopes, gateCallerRule, gateCallerRuleLate), each refusal
+// of a caller of a kind the rule does not admit under the rule's own code (callerRule.refusalCode):
 //
 //   - callerNone admits the anonymous request.
 //   - callerSignedIn and callerOwnSession admit the cookie, the shared token and a token holding
@@ -797,24 +801,33 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 //     callerPersonApprove refuses a token of that person holding person alone the same. That
 //     last probe is what holds the gate to the table: without it a row whose rule implies approve
 //     and whose gate asked only for person would pass every test here.
-//   - callerBearer refuses the cookie with the rule's Refusal and admits the shared token.
+//   - callerBearer refuses the cookie with its route's code and admits the shared token.
 //   - callerLegionDaemon and callerRoleHolderDaemon refuse the cookie and each of the person's
-//     tokens with the rule's Refusal, since each holds person, and admit the shared token, which
-//     acts for no person, naming in its body the daemon of the path's project.
-//   - callerResultsToken refuses the cookie, the shared token and the person's tokens with the
-//     rule's Refusal: none is a CI job's results token.
-//   - callerAuthor refuses the shared token, which names nobody, with the rule's Refusal, and
-//     admits the cookie and the person's tokens.
+//     tokens with their code, since each holds person, and admit the shared token, which acts for
+//     no person, naming in its body the daemon of the path's project.
+//   - callerResultsToken refuses the cookie, the shared token and the person's tokens with its
+//     code: none is a CI job's results token.
+//   - callerAuthor refuses the shared token, which names nobody, with its code, and admits the
+//     cookie and the person's tokens.
 //   - callerFollower admits the cookie and the person's tokens, and the shared token naming the
-//     path's session in its body; it refuses the shared token naming another session with the
-//     rule's Refusal.
-//   - callerBrowser refuses the shared token and the person's tokens with the rule's Refusal. Its
-//     admission of the cookie is the router test's to show
-//     (TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit): this walk's sign-in verifies no
-//     principal, and the one handler behind the rule refuses such a deployment with the rule's own
+//     path's session in its body; it refuses the shared token naming another session with its
 //     code.
-//   - callerProjectRepositoryReader refuses the cookie, the shared token and the person's tokens
-//     with the rule's Refusal: none is a listed service account's token.
+//   - callerSubscriptionRemover admits the cookie and the person's tokens, and the shared token
+//     naming the path's session in its body. It refuses the shared token naming another session
+//     with its code on a document's removal; an issue's removal holds that caller to the issue it
+//     sees first, and the walk's TEST-1 is no issue, so the probe meets that issue's 404 there.
+//   - callerBrowser refuses the shared token and the person's tokens with its code. Its admission
+//     of the cookie is the router test's to show (TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit):
+//     this walk's sign-in verifies no principal, and the one handler behind the rule refuses such a
+//     deployment with the rule's own code.
+//   - callerProjectRepositoryReader and callerServiceAlone refuse the cookie, the shared token and
+//     the person's tokens with their code: none is a listed service account's token, and none is
+//     the service-account token or the account entry's broker token the covered repositories admit.
+//   - callerUnscoped admits the cookie, the shared token and the person's tokens: none names one
+//     project.
+//   - callerProjectController admits the cookie and the person's tokens, each holding person, and
+//     refuses the shared token with its code, also where its body names the daemon of the path's
+//     project: no shared token proves that daemon's session.
 //
 // A token holding `person`, `approve` and `p0`, the widest set a person's token may hold, keeps
 // every route the others reach: it is admitted on every row that admits the token holding
@@ -924,35 +937,48 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
 			case callerBearer:
-				expectRefusedWith(t, route, cookie, rule.Refusal)
+				expectRefusedWith(t, route, cookie, rule.refusalCode())
 				expectAdmitted(t, route, bearer)
 			case callerLegionDaemon, callerRoleHolderDaemon:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0} {
-					expectRefusedWith(t, route, caller, rule.Refusal)
+					expectRefusedWith(t, route, caller, rule.refusalCode())
 				}
 				expectAdmitted(t, route, daemon)
 			case callerResultsToken:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, rule.Refusal)
+					expectRefusedWith(t, route, caller, rule.refusalCode())
 				}
 			case callerAuthor:
-				expectRefusedWith(t, route, bearer, rule.Refusal)
+				expectRefusedWith(t, route, bearer, rule.refusalCode())
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
-			case callerFollower:
+			case callerFollower, callerSubscriptionRemover:
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
 				expectAdmitted(t, route, bearer)
-				expectRefusedWith(t, route, another, rule.Refusal)
+				if rule.Kind == callerFollower || !patternNames(route.Pattern, "key") {
+					expectRefusedWith(t, route, another, rule.refusalCode())
+				}
 			case callerBrowser:
 				for _, caller := range []authProbe{bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, rule.Refusal)
+					expectRefusedWith(t, route, caller, rule.refusalCode())
 				}
-			case callerProjectRepositoryReader:
+			case callerProjectRepositoryReader, callerServiceAlone:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, rule.Refusal)
+					expectRefusedWith(t, route, caller, rule.refusalCode())
+				}
+			case callerUnscoped:
+				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
+					expectAdmitted(t, route, caller)
+				}
+			case callerProjectController:
+				for _, caller := range []authProbe{cookie, personal, withP0} {
+					expectAdmitted(t, route, caller)
+				}
+				for _, caller := range []authProbe{bearer, daemon} {
+					expectRefusedWith(t, route, caller, rule.refusalCode())
 				}
 			default:
 				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, rule.Kind)
@@ -982,8 +1008,8 @@ type authProbe struct {
 // exceptions too, open to every authenticated caller: the people list and the sessions Dispatch
 // holds a record of, which belong to no project, and the subscriber lists of an issue and of a
 // document, which their handlers hold to the projects the caller sees. So is a subscription's
-// removal: a session removes its own with no scope, and the handler holds the removal of another
-// session's to the person scope (subscriptionRemover).
+// removal: a session removes its own with no scope, and its caller rule holds the removal of
+// another session's to the person scope (callerSubscriptionRemover).
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{

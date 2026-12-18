@@ -480,13 +480,20 @@ type DispatchArgs struct {
 	// an oidcIssuer with no oidcAudience is refused.
 	//
 	// Turning this on opens Dispatch to every workload that can get a token for that audience
-	// under that issuer: such a caller reaches every one of Dispatch's routes whose caller rule
-	// is callerSignedIn, which admits every caller that resolves, the writes among them (an
-	// issue's create and status, a message), as a service actor, and a service actor holds no
-	// scope and no subject list, so Dispatch admits whatever subject the token names
-	// (serviceTokenActor, internal/dispatch/api/server.go). Only the audience bounds it. Pick one
-	// no other workload of the cluster asks the kubelet for, and leave it unset where no caller
-	// needs it.
+	// under that issuer. Such a caller is a service actor that names no person, holds no scope and
+	// proves no session (serviceTokenActor, internal/dispatch/api/server.go), so it reaches every
+	// route whose caller rule admits a credential that names no person: callerNone and
+	// callerSignedIn, which admit every caller that resolves, the writes among them (an issue's
+	// create and status, a message); callerUnscoped, which refuses only a credential that names
+	// one project; callerBearer, which refuses only a person at a browser; callerAuthor, since a
+	// workload names an author; callerOwnSession, callerFollower and
+	// callerSubscriptionRemover, for the session its body names; callerLegionDaemon and
+	// callerRoleHolderDaemon, the writes of an issue's records, when its body names the daemon
+	// session of the issue's project; callerServiceAlone, the read of the covered repositories;
+	// and callerProjectRepositoryReader, where DISPATCH_PROJECT_REPOSITORY_READERS lists its
+	// subject. While that setting lists no subject, Dispatch admits whatever subject the token
+	// names, and only the audience bounds it. Pick one no other workload of the cluster asks the
+	// kubelet for, and leave it unset where no caller needs it.
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
 

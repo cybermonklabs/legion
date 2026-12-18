@@ -1278,8 +1278,10 @@ func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 // TestAServiceOnlyBrokerTokenIsRefusedEveryWrite: the refusal is at the one chokepoint register
 // wraps every mutating row in, so it covers every write class — a project's object, the
 // deployment's own rows, a write whose project its body names, and a session's own rows — and
-// the rows below are one of each. Each refusal names the command that makes the write possible,
-// and nothing lands.
+// the rows below are one of each. It comes before every part of the route's caller rule but the
+// scopes it implies, so a route whose rule refuses the token for another session, for a bearer's
+// or a browser's credential gives it the same refusal. Each refusal names the command that makes
+// the write possible, and nothing lands.
 func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1310,11 +1312,33 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 			http.MethodPost, "/api/v1/agents/{session_id}/artifacts", "/api/v1/agents/" + brokerTestSession + "/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes"}, scopeSession,
 		},
+		"an artifact of another session": {
+			http.MethodPost, "/api/v1/agents/{session_id}/artifacts", "/api/v1/agents/ses_other_0001/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes"}, scopeSession,
+		},
+		"an artifact of another session at /api/v2": {
+			http.MethodPost, "/api/v2/agents/{session_id}/artifacts", "/api/v2/agents/ses_other_0001/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes"}, scopeSession,
+		},
+		"the unlink of a GitHub account, a browser's route": {
+			http.MethodDelete, "/api/v1/me/github-account", "/api/v1/me/github-account", nil, scopeSession,
+		},
+		"the unlink of a GitHub account at /api/v2": {
+			http.MethodDelete, "/api/v2/me/github-account", "/api/v2/me/github-account", nil, scopeSession,
+		},
+		"a reply, a bearer's route": {
+			http.MethodPost, "/api/v1/comments/{id}/reply", "/api/v1/comments/00000000-0000-0000-0000-000000000000/reply",
+			map[string]any{"body": "Replied by nobody."}, scopeProject,
+		},
+	}
+	classes := map[string]writeScope{}
+	for _, route := range rig.served.routes() {
+		classes[route.Method+" "+route.Pattern] = route.Scope
 	}
 	for name, write := range writes {
 		t.Run(name, func(t *testing.T) {
-			if route, _ := declaredRoute(write.method + " " + write.pattern); route.WriteClass != write.class {
-				t.Fatalf("%s %s is classed %q, want %q", write.method, write.pattern, route.WriteClass, write.class)
+			if class, ok := classes[write.method+" "+write.pattern]; !ok || class != write.class {
+				t.Fatalf("%s %s is classed %q, want %q", write.method, write.pattern, class, write.class)
 			}
 			response := rig.serve(caller.presenting(t, write.method, write.path, token, write.body))
 			refusal := decodeBody[refusalAnswer](t, response)

@@ -280,12 +280,13 @@ type Actor struct {
 // the document rooms' lost-write notice (docs/lostedit.go), so an actor handed to the document
 // service must carry none. The store's writer compares recorded actors with == only to reuse one
 // encoding of a writer across the rows a write binds (graphstore.writerEncoder), and two equal
-// recorded actors encode alike. actorFrom drops it here, bearerSessionActor builds a session
-// actor without it, and actingPerson answers the person with its Act alone. The handlers that
-// record optionalActor's own actor for a browser caller (messages.go, message_delivery.go,
-// comment_delivery.go, issue_claim.go) keep the cookie's credential in memory and hand that actor
-// to no document write. A layer that needs the request's own credential reads it from
-// optionalActor (callerHoldsScope). Proven is a fact of the record and stays.
+// recorded actors encode alike. The api package's recordedActor drops it here, bearerSessionActor
+// builds a session actor without it, and actingPerson answers the person with its Act alone. The
+// handlers that record the caller gate's own actor for a browser caller (messages.go,
+// message_delivery.go, comment_delivery.go, issue_claim.go) keep the cookie's credential in memory
+// and hand that actor to no document write. A layer that needs the request's own credential reads
+// it from the caller the route's caller gate admitted (callerHoldsScope). Proven is a fact of the
+// record and stays.
 func (a Actor) Recorded() Actor {
 	a.Credential = nil
 	a.Viewer = nil

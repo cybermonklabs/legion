@@ -75,13 +75,14 @@ type goingCapability struct {
 }
 
 // createGoingRequest answers POST /api/v1/going/requests: the question createGoingRequestFrom
-// records and answers, for the asker goingAsker reads, its body read off the request.
+// records and answers, for the caller the route's caller gate admitted, its body read off the
+// request.
 //
 // A credential that names one project asks of any project, and of every project at once. Such a
 // credential is answered 404 PROJECT_NOT_FOUND, before anything is recorded, for a project that
 // does not exist and for a private project that it does not name (errProjectNotFound).
 func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
+	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -93,37 +94,24 @@ func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
 	s.createGoingRequestFrom(w, r, caller, input)
 }
 
-// goingAsker is who asks a question of either version of the route, as the caller gate admitted
-// them (admittedCaller), credential and all, or false once admittedCaller has written its answer.
-// The record holds the asker as a row holds an actor (model.Actor.Recorded), and the run keeps the
-// credential for its searches (createGoingRequestFrom).
-//
-// A credential that names nobody asks nothing: see apicode.GoingAskerNamesNobody. The route's rule
-// is callerAuthor, whose caller gate refuses such a credential 403 GOING_ASKER_NAMES_NOBODY by
-// graphstore.ProvesAuthor, which lives beside the store that records an author, and which every
-// author-private read of the graph asks too, in Go and in SQL (graphstore.AuthorIsSQL): a
-// credential this route calls nobody is the credential those reads call nobody. The gate refuses
-// it before the record, so no run is stored and no quota is spent on an answer no reader of it
-// would ever be served.
-func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	// The caller's own credential names the writer: this route takes no `actor`, so a question
-	// is recorded for whoever asked it - the person at the browser, the session a broker-issued
-	// token proved, or the person a personal token belongs to - and the stream compares the
-	// reader with it. Recorded, as every actor a row holds is (model.Actor.Recorded).
-	caller, _, ok := s.admittedCaller(w, r)
-	return caller, ok
-}
-
 // createGoingRequestFrom records the question input asks for caller and starts its answer, the
 // write both versions of the route make once each has read its body. It answers the stored run,
 // whose id addresses the stream, as soon as the row is committed, and the answer itself runs
 // behind it on s.detached, which shutdown waits for (server.detached): a run takes
 // contracts.GoingRunWindow, which is far too long to hold an answer for.
 //
-// The record holds caller as a row holds an actor, which carries no credential; the run keeps
+// caller is the caller the route's caller gate admitted, credential and all. The caller's own
+// credential names the asker: the route takes no `actor`, so a question is recorded for whoever
+// asked it - the person at the browser, the session a broker-issued token proved, or the person a
+// personal token belongs to - and the stream compares the reader with it. The record holds caller
+// as a row holds an actor, which carries no credential (model.Actor.Recorded); the run keeps
 // caller's own, the credential that asked, and each of its searches reads what that credential
 // may read at that search (goingSearch), so a run answers no item of a project its asker's
-// credential does not read, nor one its asker lost while the run went on.
+// credential does not read, nor one its asker lost while the run went on. A credential that names
+// nobody asks nothing (apicode.GoingAskerNamesNobody): the route's rule, callerAuthor, refuses it
+// by graphstore.ProvesAuthor, which every author-private read of the graph asks too, in Go and in
+// SQL (graphstore.AuthorIsSQL), before the record, so no run is stored and no quota is spent on an
+// answer no reader of it would ever be served.
 //
 // A deployment with no model configured records the question exactly the same way and stores the
 // run's error frame instead of answering it (startGoingRun), so a caller learns that from the

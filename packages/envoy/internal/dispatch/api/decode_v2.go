@@ -13,7 +13,7 @@ package api
 // register reads a request in places of a route's chain (routeHandler):
 //
 //   - the query just inside the as_of gate, which runs inside the route's caller gate
-//     (gateCallerRule), so a caller the early part of the route's rule does not admit is refused
+//     (gateCallerScopes, gateCallerRule), so a caller the early part of the route's rule does not admit is refused
 //     first, whatever its query holds, and an undeclared key is refused before any lookup or
 //     write; the rules whose refusal waits for the body or for the project check answer after the
 //     body is read (gateCallerRuleLate). On a public route (callerNone) an anonymous caller that
@@ -400,7 +400,7 @@ func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err 
 }
 
 // readV2Query is the decoder's query layer, which register wraps just inside the as_of gate, and
-// so inside the route's caller gate (gateCallerRule).
+// so inside the route's caller gate (gateCallerScopes, gateCallerRule).
 func (s *server) readV2Query(decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, err := decoder.readQuery(r)

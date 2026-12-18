@@ -84,9 +84,11 @@ const theReadOnlyRefusal = "this request's credential is a read-only token, whic
 
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
 
-// readWalkRuleRefusal is readOnlyAnswer's answer for a read whose caller rule refuses every
-// read-only token with a code of the rule's own (callerRule.Refusal): no such token is a person at a
-// browser or a listed service account's token.
+// readWalkRuleRefusal is readOnlyAnswer's answer for a read whose caller rule refuses a read-only
+// token with a code of the rule's own (callerRule.refusalCode): no such token is a person at a
+// browser or a listed service account's token, the covered repositories' rule admits only one
+// that names a service, no person and no project (provesServiceAlone), and the Legion admission
+// blocks' rule refuses a broker token that names one project (callerUnscoped).
 const readWalkRuleRefusal = "the caller rule's own refusal"
 
 // gateRefusalOf is the code and message response carries, and empty for an answer that is no
@@ -124,13 +126,14 @@ func readOnlyTable() []apiRoute {
 }
 
 // readOnlyWalkToken is one read-only token the walks below send: what a failure calls it, the
-// token, the cut it carries (empty for none), the credential Dispatch makes of it, and whether it
-// is a personal token, which its agent presents as a bearer, rather than one the stub broker
-// answers for, which its holder presents under DPoP (presenting).
+// token, the cut it carries (empty for none), the caller and the credential Dispatch makes of it,
+// and whether it is a personal token, which its agent presents as a bearer, rather than one the
+// stub broker answers for, which its holder presents under DPoP (presenting).
 type readOnlyWalkToken struct {
 	name       string
 	token      string
 	cut        string
+	actor      model.Actor
 	credential *model.Credential
 	personal   bool
 }
@@ -173,7 +176,7 @@ func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller)
 		if cut != "" {
 			cuts++
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, credential: actor.Credential})
+		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, actor: actor, credential: actor.Credential})
 	}
 	if cuts == 0 {
 		t.Fatal("no token the walk sends carries a cut, and one must")
@@ -213,7 +216,7 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 			t.Fatalf("%s: Dispatch's credential is %+v (%v), want a read-only one with no cut, holding person exactly where the token does and never read",
 				set.name, credential, err)
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, credential: actor.Credential, personal: true})
+		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, actor: actor, credential: actor.Credential, personal: true})
 	}
 	return tokens
 }
@@ -255,6 +258,14 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	switch route.Caller.Kind {
 	case callerBrowser, callerProjectRepositoryReader:
 		return readWalkRuleRefusal
+	case callerServiceAlone:
+		if !provesServiceAlone(token.actor) {
+			return readWalkRuleRefusal
+		}
+	case callerUnscoped:
+		if !token.personal && token.actor.Project != nil && *token.actor.Project != "" {
+			return readWalkRuleRefusal
+		}
 	}
 	probe := &v2Request{}
 	for _, rule := range route.Authorities {
@@ -378,9 +389,9 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 						token.name, name, ran, response.Code, response.Body.String(), readWalkScopeCode)
 				}
 			case readWalkRuleRefusal:
-				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.Refusal) {
+				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) {
 					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its caller rule's 403 %s and no handler",
-						token.name, name, ran, response.Code, response.Body.String(), route.Caller.Refusal)
+						token.name, name, ran, response.Code, response.Body.String(), route.Caller.refusalCode())
 				}
 			default:
 				if ran != 0 {
@@ -452,8 +463,8 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s answered %d %s, want its scopes' 403 %s", token.name, name, response.Code, response.Body.String(), readWalkScopeCode)
 				}
 			case readWalkRuleRefusal:
-				if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.Refusal) {
-					t.Errorf("%s: %s answered %d %s, want its caller rule's 403 %s", token.name, name, response.Code, response.Body.String(), route.Caller.Refusal)
+				if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) {
+					t.Errorf("%s: %s answered %d %s, want its caller rule's 403 %s", token.name, name, response.Code, response.Body.String(), route.Caller.refusalCode())
 				}
 			default:
 				if why := notTheGatesRefusal(response, want, token.cut); why != "" {

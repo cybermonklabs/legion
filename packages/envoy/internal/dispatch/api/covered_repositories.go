@@ -3,8 +3,8 @@ package api
 // covered_repositories.go is GET /api/v2/covered-repositories, which its one row serves at
 // /api/v1/covered-repositories too: the repositories whose CI evidence Envoy's intake keeps, which
 // it reads before its reconcile writes any. The set holds the repositories of private projects, so
-// only two credentials, each naming a service, no person and no project, read it
-// (provesServiceAlone).
+// only two credentials, each naming a service, no person and no project, read it: the route's
+// caller rule, callerServiceAlone, admits those alone (provesServiceAlone).
 
 import (
 	"context"
@@ -37,25 +37,15 @@ const coveredRepositoriesStatement = `
 	union
 	select lower(default_repo) from projects where default_repo <> ''`
 
-// serviceCallerRefusal is the route's refusal of a caller that provesServiceAlone does not admit.
+// serviceCallerRefusal is the refusal of a caller that the route's caller rule,
+// callerServiceAlone, does not admit (provesServiceAlone).
 var serviceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoService, Code: apicode.ServiceCallerRequired}
 
-// listCoveredRepositories answers GET /api/v2/covered-repositories and its /api/v1 path. The
-// route admits any caller that signs in (callerSignedIn), so the caller gate answers one that does
-// not resolve as it answers it on every route (401 NO_IDENTITY for a request with no credential).
-// Of the callers it admits, one that is any credential but the two provesServiceAlone answers is
-// refused 403 SERVICE_CALLER_REQUIRED; neither refusal reads the set, and neither names a project.
-// Either of the two reads the whole set, one page of it.
+// listCoveredRepositories answers GET /api/v2/covered-repositories and its /api/v1 path: the whole
+// set, one page of it. The route's caller rule (callerServiceAlone) has refused every caller but
+// the two provesServiceAlone admits before the request is read, 401 for one that does not resolve
+// and 403 SERVICE_CALLER_REQUIRED for every other, and neither refusal names a project.
 func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return
-	}
-	if !provesServiceAlone(caller) {
-		writeError(w, r, apicode.ServiceCallerRequired, "only a verified service-account token, or the broker token of an "+
-			"account entry that names no person and no project, reads the covered repositories")
-		return
-	}
 	repos, err := s.coveredRepositories(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -64,9 +54,9 @@ func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, http.StatusOK, pageOf(repos, v2Query[coveredRepositoriesQuery](r).pageQuery))
 }
 
-// provesServiceAlone is the route's own check of the caller the caller gate admitted, an
-// allow-list of the two credentials that read the set, each naming a service, no person and no
-// project:
+// provesServiceAlone is callerServiceAlone's check of the caller, the covered repositories' caller
+// rule (gateCallerRule): an allow-list of the two credentials that read the set, each naming a
+// service, no person and no project:
 //   - a verified service-account token, as serviceTokenActor resolves it: a Service, no Owner,
 //     and model.Credential.ServiceAccount set, which names no session and carries no project
 //     scope;

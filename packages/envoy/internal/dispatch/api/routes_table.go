@@ -21,7 +21,7 @@ import (
 
 // writeScope is what a mutating route's write belongs to, which is what lets one check decide a
 // caller whose credential names one project (project_scope.go). Like a route's caller rule
-// (callerRule), which the router enforces (gateCallerRule), it is an enforcement point: register
+// (callerRule), which the router enforces (gateCallerScopes, gateCallerRule), it is an enforcement point: register
 // wraps every mutating route in it.
 type writeScope string
 
@@ -183,7 +183,7 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 
 // routeScopeSet is a set of OAuth scopes the credential that calls a route must hold every one of:
 // the set the route's caller rule implies (callerRule.scopes), which the caller gate holds every
-// request to (gateCallerRule), or the set an authority rule needs for one value of a request
+// request to (gateCallerScopes), or the set an authority rule needs for one value of a request
 // (authorityRule.Scopes), which the authority gate holds (gateV2Authorities). An empty set needs no
 // scope.
 type routeScopeSet []string

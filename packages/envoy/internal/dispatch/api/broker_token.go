@@ -26,11 +26,11 @@ import (
 // decideBrokerToken decides a request's DPoP presentation before its handler runs and carries
 // the decision as the caller every layer behind it resolves (resolvedCallerKey), because a DPoP
 // proof is single use: a request whose caller is resolved more than once (the limited-token gate
-// reads it, and then the route's caller gate, gateCallerRule) would present one proof twice and
+// reads it, and then the route's caller gate, gateCallerScopes) would present one proof twice and
 // refuse the second as the replay it would be. The refusal is carried too, so a caller is told
 // why it was refused rather than told its sound proof was spent.
 //
-// It answers nothing itself: the route's caller gate (gateCallerRule, socketGate) refuses a caller
+// It answers nothing itself: the route's caller gate (gateCallerScopes, socketGate) refuses a caller
 // that does not resolve, reaching this decision through optionalActor. A live socket's heartbeat
 // (whileCallerResolves) wraps this layer and reads none of its decision: on each beat it resolves
 // the credential again from its own copy of the upgrade's request, and of a broker-issued token it
@@ -133,7 +133,7 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // judges it as it judges a person's named token for that project; a `public` one names no one
 // project, so the project check holds it to none and its writes that belong to the deployment
 // follow the rule of a token naming no project. It holds no OAuth scope, so the rows whose caller
-// rule needs `person` or `approve` turn it away (gateCallerRule).
+// rule needs `person` or `approve` turn it away (gateCallerScopes).
 //
 // A caller that names a service and no person under the project scope named and names no project
 // is an account entry's that names no person and no project (cipher/identity/kubernetes's AccountEntry): its
@@ -141,14 +141,14 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // under that account, as the session the token names acting for that service and for no person
 // (model.Actor.Service). writeNeedsASignedInPerson lets it write, since there is somebody to
 // record the write under: the account the operator listed. It holds no OAuth scope, so a route
-// whose caller rule needs `person` or `approve` refuses it (gateCallerRule), and it names no
+// whose caller rule needs `person` or `approve` refuses it (gateCallerScopes), and it names no
 // project, so it writes wherever Dispatch's own rules let a credential naming none write.
 //
 // A caller that names a service and no person under the project scope person is a machine nobody
 // has signed in on (`agent-secrets login`). It reads as any session does, and
 // writeNeedsASignedInPerson refuses its every write at the one chokepoint, so no write is
 // recorded for a machine nobody stands behind. It holds no OAuth scope either, so the rows a
-// person's own credential reaches turn it away earlier still (gateCallerRule): there is no
+// person's own credential reaches turn it away earlier still (gateCallerScopes): there is no
 // person for it to act as.
 //
 // A read-only token writes nothing (ciphertoken.Caller.ReadOnly, which only a verifier built with

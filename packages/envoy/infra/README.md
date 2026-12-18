@@ -2244,10 +2244,20 @@ the `serviceAccountIssuer` output) unless `oidcIssuer` names another cluster's. 
 to boot holding one of the pair alone, so the component renders both or neither, and an
 `oidcIssuer` with no `oidcAudience` is refused. The secrets broker's judge needs this: it reads
 Dispatch with its own pod's token. Turning it on opens Dispatch to every workload that can get a
-token for that audience under that issuer — such a caller reaches every one of Dispatch's routes
-whose caller rule is `callerSignedIn`, which admits every caller that resolves, as a service actor,
-the writes among them (an issue's create and status, a message), and that actor holds no scope and
-has a subject Dispatch does not check against any list, so the audience is the whole of the bound.
+token for that audience under that issuer. Such a caller is a service actor that names no person,
+holds no scope and proves no session, so it reaches every route whose caller rule admits a
+credential that names no person: `callerNone` and `callerSignedIn`, which admit every caller that
+resolves, the writes among them (an issue's create and status, a message); `callerUnscoped`, which
+refuses only a credential that names one project; `callerBearer`, which refuses only a person at a
+browser; `callerAuthor`, since a workload names an author;
+`callerOwnSession`, `callerFollower` and `callerSubscriptionRemover`, for the session its body
+names; `callerLegionDaemon` and `callerRoleHolderDaemon`, the writes of an issue's records, when
+its body names the daemon session of the issue's project, `legion-daemon:<project>`;
+`callerServiceAlone`, the read of the covered repositories; and `callerProjectRepositoryReader`,
+where `DISPATCH_PROJECT_REPOSITORY_READERS` lists its subject. While that setting lists no subject,
+Dispatch checks the subject against no list, so the audience is the whole of the bound; while it
+lists any, Dispatch answers every other subject 401 on every route, and a listed one 401 on every
+route but the read of a project's repositories.
 Pick one no other workload of the cluster asks the kubelet for, and leave `oidcAudience` unset
 where no caller needs it, which is the default: neither variable renders and no token is verified.
 

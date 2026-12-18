@@ -120,22 +120,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// brokerCredentialActor is the caller an access token the secrets broker issued decided, and
-// whether this request presents one that resolved at all. Every other credential answers false
-// without resolving anything: a browser cookie, a personal agent token, a Kubernetes
-// service-account token and the shared token each name no project and prove no session, so a
-// request presenting no DPoP-bound token is outside both checks. A credential that does not
-// resolve is outside them too: its refusal is written further in, by the keyed layer for a keyed
-// write and by the handler for any other.
+// brokerCredentialActor is the caller an access token the secrets broker issued decided, as the
+// route's caller gate admitted it (admittedCallerOf), and whether this request presents one the
+// gate admitted at all. Every other credential answers false without reading the caller: a
+// browser cookie, a personal agent token, a Kubernetes service-account token and the shared token
+// each name no project and prove no session, so a request presenting no DPoP-bound token is
+// outside both checks.
 func (s *server) brokerCredentialActor(r *http.Request) (model.Actor, bool) {
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return model.Actor{}, false
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return model.Actor{}, false
-	}
-	return actor, true
+	actor, _, ok := admittedCallerOf(r)
+	return actor, ok
 }
 
 // callerProject is the one project this request's credential names, and whether it names one
@@ -647,9 +643,14 @@ func addressesOneSession(route apiRoute) bool {
 //
 // A token naming no person that writes under one of the named scopes has its writes recorded
 // under its service (model.Actor.Service), so it reaches the handler as a credential naming a
-// person does, and it is held to the routes its lack of OAuth scope leaves it (gateCallerRule).
+// person does, and it is held to the routes its lack of OAuth scope leaves it (gateCallerScopes).
 // The test is on the project scope the broker answered, one of writingServiceScopes and nothing
 // else, so a scope this check does not know is refused as a machine's is.
+//
+// It runs on every write just inside the scope part of the route's caller gate and the login
+// check (routeLayers), and outside the rest of the gate, so a route whose rule refuses such a
+// token for the session its path names, for being no browser or no daemon, answers it this
+// refusal first, as a route whose rule refuses nothing does.
 //
 // A read-only token may name a service and no person too, an account entry's narrowed to
 // reading among them. The limited-token gate refuses it with 403 READ_ONLY_TOKEN before this
@@ -678,16 +679,16 @@ func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.Handle
 }
 
 // signInRequired is the decision writeNeedsASignedInPerson refuses a write on and both whoami
-// and getMeV2 answer: whether r presents a broker-issued token that resolved, may write,
-// and names a service and no person, and whose project scope is not one under which such a token
-// writes as its service (writesAsItsService), which is a machine nobody has signed in on, and the
-// service that token names. Every other caller answers false: a credential that is no broker
-// token, one that did not resolve (its refusal is written further in), one that names a person, a
-// job's token and an account entry's token naming no person, whose writes are recorded under
-// their service, and a read-only token, whatever it names. The limited-token gate answers
-// 403 READ_ONLY_TOKEN before the write layers on any write except a caller-introspection POST,
-// where a read-only token can reach those layers and this function returns false. Whoami lists
-// read among the token's scopes rather than telling it a person must sign in.
+// and getMeV2 answer: whether r presents a broker-issued token, as the route's caller gate
+// admitted it, that may write, and names a service and no person, and whose project scope is not
+// one under which such a token writes as its service (writesAsItsService), which is a machine
+// nobody has signed in on, and the service that token names. Every other caller answers false: a
+// credential that is no broker token, one that names a person, a job's token and an account
+// entry's token naming no person, whose writes are recorded under their service, and a read-only
+// token, whatever it names. The limited-token gate answers 403 READ_ONLY_TOKEN before the write
+// layers on any write except a caller-introspection POST, where a read-only token can reach those
+// layers and this function returns false. Whoami lists read among the token's scopes rather than
+// telling it a person must sign in.
 func (s *server) signInRequired(r *http.Request) (string, bool) {
 	actor, resolved := s.brokerCredentialActor(r)
 	if !resolved || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {

@@ -203,7 +203,7 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // (drainBeforeAnswer), so a client that sends it whole before it reads the answer gets the
 // answer. register mounts it ahead of the keyed layer, so the refusal claims no key. The handler's
 // locked check still decides an issue that closes meanwhile; this one only spares the spool. It
-// runs behind the route's caller gate (gateCallerRule), which refuses a caller that resolves to
+// runs behind the route's caller gate (gateCallerScopes), which refuses a caller that resolves to
 // nobody before it, and reads the caller that gate admitted (admittedCaller); a malformed
 // Idempotency-Key is left to the keyed layer's 400, which spools no body either and refuses the
 // request's form before anything is looked up. An issue of a project the caller does not read now
@@ -2300,8 +2300,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
 	// operation's markdown makes a block depends on where it lands and on the parser's reading of
 	// code and containers, which a caller's own reading of that markdown would only approximate.
-	// Resolve the live caller inside the checks' shared allowance. callerViewer preserves the
-	// access-log identity and returns the original caller-resolution error.
+	// Read the live caller's access inside the checks' shared allowance, of the caller the route's
+	// caller gate admitted (callerViewer).
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,

@@ -423,7 +423,7 @@ func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
 // createGoingRequestV2 answers POST /api/v2/going-requests: the question POST
 // /api/v1/going/requests records and answers (createGoingRequestFrom).
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
+	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}

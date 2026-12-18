@@ -63,12 +63,13 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 }
 
 // refusesEveryBrowser is whether the early part of a caller rule refuses every person at a browser
-// with the rule's own code (gateCallerRule): a bearer's, a Legion daemon's, and the project
-// repositories' reader's. The caller gate stands in front of the sight gate, so on such a row no
-// viewer at a browser reaches the sight gate, and a hidden row and a missing one get that refusal.
+// with the rule's own code (gateCallerRule, callerRule.refusalCode): a bearer's, a Legion
+// daemon's, the project repositories' reader's and the covered repositories' service caller's.
+// The caller gate stands in front of the sight gate, so on such a row no viewer at a browser
+// reaches the sight gate, and a hidden row and a missing one get that refusal.
 func refusesEveryBrowser(rule callerRule) bool {
 	switch rule.Kind {
-	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader:
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader, callerServiceAlone:
 		return true
 	}
 	return false
@@ -124,9 +125,9 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
 					if refusesEveryBrowser(route.Caller) {
-						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.Refusal) {
+						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
-								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.Refusal)
+								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.refusalCode())
 						}
 						continue
 					}
@@ -617,11 +618,11 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 		case response.Code == http.StatusUnauthorized && strings.Contains(response.Body.String(), apicode.NoIdentity.Name()):
 			classes[route.Sight]++
 		case response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()),
-			response.Code == http.StatusForbidden && !route.Caller.Refusal.IsZero() && strings.Contains(response.Body.String(), route.Caller.Refusal.Name()):
+			response.Code == http.StatusForbidden && !route.Caller.refusalCode().IsZero() && strings.Contains(response.Body.String(), route.Caller.refusalCode().Name()):
 			// The route's caller rule is read before the sight gate: the scopes it implies, which
 			// a credential holding none cannot meet, and a rule that refuses with a code of its
 			// own a credential it does not admit, stand in front of this refusal, and run no
-			// handler either (gateCallerRule).
+			// handler either (gateCallerScopes, gateCallerRule).
 		default:
 			t.Errorf("%s (%s) at %s with a caller that carries no credential: answered %d %s, want 401 %s or the caller gate's 403 %s or its rule's own code",
 				name, route.Sight, path, response.Code, response.Body.String(), apicode.NoIdentity.Name(), apicode.OAuthScopeRequired.Name())

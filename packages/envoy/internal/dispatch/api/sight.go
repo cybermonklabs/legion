@@ -431,12 +431,13 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 }
 
 // requestViewerOf is r carrying what its caller sees, and that viewer: the read r carries already,
-// else the read of the caller optionalActor resolves, carried beside that caller (resolvedCallerKey,
-// withRequestViewer) so no layer behind resolves either again. A caller whose credential does not
-// resolve, or whose lookup fails (an identity service that cannot answer), is that refusal (err),
-// and so is a caller whose viewer read fails (viewerReadRefusal): the gate writes the refusal and
-// passes nothing on, so no request reaches a handler with a viewer nobody read. resolved is false,
-// with no error, only for a server with no store, which reads no row at all.
+// else the read of the caller the route's caller gate admitted (admittedCallerOf), carried beside
+// that caller (withRequestViewer) so no layer behind reads it again. A request that carries no
+// caller the gate admitted never passed a gate, which is the server's own fault (errNoAdmittedCaller,
+// answered 500), and a caller whose viewer read fails is that refusal (viewerReadRefusal): the gate
+// writes the refusal and passes nothing on, so no request reaches a handler with a viewer nobody
+// read. resolved is false, with no error, only for a server with no store, which reads no row at
+// all.
 func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer); carried && lazy.read.Load() {
 		if lazy.err != nil {
@@ -447,12 +448,9 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-		r = s.withResolvedCaller(r)
-	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return r, model.Viewer{}, false, err
+	actor, _, ok := admittedCallerOf(r)
+	if !ok {
+		return r, model.Viewer{}, false, errNoAdmittedCaller
 	}
 	r = requestWithViewer(r, actor)
 	viewer, err := s.requestViewer(r.Context())
@@ -506,9 +504,6 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
-		}
 		if listed, scoped := s.callerProject(r); scoped {
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {

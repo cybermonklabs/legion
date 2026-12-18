@@ -62,19 +62,24 @@ type specCheckResults struct {
 // recordSpecCheckResult is POST /api/v1/projects/{key}/results. Its caller is a CI job's results
 // token, one that names the run it was minted for: the route's caller rule (callerResultsToken)
 // admits no other credential, and the late caller gate holds the request to it once the project
-// check has answered (gateCallerRuleLate). The checks here run in this order, each before
-// anything is read of GitHub that it does not need: the body names the four fields alone, well
-// formed; its commit is the run's; the run's repository is the project's default repository;
-// GitHub names the run's check run at that commit; the graph logic takes the files at that
-// commit; the files hold the check; and the workflow file the run's job ran, at the commit of it
-// that ran, shows the check run to be a run of the check's job (specresults.Reads.JobOfCheckRun).
-// GitHub's 403 or 404 for the check run or the workflow file is a final refusal (githubReadRefusal),
-// and any other failure of GitHub's, the spec files' read among them, a 503 that asks for the write
-// again (githubUnanswered). The project check of the path is withinProjectScope's, which register
-// puts in front of this handler.
+// check has answered (gateCallerRuleLate). A credential that names no run is refused here as that
+// rule refuses it, so the handler reads a run only off a credential that names one. The checks
+// here run in this order, each before anything is read of GitHub that it does not need: the body
+// names the four fields alone, well formed; its commit is the run's; the run's repository is the
+// project's default repository; GitHub names the run's check run at that commit; the graph logic
+// takes the files at that commit; the files hold the check; and the workflow file the run's job
+// ran, at the commit of it that ran, shows the check run to be a run of the check's job
+// (specresults.Reads.JobOfCheckRun). GitHub's 403 or 404 for the check run or the workflow file
+// is a final refusal (githubReadRefusal), and any other failure of GitHub's, the spec files' read
+// among them, a 503 that asks for the write again (githubUnanswered). The project check of the
+// path is withinProjectScope's, which register puts in front of this handler.
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
+		return
+	}
+	if actor.Credential == nil || actor.Credential.CI == nil {
+		s.refuseCaller(w, r, callerRule{Kind: callerResultsToken})
 		return
 	}
 	run := *actor.Credential.CI

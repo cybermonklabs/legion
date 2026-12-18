@@ -362,7 +362,7 @@ func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
 // An agent mark names a session, in the path's {id} or in an item's, and gateV2Authorities holds
 // each to the session the caller's credential proved (sessionAddressing). Marks writes need
 // the person scope, so a broker token that lacks it is refused by the route's caller gate
-// (gateCallerRule, its callerPerson rule) before any session rule; one that holds it marks,
+// (gateCallerScopes, its callerPerson rule) before any session rule; one that holds it marks,
 // through the path or the items, its own session's agent conversation and is refused 403
 // SESSION_SCOPE for any other's, though the route's rule is callerPerson and not callerOwnSession
 // (refusesSessionOtherThanProved, which gateV2Authorities asks whatever the route's caller rule).
@@ -884,9 +884,9 @@ func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map
 	if len(documents) == 0 {
 		return nil, nil
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		return nil, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return nil, errNoAdmittedCaller
 	}
 	return s.documentsHiddenFrom(withRequestViewer(r.Context(), caller), documentProjectsByID, documents)
 }

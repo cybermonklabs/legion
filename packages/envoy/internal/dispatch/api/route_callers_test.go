@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,7 +25,8 @@ import (
 // enforce: every row of the route table, with the test hooks off and on, at each version it mounts
 // at, and each socket of socketMounts. It fails for a row or a socket that states no rule or one
 // register cannot mount (callerRuleRefusals), for a mount register makes that no declaration
-// names, and for a declaration nothing mounts. It logs how many routes state each kind of rule.
+// names, and for a declaration nothing mounts. It logs each row and each socket with its rule, and
+// how many routes state each kind of rule.
 func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	t.Parallel()
 	for _, hooks := range []bool{false, true} {
@@ -37,6 +40,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 			for _, route := range routes {
 				declared[route.Method+" "+route.Pattern] = true
 				kinds[route.Caller.Kind.String()]++
+				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
 			register(mux, t.Context(), Deps{TestHooksEnabled: hooks})
@@ -57,18 +61,33 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 		})
 	}
 	for _, socket := range []string{liveSocketPattern, documentSocketPath.Pattern()} {
-		if declaredSocket(socket).Caller.Kind == callerUndeclared {
+		rule := declaredSocket(socket).Caller
+		if rule.Kind == callerUndeclared {
 			t.Errorf("the socket %s states no caller rule", socket)
 		}
+		t.Logf("the socket GET %s: %s", socket, ruleText(rule))
 	}
+}
+
+// ruleText is rule as TestEveryRouteDeclaresWhoMayCallIt logs it: its kind, the scopes it implies
+// and the code it refuses a caller of a kind it does not admit with, where it names either.
+func ruleText(rule callerRule) string {
+	text := rule.Kind.String()
+	if scopes := rule.scopes(); len(scopes) > 0 {
+		text += " (scopes " + strings.Join(scopes, ", ") + ")"
+	}
+	if code := rule.refusalCode(); !code.IsZero() {
+		text += " (refuses 403 " + code.Name() + ")"
+	}
+	return text
 }
 
 // TestRegisterRefusesARouteWithNoCallerRule: register refuses a table that holds a route the
 // router cannot hold to a caller rule, naming it (callerRuleRefusals): a route file's declaration
-// and a row file's row with no rule, a rule whose refused caller has no code of its own (a browser's
-// row among them, whose refusal the document socket's gate alone takes from the document service),
-// a Legion daemon's rule naming no record, and a write into the session its path names whose rule
-// holds no session.
+// and a row file's row with no rule, a bearer rule naming no code or one no bearer route gives, a
+// rule of any other kind naming a code of its own, which its kind fixes, a Legion daemon's rule
+// naming no record, a rule that reads a path value its route's path does not hold, a write into
+// the session its path names whose rule holds no session, and a write that admits no credential.
 // The table as it stands is refused nothing.
 func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	// Not parallel: it writes the package variables routeRegistry and rowRegistry, the
@@ -88,23 +107,32 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	}{
 		{"a route file's declaration with no rule", "GET /api/v1/limits", func(route *routeDecl) { route.Caller = callerRule{} }},
 		{"a bearer rule with no refusal", "POST /api/v1/comments/{id}/reply", func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }},
-		{"a Legion daemon's rule with no refusal", "PUT /api/v1/issues/{key}/steps/{id}", func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }},
+		{"a bearer rule naming a code no bearer route gives", "POST /api/v1/comments/{id}/reply", func(route *routeDecl) { route.Caller.Refusal = apicode.StepWriter }},
+		{"a Legion daemon's rule naming a code", "PUT /api/v1/issues/{key}/steps/{id}", func(route *routeDecl) { route.Caller.Refusal = apicode.StepWriter }},
 		{"a Legion daemon's rule with no record", "PUT /api/v1/issues/{key}/plans/{id}", func(route *routeDecl) { route.Caller.Record = "" }},
-		{"a results token's rule with no refusal", "POST /api/v1/projects/{key}/results", func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }},
-		{"an author's rule with no refusal", "POST /api/v1/going/requests", func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }},
-		{"a follower's rule with no refusal", "PUT /api/v1/asks/{id}/followers/{session_id}", func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }},
-		{"a browser's row with no refusal", "GET /api/v1/whoami", func(route *routeDecl) { route.Caller = callerRule{Kind: callerBrowser} }},
+		{"a results token's rule naming another kind's code", "POST /api/v1/projects/{key}/results", func(route *routeDecl) { route.Caller.Refusal = apicode.FollowerForbidden }},
+		{"a follower's rule naming a code", "PUT /api/v1/asks/{id}/followers/{session_id}", func(route *routeDecl) { route.Caller.Refusal = apicode.FollowerForbidden }},
+		{"a signed-in rule naming a code", "GET /api/v1/whoami", func(route *routeDecl) { route.Caller.Refusal = apicode.BrowserSignInRequired }},
 		{"a write into the path's session that holds no session", "POST /api/v1/agents/{session_id}/artifacts", func(route *routeDecl) { route.Caller = callerRule{Kind: callerSignedIn} }},
 		{"a Legion daemon's rule on a path that names no issue", "GET /api/v1/limits", func(route *routeDecl) {
-			route.Caller = callerRule{Kind: callerLegionDaemon, Refusal: apicode.StepWriter, Record: "a step record"}
+			route.Caller = callerRule{Kind: callerLegionDaemon, Record: "a step record"}
+		}},
+		{"a project controller's rule on a path that names no project", "GET /api/v1/limits", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerProjectController}
 		}},
 		{"a follower's rule on a path that names no session", "GET /api/v1/limits", func(route *routeDecl) {
-			route.Caller = callerRule{Kind: callerFollower, Refusal: apicode.FollowerForbidden}
+			route.Caller = callerRule{Kind: callerFollower}
+		}},
+		{"a subscription remover's rule on a path that names no session", "GET /api/v1/limits", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerSubscriptionRemover}
 		}},
 		{"an own-session rule on a route that writes into no session", "GET /api/v1/limits", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerOwnSession}
 		}},
 		{"a keyed write that admits no credential", "POST /api/v1/going/requests", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerNone}
+		}},
+		{"an unkeyed write that admits no credential", "DELETE /api/v1/issues/{key}/subscribers/{session_id}", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerNone}
 		}},
 	}
@@ -120,7 +148,15 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	}{
 		{"a row file's row with no rule", "POST /search-records/{id}/opened-hits", []string{"/api/v1", "/api/v2"}, func(row *routeRow) { row.Caller = callerRule{} }},
 		{"a row that admits no credential and states an authority rule", "PATCH /projects/{key}", []string{"/api/v2"}, func(row *routeRow) { row.Caller = callerRule{Kind: callerNone} }},
-		{"a project repositories' reader's rule with no refusal", "GET " + projectRepositoriesPattern, []string{"/api/v2"}, func(row *routeRow) { row.Caller.Refusal = apicode.Code{} }},
+		{"a project repositories' reader's rule naming a code", "GET " + projectRepositoriesPattern, []string{"/api/v2"}, func(row *routeRow) {
+			row.Caller.Refusal = apicode.ProjectRepositoryReaderRequired
+		}},
+		{"a service caller's rule naming a code", "GET /covered-repositories", []string{"/api/v1", "/api/v2"}, func(row *routeRow) {
+			row.Caller.Refusal = apicode.ServiceCallerRequired
+		}},
+		{"an unscoped rule naming a code", "GET /legion/admission-blocks", []string{"/api/v2"}, func(row *routeRow) {
+			row.Caller.Refusal = apicode.ProjectScope
+		}},
 	}
 	for _, plant := range rowPlants {
 		t.Run(plant.why, func(t *testing.T) {
@@ -153,23 +189,28 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 // callerCase is one request a caller gate judges: the caller the gate reads (on the request's
 // context, as decideBrokerToken and the limited-token gate leave it), whether a DPoP-bound token
 // presents it, which is what makes its session a proved one, the path values and body the request
-// carries, and the answer the gate gives: admitted to the layer behind it, or refused with code.
+// carries, and the answer the gate gives: admitted to the layer behind it, or refused with code,
+// under the challenge challenge where it names one.
 type callerCase struct {
-	why      string
-	caller   resolvedCaller
-	dpop     bool
-	path     map[string]string
-	body     string
-	admitted bool
-	refusal  apicode.Code
+	why       string
+	caller    resolvedCaller
+	dpop      bool
+	path      map[string]string
+	body      string
+	admitted  bool
+	refusal   apicode.Code
+	challenge string
 }
 
 // TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit sends each kind of caller rule a caller
 // it admits and each kind of caller it refuses, through the gate the router mounts for it: the
-// early gate (gateCallerRule) on every rule, and the late gate (gateCallerRuleLate) behind it on
-// the rules whose refusal waits for the body or the project check. Each rule is read from a route
-// of the table that states it, so the test holds the rule the routes declare, not a copy. A
-// refused caller never reaches the layer behind the gate; an admitted one reaches it once.
+// early gate (gateCallerScopes, gateCallerRule) on every rule, and the late gate
+// (gateCallerRuleLate) behind it on the rules whose refusal waits for the body or the project
+// check. Each rule is read from a route of the table that states it, so the test holds the rule
+// the routes declare, not a copy. A refused caller never reaches the layer behind the gate; an
+// admitted one reaches it once, with the body it sent whole, a JSON upload longer than the bound
+// of a JSON body among them, which the late part of the own-session rule leaves unread for the
+// handler (uploadActor).
 func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	routes := map[string]apiRoute{}
@@ -185,12 +226,28 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		return resolvedCaller{actor: model.Actor{Kind: "session", ID: id, Credential: &model.Credential{Session: id}, Proven: true}}
 	}
 	results := resolvedCaller{actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{ResultsOnly: true, CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}}
-	serviceAccount := func(subject string) resolvedCaller {
-		return resolvedCaller{actor: model.Actor{Service: new(subject), Credential: &model.Credential{ServiceAccount: true}}}
+	serviceAccountOf := func(subject string, owner *string) resolvedCaller {
+		return resolvedCaller{actor: model.Actor{Service: new(subject), Owner: owner, Credential: &model.Credential{ServiceAccount: true}}}
+	}
+	serviceAccount := func(subject string) resolvedCaller { return serviceAccountOf(subject, nil) }
+	jobToken := resolvedCaller{actor: model.Actor{Kind: "session", ID: "s-job", Service: new("example/job"), Project: new("ACME"),
+		Credential: &model.Credential{Session: "s-job", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}}}}
+	daemonToken := func(project string, holdsStatus bool) resolvedCaller {
+		credential := &model.Credential{Session: legionDaemonSessionPrefix + project, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}}
+		if holdsStatus {
+			credential.Scopes = []string{model.ScopeLegionStatus}
+		}
+		return resolvedCaller{actor: model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project, Project: new(project), Proven: true, Credential: credential}}
 	}
 	daemonBody := `{"actor":{"kind":"session","id":"legion-daemon:ACME"}}`
 	const listedReader = "system:serviceaccount:broker:broker"
 	strangerBody := `{"actor":{"kind":"session","id":"someone-else"}}`
+	pathSessionBody := `{"actor":{"kind":"session","id":"s-1"}}`
+	longStrangerUpload := `{"actor":{"kind":"session","id":"someone-else"},"name":"notes.md","content":"` +
+		strings.Repeat("x", int(maxJSONRequestBytes)) + `"}`
+	accountEntry := resolvedCaller{actor: model.Actor{Kind: "session", ID: "s-account", Service: new("example/account"),
+		Credential: &model.Credential{Session: "s-account", ProjectScope: ciphertoken.ProjectScopeNamed}}}
+	personChallenge := insufficientScopeChallenge(model.ScopePerson)
 
 	rules := []struct {
 		route string
@@ -224,6 +281,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, refusal: apicode.SessionScope},
 			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", admitted: true},
 			{why: "a broker token proving the path's session, whose body names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: strangerBody, refusal: apicode.ActorSessionMismatch},
+			{why: "a broker token proving the path's session, whose upload past the bound names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: longStrangerUpload, admitted: true},
 			{why: "the shared token, which proves no session", caller: shared, path: map[string]string{"session_id": "s-2"}, admitted: true},
 		}},
 		{"POST /api/v1/going/requests", []callerCase{
@@ -252,6 +310,47 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, body: "{}", admitted: true},
 			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-2"}, admitted: true},
 		}},
+		{"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}", []callerCase{
+			{why: "a broker token proving another session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "a broker token proving the path's session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, admitted: true},
+			{why: "the shared token naming another session", caller: shared, path: map[string]string{"session_id": "s-2"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, admitted: true},
+			{why: "the shared token naming no session, which the handler refuses", caller: shared, path: map[string]string{"session_id": "s-1"}, admitted: true},
+			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, admitted: true},
+			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-2"}, admitted: true},
+		}},
+		{"GET /api/v2/covered-repositories", []callerCase{
+			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
+			{why: "a person at a browser", caller: person, refusal: apicode.ServiceCallerRequired},
+			{why: "a personal token that holds person", caller: personToken, refusal: apicode.ServiceCallerRequired},
+			{why: "the shared token", caller: shared, refusal: apicode.ServiceCallerRequired},
+			{why: "a session's broker token", caller: session("s-1"), dpop: true, refusal: apicode.ServiceCallerRequired},
+			{why: "a verified service account", caller: serviceAccount("system:serviceaccount:other:other"), admitted: true},
+			{why: "a verified service account the project repositories' readers list", caller: serviceAccount(listedReader), admitted: true},
+			{why: "a service account that acts for a person", caller: serviceAccountOf("system:serviceaccount:other:other", new("alice@example.com")), refusal: apicode.ServiceCallerRequired},
+			{why: "a service-account credential that names no service", caller: resolvedCaller{actor: model.Actor{Credential: &model.Credential{ServiceAccount: true}}}, refusal: apicode.ServiceCallerRequired},
+			{why: "a service named on a credential that is no service account's and names no project scope", caller: resolvedCaller{actor: model.Actor{Service: new("example/job"), Credential: &model.Credential{}}}, dpop: true, refusal: apicode.ServiceCallerRequired},
+			{why: "a job's broker token naming its one project", caller: jobToken, dpop: true, refusal: apicode.ServiceCallerRequired},
+			{why: "an account entry's broker token naming no person and no project", caller: accountEntry, dpop: true, admitted: true},
+		}},
+		{"GET /api/v2/legion/admission-blocks", []callerCase{
+			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
+			{why: "a person at a browser", caller: person, admitted: true},
+			{why: "a personal token that holds person", caller: personToken, admitted: true},
+			{why: "the shared token", caller: shared, admitted: true},
+			{why: "a session's broker token that names no project", caller: session("s-1"), dpop: true, admitted: true},
+			{why: "a broker token that names one project", caller: jobToken, dpop: true, refusal: apicode.ProjectScope},
+		}},
+		{"PUT /api/v2/projects/{key}/controller", []callerCase{
+			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME"}, refusal: apicode.Code{}},
+			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, admitted: true},
+			{why: "a personal token that holds person", caller: personToken, path: map[string]string{"key": "ACME"}, admitted: true},
+			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"}, admitted: true},
+			{why: "the shared token", caller: shared, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
+			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
+			{why: "another project's daemon", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
+			{why: "the project's daemon session on a token without legion-status", caller: daemonToken("ACME", false), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
+		}},
 		{"GET /api/v2/me/github-account", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.BrowserSignInRequired},
@@ -275,7 +374,11 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			t.Run(route.Caller.Kind.String()+"/"+rule.route+"/"+c.why, func(t *testing.T) {
 				t.Parallel()
 				reached := 0
-				gate := server.gateCallerRule(route, server.gateCallerRuleLate(route, func(http.ResponseWriter, *http.Request) { reached++ }))
+				var received []byte
+				gate := server.gateCallerScopes(route, server.gateCallerRule(route, server.gateCallerRuleLate(route, func(_ http.ResponseWriter, r *http.Request) {
+					reached++
+					received, _ = io.ReadAll(r.Body)
+				})))
 				request := httptest.NewRequest(route.Method, route.Pattern, strings.NewReader(c.body))
 				request.Header.Set("Content-Type", "application/json")
 				if c.dpop {
@@ -290,6 +393,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				if c.admitted {
 					if reached != 1 {
 						t.Fatalf("the gate refused a caller the rule admits: %d %s", response.Code, response.Body.String())
+					}
+					if string(received) != c.body {
+						t.Fatalf("the layer behind the gate read %d bytes of the body, want the %d sent", len(received), len(c.body))
 					}
 					return
 				}
@@ -310,6 +416,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				name, status := renderCode(route.Version, code, 0)
 				if body.Code != name || response.Code != status {
 					t.Fatalf("the refusal is %d %s, want %d %s: %s", response.Code, body.Code, status, name, response.Body.String())
+				}
+				if challenge := response.Header().Get("WWW-Authenticate"); c.challenge != "" && challenge != c.challenge {
+					t.Fatalf("the refusal's challenge is %q, want %q", challenge, c.challenge)
 				}
 			})
 		}

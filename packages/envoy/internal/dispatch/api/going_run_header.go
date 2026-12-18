@@ -31,7 +31,7 @@ import (
 // one past its window and one that is anybody else's are each answered what the stream answers
 // for a run nobody holds (writeGoingRequestNotFound), before the handler runs, so the write
 // stores nothing. A caller that does not resolve never reaches here: the caller gate answers it
-// first (gateCallerRule). A request that names no run runs as it always did and costs nothing new:
+// first (gateCallerScopes). A request that names no run runs as it always did and costs nothing new:
 // the header is read from the request alone, and only a request that carries it reads its caller
 // here or sends a query (readLiveGoingRun), so a write with no header sends no statement more than
 // it did before, and no write of the store on its context reads a changed_by_run

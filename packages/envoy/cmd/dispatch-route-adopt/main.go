@@ -19,16 +19,19 @@
 // person and approve; the scopes' comments stand above it. It refuses a row it cannot map so. A
 // callerBearer rule is written with no Refusal, the code the route gives a caller it refuses,
 // which the old row does not state. The two old fields cannot say that a route is the caller's
-// own session's, the Legion daemon's, a results token's, an author's or a follower's, which the
-// old layout's handler checked itself, so the tool writes such a route as the two map it, and the
-// person who adopts the branch states its rule by hand (callerOwnSession, callerLegionDaemon,
-// callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower) and deletes the
-// handler's own copy of that check: the tool deletes no check of a handler. register refuses to
-// start, naming the route, for a callerBearer rule with no Refusal and for a write into the session
-// its path names whose rule holds no session (callerRuleRefusals), and
+// own session's, a browser's, the Legion daemon's, a results token's, an author's, a follower's, a
+// subscription remover's, a listed reader's, a service caller's, one no project-scoped credential
+// calls or a project controller's writer's, which the old layout's handler checked itself, so the
+// tool writes such a route as the two map it, and the person who adopts the branch states its
+// rule by hand (callerOwnSession, callerBrowser, callerLegionDaemon, callerRoleHolderDaemon,
+// callerResultsToken, callerAuthor, callerFollower, callerSubscriptionRemover,
+// callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerProjectController) and
+// deletes the handler's own copy of that check: the tool deletes no check of a handler. register
+// refuses to start, naming the route, for a callerBearer rule with no Refusal and for a write into
+// the session its path names whose rule holds no session (callerRuleRefusals), and
 // TestEveryRouteDeclaresWhoMayCallIt in package api names each such route. Neither refuses a route
-// written as callerSignedIn that needs a daemon's, a results token's, an author's or a follower's
-// rule: only the person who adopts the branch states that rule.
+// written as callerSignedIn that needs one of those rules: only the person who adopts the branch
+// states that rule.
 //
 // Usage, from packages/envoy of a checkout that holds this command, with the branch to adopt on a
 // clean tree:

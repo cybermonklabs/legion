@@ -133,7 +133,7 @@ import (
 // tests and some Legion daemon writes send no key. A write with the header never runs unkeyed: a
 // body past its route's limit is answered the route's 413, and does not run the handler. A caller
 // that does not resolve never reaches the layer: the route's caller gate refuses it first
-// (gateCallerRule), and the layer reads the caller that gate admitted (admittedCaller).
+// (gateCallerScopes), and the layer reads the caller that gate admitted (admittedCaller).
 
 const (
 	// keyedAnswerKept is the largest answer a key keeps. A larger one is still answered in full, but
@@ -419,7 +419,7 @@ func keepKeyedFailure(ctx context.Context) {
 // resolvedCallerKey carries a caller already decided to the layers behind it, so optionalActor
 // neither verifies one bearer twice in a request nor presents one DPoP proof twice:
 // decideBrokerToken decides a DPoP presentation before any of them (broker_token.go), and the
-// route's caller gate (gateCallerRule) carries the caller it admitted to every layer behind it,
+// route's caller gate (gateCallerScopes) carries the caller it admitted to every layer behind it,
 // which reads it there (admittedCaller).
 type resolvedCallerKey struct{}
 

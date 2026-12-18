@@ -93,6 +93,20 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, state.projectControllerRecord)
 }
 
+// projectDaemon is whether actor, with credential, which names the one project callerProject, is
+// the Legion daemon of project key on its own broker credential: the proven session
+// legion-daemon:<key>, whose credential names key and holds legion-status. The route's caller rule
+// (callerProjectController) admits it and a credential that holds person, and the handler holds a
+// publication to it.
+func projectDaemon(actor model.Actor, credential *model.Credential, callerProject, key string) bool {
+	return actor.Proven && credentialProvesSession(actor) && actor.ID == legionDaemonSessionPrefix+key &&
+		callerProject == key && credential.Holds(model.ScopeLegionStatus)
+}
+
+// putProjectController answers PUT /projects/{key}/controller at both versions. Its caller rule
+// (callerProjectController) has admitted only the project's daemon and a credential that holds
+// person before the handler runs; a publication, a session that is not null, is the daemon's
+// alone, so a person's is refused here.
 func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[projectControllerInput](r)
 	writer, err := s.requestWriter(r, input.Actor)
@@ -112,20 +126,10 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := r.PathValue("key")
-	daemon := writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		writer.actor.ID == legionDaemonSessionPrefix+key && writer.callerProject == key &&
-		writer.credential.Holds(model.ScopeLegionStatus)
+	daemon := projectDaemon(writer.actor, writer.credential, writer.callerProject, key)
 	if session != nil && !daemon {
 		writeError(w, r, apicode.RoleHolderForbidden,
 			"only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status")
-		return
-	}
-	// A clear takes away the controller's P0 writes until the daemon publishes again, so only the
-	// daemon, which revokes its own publication, and a person may make one.
-	if session == nil && !daemon && !writer.credential.Holds(model.ScopePerson) {
-		writeError(w, r, apicode.RoleHolderForbidden,
-			"only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the "+
-				model.ScopePerson+" scope, can clear its controller")
 		return
 	}
 	// Only the project's daemon can advance the revision. A manual clear ignores it.
