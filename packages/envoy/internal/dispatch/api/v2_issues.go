@@ -873,6 +873,15 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerFilteredIssueListV2(w, r, read)
 		return
 	}
+	// A plain read that names no project, by a reader who does not see every project, names the
+	// projects it sees (viewer.Sees, every project access.ProjectClause passes for it): the project
+	// arm, which issues_project_list_order serves, then reads only those projects' issues, where the
+	// access clause, which no index serves, tested every issue (a reader of one small project read
+	// all 163,710 issues of the ten-times corpus for one of them). It answers the same issues.
+	if len(projects) == 0 && !viewer.All && len(viewer.Sees) > 0 {
+		projects = slices.Clone(viewer.Sees)
+		common[0] = projects
+	}
 	// A page of an unpinned request without route_status reads priority= and advances= from
 	// priority_members and issue_resolved once the fill of each filter it names reads done
 	// (issueChainFilterTermsV2Stored), as GET /api/v1/issues reads the stored membership

@@ -324,9 +324,13 @@ const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) a
 
 // issueChainFilterTermsV2Stored are the stored texts' advances and priority terms, which a plain
 // /api/v2 read sends once the fills of priority_members and issue_resolved read done
-// (answerIssueListV2): `advancing`, `advances_originating` and `priority_inherited`, which the
-// filter's arms test as the walking texts' (issueListFilterTermsAfterLabel), each the answer of one
-// of three reads, which the reader decides:
+// (answerIssueListV2). `advancing`, `advances_originating` and `priority_inherited` are the walking
+// texts' terms (issueListFilterTermsAfterLabel), each the answer of one of three reads, which the
+// reader decides; `chain_keys` is every issue the request's priority= and advances= keep for the
+// reader, which the text's one conjunct of them tests (issuePlainStoredFiltersV2). An issue's
+// resolved priority in issue_resolved is its own where priority_source is null, so priority=
+// reads it for a reader who sees or cuts the stored rows rather than each issue's own column,
+// and a reader who walks reads its own priorities by the projects it may read. The readers:
 //
 //   - v2ReaderSeesEveryProject: the stored rows. Such a reader's cut chain is the whole stored
 //     chain, so priority_members (its live priorities, priorityMembersLive) and issue_resolved hold
@@ -415,7 +419,49 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		  and not exists (select 1 from priority_tainted t where t.key = r.issue_key)
 		union all
 		select key, priority from priority_inherited_walk where ` + v2ReaderWalks + `
+	), priority_keys as (
+		select r.issue_key as key
+		from issue_resolved r
+		where ` + v2ReaderSeesEveryProject + ` and r.priority = any($7::smallint[])
+		union all
+		select r.issue_key
+		from issue_resolved r
+		where ` + v2ReaderCutsTheStored + ` and r.priority = any($7::smallint[])
+		  and (r.priority_source is null or not exists (select 1 from priority_tainted t where t.key = r.issue_key))
+		union all
+		select key from priority_inherited_walk where ` + v2ReaderWalks + ` and priority = any($7::smallint[])
+		union all
+		select own.key
+		from unnest(` + v2ProjectsOfReader(true) + `) as p (key)
+		cross join lateral (
+			select c.key from issues c where c.project_key = p.key and c.priority = any($7::smallint[]) offset 0
+		) own
+		where ` + v2ReaderWalks + ` and cardinality($7::smallint[]) > 0
+		union all
+		select c.key
+		from issues c
+		where $8::boolean and c.priority is null and c.key not in (select key from priority_inherited)
+	), advances_keys as (
+		select key from advancing where not $15::boolean and (named or $13::boolean)
+		union all
+		select c.key
+		from issues c
+		where not $15::boolean and $12::boolean and c.key not in (select key from advancing)
+		union all
+		select key from advances_originating where $15::boolean and (named or $13::boolean)
+	), chain_keys as (
+		select key from priority_keys
+		where ` + v2PriorityNamed + ` and (not ` + v2AdvancesNamed + ` or key in (select key from advances_keys))
+		union all
+		select key from advances_keys where not ` + v2PriorityNamed + `
 	)`
+
+// v2PriorityNamed and v2AdvancesNamed test, over no column, whether a request names priority= ($7
+// its levels, $8 none) and advances= ($11 its ids, $12 none, $13 any).
+const (
+	v2PriorityNamed = `(cardinality($7::smallint[]) > 0 or $8::boolean)`
+	v2AdvancesNamed = `(cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
+)
 
 // issueAdvancesFilterTermsV2 are the plain /api/v2 texts' advances terms: issueAdvancesFilterTerms
 // with the reader's test of an issue ($19, issueSeenV2), so advances= and own= read each row's
@@ -468,6 +514,29 @@ func issuePlainFiltersV2(oneProject bool) string {
 		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
 }
 
+// issuePlainStoredFiltersV2 is the where clause of a stored plain /api/v2 text
+// (issueChainFilterTermsV2Stored): issuePlainFiltersV2's arms but the priority and advances ones,
+// beside one conjunct of its own, that the issue is one of chain_keys, the issues those two filters
+// keep for the reader. Standing alone in the where clause, it is a semi-join the planner can read
+// from either side, where the two filters' arms, each a disjunction that tests the issue's own
+// priority, kept the planner to reading every issue and testing each.
+func issuePlainStoredFiltersV2(oneProject bool) string {
+	project := issueListProjectFilterV2
+	if oneProject {
+		project = issuePlainOneProjectFilterV2
+	}
+	return `where ` + project + `
+		  and ` + issueListStatusFilter + `
+		  and ` + issueListParentFilterV2 + `
+		  and ` + issueListUpdatedFromFilter + `
+		  and ` + issueListLabelFilterV2 + `
+		  and ` + issueListOpenFilter + `
+		  and ` + issueListClosedFilter + `
+		  and ` + issueListUpdatedToFilter + `
+		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard + `
+		  and i.key in (select key from chain_keys)`
+}
+
 // issueMovedTypeGuard is an arm over $14 (moved=true, the gate on the move read, issueMovedJoin)
 // for a text that binds $1 to $19 and reads no move: the plain texts and a filtered routes text.
 // Postgres takes a parameter's type from the text it is named in, and refuses to prepare a text
@@ -476,7 +545,8 @@ func issuePlainFiltersV2(oneProject bool) string {
 const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
 
 // issuePlainListingV2Query writes one text of a plain /api/v2 read (answerPlainIssueListV2), each
-// over `issues i` with the read's filters and the reader's access (issuePlainFiltersV2), or for a
+// over `issues i` with the read's filters and the reader's access (issuePlainFiltersV2, or
+// issuePlainStoredFiltersV2 for k.stored), or for a
 // pinned read over the reader's pins (issuePlainPinnedFromV2), and with the terms the priority and
 // advances filters read (issueAdvancesFilterTermsV2, issuePriorityFilterTermsV2WithAccess, or
 // issueChainFilterTermsV2Stored for k.stored), which a request that names neither leaves gated
@@ -504,6 +574,8 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	terms := issueAdvancesFilterTermsV2 + `, ` + issuePriorityFilterTermsV2WithAccess
 	if k.stored {
 		terms = issueChainFilterTermsV2Stored
+		from = `issues i
+	` + issuePlainStoredFiltersV2(k.filters.ProjectScan)
 	}
 	read := func(columns string) string {
 		return `with recursive ` + terms + `
