@@ -14,12 +14,12 @@ import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
-import { dropTemplates, freezeDatabase, restoreDatabase } from "./harness-postgres";
+import { type DatabaseCopies, databaseCopies } from "./harness-postgres";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
-import { databaseUrl, harnessApplicationName, resetSession, sql } from "./psql";
+import { databaseUrl, harnessApplicationName, sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
 // The reset accounts for every table of the schema in one of five groups: it empties each table
@@ -891,7 +891,8 @@ export interface BlockSeed<Ids extends SeededIds = SeededIds> {
 /** What a block's seeded state needs of the harness: the steps `blockStates` takes, named so a
  *  test can stand each one up without a stack (e2e/__tests__/block-state.test.ts). */
 export interface BlockStateHarness {
-  /** The stack's `DATABASE_URL`, which the copies replace. */
+  /** The stack's `DATABASE_URL`, which the copies replace, and which this process's psql session
+   *  (`sql`, e2e/psql.ts) is on: the copies run in that session (`databaseCopies`). */
   readonly databaseUrl: () => string;
   readonly api: Api;
   /** Empties the database and the fake services before a seed: `resetDatabase`. */
@@ -902,12 +903,12 @@ export interface BlockStateHarness {
    *  (`releaseDatabase`). */
   readonly hold: () => Promise<unknown>;
   readonly release: () => Promise<unknown>;
-  /** Closes the harness's own sessions on the database (`resetSession`). */
-  readonly closeSessions: () => void;
   /** Clears the fake services and the logins the harness holds after a copy is put back. */
   readonly afterCopy: () => Promise<void>;
   /** Runs `body` as a step of the row's report (Playwright's `test.step`): `lane-cost.ts` counts
-   *  the requests of the step titled `blockState seed …` once, as the block's seed. */
+   *  the requests of the step titled `blockState seed …` once, as the block's seed. Each part of a
+   *  copy is a step of its own inside that step (`quiesce`, `hold`, `copy`, `release`, `fakes`), so
+   *  the report times each. */
   readonly step: <T>(title: string, body: () => Promise<T>) => Promise<T>;
 }
 
@@ -954,15 +955,15 @@ function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
 /**
  * One seeded state for each describe block, cloned for each row. For the worker's first row of a
  * block: the reset, as every row has today; the seed, through the product API; the ids recorded;
- * then the Dispatch server held off its database and the harness's sessions closed, and the
- * database copied as the block's template (`freezeDatabase`, e2e/harness-postgres.ts). That row
- * takes the database as the seed left it, which is what the template holds, with the fake
+ * then the Dispatch server held off its database and the database copied as the block's template
+ * (`databaseCopies`, e2e/harness-postgres.ts), which also starts the next row's copy of it. That
+ * row takes the database as the seed left it, which is what the template holds, with the fake
  * services as the seed wrote them. For each later row of the block: the server held again, the
- * database replaced by a new copy of the template (`restoreDatabase`), the server released -
- * which drops the answers it kept by the old database's ids and counts - then the fake services
- * and the harness's logins cleared, as the reset clears them, the seed's own writes to them put
- * back (`BlockSeed.fakes`), and the row given a copy of the recorded ids. A failure after the
- * hold still releases the server.
+ * copy made beside the row before put in place of the database, the server released - which drops
+ * the answers it kept by the old database's ids and counts - then the fake services and the
+ * harness's logins cleared, as the reset clears them, the seed's own writes to them put back
+ * (`BlockSeed.fakes`), and the row given a copy of the recorded ids. A failure after the hold still
+ * releases the server.
  *
  * Each row still opens its own browser contexts and pages: what the block shares is the seeded
  * database, never a page. In two-process mode each process holds its own pool, and the hold acts
@@ -970,14 +971,16 @@ function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
  */
 export function blockStates(harness: BlockStateHarness): BlockStates {
   const seeded = new Map<string, SeededIds>();
-  const swapped = async (copy: () => Promise<void>): Promise<void> => {
-    await harness.quiesce();
-    await harness.hold();
+  let copies: DatabaseCopies | undefined;
+  const swapped = async (copy: (copies: DatabaseCopies) => Promise<void>): Promise<void> => {
+    copies ??= databaseCopies(harness.databaseUrl());
+    const made = copies;
+    await harness.step("quiesce", harness.quiesce);
+    await harness.step("hold", harness.hold);
     try {
-      harness.closeSessions();
-      await copy();
+      await harness.step("copy", () => copy(made));
     } finally {
-      await harness.release();
+      await harness.step("release", harness.release);
     }
   };
   return {
@@ -989,30 +992,32 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
         );
       }
       const { template, title } = blockKey(seed);
-      const url = harness.databaseUrl();
       if (!seeded.has(template)) {
         await harness.step(`blockState seed ${title}`, async () => {
           await harness.reset();
           const ids = plainCopy(seed, await seed.run(harness.api, seed.params));
-          await swapped(() => freezeDatabase(url, template));
+          await swapped((made) => made.freeze(template));
           seeded.set(template, ids);
           // The fakes as every row of the block reads them, after the copy as after a restore.
-          await seed.fakes?.(ids);
+          await harness.step("fakes", async () => seed.fakes?.(ids));
         });
         return plainCopy(seed, seeded.get(template) as Ids);
       }
       const ids = seeded.get(template) as Ids;
       await harness.step(`blockState restore ${title}`, async () => {
-        await swapped(() => restoreDatabase(url, template));
-        await harness.afterCopy();
-        await seed.fakes?.(ids);
+        await swapped((made) => made.restore(template));
+        await harness.step("fakes", async () => {
+          await harness.afterCopy();
+          await seed.fakes?.(ids);
+        });
       });
       return plainCopy(seed, ids);
     },
     async dispose(): Promise<void> {
-      const templates = [...seeded.keys()];
       seeded.clear();
-      if (templates.length > 0) await dropTemplates(harness.databaseUrl(), templates);
+      const made = copies;
+      copies = undefined;
+      await made?.dispose();
     },
   };
 }
@@ -1026,7 +1031,6 @@ export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): Blo
       forgetSessions();
     },
     api,
-    closeSessions: resetSession,
     databaseUrl,
     hold: holdDatabase,
     quiesce: quiesceDocuments,

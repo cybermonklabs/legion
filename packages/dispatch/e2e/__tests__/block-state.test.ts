@@ -1,16 +1,17 @@
 /** `blockStates` (e2e/reset.ts) against a real PostgreSQL: one seeded state for each describe
  *  block, copied for each row (INFRA-8839's plan, B0). The harness here stands up each step the
  *  stack's harness takes with the database alone: the seed writes through this process's own psql
- *  session (`sql`, e2e/psql.ts) on a database of this run, the server's hold, release and quiesce
- *  are recorded calls, and `closeSessions` closes that psql session as `resetSession` does on the
- *  stack. The copies are the real ones (`freezeDatabase`, `restoreDatabase`, `dropTemplates`). */
+ *  session (`sql`, e2e/psql.ts) on a database of this run, and the server's hold, release and
+ *  quiesce are recorded calls. The copies are the real ones (`databaseCopies`,
+ *  e2e/harness-postgres.ts), in that same session. */
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
 import * as api from "../api";
-import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
+import { dropDatabase, resetSession, spawnPsql, sql, sqlAt } from "../psql";
 import { type BlockSeed, type BlockStateHarness, blockStates } from "../reset";
 
 /** The PostgreSQL server this run may make a database on (psql-session.test.ts says where each
@@ -67,17 +68,14 @@ afterAll(async () => {
 /** What the harness did, in order: each step's title and each call. */
 let calls: string[] = [];
 
-/** The test's harness: `overrides` replaces any step. */
+/** The test's harness: `overrides` replaces any step. Of the steps, it records the block's own
+ *  (`blockState …`), not the parts of a copy inside them, which the calls name. */
 function harness(overrides: Partial<BlockStateHarness> = {}): BlockStateHarness {
   return {
     afterCopy: async () => {
       calls.push("afterCopy");
     },
     api,
-    closeSessions: () => {
-      calls.push("closeSessions");
-      resetSession();
-    },
     databaseUrl,
     hold: async () => calls.push("hold"),
     quiesce: async () => calls.push("quiesce"),
@@ -90,7 +88,7 @@ function harness(overrides: Partial<BlockStateHarness> = {}): BlockStateHarness 
       );
     },
     step: async (title, body) => {
-      calls.push(title);
+      if (title.startsWith("blockState ")) calls.push(title);
       return body();
     },
     ...overrides,
@@ -123,12 +121,34 @@ function corpus(params: Record<string, unknown>): BlockSeed<{ issues: number[] }
   };
 }
 
-/** The templates of this run's seeds that the server holds, from the seed steps' titles. */
-async function templatesOf(seedTitles: readonly string[]): Promise<number> {
-  const names = seedTitles.map((title) => `'dispatch_e2e_block_${title.split(" ").at(-1)}'`);
+/** The databases of this run's seeds that the server holds, from the seed steps' titles: each
+ *  template, with, by default, the copy of it that waits for the next row and the database a
+ *  restore took out. */
+async function templatesOf(
+  seedTitles: readonly string[],
+  ends: readonly string[] = ["", "_next", "_old"]
+): Promise<number> {
+  const names = seedTitles.flatMap((title) => ends.map((end) => `'${templateOf(title)}${end}'`));
   return Number(
     await sqlAt(server, [`select count(*) from pg_database where datname in (${names.join(", ")})`])
   );
+}
+
+/** The template a seed step's title names. */
+function templateOf(seedTitle: string): string {
+  return `dispatch_e2e_block_${seedTitle.split(" ").at(-1)}`;
+}
+
+/** The oid of the database `name`, once the server holds it. The copy made beside the row runs in
+ *  a psql of its own that nothing awaits - that it runs beside the row is the point - so the server
+ *  is read until the database is there. */
+async function oidOf(name: string): Promise<string> {
+  for (const started = Date.now(); Date.now() - started < copyBound / 2; ) {
+    const oid = await sqlAt(server, [`select oid from pg_database where datname = '${name}'`]);
+    if (oid !== "") return oid;
+    await Bun.sleep(50);
+  }
+  throw new Error(`The server holds no database ${name}.`);
 }
 
 const seedSteps = (): string[] => calls.filter((call) => call.startsWith("blockState seed "));
@@ -154,7 +174,7 @@ test.skipIf(!live)(
       // before (forgetDatabaseReads, database_test_hooks.go).
       const [seedTitle] = seedSteps();
       const restoreTitle = `blockState restore ${seedTitle?.slice("blockState seed ".length)}`;
-      const copy = ["quiesce", "hold", "closeSessions", "release"];
+      const copy = ["quiesce", "hold", "release"];
       expect(calls).toEqual([seedTitle, "reset", ...copy, restoreTitle, ...copy, "afterCopy"]);
     } finally {
       await states.dispose();
@@ -204,7 +224,8 @@ test.skipIf(!live)(
       const seeds = seedSteps();
       expect(seeds).toHaveLength(2);
       expect(new Set(seeds).size).toBe(2);
-      expect(await templatesOf(seeds)).toBe(2);
+      // The copies beside the rows come and go as the rows run; the templates stay until the end.
+      expect(await templatesOf(seeds, [""])).toBe(2);
       await states.dispose();
       expect(await templatesOf(seeds)).toBe(0);
     } finally {
@@ -215,17 +236,50 @@ test.skipIf(!live)(
 );
 
 test.skipIf(!live)(
-  "a copy taken while a harness session stays open fails with PostgreSQL's refusal, and the server is still released",
+  "a restore puts in place the copy made beside the row before it, in the harness's own psql session",
   async () => {
     calls = [];
-    // The control of the disconnect step: the same seed, with the harness's own session left open.
-    const states = blockStates(harness({ closeSessions: () => calls.push("closeSessions") }));
+    const states = blockStates(harness());
     try {
-      await expect(states.state(corpus({ titles: ["foxtrot"] }))).rejects.toThrow(
-        /is being accessed by other users/
+      const seed = corpus({ titles: ["golf"] });
+      await states.state(seed);
+      // A variable of the psql session, which a psql started again would not hold.
+      await sql("\\set block_state_session kept");
+      const waiting = await oidOf(`${templateOf(seedSteps()[0] ?? "")}_next`);
+      await states.state(seed);
+      expect(await sql("select oid from pg_database where datname = current_database()")).toBe(
+        waiting
       );
+      expect(await sql("select :'block_state_session'")).toBe("kept");
+      expect(await titles()).toBe("golf");
+    } finally {
+      await states.dispose();
+    }
+  },
+  copyBound
+);
+
+test.skipIf(!live)(
+  "a copy put in place while another harness session stays on the database fails with PostgreSQL's refusal, and the server is still released",
+  async () => {
+    calls = [];
+    const states = blockStates(harness());
+    const seed = corpus({ titles: ["foxtrot"] });
+    let other: ChildProcessWithoutNullStreams | undefined;
+    try {
+      await states.state(seed);
+      // The control of the refusal: a harness psql of its own, left open on the database.
+      other = spawnPsql();
+      const connected = Promise.withResolvers<void>();
+      other.stdout.on("data", (chunk: Buffer) => {
+        if (chunk.toString().includes("connected")) connected.resolve();
+      });
+      other.stdin.write("select 'connected';\n");
+      await connected.promise;
+      await expect(states.state(seed)).rejects.toThrow(/is being accessed by other users/);
       expect(calls.at(-1)).toBe("release");
     } finally {
+      other?.kill();
       resetSession();
       await states.dispose();
     }
