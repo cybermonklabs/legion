@@ -156,6 +156,8 @@ func TestMergeBotStackHoldsMoreThanTwelveOnlyAsOneUnit(t *testing.T) {
 		{name: "a unit of 14 after a plain pull request", prs: append(plainPulls(1, 1), githubStack(2, 14)...), members: []int{1}, beyond: numbers(2, 15)},
 		{name: "a unit of 5 after 8 plain pull requests", prs: append(plainPulls(1, 8), githubStack(9, 5)...), members: numbers(1, 8), beyond: numbers(9, 13)},
 		{name: "a unit of 5 after 7 plain pull requests", prs: append(plainPulls(1, 7), githubStack(8, 5)...), members: numbers(1, 12)},
+		{name: "a unit of 9 after 2 plain pull requests", prs: append(plainPulls(1, 2), githubStack(3, 9)...), members: numbers(1, 11)},
+		{name: "a unit of 9 after 4 plain pull requests", prs: append(plainPulls(1, 4), githubStack(5, 9)...), members: numbers(1, 4), beyond: numbers(5, 13)},
 	})
 }
 
