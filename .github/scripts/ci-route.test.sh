@@ -11,8 +11,8 @@
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
 # refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
 # every case, ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
-# failure and on no cancelled run, and every job of ci.yaml is in ci-ok's needs or exempt by name,
-# with why. The same
+# failure and on no cancelled run, every job of ci.yaml is in ci-ok's needs or exempt by name,
+# with why, and no job of any workflow but ci.yaml's ci-ok can carry the verdict's name. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
@@ -1136,6 +1136,53 @@ class Shape(unittest.TestCase):
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
         self.assertNotIn("checks", document.get("permissions") or {})
+
+    @staticmethod
+    def workflow_documents():
+        return {path.name: load(path.read_text()) or {} for path in sorted((REPO / ".github/workflows").iterdir())
+                if path.suffix in (".yaml", ".yml")}
+
+    @staticmethod
+    def verdict_name_carriers(documents):
+        """Each (file, job) whose check run can carry the verdict's name: a plain name, the job's id where it
+        names none, that is `ci-ok` or starts `ci-ok (`, or a name expression that holds `ci-ok`."""
+        found = set()
+        for file, document in documents.items():
+            for job_id, job in (document.get("jobs") or {}).items():
+                name = str((job or {}).get("name", job_id))
+                if ("${{" in name and "ci-ok" in name) or name == "ci-ok" or name.startswith("ci-ok ("):
+                    found.add((file, job_id))
+        return found
+
+    def test_no_job_but_ci_yamls_verdict_can_carry_its_name(self):
+        # main's ruleset reads the check run named ci-ok, and the merge bot ci-ok (dispatch): a second job
+        # that can carry the name posts a verdict that judged nothing, and under always() posts one on a
+        # cancelled run too.
+        documents = self.workflow_documents()
+        self.assertIn("pr-title.yaml", documents)
+        self.assertEqual(self.verdict_name_carriers(documents), {("ci.yaml", "ci-ok")})
+
+        # The controls: an added job named ci-ok (plainly, by its id, or with a suffix), an added job whose
+        # name expression yields ci-ok, and an existing job's name expression changed to yield it.
+        def added(file, job_id, job):
+            changed = {name: dict(document) for name, document in documents.items()}
+            changed[file]["jobs"] = {**changed[file]["jobs"], job_id: job}
+            return changed
+        controls = {
+            "plain name": (added("pr-title.yaml", "verdict", {"name": "ci-ok", "runs-on": "x"}),
+                           ("pr-title.yaml", "verdict")),
+            "job id, no name": (added("pr-title.yaml", "ci-ok", {"runs-on": "x"}), ("pr-title.yaml", "ci-ok")),
+            "plain name with a suffix": (added("ci.yaml", "verdict", {"name": "ci-ok (merge)", "runs-on": "x"}),
+                                         ("ci.yaml", "verdict")),
+            "added name expression": (added("ci.yaml", "verdict", {
+                "name": "${{ github.event_name == 'push' && 'ci-ok' || 'verdict' }}", "runs-on": "x"}),
+                ("ci.yaml", "verdict")),
+            "changed name expression": ({**documents, "ci.yaml": mutate(("'private-names (not run)'", "'ci-ok'"))},
+                                        ("ci.yaml", "private-names")),
+        }
+        for label, (changed, carrier) in controls.items():
+            with self.subTest(control=label):
+                self.assertEqual(self.verdict_name_carriers(changed), {("ci.yaml", "ci-ok"), carrier})
 
     # The jobs of ci.yaml that ci-ok does not need, each with why. The old catalog harness's
     # every-job-has-a-class, whose lasting duty is this: a job either decides the verdict or says
