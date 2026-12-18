@@ -162,9 +162,11 @@ func keptAuditedRow(row record.OutboxRow) string {
 }
 
 type keptAuditedSites struct {
-	mu      sync.Mutex
-	ran     map[string]int
-	started atomic.Int32
+	mu  sync.Mutex
+	ran map[string]int
+	// done counts the subtests that ran to their end, not skipped nor stopped: the inventory is
+	// read only over all of them.
+	done atomic.Int32
 }
 
 func (s *keptAuditedSites) audit(run *keptRun) *keptLaneAudit {
@@ -217,8 +219,9 @@ func (s *keptAuditedSites) counts() string {
 //
 // Every place the model runs a row is held to the rule as a class: once every subtest has ended,
 // the test fails naming each place of keptRowSites at which no audited row ran, since nothing here
-// holds a place no row reached. That inventory reads the rows of every subtest, so a -run that
-// leaves one out, as a failure's replay line does, does not read it.
+// holds a place no row reached. That inventory reads the rows of every subtest, so where one did
+// not run to its end, left out by a -run as a failure's replay line leaves it, or skipped, as each
+// does with no test database (testpg's skip), the inventory is not read.
 func TestTheKeptModelRunsOnlyRowsALaneWouldClaim(t *testing.T) {
 	t.Parallel()
 	subtests := []struct {
@@ -235,8 +238,8 @@ func TestTheKeptModelRunsOnlyRowsALaneWouldClaim(t *testing.T) {
 	// the inventory over all of them.
 	t.Cleanup(func() {
 		t.Logf("audited rows by place: %s", sites.counts())
-		if started := int(sites.started.Load()); started < len(subtests) {
-			t.Logf("the inventory reads the rows of all %d subtests and %d started, so it is not read", len(subtests), started)
+		if done := int(sites.done.Load()); done < len(subtests) {
+			t.Logf("the inventory reads the rows of all %d subtests and %d ran to their end, the others left out by -run, skipped or stopped, so it is not read", len(subtests), done)
 			return
 		}
 		if missed := sites.missed(); len(missed) > 0 {
@@ -247,8 +250,8 @@ func TestTheKeptModelRunsOnlyRowsALaneWouldClaim(t *testing.T) {
 	for _, subtest := range subtests {
 		t.Run(subtest.name, func(t *testing.T) {
 			t.Parallel()
-			sites.started.Add(1)
 			subtest.run(t, sites)
+			sites.done.Add(1) // not reached by a subtest that skipped or stopped (runtime.Goexit)
 		})
 	}
 }

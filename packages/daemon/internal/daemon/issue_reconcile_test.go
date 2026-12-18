@@ -346,16 +346,23 @@ func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
 
 // eventPath runs path, which hands a rig's daemon its events down the event path, on a rig of its
 // own in a subtest named name, and answers the view of key it leaves there. The subtest is a test
-// of its own, so its rig takes a NATS server of its own (testnats gives each test one).
+// of its own, so its rig takes a NATS server of its own (testnats gives each test one). A subtest
+// that skipped, as each does with no test database (testpg's skip), left no view to hold the
+// caller to, so the caller skips too, naming it, rather than fail on a view nothing wrote.
 func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issueReconcileRig)) reconcileView {
 	t.Helper()
 	var view reconcileView
+	var skipped bool
 	if !t.Run(name, func(t *testing.T) {
+		defer func() { skipped = t.Skipped() }()
 		rig := newIssueReconcileRig(t)
 		path(t, rig)
 		view = viewOf(t, rig.w.pool, key)
 	}) {
 		t.FailNow()
+	}
+	if skipped {
+		t.Skipf("the subtest %q skipped, its reason on its own line, so there is no view of %s to hold this test to", name, key)
 	}
 	return view
 }
