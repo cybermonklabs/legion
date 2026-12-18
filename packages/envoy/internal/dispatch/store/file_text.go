@@ -85,9 +85,11 @@ const fileTextFailedQuery = `
 	 where artifact_id = $1 and number = $2 and state = 'pending'
 	returning failures`
 
-// fileReadTimeout bounds one read of a version's bytes from the file store, its open and its body:
-// a little under the claim's minute (claimFileTextsQuery), so a stalled read gives the row up, and
-// the batch goes on, before another process may claim it.
+// fileReadTimeout bounds one read of a version's bytes from the file store, its open and its body,
+// so a stalled read gives the row up and the batch goes on. A little under the claim's minute
+// (claimFileTextsQuery), so the batch's first row is given up before another process may claim it;
+// a later row of the batch shares the batch's claim time and may be claimed again while the batch
+// still reads it, which costs a second read and no wrong write (WriteFileText's guard).
 const fileReadTimeout = 50 * time.Second
 
 // fileTextClaim is one row a batch claimed: a file and the version it owes.
