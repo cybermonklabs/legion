@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/references`, `GET /api/v2/references` and `GET /api/v2/reference-reads` of them no
+  longer tell a caller anything of a record in a project its credential cannot see. Before, only a
+  document and its blocks were hidden: a reference to an issue, a comment, a block of a comment or
+  any other record of such a project answered the record and its edges, and a read of a public
+  record listed an edge to or from such a record, with its words. Now such a reference is answered
+  `404` as a reference to a record no row holds, and such an edge is left out. The
+  `referenced_by_count` of an issue and of an ask that a read answers no longer counts such an edge.
+time: 2026-12-18T09:18:54Z
+custom:
+    Issue: INFRA-6168
