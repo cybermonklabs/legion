@@ -36,13 +36,16 @@ type checkStateHead struct {
 	pullRequests []checkStatePullRequest
 }
 
-// checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
-// says the commit is a former head of it, where false says the commit is its current open head.
-// At a commit two pull requests share, the commit can be a former head of one and the current head
-// of the other, so each carries its own.
+// checkStatePullRequest is one pull request at a subject's commit: its number, isFormer, which
+// says the commit is a former head of it, where false says the commit is its current open head,
+// and rowRepo, the repository its pull_request_heads row is keyed under, which is the subject's
+// own but for a pull request of a fork's parent, whose row is the parent's while its commit is the
+// fork's (delivery.AttributedHead.PullRepo). At a commit two pull requests share, the commit can be
+// a former head of one and the current head of the other, so each carries its own.
 type checkStatePullRequest struct {
 	number   int
 	isFormer bool
+	rowRepo  string
 }
 
 // checkStateCI is the read of one check CI proves at one subject: ci, its `ci` member as the

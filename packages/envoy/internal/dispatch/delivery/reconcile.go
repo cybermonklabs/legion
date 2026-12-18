@@ -73,6 +73,16 @@ type Reconcile struct {
 	// on which a page GitHub answered its own timeout is asked again only once the test moves the
 	// fake past the wait before it.
 	clock reconcileClock
+	// parentReadEvery is what ReadParentPullRequestsEvery set, zero for ParentPullRequestReadEvery.
+	parentReadEvery time.Duration
+	// installedParents is each repository, lowercased, that the parent pull requests step found the
+	// App installed on, and notParents each row its guard left, keyed `<lowercased repo>#<number>`
+	// (moveParentPullRequests), both for the process's life. Only runOnce touches them, and the loop
+	// runs it on one goroutine.
+	installedParents, notParents map[string]bool
+	// log is where the parent pull requests step writes its lines: slog.Default() where it is nil,
+	// as NewReconcile leaves it, and a test's own logger where it sets one (logger).
+	log *slog.Logger
 }
 
 // reconcileClock is the part of a clock a reconcile pass reads: its moment (Now), and the waits of
@@ -199,7 +209,10 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // and a result recorded at a head a later push replaced stands at no basis there too. It is
 // outside the deploy repository's permission check for the same reason: that check asks about
 // the deploy repository's Actions and Pull-requests grants, while the head pass reads each
-// row's own repository with that row's own token.
+// row's own repository with that row's own token. The parent pull requests step
+// (ReadParentPullRequests) follows it, whatever the settings say, for the same reason: it moves
+// the rows of a fork's parent's pull requests to the parent's key and reads each open one on its
+// timer, the one read such a row ever gets.
 //
 // The close step reads those same rows, so it runs after the refresh whatever the settings say.
 // The close logs a missing pull_requests: write grant each pass without failing the pass.
@@ -235,6 +248,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
+	parentErr := r.ReadParentPullRequests(ctx, now)
 	// The intake records the effects of each delivery it applies whether or not delivery is
 	// configured (a pull request's head among them), so their prune runs beside the head pass,
 	// ahead of every step the settings gate. A failure is logged, and the next pass prunes again.
@@ -255,6 +269,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 			err  error
 		}{
 			{"reconcile pull request heads", headErr},
+			{"reconcile parent pull requests", parentErr},
 			{"close pull requests", closeErr},
 		} {
 			if step.err != nil {
@@ -324,6 +339,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The refresh and any close step ran before the settings were read. Record their failures
 	// here so last_error names the steps in this list's order.
 	recordRead("reconcile pull request heads", headErr)
+	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
 	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now))
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {

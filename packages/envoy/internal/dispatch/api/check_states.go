@@ -346,10 +346,13 @@ type checkStatesComputed struct {
 }
 
 // checkStateExpiry is the expiry of the records one read of a subject found: the subject's
-// repository and commit, and each pull request's (ciExpiry).
+// repository and commit, each pull request's (ciExpiry), and the repository each pull request's row
+// is keyed under where that is not the subject's (rowRepos, checkStatePullRequest.rowRepo), which
+// the expiry is stored on (recordCIExpiry).
 type checkStateExpiry struct {
 	repo, head string
 	byPR       map[int]prExpiry
+	rowRepos   map[int]string
 }
 
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
@@ -413,7 +416,13 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		reads[index].cis = cis
 		if len(expiry.byPR) > 0 {
-			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
+			rowRepos := map[int]string{}
+			for _, pr := range subject.pullRequests {
+				if pr.rowRepo != "" && !strings.EqualFold(pr.rowRepo, subject.repo) {
+					rowRepos[pr.number] = pr.rowRepo
+				}
+			}
+			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR, rowRepos: rowRepos})
 		}
 		for block, read := range cis {
 			if read.result == nil {
@@ -586,16 +595,22 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 
 // subjectsOf is the subjects of an issue whose stored heads are heads: the head of each open pull
 // request, and each former head of an open pull request, read across every case spelling of its
-// repository (check_states_repo_spellings) and kept only where it is of the pull request's open
-// lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
+// row's repository (check_states_repo_spellings) and kept only where it is of the pull request's
+// open lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
 // opened_at), or the push that left the head came after the latest of those. A pull request at a
 // head now and at the same head before (a force push back) is at it once, as its open head. The
 // subjects are in order of repository and commit.
+//
+// A subject is keyed by the repository of its commit (delivery.AttributedHead.Repo), and each pull
+// request at it carries the repository its row is keyed under (checkStatePullRequest.rowRepo): the
+// two differ for a pull request of a fork's parent, whose row is the parent's (PullRepo) while its
+// head and its former heads are the fork's commits. The former heads and the lifetime are read by
+// the row's key, and the CI record at the subject by the commit's repository (checkStatesCIAt).
 func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
-	add := func(repo, head string, number int, isFormer bool) {
+	add := func(repo, head string, number int, isFormer bool, rowRepo string) {
 		key := subjectKey{strings.ToLower(repo), head}
 		subject, held := grouped[key]
 		if !held {
@@ -606,24 +621,28 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool { return pr.number == number }) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, isFormer: isFormer})
+		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, isFormer: isFormer, rowRepo: rowRepo})
 		subject.current = subject.current || !isFormer
 	}
-	var repos []string
+	var repos, rowRepos []string
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
-			add(head.Repo, head.HeadSHA, head.Number, false)
-			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
+			rowRepo := head.Repo
+			if head.PullRepo != "" {
+				rowRepo = head.PullRepo
+			}
+			add(head.Repo, head.HeadSHA, head.Number, false, rowRepo)
+			repos, numbers, rowRepos = append(repos, head.Repo), append(numbers, head.Number), append(rowRepos, rowRepo)
 		}
 	}
 	if len(repos) > 0 {
 		rows, err := c.pool.Query(ctx, `
 			with pulls as (
-				select p.repo, p.number, check_states_repo_spellings(p.repo) as spellings
-				from unnest($1::text[], $2::int[]) as p (repo, number)
+				select p.repo, p.number, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
+				from unnest($1::text[], $2::int[], $3::text[]) as p (repo, number, row_repo)
 			)
-			select p.repo, p.number, f.head_sha
+			select p.repo, p.number, p.row_repo, f.head_sha
 			from pulls p
 			join pull_request_former_heads f on lower(f.repo) = any(p.spellings) and f.number = p.number
 			cross join lateral (
@@ -631,23 +650,23 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 				from pull_request_heads h where lower(h.repo) = any(p.spellings) and h.number = p.number
 			) lifetime
 			where lifetime.cutoff is null or (f.event_at is not null and f.event_at > lifetime.cutoff)
-			order by p.repo, p.number, f.head_sha`, repos, numbers)
+			order by p.repo, p.number, f.head_sha`, repos, numbers, rowRepos)
 		if err != nil {
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		type former struct {
-			repo, head string
-			number     int
+			repo, rowRepo, head string
+			number              int
 		}
 		formers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (former, error) {
 			var f former
-			return f, row.Scan(&f.repo, &f.number, &f.head)
+			return f, row.Scan(&f.repo, &f.number, &f.rowRepo, &f.head)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {
-			add(f.repo, f.head, f.number, true)
+			add(f.repo, f.head, f.number, true, f.rowRepo)
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
@@ -751,8 +770,11 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 
 // recordCIExpiry stores, before the settle's transaction opens, when the records of each current
 // head's pull request leave the CI bucket, on the pull request's row under every spelling of its
-// repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the CI
-// reconcile pass reads to read a current head again once its record expires. It then sets
+// row's repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the
+// CI reconcile pass reads to read a current head again once its record expires. The row is the one
+// the pull request is keyed under (checkStateExpiry.rowRepos), which for a pull request of a fork's
+// parent is the parent's while the record is the fork's, the subject's; for every other pull
+// request it is the subject's repository. It then sets
 // computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
 // record of a former head, which no reconcile pass reads again; one of a pull request whose
 // record is under more than one key, of which one can go while another stays; one of a pull
@@ -764,17 +786,21 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 		for number, pr := range subject.byPR {
 			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
+				rowRepo := subject.repo
+				if keyed := subject.rowRepos[number]; keyed != "" {
+					rowRepo = keyed
+				}
 				rows, err := c.pool.Query(ctx, `
 					update pull_request_heads
 					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
 					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-					returning coalesce(ci_gave_up_sha = head_sha, false)`, subject.repo, number, pr.latest, subject.head)
+					returning coalesce(ci_gave_up_sha = head_sha, false)`, rowRepo, number, pr.latest, subject.head)
 				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", subject.repo, number, subject.head, err)
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", rowRepo, number, subject.head, err)
 				}
 				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
 				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", subject.repo, number, subject.head, err)
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", rowRepo, number, subject.head, err)
 				}
 				givenUp = slices.Contains(answers, true)
 			}
