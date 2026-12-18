@@ -75,8 +75,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		t.Fatal("the test ended within a minute of the first group")
 	}
 
-	h.assert("no-check-run-listing", "c-results-snapshot", []string{"results-lists-github"}, h.listings() == 0,
-		fmt.Sprintf("%d listings of a commit's check runs", h.listings()))
+	listed := h.listings()
 	var groups []mergebot.Group
 	for _, day := range slices.Compact([]time.Time{h.day, time.Now().UTC().Truncate(24 * time.Hour)}) {
 		recorded, err := records.DayGroups(t.Context(), runtimeRepo, day)
@@ -94,7 +93,6 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 			return left.Number == 2 && left.Reason == mergebot.LeftOutIssueResultsNotPassed
 		})
 	})
-	h.assert("failed-ci-left-out", "c-results-snapshot", []string{"snapshot-failed-is-pass"}, leftOutTwo, groups)
 	var others []mergebot.LeftOut
 	for _, g := range groups {
 		for _, left := range g.LeftOut {
@@ -103,17 +101,24 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 			}
 		}
 	}
-	h.assert("no-other-left-out-for-results", "c-results-snapshot", nil, len(others) == 0, others)
-	most := 0
+	most, lines := 0, 0
 	for line := range strings.Lines(h.process.Output.String()) {
 		if !strings.Contains(line, runtimeResultsLine) {
 			continue
 		}
+		lines++
 		if match := runtimeResultsHeads.FindStringSubmatch(line); match != nil {
 			if heads, err := strconv.Atoi(match[1]); err == nil {
 				most = max(most, heads)
 			}
 		}
 	}
+	t.Logf("a minute after the first group: %d listings of a commit's check runs; %d groups, #2 left out for its issue's results in one: %t; "+
+		"other pull requests left out for theirs: %v; %d lines of the bot's reads, the most heads one step's reads selected: %d",
+		listed, len(groups), leftOutTwo, others, lines, most)
+	h.assert("no-check-run-listing", "c-results-snapshot", []string{"results-lists-github"}, listed == 0,
+		fmt.Sprintf("%d listings of a commit's check runs", listed))
+	h.assert("failed-ci-left-out", "c-results-snapshot", []string{"snapshot-failed-is-pass"}, leftOutTwo, groups)
+	h.assert("no-other-left-out-for-results", "c-results-snapshot", nil, len(others) == 0, others)
 	h.assert("heads-not-listed-logged", "c-results-snapshot", nil, most >= pulls, fmt.Sprintf("the most heads one step's reads selected: %d", most))
 }
