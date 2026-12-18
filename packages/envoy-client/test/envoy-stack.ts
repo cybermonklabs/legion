@@ -176,8 +176,9 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   }
   const module = build.module ?? ENVOY_MODULE;
   // An -o ending in a separator names a directory: each main package's binary goes in it, named
-  // after the package's directory. Each is the test build, with testhooks: a stack's Dispatch
-  // server holds the test hooks and DISPATCH_TEST_* settings the stacks set.
+  // after the package's directory. The build has testhooks: a stack's Dispatch server holds the
+  // test hooks and DISPATCH_TEST_* settings the stacks set. This one build gives the tag to every
+  // binary it makes, where Bazel's stack bundle tags only the server; the others are unchanged by it.
   const args = ["build", "-tags", "testhooks", "-o", `${build.bin}${path.sep}`, ...build.packages];
   const spawned = Bun.spawn(["go", ...args], {
     cwd: module,

@@ -298,13 +298,11 @@ func baseBuildOf(t *testing.T, commit, variable string) string {
 	if err := extract.Wait(); err != nil {
 		t.Fatalf("extract the tree of %s: %v", commit, err)
 	}
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:   "envoy-dispatch-base",
-		Dir:    filepath.Join(source, "packages", "envoy"),
-		Target: "./cmd/dispatch",
-		Flags:  []string{"-tags", serverTag, "-ldflags", "-X main.buildCommit=" + commit},
-		Env:    os.Environ(),
-	})
+	command := cmdtest.StampedCommand("envoy-dispatch-base", commit, serverTag)
+	command.Dir = filepath.Join(source, "packages", "envoy")
+	command.Target = "./cmd/dispatch"
+	command.Env = os.Environ()
+	binary := cmdtest.BuildCommand(t, command)
 	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)
 	return binary
 }

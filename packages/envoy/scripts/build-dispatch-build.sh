@@ -2,9 +2,10 @@
 # Builds one Dispatch build from a commit of this repository into a directory: the server, its web
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
-# no worktree, branch or checkout. The web app takes the steps the commit's image build takes
-# (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-# Go codegen and `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
+# no worktree, branch or checkout. The install, the contracts' Go codegen (the Go files the server
+# compiles) and the web app take the steps the commit's image build takes
+# (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, `bun run
+# gen:go` and `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
 # builds the same web app wherever it runs). The server is `go build -tags testhooks` of
 # ./cmd/dispatch with `-X main.buildCommit`: the testhooks build every launcher of a server for a
 # test starts, which the image, a production build, is not.

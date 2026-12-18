@@ -34,6 +34,13 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 // tests build the command.
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
 
+// dispatchCommand is the Dispatch server's command, which a test starts only as the test build:
+// `go build -tags dispatchTestTag`, the build that holds the test hooks.
+const (
+	dispatchCommand = "./cmd/dispatch"
+	dispatchTestTag = "testhooks"
+)
+
 // shared is this test process's build directory and the build of each command. Main sets main
 // before the package's tests run; EnvoyBinary refuses to run without it, since only Main removes
 // the directory.
@@ -131,9 +138,9 @@ func buildEnvoy(command string) (string, error) {
 	binary := filepath.Join(dir, path.Base(command))
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
-	if command == "./cmd/dispatch" {
+	if command == dispatchCommand {
 		// A Dispatch server a test starts is the testhooks build, as every launcher of one builds it.
-		args = append(args, "-tags", "testhooks")
+		args = append(args, "-tags", dispatchTestTag)
 	}
 	build := exec.Command("go", append(args, command)...)
 	if output, err := build.CombinedOutput(); err != nil {
@@ -144,33 +151,34 @@ func buildEnvoy(command string) (string, error) {
 }
 
 // prebuiltBinary is command's executable in prebuilt, PrebuiltEnv's directory. It refuses a
-// Dispatch whose build settings, as `go version -m` prints them, do not hold the testhooks tag: such
-// a server ignores every DISPATCH_TEST_* setting a test gives it, so the test would run against
-// the wrong binary and say nothing.
+// Dispatch whose build settings, as `go version -m` prints them, do not hold the testhooks tag:
+// such a server is the production build, which compiles out every test hook that builds only under
+// the tag, so a test that starts it with the DISPATCH_TEST_* setting of such a hook would run
+// against a binary without that hook.
 func prebuiltBinary(prebuilt, command string) (string, error) {
 	binary := filepath.Join(prebuilt, path.Base(command))
 	if info, err := os.Stat(binary); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
 		return "", fmt.Errorf("%s names %s, which holds no executable %s", PrebuiltEnv, prebuilt, path.Base(command))
 	}
-	if command == "./cmd/dispatch" {
+	if command == dispatchCommand {
 		info, err := buildinfo.ReadFile(binary)
 		if err != nil || !builtWithTesthooks(info) {
-			reason := "was built without -tags testhooks"
+			reason := "was built without -tags " + dispatchTestTag
 			if err != nil {
 				reason = fmt.Sprintf("has no build settings to read (%v)", err)
 			}
-			return "", fmt.Errorf("%s names %s, whose dispatch %s: build it in packages/envoy with `go build -tags testhooks -o %s ./cmd/dispatch`",
-				PrebuiltEnv, prebuilt, reason, binary)
+			return "", fmt.Errorf("%s names %s, whose dispatch %s: build it in packages/envoy with `go build -tags %s -o %s %s`",
+				PrebuiltEnv, prebuilt, reason, dispatchTestTag, binary, dispatchCommand)
 		}
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: took %s from %s (%s)\n", command, prebuilt, PrebuiltEnv)
 	return binary, nil
 }
 
-// builtWithTesthooks reports whether info's -tags build setting names testhooks.
+// builtWithTesthooks reports whether info's -tags build setting names dispatchTestTag.
 func builtWithTesthooks(info *debug.BuildInfo) bool {
 	for _, setting := range info.Settings {
-		if setting.Key == "-tags" && slices.Contains(strings.Split(setting.Value, ","), "testhooks") {
+		if setting.Key == "-tags" && slices.Contains(strings.Split(setting.Value, ","), dispatchTestTag) {
 			return true
 		}
 	}

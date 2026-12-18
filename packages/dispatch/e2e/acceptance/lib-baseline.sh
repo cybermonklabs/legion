@@ -26,7 +26,9 @@
 #       scripts/e2e/lib/held-port.py also holds each server's port; unset, the checkout this file
 #       is part of is read instead.
 #
-#       BASELINE_BINARY, the path of a baseline server already built (a `./cmd/dispatch` binary).
+#       BASELINE_BINARY, the path of a baseline server already built (a `./cmd/dispatch` binary,
+#       built with `-tags testhooks` as the harness builds its own, the build that acts on the
+#       DISPATCH_TEST_* settings BASELINE_EXTRA_ENV may give).
 #       Set, it is the server booted, and nothing is built for it: no `git archive` and no
 #       `go build`, so a caller that runs several checks against one baseline builds it once, not
 #       once a run. No tree is read then, so BASELINE_SHA is not read either, and a checkout whose
