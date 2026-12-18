@@ -264,13 +264,11 @@ function titleRenders(route: DispatchReferenceRoute | undefined): {
   };
 }
 
-// A document can cite hundreds of references, and their titles answer one read at a time. Each
-// answer handed to the editor on its own drew the titles over the whole document again, and drew
-// every other reference's title again, for as long as the answers came. The titles that answer
-// within a frame are handed to the editor together, in that frame, before it is painted, as one
-// set that replaces the last - never through none, which would drop every title and have the
-// editor read the whole document again - and a title whose own read did not change is not drawn
-// again.
+// A document can cite hundreds of references, and their titles answer one read at a time. Each set
+// of titles handed to the editor draws the titles over the whole document, so the titles that
+// answer within a frame are handed to it together, in that frame, before it is painted, as one set
+// that replaces the last - never through none, which would drop every title and have the editor
+// read the whole document again - and a title whose own read did not change is not drawn again.
 test("the titles that answer within a frame reach the editor together in it, drawing no other title again", async () => {
   const { editor, frames, queryClient, view } = await offeredEditor(
     ["CORE-3", "CORE-4", AUTOLINK],

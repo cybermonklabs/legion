@@ -190,9 +190,8 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
 });
 
 // A document can hold many decision blocks, and the editor draws a block's view anew whenever it
-// redraws that block: a reference's title in it is drawn, a diagram above it settles. Each such
-// draw drew every card of the document again, the question, the options and the thread of each;
-// a card draws again only when its own block or its own ask does.
+// redraws that block: a reference's title in it is drawn, a diagram above it settles. A card holds
+// a question, its options and its thread, so a redraw of another block's view draws no card again.
 test("a decision block's card draws nothing again when another block's view is drawn", async () => {
   const second: Ask = { ...blockAsk, block_id: "b-2", id: "ask-2" };
   const queryClient = createQueryClient();

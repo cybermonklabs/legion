@@ -627,8 +627,9 @@ export function ProofDocument({
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`), made once per
   // block for each read of the asks and the live text it is made from: a card keeps its served ask
-  // across every other draw of the document - a redraw of another block's view, a reference's
-  // title - so it draws again only when its own facts change (`AskBlockCard`).
+  // across every draw of the document that reads neither again - a redraw of another block's view,
+  // a reference's title - so those draw no card again (`AskBlockCard`). A new read of the asks
+  // makes every block's served ask anew.
   const servedAsk = useMemo(() => {
     const asks = asksQuery.data ?? [];
     const byBlock = new Map<string, ServedAsk | undefined>();
