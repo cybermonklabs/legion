@@ -1078,14 +1078,24 @@ export class AgentStreamPublisher {
     if (this.#cleared !== undefined) this.#publishHistory(subject, 0);
   }
 
-  /** Fill in older events from an external journal scan without displacing held live rows. */
+  /**
+   * Fill in older events from an external journal scan without displacing held live rows. A row of
+   * the scan the ring already holds goes out with the scan's when no live frame has carried it: a
+   * restore of the transcript that ran first keeps such a row for replays alone (`restoreHistory`),
+   * and the scan is how a viewer already watching sees it.
+   */
   backfill(subject: string, rows: readonly PositionedAgentStreamEvent[]): void {
     if (rows.length === 0) return;
     const before = this.#seq;
     const held = new Map(this.#history);
     this.#history.clear();
     for (const { event, position } of rows) {
-      this.#keep(event, false, undefined, undefined, position);
+      if (this.#keep(event, false, undefined, undefined, position).entry !== undefined) continue;
+      const key = readSlot(event, position.at)?.key;
+      const unsent = key === undefined ? undefined : held.get(key);
+      if (unsent !== undefined && !this.#publishedAt.has(unsent.key)) {
+        held.set(unsent.key, { ...unsent, seq: ++this.#seq });
+      }
     }
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();

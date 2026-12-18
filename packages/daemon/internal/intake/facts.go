@@ -73,8 +73,10 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
-	// ActorSession is the id of a non-daemon session that wrote a delivered event.
-	// A listing recovers no ActorSession.
+	// ActorSession is the id of a non-daemon session that wrote a delivered event, or, for a
+	// listing, the session that made the status change the listing's preparation read from the
+	// issue's log (the daemon's listedWrite), so the engine sets that change back as it sets back
+	// the change's own event.
 	ActorSession string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
@@ -3183,6 +3185,8 @@ type ListenerWake struct {
 	Session string
 	Topic   string
 	At      time.Time
+	// Kept says the listener stored the role message before it reported this wake.
+	Kept bool
 	// Report is the listener's own id for this report, which makes a redelivered report the same
 	// wake rather than a second one.
 	Report string
@@ -4171,7 +4175,12 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	defer turn()
 	var result Result
 	all := handlers
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+	// The fact's transaction names read committed rather than taking the database's default level:
+	// a fact's writes that wait on another transaction's write of their row read that row again once
+	// it commits, the claim's message mark of a listener's report among them
+	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. A
+	// join is unchanged by it: an open transaction that names no level is read committed already.
+	if err := store.TransactWith(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
 		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.

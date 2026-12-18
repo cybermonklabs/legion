@@ -218,6 +218,7 @@ type VersionedStore interface {
 	AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error)
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
 	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
+	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
@@ -594,10 +595,21 @@ type Service struct {
 	// closeRoomOnReplacedHistory). They flush the room through the store, so shutdown joins them
 	// before it closes.
 	evictions duty.Work
+	// refusals counts the durable rewrites after a guarded landing refused page content
+	// (refuseGuardedLater). They run outside the document goroutine and every lock, and Shutdown
+	// joins them before the store goes.
+	refusals duty.Work
+	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate.
+	// The room's judged-origin predicate reads it under the document lock, so it calls nothing.
+	pageApplies sync.Map
+	// pageCheckJudged sees each item the page membership check visits; nil outside tests.
+	pageCheckJudged func(crdt.InsertedItem)
+	// afterGuardedRefusal runs after a guarded refusal's transaction; nil outside tests.
+	afterGuardedRefusal func(room string, won []crdt.ID, err error)
 	// gateMu makes the stop of admission one moment: stopAccepting stores stopping and stops
-	// settles and evictions under it, and every new admission of either takes its Begin under it,
-	// so an admission comes wholly before that stop, counted, or wholly after it, refused by both
-	// groups, and no admission succeeds once a reader of stopping can see it set.
+	// settles, evictions and refusals under it, and every new admission of each takes its Begin
+	// under it, so an admission comes wholly before that stop, counted, or wholly after it,
+	// refused by every group, and no admission succeeds once a reader of stopping can see it set.
 	//
 	// Lock order: a room's mu is taken BEFORE this - failRoomLocked and
 	// scheduleSettleAfterLocked both run under it - so nothing may take a room's mu while
@@ -1270,6 +1282,10 @@ func New(deps Deps) *Service {
 	// room's integrated commits alone. Only the answer waits: the room relays an update to its
 	// other peers as soon as it applies it.
 	srv.AnswerOnceStored = true
+	// A page frame's relay carries what its own apply integrated. A part it guards waits for
+	// its predecessor and reaches other pages only in the separate judged landing commit.
+	// AnswerParkedNotApplied stays off, so the frame keeps the answer an unjudged apply gets.
+	srv.RelayIntegratedOnly = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
 	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
@@ -1312,13 +1328,13 @@ func New(deps Deps) *Service {
 	// awareness.Awareness.SetMaxClients). Unbounded, ygo's default, one peer's frame can claim
 	// client ids each with a state of up to 1 MiB, and a frame of thousands of ids with
 	// cursor-sized states - or of nulls for ids the room has never held, which cost no bytes at
-	// all - grows the room's map by every id it names, which the byte bound does not stop. What
-	// keeps a room to its readers is the bound each socket is held to before ygo reads its
-	// frames (maxAwarenessClientsPerSocket, awareness_limit.go) and the entry a client gives
-	// back as it leaves (reclaimAwarenessSlots); the client bound stands above every client
-	// those sockets can hold - maxRoomConnections of them, each holding
-	// maxAwarenessClientsPerSocket - so it refuses no reader of a room, here or on another
-	// process, only a path that reaches a room's awareness without passing either.
+	// all - grows the room's map by every id it names, which the byte bound does not stop.
+	// The per-socket filter (maxAwarenessClientsPerSocket, awareness_limit.go) bounds its own
+	// tracked live-id set to four, while reclaimAwarenessSlots frees departed clients' entries
+	// rather than retaining their tombstones for two expiries.
+	// Local clients, relayed clients and tombstones share a fixed 4,000-entry budget; it does
+	// not grow with configured socket capacity or the number of processes and can refuse new
+	// client ids even for legitimate readers when full.
 	srv.MaxAwarenessClientsPerRoom = maxAwarenessClientsPerRoom
 	srv.MaxAwarenessBytesPerRoom = maxAwarenessBytesPerRoom
 
@@ -1340,6 +1356,8 @@ func New(deps Deps) *Service {
 	srv.OnInject = service.allowInject
 	srv.OnPeerUpdate = service.onPeerUpdate
 	srv.OnLoadDocument = service.onLoadDocument
+	// It runs after persistence and relay observers exist, before any peer can use the room.
+	srv.OnRoomReady = service.onRoomReady
 	// ygo calls it as a room's first browser joins it, after the browser is in the room.
 	srv.OnFirstPeer = service.takeUpSettlementRoom
 	srv.OnLastPeer = service.settleLastPeer
@@ -1643,6 +1661,8 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	// A room that failed evicts itself on its own goroutine, and that eviction flushes the
 	// room through the store, so it has to finish before the store can go.
 	s.waitEvictions(ctx)
+	// A guarded refusal rewrites stored blobs through the store too.
+	_ = s.refusals.WaitContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return settlementsUnconfirmed(err, owed, rooms)
 	}
@@ -2899,21 +2919,22 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	return report
 }
 
-// stopAccepting closes the gate: it stores stopping and stops settles and evictions in one hold of
-// gateMu, so after it returns every new admission of a settle or an eviction is refused, the two
-// groups having stopped at one moment, and a wait that follows waits only for what was admitted
-// before. It holds gateMu around the stop alone - never across work that locks a room, which
-// would invert the room-then-gate order.
+// stopAccepting closes the gate: it stores stopping and stops settles, evictions and refusals in
+// one hold of gateMu, so after it returns every new admission of each is refused, the groups
+// having stopped at one moment, and a wait that follows waits only for what was admitted before.
+// It holds gateMu around the stop alone - never across work that locks a room, which would invert
+// the room-then-gate order.
 func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
 	s.stopping.Store(true)
 	s.settles.Stop()
 	s.evictions.Stop()
+	s.refusals.Stop()
 }
 
-// admit counts one settle or eviction in group under gateMu, the hold stopAccepting stops both
-// groups in, and answers false, counting nothing, once the gate has closed.
+// admit counts one unit of work in group under gateMu, the hold stopAccepting stops every group
+// in, and answers false, counting nothing, once the gate has closed.
 func (s *Service) admit(group *duty.Work) bool {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
