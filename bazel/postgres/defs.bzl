@@ -2,12 +2,14 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
-# A measurement branch only, never merged: each server logs every statement with its duration and
-# each checkpoint with its cause, under a prefix of the time, the process, the database and the
-# application name. Bind parameters stay out of the log.
+# A measurement branch only, never merged: each server logs every statement at its start and with
+# its duration, and each checkpoint with its cause, under a prefix of the time, the process, the
+# database and the application name. Bind parameters stay out of the log.
 _MEASUREMENT_ARGS = [
     "-c",
     "log_min_duration_statement=0",
+    "-c",
+    "log_statement=all",
     "-c",
     "log_checkpoints=on",
     "-c",

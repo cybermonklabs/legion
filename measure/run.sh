@@ -72,6 +72,8 @@ fi
 du -sh "$out" | tee -a "$out/run.txt"
 # The reading, here beside the logs, since they run to gigabytes; the logs stay in <out dir> too.
 echo "reader $(sha256sum measure/read.py)" | tee -a "$out/run.txt"
+python3 measure/seed_sql.py . "$out/seed-sql.json" > "$out/seed-sql.txt" 2>&1 ||
+  echo "seed statements exit $?" | tee -a "$out/run.txt"
 python3 measure/read.py "$out" "$out/reading.json" --shapes "$out/shapes.tsv" > "$out/reading.txt" 2>&1 ||
   echo "reader exit $?" | tee -a "$out/run.txt"
 exit "$status"

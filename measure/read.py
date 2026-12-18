@@ -63,6 +63,7 @@ ENTRY = re.compile(
 )
 DURATION = re.compile(r"duration: (\d+(?:\.\d+)?) ms(?:  (statement|execute|parse|bind|fastpath function call)[^:]*: ?)?", re.S)
 CHECKPOINT_START = "checkpoint starting: "
+START = re.compile(r"(statement|execute)[^:]*: ", re.S)
 TEMPLATE_DB = re.compile(r"^(dispatch_shared_v1_build_|dispatch_template_|dispatch_scratch_template_|legion_[a-z0-9_]*_template_|broker_template_)")
 SCHEMA_DB = re.compile(r"^(dispatch_shared_v1_build_|dispatch_scratch_template_|legion_[a-z0-9_]*_template_|broker_template_)")
 CLONE = re.compile(r"\s*create\s+database\b.*\btemplate\b", re.I | re.S)
@@ -98,18 +99,58 @@ def entries(path):
 
 
 def durations(path):
-    """(stamp, db, app, ms, phase, text) of each duration entry, and the checkpoint starts."""
+    """The entries read.py counts, in log order:
+    ("duration", stamp, db, app, ms, phase, text, pid): a completed statement or phase; under
+      log_statement=all its text is the one logged at its start on the same backend;
+    ("failed", stamp, db, app, seconds or None, text, pid): a statement that ended in an ERROR, its
+      seconds from the start logged on the same backend, or None where no start was logged, its text
+      from that start or from the error's STATEMENT entry;
+    ("checkpoint", stamp, flags); ("other", level)."""
+    pending = {}  # pid -> (stamp, text, phase) of a statement logged at its start
+    failing = {}  # pid -> the failed entry waiting for its STATEMENT text
+
+    def finish(pid):
+        entry = failing.pop(pid, None)
+        return [tuple(entry)] if entry else []
+
     for stamp, pid, db, app, level, msg in entries(path):
+        if level == "STATEMENT":
+            entry = failing.pop(pid, None)
+            if entry:
+                if not entry[5]:
+                    entry[5] = msg
+                yield tuple(entry)
+            continue
+        if level in ("DETAIL", "HINT", "CONTEXT"):
+            yield ("other", level)
+            continue
+        yield from finish(pid)
+        if level == "ERROR":
+            started = pending.pop(pid, None)
+            seconds = (parse_time(stamp) - parse_time(started[0])).total_seconds() if started else None
+            failing[pid] = ["failed", stamp, db, app, seconds, started[1] if started else "", pid]
+            yield ("other", level)
+            continue
         if level != "LOG":
             yield ("other", level)
             continue
         if msg.startswith("duration: "):
             d = DURATION.match(msg)
-            yield ("duration", stamp, db, app, float(d.group(1)), d.group(2) or "", msg[d.end():], pid)
+            phase, text = d.group(2) or "", msg[d.end():]
+            if not phase:
+                started = pending.pop(pid, None)
+                phase, text = (started[2], started[1]) if started else ("", "")
+            yield ("duration", stamp, db, app, float(d.group(1)), phase, text, pid)
         elif msg.startswith(CHECKPOINT_START):
             yield ("checkpoint", stamp, msg[len(CHECKPOINT_START):].split())
+        elif msg.startswith("statement: ") or msg.startswith("execute "):
+            m = START.match(msg)
+            pending[pid] = (stamp, msg[m.end():], m.group(1))
+            yield ("other", "LOG start")
         else:
             yield ("other", "LOG other")
+    for pid in list(failing):
+        yield from finish(pid)
 
 
 def bucket_of(db, text, index, pid, last_write):
@@ -153,6 +194,8 @@ class Row:
         self.clones_line = None
         self.clones = collections.Counter()
         self.clone_seconds = collections.Counter()
+        self.failed = collections.defaultdict(lambda: [0, 0.0, 0])  # bucket -> [count, timed seconds, untimed count]
+        self.seed_helpers = None
 
     def add(self, start, end, bucket, phase, ms):
         b = self.buckets[bucket]
@@ -173,8 +216,28 @@ class Row:
             "checkpoints": {"requested": self.requested, "requested_by": dict(self.requested_by),
                             "other_binaries_same_server": self.others, "by_cause": dict(self.by_cause),
                             "unattributed": self.unattributed},
+            "failed": {k: {"count": v[0], "seconds": round(v[1], 3), "not_timed": v[2]} for k, v in sorted(self.failed.items())},
             "span": [t.isoformat() for t in self.span] if self.span else None,
         }
+
+
+def normalize(sql):
+    sql = re.sub(r"--[^\n]*", " ", sql)
+    return re.sub(r"\s+", " ", sql).strip().lower().rstrip(";").rstrip()
+
+
+def seed_bucket(row, text):
+    """seed, ambiguous or test for a statement in a test's own database, by measure/seed_sql.py's
+    statements of the shared seed helper: one equal to the statement, or a fragment it begins or
+    ends with (a helper statement built by concatenation)."""
+    helpers = row.seed_helpers
+    if not helpers:
+        return "test"
+    norm = normalize(text)
+    match = norm if norm in helpers["set"] else next((h for h in helpers["list"] if norm.startswith(h) or norm.endswith(h)), None)
+    if match is None:
+        return "test"
+    return "ambiguous" if match in helpers["ambiguous"] else "seed"
 
 
 def read_log(path, row_of, shapes, shape_all):
@@ -200,12 +263,34 @@ def read_log(path, row_of, shapes, shape_all):
         if e[0] == "checkpoint":
             checkpoints.append((parse_time(e[1]), e[2]))
             continue
+        if e[0] == "failed":
+            _, stamp, db, app, seconds, text, pid = e
+            row = row_of(app)
+            bucket = bucket_of(db, text, per_db[db], pid, last_write)
+            if bucket == "test" and row is not None:
+                bucket = seed_bucket(row, text)
+            if row is None:
+                unattributed[(app, db.split("_")[0], "failed " + bucket, shape(text))] += 1
+                continue
+            f = row.failed[bucket]
+            f[0] += 1
+            if seconds is None:
+                f[2] += 1
+            else:
+                f[1] += seconds
+                end = parse_time(stamp)
+                if bucket in ("clone", "create", "drop"):
+                    requesters.append((end - timedelta(seconds=seconds, milliseconds=1), end + timedelta(milliseconds=1), row, bucket))
+            shapes[(row.label, "failed " + bucket, db.split("_")[0])][shape(text)] += 1
+            continue
         _, stamp, db, app, ms, phase, text, pid = e
         per_db[db] += 1
         end = parse_time(stamp)
         start = end - timedelta(milliseconds=ms)
         bucket = bucket_of(db, text, per_db[db], pid, last_write)
         row = row_of(app)
+        if bucket == "test" and row is not None and row.seed_helpers:
+            bucket = seed_bucket(row, text)
         if row is None:
             unattributed[(app, db.split("_")[0], bucket, shape(text) if phase in STATEMENT_PHASES else phase)] += 1
             continue
@@ -218,7 +303,7 @@ def read_log(path, row_of, shapes, shape_all):
                     + (" from " + source if source in ("template0", "template1") else " from a template"))
             row.clones[kind] += 1
             row.clone_seconds[kind] += ms / 1000
-        if phase in STATEMENT_PHASES and (shape_all or bucket != "test"):
+        if phase in STATEMENT_PHASES and (shape_all or bucket not in ("test", "seed", "ambiguous")):
             shapes[(row.label, bucket, db.split("_")[0])][shape(text)] += 1
         if bucket in ("clone", "create", "drop") or (phase in STATEMENT_PHASES and CHECKPOINT_STMT.match(text)):
             requesters.append((start - timedelta(milliseconds=1), end + timedelta(milliseconds=1), row, bucket if bucket != "test" else "checkpoint"))
@@ -274,9 +359,15 @@ def main():
     rows = {}
     shapes = collections.defaultdict(collections.Counter)
     own = []
+    seed_path = out / "seed-sql.json"
+    seed = json.loads(seed_path.read_text()) if seed_path.exists() else {"helper": [], "packages": {}}
+    helper_list = sorted(seed["helper"], key=len, reverse=True)
     for test_log in sorted(out.glob("testlogs/**/test.log")):
         rel = test_log.parent.relative_to(out / "testlogs")
         row = rows[f"//{rel.parent}:{rel.name}"] = Row(f"//{rel.parent}:{rel.name}")
+        if str(rel.parent) in seed["packages"]:
+            row.seed_helpers = {"set": set(seed["helper"]), "list": helper_list,
+                                "ambiguous": set(seed["packages"][str(rel.parent)]["ambiguous"])}
         m = CLONE_LINE.search(test_log.read_text(encoding="utf-8", errors="replace"))
         row.clones_line = m.group(0) if m else None
         try:
