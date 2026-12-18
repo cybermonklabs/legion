@@ -807,15 +807,15 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 
-	// A plain read that names no project, by a reader who may not see every project (the
-	// deployment holds a private project, or the reader is a restricted member), names the projects
-	// it sees (viewer.Sees, every project access.ProjectClause passes for it): the project arm,
-	// which issues_project_list_order serves, then reads only those projects' issues, where the
-	// access clause, which no index serves, tested every issue (a reader of one small project read
-	// all 163,710 issues of the ten-times corpus for one of them). It answers the same issues. A
-	// reader who sees every project keeps the read of every project, which a page in the one board
-	// order reads through issues_rank_order.
-	if len(projects) == 0 && !viewer.All && len(viewer.Sees) > 0 && (viewer.AnyPrivate || viewer.Restricted) {
+	// A plain read that names no project, by a reader who sees one project alone, names that project
+	// (viewer.Sees): its equality reads issues_project_list_order, or issues_project_rank_order, as
+	// one range in the page's order, where the read of every project tested the access clause, which
+	// no index serves, on each issue (a reader of one small project read all 163,710 issues of the
+	// ten-times corpus for one of them). It answers the same issues. A reader of several projects
+	// keeps the read of every project, which reads the order's index across every project and skips
+	// the issues of the projects it may not see: the projects named as `= any` arm leave the page
+	// no index in its order, so each page sorted every issue of those projects.
+	if len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}
