@@ -193,6 +193,11 @@ type stepModelsStandin struct {
 	asking             int
 	answered           time.Time
 	subagents, notices int
+	// plantFold and stepSubagents are a control plant, on a scratch branch only: a Claude Code
+	// pane's place 3 of a step its agent ends waits until that step's subagent has been answered,
+	// and a second more, so the subagent ends before the turn does.
+	plantFold     bool
+	stepSubagents int
 }
 
 // claudeBackgroundNotice is in each notice Claude Code gives its session when a background
@@ -296,6 +301,18 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 			served.Step, served.Place = step+1, place
 		}
 		answer, hold, turnEnded = s.answerAt(turn.tools, script, place)
+		if s.plantFold && s.harness == runtime.BackendClaude && place == 3 && script.ended {
+			for {
+				s.mu.Lock()
+				ended := s.subagents > s.stepSubagents
+				s.mu.Unlock()
+				if ended {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			time.Sleep(time.Second)
+		}
 	}
 
 	// A step its agent ends has its handoff record written before the call that completes it. A
@@ -423,6 +440,7 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 			return -1, stepModelsStep{}, 0
 		}
 		s.step, s.inStep, s.inTurn = s.next, 0, true
+		s.stepSubagents = s.subagents
 		s.next++
 	} else if !s.inTurn {
 		return -1, stepModelsStep{}, 0
@@ -1142,6 +1160,7 @@ func (r *stepModelsLive) serveStandins() {
 			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
 		r.panes[issue.tester] = newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
 			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
+		r.panes[issue.tester].plantFold = true
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
 	// Registered after every stand-in's own close, so it runs first. An answer held for a record
