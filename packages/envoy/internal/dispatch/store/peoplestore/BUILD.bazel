@@ -23,6 +23,7 @@ go_test(
     srcs = [
         "browser_principals_test.go",
         "main_test.go",
+        "parallel_rule_test.go",
         "people_name_test.go",
         "people_test.go",
         "refresh_token_seal_test.go",
@@ -37,5 +38,6 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
     ],
 )

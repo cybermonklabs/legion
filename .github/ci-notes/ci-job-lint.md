@@ -26,7 +26,7 @@ The analyzers' own tests are the `go_test` targets of the packages under `intern
 
 The vet starts from an empty Go build cache, the one the declared go keeps under the test's own `TEST_TMPDIR` (`bazel/tools/with-tools.sh`), and it must.
 go vet keys a package's vet result on the package's compile, which hashes only the files the build compiles, with the vet tool, its flags and the facts of the packages it imports.
-Four analyzers, `gatenames`, `livecommits`, `paralleltests` and `storewriters`, also read the files the build leaves out (`pass.IgnoredFiles`), so a cache that held an earlier tree's results could pass a new finding in such a file.
+Three analyzers, `gatenames`, `livecommits` and `storewriters`, also read the files the build leaves out (`pass.IgnoredFiles`), so a cache that held an earlier tree's results could pass a new finding in such a file.
 The tag sets share that one cache within the run, and `code-rules` runs through `go-vet-tool.sh`, as the darwin vet does, which keeps the multichecker's `-tags` flag out of each package's vet key (that script says why), so a package that two sets build alike is compiled and vetted once.
 
 The target is tagged `exclusive`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).

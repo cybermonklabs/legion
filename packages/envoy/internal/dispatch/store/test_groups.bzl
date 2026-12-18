@@ -33,6 +33,7 @@ GROUPS = [
         "TestEachCursorFillLogsItsStartItsProgressAndItsFinish",
         "TestEmbeddingsMigrationsLockOneTableAtATime",
         "TestEveryMigrationLeavesANewDatabaseHoldingBtreeGin",
+        "TestEveryTestCallsParallelOrSaysWhyNot",
         "TestGraphEdgesCarryBlockMentionsAndPartOf",
         "TestGraphEdgesUnionsMentionsWithEveryStructuralRelation",
         "TestHealthyAnswersWhileCloseWaitsForAConnectionInUse",

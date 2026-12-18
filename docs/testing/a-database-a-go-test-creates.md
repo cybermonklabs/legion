@@ -67,7 +67,7 @@ The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigratio
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
 
 Every top-level test of the store package calls `t.Parallel()` as its first statement, or says on its first line, in a `// Not parallel:` comment, why it cannot: the default logger it swaps, a package variable it writes, a value of the process that every owner lock writes and it reads (the mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
-The code-rule analyzer `paralleltests`, whose census `paralleltests.Packages` names the package, reports each test with neither the call nor the comment, in the code-rule vet (`//packages/envoy:code_rules_vet`).
+`TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`) fails naming each test with neither the call nor the comment.
 Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).

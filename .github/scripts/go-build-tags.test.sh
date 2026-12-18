@@ -252,8 +252,8 @@ check "six required sets need no more listings than the 32 possible tag choices"
   "$(is "$cost" '6 True')"
 
 # vet_fixture <root>: a module at <root>/deep/module beside the two scripts the vets run, and
-# <root>/<target>.sh for go_vet_darwin and code_rules_vet, which runs the command and environment
-# that macro of bazel/go/defs.bzl gives its test for that directory. The module's cmd/code-rules,
+# <root>/<target>.sh for go_vet_darwin and code_rules_vet, which runs the command that macro of
+# bazel/go/defs.bzl gives its test for that directory. The module's cmd/code-rules,
 # which go_code_rules_vet's command builds, stands in for packages/envoy's: it runs cmd/vet.
 vet_fixture() {
   local root=$1 vet
@@ -294,8 +294,7 @@ scope["go_code_rules_vet"]("code_rules_vet", command="checkout")
 for test in tests:
     # A step_test's command, or the words a with_tools_test's args give bazel/sh/checkout.sh.
     words = test.get("command") or test["args"][test["args"].index("--") + 1:]
-    environment = [f"{name}={value}" for name, value in test.get("env", {}).items()]
-    words = ["exec", "env", *environment, *(word.replace("$$", "$") for word in words)]
+    words = ["exec", *(word.replace("$$", "$") for word in words)]
     Path(sys.argv[2], test["name"] + ".sh").write_text(shlex.join(words) + "\n")
 PY
 }

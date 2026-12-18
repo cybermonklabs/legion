@@ -1118,7 +1118,6 @@ filegroup(
         "//packages/envoy/internal/lint/lockorderdoc:all_files",
         "//packages/envoy/internal/lint/newestreview:all_files",
         "//packages/envoy/internal/lint/ownerlocks:all_files",
-        "//packages/envoy/internal/lint/paralleltests:all_files",
         "//packages/envoy/internal/lint/projectionwrites:all_files",
         "//packages/envoy/internal/lint/punctdoc:all_files",
         "//packages/envoy/internal/lint/querykeys:all_files",

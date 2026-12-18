@@ -502,11 +502,11 @@ func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 	return literal
 }
 
-// returnsOnly reports whether last gives the row body's function returns: body holds no other
-// return and no defer, leaving out the function literals body holds, whose returns and defers end
-// those functions alone. Another return would declare a row the reader never reads whenever the
-// function takes it, and a deferred call runs after last, where it can change a named result or
-// recover a panic into a zero row.
+// returnsOnly reports whether last is the only way body's function gives its row: no other return
+// and no defer, outside the function literals body holds, whose returns and defers end those
+// functions alone. Another return would declare a row the reader never reads whenever the function
+// takes it, and a deferred call runs after last, where it can change a named result or recover a
+// panic into a zero row.
 func returnsOnly(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
 	only := true
 	ast.Inspect(body, func(node ast.Node) bool {

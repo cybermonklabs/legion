@@ -188,6 +188,7 @@ NO_DATABASE = [
     "TestEverySendHeldPastTheThresholdIsReportedOnce",
     "TestEverySendOnAHeldLaneIsCounted",
     "TestEveryStatusFallsInOneGroup",
+    "TestEveryTestCallsParallelOrSaysWhyNot",
     "TestEveryV1RowNamesItsV2Route",
     "TestEveryVersionOperationDeclaresTheDownloadParameterInTheOpenAPIDocument",
     "TestFirstTermSkipsOperators",
