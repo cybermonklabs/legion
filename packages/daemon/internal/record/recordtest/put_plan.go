@@ -57,8 +57,9 @@ func PutPlan(ctx context.Context, tx pgx.Tx, records record.Store, v record.Plan
 // order, by the writes PutPlan makes after its version, a start's wait beginning at at: so a test
 // whose daemon moves come between a version and the starts writes those moves, then the starts. A
 // task that waits or was stopped and stands at a place starts there again through the store's one
-// write of a start, and a task named waiting goes back to waiting at no act as the daemon's wait at
-// no act moves it. It refuses what PutPlan refuses, and each of tasks then holds the task as stored.
+// write of a start, and a running task named waiting or stopped at no act goes back there as the
+// daemon's wait at no act moves it, and stops there where the test says. It refuses what PutPlan
+// refuses, and each of tasks then holds the task as stored.
 func PutTasks(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time, tasks []record.PlanTask) error {
 	for i := range tasks {
 		got, err := putTask(ctx, tx, records, at, tasks[i])
@@ -146,12 +147,15 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 		case record.TaskStopped:
 			err = records.StopTask(ctx, tx, id, want.StoppedReason)
 		}
-	case want.State == record.TaskStopped:
-		err = records.StopTask(ctx, tx, id, want.StoppedReason)
-	case want.State == record.TaskWaiting && got.State != record.TaskWaiting:
-		// A task goes back to waiting at no act as the daemon's wait at no act moves it (workflow's
-		// waitAtNoAct).
-		err = records.MoveTask(ctx, tx, id, want.Place, record.TaskWaiting)
+	case want.State == record.TaskWaiting || want.State == record.TaskStopped:
+		if got.State == record.TaskRunning || got.State == record.TaskHeld {
+			// A task goes back to waiting at no act as the daemon's wait at no act moves it
+			// (workflow's waitAtNoAct), and a stop at no act stops it there.
+			err = records.MoveTask(ctx, tx, id, want.Place, record.TaskWaiting)
+		}
+		if err == nil && want.State == record.TaskStopped {
+			err = records.StopTask(ctx, tx, id, want.StoppedReason)
+		}
 	case want.State != record.TaskWaiting && want.State != "":
 		err = records.MoveTask(ctx, tx, id, want.Place, want.State)
 	}
