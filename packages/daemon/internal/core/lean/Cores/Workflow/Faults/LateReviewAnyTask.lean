@@ -42,11 +42,15 @@ theorem refutes_rule :
   revert this
   decide +kernel
 
-/-- The copy on the same input: not a late review, and the report on `a` passes `a`. -/
+/-- The copy on the same input: not a late review. The report on `a` is refused at rule 7, `a` still running: since
+LEGION's rule of 2026-12-18 18:52Z (`StepOwnWorker.lean`) `b`'s reviewer does not pass `a`'s testing step, where this
+control said before that it passed `a`. -/
 theorem control :
     lateReviewReport LateCase.state LateCase.T LateCase.row LateCase.run LateCase.pass = false ∧
       anyTaskLateReview LateCase.state LateCase.T LateCase.row LateCase.run LateCase.pass = true ∧
-      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskPassed := by
+      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskRunning ∧
+      (report LateCase.state 1 LateCase.pass).2.map (fun f => (f.kind, f.refuse.code)) =
+        [(EffectRefuse, "HANDOFF_NOT_THE_STEPS_WORKER")] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.LateReviewAnyTask.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

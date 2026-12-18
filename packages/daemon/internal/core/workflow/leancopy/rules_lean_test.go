@@ -1929,3 +1929,44 @@ func TestLean_Faults_MergedGateReads_control(t *testing.T) {
 func TestLean_Faults_MergedGateReads_refutes(t *testing.T) {
 	faultsMergedGateReads.Check(t, "Workflow.Faults.MergedGateReads.refutes")
 }
+
+var stepOwnWorker = leanlink.NewTheorems("../../lean", "Cores.Workflow.StepOwnWorker",
+	"Workflow.StepOwnWorker.step_own_worker",
+	"Workflow.StepOwnWorker.taken_moving_own_worker")
+
+func TestLean_StepOwnWorker_step_own_worker(t *testing.T) {
+	stepOwnWorker.Check(t, "Workflow.StepOwnWorker.step_own_worker")
+}
+
+func TestLean_StepOwnWorker_taken_moving_own_worker(t *testing.T) {
+	stepOwnWorker.Check(t, "Workflow.StepOwnWorker.taken_moving_own_worker")
+}
+
+var witnessesStepOwnWorker = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.StepOwnWorker",
+	"Workflow.Witnesses.StepOwnWorker.foreign_role_refused",
+	"Workflow.Witnesses.StepOwnWorker.own_worker_passes")
+
+func TestLean_Witnesses_StepOwnWorker_foreign_role_refused(t *testing.T) {
+	witnessesStepOwnWorker.Check(t, "Workflow.Witnesses.StepOwnWorker.foreign_role_refused")
+}
+
+func TestLean_Witnesses_StepOwnWorker_own_worker_passes(t *testing.T) {
+	witnessesStepOwnWorker.Check(t, "Workflow.Witnesses.StepOwnWorker.own_worker_passes")
+}
+
+var faultsForeignRolePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ForeignRolePasses",
+	"Workflow.Faults.ForeignRolePasses.fires",
+	"Workflow.Faults.ForeignRolePasses.control",
+	"Workflow.Faults.ForeignRolePasses.refutes")
+
+func TestLean_Faults_ForeignRolePasses_fires(t *testing.T) {
+	faultsForeignRolePasses.Check(t, "Workflow.Faults.ForeignRolePasses.fires")
+}
+
+func TestLean_Faults_ForeignRolePasses_control(t *testing.T) {
+	faultsForeignRolePasses.Check(t, "Workflow.Faults.ForeignRolePasses.control")
+}
+
+func TestLean_Faults_ForeignRolePasses_refutes(t *testing.T) {
+	faultsForeignRolePasses.Check(t, "Workflow.Faults.ForeignRolePasses.refutes")
+}

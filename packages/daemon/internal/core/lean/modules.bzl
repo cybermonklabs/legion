@@ -493,6 +493,7 @@ MODULES = {
         "Cores.Workflow.Faults.DraftJudged",
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.FailReturns",
+        "Cores.Workflow.Faults.ForeignRolePasses",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
@@ -589,6 +590,7 @@ MODULES = {
         "Cores.Workflow.StartRunFrame",
         "Cores.Workflow.StartRunOnce",
         "Cores.Workflow.Step",
+        "Cores.Workflow.StepOwnWorker",
         "Cores.Workflow.Types",
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.DoneInputs",
@@ -603,6 +605,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
         "Cores.Workflow.Witnesses.StationaryMove",
+        "Cores.Workflow.Witnesses.StepOwnWorker",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
     ],
@@ -749,6 +752,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.Faults.ForeignRolePasses": [
+        "Cores.Workflow.StepOwnWorker",
+        "Cores.Workflow.Witnesses.StepOwnWorker",
     ],
     "Cores.Workflow.Faults.GateReadAfterOthers": [
         "Cores.Workflow.Faults.SettleGateFaults",
@@ -1155,6 +1162,9 @@ MODULES = {
         "Cores.Workflow.Techread",
         "Cores.Workflow.Tree",
     ],
+    "Cores.Workflow.StepOwnWorker": [
+        "Cores.Workflow.ProofsBase",
+    ],
     "Cores.Workflow.Stepping": [
         "Cores.Workflow.Words",
     ],
@@ -1209,6 +1219,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
+    ],
+    "Cores.Workflow.Witnesses.StepOwnWorker": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",

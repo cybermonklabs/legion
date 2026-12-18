@@ -5465,6 +5465,31 @@
       "test": "TestLean_Witnesses_Main9982_open_gate_asks_read"
     },
     {
+      "name": "Workflow.StepOwnWorker.step_own_worker",
+      "module": "Cores.Workflow.StepOwnWorker",
+      "test": "TestLean_StepOwnWorker_step_own_worker"
+    },
+    {
+      "name": "Workflow.StepOwnWorker.taken_moving_own_worker",
+      "module": "Cores.Workflow.StepOwnWorker",
+      "test": "TestLean_StepOwnWorker_taken_moving_own_worker"
+    },
+    {
+      "name": "Workflow.Witnesses.StepOwnWorker.foreign_role_refused",
+      "module": "Cores.Workflow.Witnesses.StepOwnWorker",
+      "test": "TestLean_Witnesses_StepOwnWorker_foreign_role_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.StepOwnWorker.own_worker_passes",
+      "module": "Cores.Workflow.Witnesses.StepOwnWorker",
+      "test": "TestLean_Witnesses_StepOwnWorker_own_worker_passes"
+    },
+    {
+      "name": "Workflow.Faults.ForeignRolePasses.fires",
+      "module": "Cores.Workflow.Faults.ForeignRolePasses",
+      "test": "TestLean_Faults_ForeignRolePasses_fires"
+    },
+    {
       "name": "Workflow.Faults.MergedSentBack.outside_fires",
       "module": "Cores.Workflow.Faults.MergedSentBack",
       "test": "TestLean_Faults_MergedSentBack_outside_fires"
@@ -7232,6 +7257,16 @@
       "test": "TestLean_Faults_MergedGateReads_refutes",
       "valid": "Workflow.Faults.MergedGateReads.control",
       "valid_test": "TestLean_Faults_MergedGateReads_control"
+    },
+    {
+      "id": "foreign-role-passes",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ForeignRolePasses",
+      "refutes": "Workflow.StepOwnWorker.step_own_worker",
+      "witness": "Workflow.Faults.ForeignRolePasses.refutes",
+      "test": "TestLean_Faults_ForeignRolePasses_refutes",
+      "valid": "Workflow.Faults.ForeignRolePasses.control",
+      "valid_test": "TestLean_Faults_ForeignRolePasses_control"
     },
     {
       "id": "returns-on-main-outside",

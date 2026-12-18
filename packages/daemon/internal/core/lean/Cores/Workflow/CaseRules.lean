@@ -1199,13 +1199,17 @@ theorem other_task_never_late (s : State) (t : Task) (row : Row) (entry : Run) (
     · exact absurd hr h
 
 /-- On `LateCase`, `U`'s reviewer row changes nothing in how `report` judges the reviewer's pass on `a`: the same effects
-and the same task `a`, now passed, as without that row (the Go test `TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow`
-of `infra-6532/late-review-test` asks the same). -/
+and the same task `a` as without that row (the Go test `TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow` of
+`infra-6532/late-review-test` asks the same). Since LEGION's rule of 2026-12-18 18:52Z (`StepOwnWorker.lean`) that
+judgment is rule 7's refusal, `a` still running: the pass is current at `a`, and the reviewer works no step `a` stands
+at. Before the rule this theorem said `a` passed, on `b`'s reviewer's report: the shape the rule refuses. -/
 theorem other_row_changes_nothing :
     (report LateCase.state 1 LateCase.pass).2 = (report LateCase.stateNoRow 1 LateCase.pass).2 ∧
       (report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default =
         (report LateCase.stateNoRow 1 LateCase.pass).1.tasks.getD 0 default ∧
-      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskPassed := by
+      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskRunning ∧
+      (report LateCase.state 1 LateCase.pass).2.map (fun f => (f.kind, f.refuse.code)) =
+        [(EffectRefuse, "HANDOFF_NOT_THE_STEPS_WORKER")] := by
   decide +kernel
 
 /-! ## Two words of doc.go 416-420 the readings above take one way

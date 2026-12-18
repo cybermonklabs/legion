@@ -279,6 +279,20 @@ def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
       return step.phase
   return stands
 
+/-- `role` works the step `t` stands at: `t`'s line has a step at its place, and it is `role`'s. -/
+def worksStep (t : Task) (role : String) : Bool :=
+  (stepAt t t.«at»).2 && (stepAt t t.«at»).1.role == role
+
+/-- A completion of `r` on `t` moves `t`: the copy takes it as current (doc.go rule 9: its reported phase is `stands`,
+and at step `r.Role` runs a step) and `t` runs, so the completion passes the step `t` stands at. -/
+def moving (s : State) (t : Task) (r : Report) (stands : Phase) : Bool :=
+  t.state == TaskRunning && reportedPhase s r stands == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
+
+/-- LEGION's rule of 2026-12-18 18:52Z, a step passes only by its own worker's report: a moving completion whose role
+is not the role of the step its task stands at (or of a task that stands at no step) is another's, and is refused. -/
+def foreignStep (s : State) (t : Task) (r : Report) (stands : Phase) : Bool :=
+  moving s t r stands && !worksStep t r.role
+
 def scopeTask (s : State) (r : Report) : String := Id.run do
   if s.tasks.length == 1 && (s.tasks.getD 0 default).id == "" then
     return ""

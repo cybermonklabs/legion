@@ -2779,9 +2779,11 @@ theorem report_cases (s : State) (r : Report) :
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩))))))
   simp only [not_or, Bool.not_eq_false] at hx
   have hO : OfTask s r := ⟨hS, hx.1, hx.2.1, hx.2.2⟩
+  by_cases hf : foreignStep s (Case.task s r) r (Case.stands s r) = true
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, Or.inl hf⟩)))))))
   by_cases hw : (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩)))))))
-  have hW : OfTheWorker s r := ⟨hO, by
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, Or.inr hw⟩)))))))
+  have hW : OfTheWorker s r := ⟨hO, Bool.eq_false_iff.mpr hf, by
     by_cases h1 : (Case.task s r).id = ""
     · exact Or.inl h1
     by_cases h2 : Case.worker s r = ""

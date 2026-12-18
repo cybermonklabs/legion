@@ -31,7 +31,9 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
    effect, any other is refused `HANDOFF_NO_RUN`, unspent (doc.go rule 3); a stale attempt (another
    run of the issue): the work unchanged, the key spent, one refusal `HANDOFF_STALE_GENERATION`
    (R34 "a stale attempt").
-4. Another author than the step's worker: the work unchanged, the key not spent, one refusal
+4. Another author than the step's worker: a moving completion (current at a running task) whose role
+   is not the role of the step its task stands at (LEGION 2026-12-18 18:52Z, `StepOwnWorker.lean`), or
+   a worker that is not the claim: the work unchanged, the key not spent, one refusal
    `HANDOFF_NOT_THE_STEPS_WORKER` (R34 "different author").
 5. a. An entry the role's phase is not on, or above it: the work unchanged, one refusal.
    b. An entry behind the role's that does not answer for it: no task moves, and the current
@@ -9559,13 +9561,20 @@ def NoRun : Prop := Fresh s r ∧ r.serving = 0 ∧ (taskNamed s.tasks r.task).i
 /-- Past rules 4 to 6 (doc.go:442-445): not the architect, r's scope a task of the state, T not passed. -/
 def OfTask : Prop := Serves s r ∧ r.role ≠ Architect ∧ Found s r ∧ (task s r).state ≠ TaskPassed
 
-/-- Rule 7 (doc.go:446-449): on a task of a plan, a worker that is not r.Claim, both named. -/
+/-- Rule 7's first clause (LEGION, 2026-12-18 18:52Z; for #10082's doc.go): r moves T, current with T running, and r.Role
+works no step T stands at: T's line holds no step at its place, or that step is another role's. -/
+def ForeignStep : Prop :=
+  Current s r ∧ (task s r).state = TaskRunning ∧
+    ∀ step, stepOf (task s r) (task s r).«at» = some step → step.role ≠ r.role
+
+/-- Rule 7 (doc.go:446-449, and its first clause of 2026-12-18 18:52Z): a moving completion of another role's step; or,
+on a task of a plan, a worker that is not r.Claim, both named. -/
 def AnotherAuthor : Prop :=
-  OfTask s r ∧ (task s r).id ≠ "" ∧ worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ worker s r
+  OfTask s r ∧ (ForeignStep s r ∨ (task s r).id ≠ "" ∧ worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ worker s r)
 
 /-- Past rule 7. -/
 def OfTheWorker : Prop :=
-  OfTask s r ∧ ((task s r).id = "" ∨ worker s r = "" ∨ r.claim = "" ∨ r.claim = worker s r)
+  OfTask s r ∧ ¬ ForeignStep s r ∧ ((task s r).id = "" ∨ worker s r = "" ∨ r.claim = "" ∨ r.claim = worker s r)
 
 /-- Rule 8 (doc.go:451): r.Entry and entry's Entry both above 0 and differing. -/
 def EntryDiffers : Prop :=
@@ -9645,10 +9654,24 @@ theorem noRun_iff : NoRun s r ↔ Workflow.NoRun s r := by
   simp only [NoRun, Workflow.NoRun, named_iff]
 theorem ofTask_iff : OfTask s r ↔ Workflow.OfTask s r := by
   simp only [OfTask, Workflow.OfTask, serves_iff, found_iff, task_eq]
+theorem foreignStep_iff : ForeignStep s r ↔ foreignStep s (Case.task s r) r (Case.stands s r) = true := by
+  rw [foreignStep, moving_eq, worksStep, stepAt_rule]
+  unfold ForeignStep
+  rw [current_iff, task_eq]
+  show (Case.current s r = true ∧ _) ↔ _
+  cases hs : stepOf (Case.task s r) (Case.task s r).«at» with
+  | none =>
+    simp only [Option.getD_none, Option.isSome_none, Bool.false_and, Bool.not_false, Bool.and_true, Bool.and_eq_true,
+      beq_iff_eq, reduceCtorEq, false_implies, implies_true, and_true]
+    exact ⟨fun ⟨h1, h2⟩ => ⟨h2, h1⟩, fun ⟨h1, h2⟩ => ⟨h2, h1⟩⟩
+  | some step =>
+    simp only [Option.getD_some, Option.isSome_some, Bool.true_and, Bool.and_eq_true, Bool.not_eq_true',
+      beq_eq_false_iff_ne, beq_iff_eq, Option.some.injEq, forall_eq', ne_eq]
+    exact ⟨fun ⟨h1, h2, h3⟩ => ⟨⟨h2, h1⟩, h3⟩, fun ⟨⟨h1, h2⟩, h3⟩ => ⟨h2, h1, h3⟩⟩
 theorem anotherAuthor_iff : AnotherAuthor s r ↔ Workflow.AnotherAuthor s r := by
-  simp only [AnotherAuthor, Workflow.AnotherAuthor, ofTask_iff, task_eq, worker_eq]
+  simp only [AnotherAuthor, Workflow.AnotherAuthor, ofTask_iff, foreignStep_iff, task_eq, worker_eq]
 theorem ofTheWorker_iff : OfTheWorker s r ↔ Workflow.OfTheWorker s r := by
-  simp only [OfTheWorker, Workflow.OfTheWorker, ofTask_iff, task_eq, worker_eq]
+  simp only [OfTheWorker, Workflow.OfTheWorker, ofTask_iff, foreignStep_iff, task_eq, worker_eq, Bool.not_eq_true]
 theorem entryDiffers_iff : EntryDiffers s r ↔ Workflow.EntryDiffers s r := by
   simp only [EntryDiffers, Workflow.EntryDiffers, ofTheWorker_iff, entry_eq]
 theorem staleEntryAhead_iff : StaleEntryAhead s r ↔ Workflow.StaleEntryAhead s r := by

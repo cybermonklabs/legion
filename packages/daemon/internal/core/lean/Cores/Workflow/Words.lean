@@ -35,6 +35,9 @@ def passedWords (task issue : String) : String :=
 def notTheStepsWorkerWords (claim role issue worker : String) : String :=
   s!"{claim} is a claim of the {role} of {issue}, and {worker} works its step: only that claim's completion reports the step; this completion changed nothing"
 
+def notTheTasksStepWords (claim role issue task : String) (place : Int64) (stepRole : String) : String :=
+  s!"{claim} is a claim of the {role} of {issue}, and task {task} stands at its step {place}, the {stepRole}'s: only that step's worker's completion passes it; this completion changed nothing"
+
 def notCurrentPhaseWords (role : String) (p : Phase) (issue : String) : String :=
   s!"the {role} does not run phase {p} of {issue}; this completion changed nothing"
 

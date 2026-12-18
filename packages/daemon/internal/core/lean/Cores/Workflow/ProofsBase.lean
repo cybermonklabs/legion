@@ -97,11 +97,16 @@ def OfTask : Prop :=
   Serves s r ∧ r.role ≠ Architect ∧ (taskIndex s.tasks (scopeTask s r)).2 = true ∧
     (Case.task s r).state ≠ TaskPassed
 
+/-- Rule 7: another author than the step's worker. A moving completion (`moving`: current at a running task) whose
+role is not the role of the step its task stands at is another's (`foreignStep`, LEGION 2026-12-18 18:52Z); else, on a
+task of a plan, a worker that is not `r.claim`, both named. -/
 def AnotherAuthor : Prop :=
-  OfTask s r ∧ (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
+  OfTask s r ∧ (foreignStep s (Case.task s r) r (Case.stands s r) = true ∨
+    (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r)
 
 def OfTheWorker : Prop :=
-  OfTask s r ∧ ((Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r)
+  OfTask s r ∧ foreignStep s (Case.task s r) r (Case.stands s r) = false ∧
+    ((Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r)
 
 def EntryDiffers : Prop :=
   OfTheWorker s r ∧ r.entry ≠ 0 ∧ (Case.entry s r).entry ≠ 0 ∧ r.entry ≠ (Case.entry s r).entry
@@ -196,6 +201,11 @@ theorem attestationRefused_copy : AttestationRefused s r ↔
     (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r)).2.1 ≠
       "" := by
   rw [AttestationRefused, AttestRules.attestationOf_code]
+
+/-- A report moves its task (`moving`, rule 7's first clause): the task runs, and the report is current. -/
+theorem moving_eq :
+    moving s (Case.task s r) r (Case.stands s r) = ((Case.task s r).state == TaskRunning && Case.current s r) := by
+  simp only [moving, Case.current, Case.reported, Bool.and_assoc]
 
 end Cases
 
@@ -523,7 +533,7 @@ theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
     (¬ ((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
       ((Case.task s r).id != "" && (Case.entry s r).claim != "" && r.claim != "" &&
         r.claim != (Case.entry s r).claim) = false) := by
-  obtain ⟨-, hw⟩ := h
+  obtain ⟨-, -, hw⟩ := h
   constructor
   · intro hc
     simp only [Case.worker, hc, ↓reduceIte] at hw
@@ -532,9 +542,12 @@ theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
     simp only [Case.worker, hc, Bool.false_eq_true, ↓reduceIte] at hw
     exact worker_bool hw
 
+/-- Rule 7 passes, in the Bool forms the copy tests: the completion is no moving one of another role's step, and the
+step's worker is `r.claim` or one of them is unnamed. Each `simp` that unfolds `report` past rule 7 takes both. -/
 theorem OfTheWorker.bool {s : State} {r : Report} (h : OfTheWorker s r) :
+    foreignStep s (Case.task s r) r (Case.stands s r) = false ∧
     ((Case.task s r).id != "" && Case.worker s r != "" && r.claim != "" && r.claim != Case.worker s r) = false :=
-  worker_bool h.2
+  ⟨h.2.1, worker_bool h.2.2⟩
 
 theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r)
     (hD : (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true) :
@@ -883,13 +896,18 @@ theorem report_noTask {s : State} {t : Core.Time} {r : Report}
 
 theorem report_author {s : State} {t : Core.Time} {r : Report} (h : AnotherAuthor s r) :
     ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_NOT_THE_STEPS_WORKER" w := by
-  obtain ⟨hT, hi, hw1, hw2, hw3⟩ := h
+  obtain ⟨hT, hx⟩ := h
   obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hT.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
+  by_cases hf : foreignStep s (Case.task s r) r (Case.stands s r) = true
+  · navigate [↓ite_serves hT.1, f0, f1, f2, f3, g1, g2, g3, hf]
+    exact ⟨_, rfl⟩
+  obtain ⟨hi, hw1, hw2, hw3⟩ := hx.resolve_left hf
+  have hf' : foreignStep s (Case.task s r) r (Case.stands s r) = false := Bool.eq_false_iff.mpr hf
   have fwk : ((Case.task s r).id != "" && Case.worker s r != "" && r.claim != "" && r.claim != Case.worker s r) =
       true := by simp only [Bool.and_eq_true, bne_iff_ne]; exact ⟨⟨⟨hi, hw1⟩, hw2⟩, hw3⟩
   simp only [Case.worker] at fwk
-  navigate [↓ite_serves hT.1, f0, f1, f2, f3, g1, g2, g3, fwk]
+  navigate [↓ite_serves hT.1, f0, f1, f2, f3, g1, g2, g3, hf', fwk]
   exact ⟨_, rfl⟩
 
 theorem EntryDiffers.bool {s : State} {r : Report} (h : EntryDiffers s r) :

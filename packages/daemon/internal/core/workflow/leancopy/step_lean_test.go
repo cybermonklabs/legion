@@ -3324,6 +3324,40 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// LEGION 2026-12-18 18:52Z, a step passes only by its own worker's report; the copy's
+			// Witnesses/StepOwnWorker.lean foreign_role_refused: t stands at its step of role x, u runs its step of
+			// role y, and u's y worker completes naming t with a pass. The completion moves t, and y works no step t
+			// stands at: it is refused HANDOFF_NOT_THE_STEPS_WORKER, unspent, and nothing else changes. A Go that
+			// reads the worker from any task's run of y (step.go roleEntryRun) passes t with its passedHead "".
+			name:   "foreign_role_refused",
+			start:  foreignRole(),
+			events: []workflow.Event{workflow.NewReport(100, foreignRoleReport("y-pass", "y", "hy"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "u's y worker's completion naming t", effects[0], workflow.EffectRefuse)
+				if f := effects[0][0].Refuse; f.Code != "HANDOFF_NOT_THE_STEPS_WORKER" {
+					t.Fatalf("u's y worker's completion naming t was refused %s; want HANDOFF_NOT_THE_STEPS_WORKER", f.Code)
+				}
+				if tk := states[0].Tasks[0]; tk.State != workflow.TaskRunning || len(states[0].Applied) != 0 || len(states[0].Rows) != 0 {
+					t.Fatalf("u's y worker's completion naming t left t %s, applied %v, rows %v; want t running, nothing spent or written",
+						tk.State, states[0].Applied, states[0].Rows)
+				}
+			},
+		},
+		{
+			// The control, Witnesses/StepOwnWorker.lean own_worker_passes: t's own x worker's pass at hx passes t, its
+			// passedHead hx, and asks the read of hx.
+			name:   "own_worker_passes",
+			start:  foreignRole(),
+			events: []workflow.Event{workflow.NewReport(100, foreignRoleReport("x-pass", "x", "hx"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "t's own x worker's pass", effects[0], workflow.EffectNotice, workflow.EffectEndStep,
+					workflow.EffectReadInputs)
+				if tk := states[0].Tasks[0]; tk.State != workflow.TaskPassed || tk.PassedHead != "hx" {
+					t.Fatalf("t's own x worker's pass left t %s at passedHead %q; want passed at hx", tk.State, tk.PassedHead)
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
 			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
 			// carried it): its read can never be asked, so the settle returns c to its implementation step.
@@ -3449,6 +3483,30 @@ func gateMergedUnread(shut bool) workflow.State {
 		s.Tasks = append(s.Tasks, workflow.Task{ID: "o", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning})
 	}
 	return s
+}
+
+// foreignRole is Witnesses/StepOwnWorker.lean's twoSteps: a plan that attests; task t stands at its step 1 of
+// role x, and task u runs its step 1 of role y, both of phase step, each with its worker's open run, no row.
+func foreignRole() workflow.State {
+	step := func(role string) []workflow.LineStep {
+		return []workflow.LineStep{{Phase: workflow.StepPhase, Role: role, Claim: "LEG-1/" + role}}
+	}
+	return workflow.State{Issue: "LEG-1", Attests: true, Generation: 1,
+		Tasks: []workflow.Task{
+			{ID: "t", Line: step("x"), At: 1, State: workflow.TaskRunning},
+			{ID: "u", Line: step("y"), At: 1, State: workflow.TaskRunning},
+		},
+		Runs: []workflow.Run{
+			{Task: "t", Place: 1, Role: "x", Claim: "LEG-1/x", Entry: 1, Given: true},
+			{Task: "u", Place: 1, Role: "y", Claim: "LEG-1/y", Entry: 1, Given: true},
+		},
+	}
+}
+
+// foreignRoleReport is role's worker's pass at commit, naming t: Witnesses/StepOwnWorker.lean's yPass and xPass.
+func foreignRoleReport(key, role, commit string) workflow.Report {
+	return workflow.Report{Key: key, Claim: "LEG-1/" + role, Role: role, Task: "t", Generation: 1, Serving: 1, Entry: 1,
+		Commit: commit, Verdict: workflow.VerdictPass}
 }
 
 // noRunHead is mergedUnreadHead with c's pull request in state pull and no run of c: the plan
