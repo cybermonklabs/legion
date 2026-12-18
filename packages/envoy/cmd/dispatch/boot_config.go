@@ -439,10 +439,12 @@ type bootConfig struct {
 }
 
 // resolveBootConfig is the server's configuration from what the settings table read (env),
-// checked before anything connects. It holds the settings main hands on as values; three groups
-// reach their readers from env instead, through the table's lookup: the GitHub App credentials
-// (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
-// bus connects). A new setting goes wherever its reader takes it, and always into the table.
+// checked before anything connects. It holds the settings main hands on as values, the NATS
+// credential among them (resolveNATSCredential); three groups reach their readers from env
+// instead, through the table's lookup: the GitHub App credentials (loadAppCredentials), the
+// envoy.json overrides (loadEnvoyConfig) and NATS's reach, ENVOY_ALLOW_REMOTE_NATS and
+// ENVOY_NATS_SOCKS5_PROXY (the bus connects). A new setting goes wherever its reader takes it,
+// and always into the table.
 // A variable a release removed (removedSettings) refuses startup before anything else is read.
 // A retired setting warns without refusing the start (retiredSettings).
 //

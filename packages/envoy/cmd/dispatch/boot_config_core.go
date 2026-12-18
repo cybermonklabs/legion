@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -35,26 +36,27 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	boot := bootConfig{
-		DatabaseURL:          strings.TrimSpace(env.get("DATABASE_URL")),
-		ProjectOwnerFallback: strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
-		NewIssueLabel:        strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_LABEL")),
-		NewIssueSession:      strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_SESSION")),
-		SpecRoots:            specRootsSetting(env),
-		GitHubAPIBase:        strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")),
-		SignInIssuer:         strings.TrimSpace(env.get("DISPATCH_SIGNIN_ISSUER")),
-		SignInClientID:       strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_ID")),
-		SignInClientSecret:   strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_SECRET")),
-		SignInGroup:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
-		SignInDomain:         strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
-		NATSDisabled:         env.get("DISPATCH_NATS_DISABLED") == "1",
-		TestHooksEnabled:     env.get("DISPATCH_TEST_HOOKS") == "1",
-		WebDist:              env.get("DISPATCH_WEB_DIST"),
-		FileStoreBucket:      strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
-		DevSignInSharedKey:   env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
-		InsecureCookie:       env.get("DISPATCH_INSECURE_COOKIE") != "",
-		EnvoyToken:           env.get("ENVOY_TOKEN"),
-		EnvoyGoogleAudience:  strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
-		LegionStateTokenDir:  strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
+		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
+		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
+		NewIssueLabel:         strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_LABEL")),
+		NewIssueSession:       strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_SESSION")),
+		SpecRoots:             specRootsSetting(env),
+		GitHubAPIBase:         strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")),
+		SignInIssuer:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_ISSUER")),
+		SignInClientID:        strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_ID")),
+		SignInClientSecret:    strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_SECRET")),
+		SignInGroup:           strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
+		SignInDomain:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
+		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
+		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
+		WebDist:               env.get("DISPATCH_WEB_DIST"),
+		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
+		DevSignInSharedKey:    env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
+		InsecureCookie:        env.get("DISPATCH_INSECURE_COOKIE") != "",
+		EnvoyToken:            env.get("ENVOY_TOKEN"),
+		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
+		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
+		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
 	if boot.DatabaseURL == "" {
 		return bootConfig{}, errors.New("DATABASE_URL required")
@@ -74,13 +76,10 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 			return bootConfig{}, fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback))
 		}
 	}
-	var err error
-	if boot.EnvoyAccountTokenFile, _, err = filePathSetting(env, "ENVOY_ACCOUNT_TOKEN_FILE"); err != nil {
-		return bootConfig{}, err
-	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
+	var err error
 	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -312,6 +311,49 @@ func roleHolderWindows(env settingValues) (roles.Windows, error) {
 		return roles.Windows{}, err
 	}
 	return roles.Windows{Live: live, Horizon: horizon}, nil
+}
+
+// natsReplicasRule is the integer rule of the ENVOY_NATS_REPLICAS row: the copies a clustered
+// NATS keeps of a stream, at most bus.MaxReplicas.
+var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}
+
+// natsReplicas is ENVOY_NATS_REPLICAS as the server and redeliver-webhooks read it: unset, the one
+// copy a single NATS server keeps.
+func natsReplicas(env settingValues) (int, error) {
+	replicas, set, err := integerSetting(env, bus.ReplicasEnvVar)
+	switch {
+	case err != nil:
+		return 0, err
+	case !set:
+		return 1, nil
+	}
+	return int(replicas), nil
+}
+
+// resolveNATSCredential reads Dispatch's NATS credential settings once, through the table, into
+// the value each of its connections hands the bus (bus.WithCredential), so the bus reads none of
+// them from the environment. Where a service variable is set beside a seed variable, it names the
+// seed variable without opening its file, so the bus refuses the pair naming both.
+func resolveNATSCredential(env settingValues) (bus.Credential, error) {
+	var cred bus.Credential
+	cred.ServiceTokenFile = strings.TrimSpace(env.get(bus.ServiceTokenFileEnvVar))
+	cred.ServiceTokenFileSet = cred.ServiceTokenFile != ""
+	cred.ServiceGoogleAudience, cred.ServiceGoogleAudienceSet = env.lookup(bus.ServiceGoogleAudienceEnvVar)
+	if cred.ServiceTokenFileSet || cred.ServiceGoogleAudienceSet {
+		for _, name := range []string{bus.NkeySeedFileEnvVar, bus.NkeySeedEnvVar} {
+			if _, set := env.lookup(name); set {
+				cred.SeedSet, cred.SeedVariable = true, name
+				break
+			}
+		}
+		return cred, nil
+	}
+	var err error
+	if cred.Seed, cred.SeedVariable, err = fileSetting(env, bus.NkeySeedEnvVar); err != nil {
+		return bus.Credential{}, err
+	}
+	cred.SeedSet = cred.SeedVariable != ""
+	return cred, nil
 }
 
 // resolveListen says where the server serves. With DISPATCH_LISTEN_FD it is the inherited socket

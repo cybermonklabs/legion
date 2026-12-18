@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/envconf"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // QueueCaps is each repository's queue cap, by the repository's name as the window's repository
@@ -18,7 +18,7 @@ type QueueCaps map[string]int
 // ParseQueueCaps reads the caps' setting, raw: comma-separated `owner/name=<cap>` entries, each
 // owner/name trimmed and lowercased as repos, the window's repository list, names it, one of
 // repos and named once, and each cap a whole number of at least 1 in decimal digits alone
-// (envconf.Digits). A blank raw names no cap. Any other entry is refused, naming it.
+// (text.Digits). A blank raw names no cap. Any other entry is refused, naming it.
 func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -31,7 +31,7 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 			return nil, fmt.Errorf("entry %q: want owner/name=<cap>", entry)
 		}
 		repo := strings.ToLower(strings.TrimSpace(name))
-		limit, read := envconf.Digits(strings.TrimSpace(value))
+		limit, read := text.Digits(strings.TrimSpace(value))
 		switch {
 		case !read || limit < 1:
 			return nil, fmt.Errorf("entry %q: the cap must be a whole number of at least 1", entry)

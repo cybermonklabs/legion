@@ -158,11 +158,7 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	// embedder beside an Azure answerer reads all three. The three are the reader's own rows,
 	// in table order, which an empty environment leaves wholly missing, so no list here can
 	// drift from the one the resolvers walk.
-	emptySignIn, err := readAzureSignIn(envGetter(nil))
-	if err != nil {
-		t.Fatalf("readAzureSignIn(empty): %v", err)
-	}
-	for _, variable := range emptySignIn.missing {
+	for _, variable := range readAzureSignIn(envGetter(nil)).missing {
 		cases = append(cases,
 			refusal{variable + " with neither place azure", signInEnvironment(map[string]string{variable: "x"}),
 				[]string{variable + " set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group"}},

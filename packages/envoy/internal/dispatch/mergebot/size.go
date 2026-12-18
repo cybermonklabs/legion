@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/envconf"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // GroupSizes holds each repository's configured maximum group size N.
@@ -15,7 +15,7 @@ import (
 type GroupSizes map[string]int
 
 // ParseGroupSizes reads comma-separated owner/name=<N> entries. Names are trimmed,
-// lowercased, in repos and unique; N is decimal digits alone (envconf.Digits), from 1 through
+// lowercased, in repos and unique; N is decimal digits alone (text.Digits), from 1 through
 // PostgreSQL integer's maximum, 2147483647. Stage and land sizes are at most 64, the staging
 // worker's bound. A blank setting is allowed only when every repository's bot is off.
 func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error) {
@@ -29,7 +29,7 @@ func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error
 				return nil, fmt.Errorf("entry %q: want owner/name=<N>", entry)
 			}
 			repo := strings.ToLower(strings.TrimSpace(name))
-			n, read := envconf.Digits(strings.TrimSpace(value))
+			n, read := text.Digits(strings.TrimSpace(value))
 			mode := modes.Of(repo)
 			if (mode == ModeStage || mode == ModeLand) && (!read || n < 1 || n > 64) {
 				return nil, fmt.Errorf("%s is in %s mode: N must be a whole number from 1 through 64", repo, mode)

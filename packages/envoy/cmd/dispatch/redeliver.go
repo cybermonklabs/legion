@@ -191,7 +191,11 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID, nil)
+	var appID int64
+	if app != nil {
+		appID = app.ID
+	}
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, appID, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1

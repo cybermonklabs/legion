@@ -117,6 +117,14 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	return waitIntakes
 }
 
+// dispatchIntakeOptions are the options each delivery and Legion state intake connects with: the
+// settings table's lookup, the credential the boot read once, its name, the intake write deadline
+// and serverBus's.
+func dispatchIntakeOptions(boot bootConfig, env settingValues, name string) []bus.ConnectOption {
+	return serverClient(bus.WithEnvironment(env.lookup), bus.WithCredential(boot.NATSCredential), bus.WithName(name),
+		bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
+}
+
 // pullRequestCloser uses the same GitHub and Envoy clients as the API.
 func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {
 	if !boot.ClosePullRequests {

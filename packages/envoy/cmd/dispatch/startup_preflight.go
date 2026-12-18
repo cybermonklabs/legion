@@ -138,15 +138,19 @@ func (s appCredentialSource) String() string {
 
 // loadAppCredentials returns the App and where it came from. The environment (the DISPATCH_APP_*
 // rows of the settings table) wins over the file; either may be absent, which returns a nil App.
-// DISPATCH_APP_ID is read by the table's integer rule and handed to the App as that number.
+// The environment names the App when DISPATCH_APP_CLIENT_ID is set, and only then is
+// DISPATCH_APP_ID read, by the table's integer rule, and handed to the App as that number; where
+// app.json names the App, a value left in DISPATCH_APP_ID is not read and refuses no start.
 func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, appCredentialSource, error) {
-	appID, _, err := integerSetting(env, "DISPATCH_APP_ID")
-	if err != nil {
-		return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
-	}
-	if cfg, err := auth.LoadAppFromEnv(env.get, appID); err != nil {
-		return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
-	} else if cfg != nil {
+	if env.get("DISPATCH_APP_CLIENT_ID") != "" {
+		appID, _, err := integerSetting(env, "DISPATCH_APP_ID")
+		if err != nil {
+			return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+		}
+		cfg, err := auth.LoadAppFromEnv(env.get, appID)
+		if err != nil {
+			return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+		}
 		return cfg, appCredentialSource{}, nil
 	}
 	path := filepath.Join(dataDir, "app.json")

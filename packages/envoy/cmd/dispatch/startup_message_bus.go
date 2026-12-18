@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -132,12 +131,4 @@ func dispatchPublisherOptions(boot bootConfig, env settingValues) []bus.ConnectO
 // serverBus's and the credential the boot read once.
 func dispatchRelayOptions(boot bootConfig) []bus.DialOption {
 	return append(serverBus(), bus.WithCredential(boot.NATSCredential))
-}
-
-// dispatchIntakeOptions are the options each delivery and Legion state intake connects with: the
-// settings table's lookup, the credential the boot read once, its name, the intake write deadline
-// and serverBus's.
-func dispatchIntakeOptions(boot bootConfig, env settingValues, name string) []bus.ConnectOption {
-	return serverClient(bus.WithEnvironment(env.lookup), bus.WithCredential(boot.NATSCredential), bus.WithName(name),
-		bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
 }

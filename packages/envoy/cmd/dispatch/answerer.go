@@ -69,12 +69,8 @@ func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, e
 			return answererConfig{}, fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_CHAT_* settings are read only with DISPATCH_ANSWERER=azure", strings.Join(set, ", "), chosen)
 		}
 		if embedderPlace != embed.PlaceAzure && !modelGroupsReadSignIn(env) {
-			signIn, err := readAzureSignIn(env)
-			if err != nil {
-				return answererConfig{}, err
-			}
-			if len(signIn.set) > 0 {
-				return answererConfig{}, fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group", strings.Join(signIn.set, ", "))
+			if set := readAzureSignIn(env).set; len(set) > 0 {
+				return answererConfig{}, fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group", strings.Join(set, ", "))
 			}
 		}
 	}
@@ -133,10 +129,7 @@ func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 		return answererConfig{}, errors.New("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is azure: the deployment's tokens-per-minute quota")
 	}
 	cfg.TokensPerMinute = int(quota)
-	signIn, err := readAzureSignIn(env)
-	if err != nil {
-		return answererConfig{}, err
-	}
+	signIn := readAzureSignIn(env)
 	cfg.TenantID, cfg.ClientID, cfg.FederatedToken = signIn.TenantID, signIn.ClientID, signIn.TokenFile
 	switch {
 	case len(signIn.set) == 0:
@@ -156,11 +149,7 @@ func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 		return answererConfig{}, err
 	}
 	cfg.Endpoint = endpoint
-	tokenFile, _, err := filePathSetting(env, "DISPATCH_CHAT_TOKEN_FILE")
-	if err != nil {
-		return answererConfig{}, err
-	}
-	cfg.TokenFile = tokenFile
+	cfg.TokenFile = strings.TrimSpace(env.get("DISPATCH_CHAT_TOKEN_FILE"))
 	if cfg.TokenFile == "" {
 		return answererConfig{}, errors.New("DISPATCH_CHAT_TOKEN_FILE is required when DISPATCH_ANSWERER is endpoint: the file holding the bearer token every call presents")
 	}

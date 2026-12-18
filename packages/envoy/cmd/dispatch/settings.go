@@ -16,13 +16,12 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/envconf"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -112,7 +111,7 @@ func declareSettingGroup(group settingGroup) settingGroup {
 // but whitespace naming both variables and why (fileerr.Class), never the path or the content.
 //
 // One integer rule holds for every Integer row: integerSetting alone reads it, trimmed, as
-// decimal digits within the row's bounds (envconf.Digits), empty as unset, so a sign, a point or
+// decimal digits within the row's bounds (text.Digits), empty as unset, so a sign, a point or
 // any other character stops the start in one form, `NAME="<value>" (expected <the row's
 // words>)`. The one row that does not stop the start is DISPATCH_REVIEWER_APP_ID, the former name
 // of the verdict App, which warns and matches no App instead (verdictAppID).
@@ -267,57 +266,33 @@ func (values settingValues) get(name string) string {
 }
 
 // fileSetting resolves a File row's value: the trimmed contents of the file name+"_FILE" names,
-// ahead of name's own trimmed value. It answers the value, the variable it came from (name+"_FILE"
-// or name) and whether either was set. A set variable that holds nothing but whitespace is refused
-// as the table's blank rule refuses it, and a set pointer naming a file that cannot be read or
-// holds nothing but whitespace is refused naming both variables and why (fileerr.Class), never the
-// path, which can be a credential pasted where it goes, and never with a fallback to the bare
-// variable.
-func fileSetting(env settingValues, name string) (value, variable string, set bool, err error) {
+// ahead of name's own trimmed value. It answers the value and the variable it came from
+// (name+"_FILE" or name), and "" for both where neither is set; refuseBlankFileSettings has
+// refused either one set to nothing but whitespace before any mode reads it. A pointer naming a
+// file that cannot be read or holds nothing but whitespace is refused naming both variables and
+// why (fileerr.Class), never the path, which can be a credential pasted where it goes, and never
+// with a fallback to the bare variable.
+func fileSetting(env settingValues, name string) (value, variable string, err error) {
 	fileVariable := name + "_FILE"
-	if raw, ok := env.lookup(fileVariable); ok {
-		path := strings.TrimSpace(raw)
-		if path == "" {
-			return "", "", false, fmt.Errorf("%s is set but empty", fileVariable)
-		}
+	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", "", false, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, fileerr.Class(err), name)
+			return "", "", fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, fileerr.Class(err), name)
 		}
-		trimmed := strings.TrimSpace(string(data))
-		if trimmed == "" {
-			return "", "", false, fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)
+		if value = strings.TrimSpace(string(data)); value == "" {
+			return "", "", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)
 		}
-		return trimmed, fileVariable, true, nil
+		return value, fileVariable, nil
 	}
-	if raw, ok := env.lookup(name); ok {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			return "", "", false, fmt.Errorf("%s is set but empty", name)
-		}
-		return trimmed, name, true, nil
+	if value = strings.TrimSpace(env.get(name)); value == "" {
+		return "", "", nil
 	}
-	return "", "", false, nil
-}
-
-// filePathSetting reads a row whose name ends in _FILE and whose file its reader opens on each
-// use, so a rotated token needs no restart: unset answers ("", false, nil), a value of nothing but
-// whitespace is refused as the table's blank rule refuses it, and any other value answers trimmed.
-func filePathSetting(env settingValues, name string) (string, bool, error) {
-	raw, set := env.lookup(name)
-	if !set {
-		return "", false, nil
-	}
-	path := strings.TrimSpace(raw)
-	if path == "" {
-		return "", false, fmt.Errorf("%s is set but empty", name)
-	}
-	return path, true, nil
+	return value, name, nil
 }
 
 // integerSetting reads name, an integer row of the table, by the table's integer rule (settings).
 // Whitespace at either end is trimmed, and an empty value is unset: it answers (0, false, nil),
-// which leaves the caller the row's default. Any other value is read by envconf.Digits and must
+// which leaves the caller the row's default. Any other value is read by text.Digits and must
 // lie within the row's bounds, or it is refused in one form, `NAME="<value>" (expected <the row's
 // words>)`. A name whose row has no integer rule panics, as settingValues.lookup panics for a name
 // the table does not list: a reader of the wrong row is a bug the settings tests catch, never a
@@ -329,7 +304,7 @@ func integerSetting(env settingValues, name string) (int64, bool, error) {
 	if value == "" {
 		return 0, false, nil
 	}
-	if n, ok := envconf.Digits(value); ok && n >= rule.Min && n <= rule.Max {
+	if n, ok := text.Digits(value); ok && n >= rule.Min && n <= rule.Max {
 		return n, true, nil
 	}
 	return 0, false, fmt.Errorf("%s=%q (expected %s)", name, value, rule.Expected)
@@ -348,47 +323,6 @@ func integerRuleOf(name string) *integerRule {
 		break
 	}
 	panic(fmt.Sprintf("envoy-dispatch reads %s as an integer, which its settings table (cmd/dispatch/settings_*.go) does not list as an integer row", name))
-}
-
-// natsReplicas is ENVOY_NATS_REPLICAS as the server and redeliver-webhooks read it: unset, the one
-// copy a single NATS server keeps.
-func natsReplicas(env settingValues) (int, error) {
-	replicas, set, err := integerSetting(env, bus.ReplicasEnvVar)
-	switch {
-	case err != nil:
-		return 0, err
-	case !set:
-		return 1, nil
-	}
-	return int(replicas), nil
-}
-
-// resolveNATSCredential reads Dispatch's NATS credential settings once, through the table, into
-// the value each of its connections hands the bus (bus.WithCredential), so the bus reads none of
-// them from the environment. Where a service variable is set beside a seed variable, it names the
-// seed variable without opening its file, so the bus refuses the pair naming both.
-func resolveNATSCredential(env settingValues) (bus.Credential, error) {
-	var cred bus.Credential
-	var err error
-	cred.ServiceTokenFile, cred.ServiceTokenFileSet, err = filePathSetting(env, bus.ServiceTokenFileEnvVar)
-	if err != nil {
-		return bus.Credential{}, err
-	}
-	cred.ServiceGoogleAudience, cred.ServiceGoogleAudienceSet = env.lookup(bus.ServiceGoogleAudienceEnvVar)
-	if cred.ServiceTokenFileSet || cred.ServiceGoogleAudienceSet {
-		for _, name := range []string{bus.NkeySeedFileEnvVar, bus.NkeySeedEnvVar} {
-			if _, set := env.lookup(name); set {
-				cred.SeedSet, cred.SeedVariable = true, name
-				break
-			}
-		}
-		return cred, nil
-	}
-	cred.Seed, cred.SeedVariable, cred.SeedSet, err = fileSetting(env, bus.NkeySeedEnvVar)
-	if err != nil {
-		return bus.Credential{}, err
-	}
-	return cred, nil
 }
 
 // settingEntry is a row as `envoy-dispatch settings` prints it. Default and File are null when the
@@ -486,12 +420,16 @@ func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes)
 }
 
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
-// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
-// unset, no approval check, so every repository is in review mode, and a refused pair refuses the
-// start, naming the settings.
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, the App id by the table's integer
+// rule, with repos, DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it
+// (mergewindow.ParseApprovalCheck): both unset, no approval check, so every repository is in
+// review mode, and a refused pair refuses the start, naming the settings.
 func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, err
+	}
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID, repos)
 	if err != nil {
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}

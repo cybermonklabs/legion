@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/envconf"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -482,16 +482,11 @@ func resolveModelGroup(env settingValues, prefix, whose, testModelURL string) (m
 			prefix, redact.URL(group.Endpoint), whose)
 	}
 	if group.Kind == modelKindAnthropic {
-		if group.KeyFile, _, err = filePathSetting(env, prefix+"KEY_FILE"); err != nil {
-			return modelGroup{}, err
-		}
+		group.KeyFile = value("KEY_FILE")
 		return group, nil
 	}
 	group.Scope = cmp.Or(value("SCOPE"), embed.DefaultEntraScope)
-	signIn, err := readAzureSignIn(env)
-	if err != nil {
-		return modelGroup{}, err
-	}
+	signIn := readAzureSignIn(env)
 	group.TenantID, group.ClientID, group.FederatedToken = signIn.TenantID, signIn.ClientID, signIn.TokenFile
 	switch {
 	case len(signIn.set) == 0:
@@ -607,7 +602,7 @@ func resolveTestModelKind(env settingValues, prefix, kind, testModelURL string) 
 const deploymentQuotasSetting = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"
 
 // deploymentQuotas reads DISPATCH_MODEL_DEPLOYMENT_QUOTAS: a comma list of name=tokens_per_minute,
-// each name once, each quota a positive integer in decimal digits alone (envconf.Digits). Unset,
+// each name once, each quota a positive integer in decimal digits alone (text.Digits). Unset,
 // it is nil.
 func deploymentQuotas(env settingValues) (map[string]int, error) {
 	raw := strings.TrimSpace(env.get(deploymentQuotasSetting))
@@ -622,7 +617,7 @@ func deploymentQuotas(env settingValues) (map[string]int, error) {
 		}
 		deployment, tokens, found := strings.Cut(entry, "=")
 		deployment, tokens = strings.TrimSpace(deployment), strings.TrimSpace(tokens)
-		quota, read := envconf.Digits(tokens)
+		quota, read := text.Digits(tokens)
 		if !found || deployment == "" || !read || quota < 1 {
 			return nil, fmt.Errorf("%s names %q (expected a comma list of name=tokens_per_minute, each a deployment's name and its quota, a positive integer)", deploymentQuotasSetting, entry)
 		}

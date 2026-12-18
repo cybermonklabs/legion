@@ -178,10 +178,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 			return bootConfig{}, err
 		}
 		boot.AgentSecretsURL = agentSecretsURL
-		var err error
-		if boot.AgentSecretsTokenFile, _, err = filePathSetting(env, dispatchcipher.TokenFileSetting); err != nil {
-			return bootConfig{}, err
-		}
+		boot.AgentSecretsTokenFile = strings.TrimSpace(env.get(dispatchcipher.TokenFileSetting))
 		if boot.AgentSecretsTokenFile == "" {
 			return bootConfig{}, errors.New(dispatchcipher.TokenFileSetting + " is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token")
 		}
