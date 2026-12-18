@@ -40,25 +40,36 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 	return response.Code == status && refusal.Code == name && (message == "" || refusal.Error == message)
 }
 
-// sightWalkWant is what one viewer, at a browser, is to meet on one row: the gate's refusal, or
-// the gate passing it on to what lies behind. A row that admits a bearer alone is passed on to,
-// since the row refuses a browser whatever row its path names. A row whose path names HIDDEN's
-// session is held to the content rule of a session's files (access.PartyClause), which the
-// fixture's session, tied to no person, meets for no viewer while HIDDEN is private, and for no
-// restricted member at all.
+// sightWalkWant is what one viewer, at a browser, is to meet on one row whose caller rule admits a
+// person at a browser: the gate's refusal, or the gate passing it on to what lies behind. A row
+// whose path names HIDDEN's session is held to the content rule of a session's files
+// (access.PartyClause), which the fixture's session, tied to no person, meets for no viewer while
+// HIDDEN is private, and for no restricted member at all.
 func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bool) {
 	switch route.Sight {
 	case sightPath:
 		if route.ProjectOf == projectPathSession {
 			return hiddenPrivate || login == sightRestricted
 		}
-		return route.Caller.Kind != callerBearer && login != sightControl && (hiddenPrivate || login == sightRestricted)
+		return login != sightControl && (hiddenPrivate || login == sightRestricted)
 	case sightUntilPrivate:
 		// The gate admits every full member, whatever is private, and refuses a restricted member
 		// alone, so a full member meets what lies behind it, which holds what its own reads hold.
 		return login == sightRestricted
 	case sightOpenOnly:
 		return login == sightRestricted
+	}
+	return false
+}
+
+// refusesEveryBrowser is whether the early part of a caller rule refuses every person at a browser
+// with the rule's own code (gateCallerRule): a bearer's, a Legion daemon's, and the project
+// repositories' reader's. The caller gate stands in front of the sight gate, so on such a row no
+// viewer at a browser reaches the sight gate, and a hidden row and a missing one get that refusal.
+func refusesEveryBrowser(rule callerRule) bool {
+	switch rule.Kind {
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader:
+		return true
 	}
 	return false
 }
@@ -72,7 +83,9 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 // (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
 // of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
 // be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
-// meeting no refusal of the gate. Each pass's count is held to the rows the server mounts.
+// meeting no refusal of the gate. A row whose caller rule refuses every person at a browser answers
+// each viewer that refusal, and no handler, before the sight gate reads its row
+// (refusesEveryBrowser). Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -110,6 +123,13 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
+					if refusesEveryBrowser(route.Caller) {
+						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.Refusal) {
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.Refusal)
+						}
+						continue
+					}
 					refused := sightWalkWant(route, login, hiddenPrivate)
 					switch {
 					case refused && short && route.Sight == sightPath:

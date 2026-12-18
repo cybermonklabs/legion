@@ -187,7 +187,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	serviceAccount := func(subject string) resolvedCaller {
 		return resolvedCaller{actor: model.Actor{Service: new(subject), Credential: &model.Credential{ServiceAccount: true}}}
 	}
-	daemonBody := `{"actor":{"kind":"session","id":"legion-daemon:INFRA"}}`
+	daemonBody := `{"actor":{"kind":"session","id":"legion-daemon:ACME"}}`
 	const listedReader = "system:serviceaccount:broker:broker"
 	strangerBody := `{"actor":{"kind":"session","id":"someone-else"}}`
 
@@ -231,14 +231,14 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a person at a browser", caller: person, admitted: true},
 		}},
 		{"PUT /api/v1/issues/{key}/steps/{id}", []callerCase{
-			{why: "a person at a browser", caller: person, path: map[string]string{"key": "INFRA-1"}, body: daemonBody, refusal: apicode.StepWriter},
-			{why: "a personal token that holds person", caller: personToken, path: map[string]string{"key": "INFRA-1"}, body: daemonBody, refusal: apicode.StepWriter},
-			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "INFRA-1"}, body: strangerBody, refusal: apicode.StepWriter},
-			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "INFRA-1"}, body: daemonBody, admitted: true},
+			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME-1"}, body: daemonBody, refusal: apicode.StepWriter},
+			{why: "a personal token that holds person", caller: personToken, path: map[string]string{"key": "ACME-1"}, body: daemonBody, refusal: apicode.StepWriter},
+			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.StepWriter},
+			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
 		}},
 		{"PUT /api/v1/issues/{key}/role-holders", []callerCase{
-			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "INFRA-1"}, body: strangerBody, refusal: apicode.RoleHolderForbidden},
-			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "INFRA-1"}, body: daemonBody, admitted: true},
+			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.RoleHolderForbidden},
+			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
 		}},
 		{"POST /api/v1/projects/{key}/results", []callerCase{
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.ResultsScopeRequired},

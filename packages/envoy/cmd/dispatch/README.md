@@ -358,7 +358,8 @@ The sight gate holds every route, read or write, to what its caller sees (`inter
 Every route states a sight class, and the server refuses to start with a route that states none.
 It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
 Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
-`GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
+The route's caller gate stands in front of the sight gate: a caller the route's caller rule refuses gets that refusal whatever row its path names, a restricted member's and a member's who does not see that row among them.
+`GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached, at its caller gate, which reads the sign-in once for the sight gate and the document check behind it.
 A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
 The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read, a store error or a timeout among the causes, with that failure, never falling back to the list.
 The project check and every hold of its handler that names another row take that one read, the holds seeing the project the token lists beside it, so such a write is told no more of another project's row its person does not see than of a row nobody holds.
@@ -369,7 +370,7 @@ A deployment that holds no private project and no restricted member answers ever
   For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
   So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
   A check result is also held to the project of the issue its check belongs to.
-  A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
+  A route whose caller rule refuses a person at a browser (a bearer's, a Legion daemon's, the project repositories' reader's) refuses one at its caller gate, before the sight gate, whatever row its path names.
 
 - `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
 
