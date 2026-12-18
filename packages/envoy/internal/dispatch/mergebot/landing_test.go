@@ -283,7 +283,7 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	var stacks [][]int
 	if len(layers) > 1 {
 		for i := range r.group.Members {
-			if i > 0 && slices.Contains(layers, r.group.Members[i].Number) {
+			if i > 0 && slices.Contains(layers, r.group.Members[i].Number) && slices.Contains(layers, r.group.Members[i-1].Number) {
 				r.group.Members[i].Lower = r.group.Members[i-1].Number
 			}
 		}
@@ -299,12 +299,17 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	}
 	g := wireLandingGitHub(r, stacks...)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	// The step that passes the staging goes on to land it; it lands nothing without the lease, so
+	// each test starts from a passed staging whose landing has not begun.
+	lease := r.b.WindowLease
+	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 	r.step(t)
+	r.b.WindowLease = lease
 	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
 		t.Fatalf("staging verdict = %s", got)
 	}
 	if len(g.calls) != 0 {
-		t.Fatalf("the bot wrote to GitHub in the step its staging passed: %v", g.calls)
+		t.Fatalf("the bot wrote to GitHub without the window lease: %v", g.calls)
 	}
 	return r, g
 }
