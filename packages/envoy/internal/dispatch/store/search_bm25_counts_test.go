@@ -485,13 +485,14 @@ func TestBM25TokenizesOncePerTextWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	// The trigger runs with search_path pg_catalog, so the stand-in names each function by schema.
 	if _, err := tx.Exec(ctx, `create temporary table bm25_tokenize_calls (n integer);
-		alter function search_items_bm25_terms_of(text) rename to search_items_bm25_terms_of_original;
-		create function search_items_bm25_terms_of(t text, out lexemes text[], out counts int[], out length int)
+		alter function public.search_items_bm25_terms_of(text) rename to search_items_bm25_terms_of_original;
+		create function public.search_items_bm25_terms_of(t text, out lexemes text[], out counts int[], out length int)
 		returns record language plpgsql volatile as $$
 		begin
 		  insert into pg_temp.bm25_tokenize_calls values (1);
-		  select x.lexemes, x.counts, x.length into lexemes, counts, length from search_items_bm25_terms_of_original(t) x;
+		  select x.lexemes, x.counts, x.length into lexemes, counts, length from public.search_items_bm25_terms_of_original(t) x;
 		end $$`); err != nil {
 		t.Fatal(err)
 	}
