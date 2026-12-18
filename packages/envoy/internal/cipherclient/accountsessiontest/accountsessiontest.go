@@ -555,12 +555,12 @@ func (r *Rig) serveProxy(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || buffered.Flush() != nil {
 		return
 	}
 	tlsConn := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{r.leaf(host)}, MinVersion: tls.VersionTLS12})
-	defer tlsConn.Close()
+	defer func() { _ = tlsConn.Close() }()
 	reader := bufio.NewReader(tlsConn)
 	for {
 		inner, err := http.ReadRequest(reader)

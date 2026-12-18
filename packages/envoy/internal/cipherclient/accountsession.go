@@ -449,7 +449,7 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), broker.Cause(err))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: read the answer: %w", method, broker.Call(target), broker.Cause(err))

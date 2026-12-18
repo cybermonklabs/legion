@@ -25,7 +25,7 @@ func TestTheClientKeepsTheProxyPasswordOutOfItsErrors(t *testing.T) {
 		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
 			w.WriteHeader(http.StatusBadGateway)
-			fmt.Fprintf(w, "%s%s refused %s", strings.Repeat("x", padding), password, body)
+			_, _ = fmt.Fprintf(w, "%s%s refused %s", strings.Repeat("x", padding), password, body)
 		}))
 		t.Cleanup(worker.Close)
 		client := conflicts.NewClient(worker.URL, worker.Client())

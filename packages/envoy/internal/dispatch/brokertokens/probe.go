@@ -60,7 +60,7 @@ func readRepository(ctx context.Context, client *http.Client, apiBase, repo, tok
 	if err != nil {
 		return fmt.Errorf("GET %s through the airlock proxy: %w", redact.URL(target), redact.Cause(err, apiBase))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s through the airlock proxy answered HTTP %d", redact.URL(target), resp.StatusCode)
