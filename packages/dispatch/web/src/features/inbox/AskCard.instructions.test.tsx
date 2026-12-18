@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -73,6 +73,8 @@ test("Shift+R opens the instructions box above the question, and Enter sends the
       ])
     );
     expect(instructionsBox()).toBeNull();
+    // The send gives the focus back to the card's Rewrite control, the menu that holds Rewrite.
+    expect(card().getByRole("button", { name: "More actions" })).toHaveFocus();
     expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
   } finally {
     view.unmount();
@@ -227,5 +229,39 @@ test("while a rewrite runs, Rewrite with instructions… is refused and Shift+R 
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
+  }
+});
+
+// A press that finds another run holding the ask starts none, and Dispatch answers with that run,
+// which follows other instructions or none: the box opens again with the person's own words and
+// says a rewrite is running, so the words are neither lost nor taken as sent.
+test("a press that finds another run going keeps the box and its words, and says a rewrite is running", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk();
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
+    ...startedRun(ask),
+    started: false,
+  });
+  const { view } = renderCard(keyedCard(ask));
+  try {
+    act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
+    await card().findByRole("textbox", { name: "Rewrite with instructions" });
+    await user.keyboard("Use plainer words.{Enter}");
+    await waitFor(() =>
+      expect(rewriteAsk.mock.calls).toEqual([[ask.id, keyedAttempt, "Use plainer words."]])
+    );
+    const field = await card().findByRole("textbox", { name: "Rewrite with instructions" });
+    expect(field).toHaveValue("Use plainer words.");
+    const box = view.container.querySelector<HTMLElement>("[data-rewrite-instructions]");
+    if (box === null) throw new Error("no box drawn");
+    expect(within(box).getByRole("status").textContent).toBe("A rewrite is running");
+    await user.keyboard("{Enter}");
+    expect(rewriteAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
   }
 });

@@ -27,7 +27,7 @@ import {
   surfaceMutedBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
+import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
 /** The most characters instructions hold, as the rewrite route counts them: code points of the
  *  text trimmed at both ends. */
@@ -55,18 +55,25 @@ const ON_PAGE = {
  * whose Enter sends what it holds and whose Shift+Enter adds a line, and the ready choices, each
  * of which sends its own instructions at once. Escape, or the focus leaving the box, closes it,
  * and the host keeps what the field holds for the next opening. `selectAll` selects the text the
- * box opens with, as a failed run's instructions are offered back to change.
+ * box opens with, as a failed run's instructions are offered back to change. While another run
+ * holds the ask (`running`) the box says so and sends nothing. Escape and a send give the focus
+ * back to the card's Rewrite control (`returnFocus`) before the box closes, so the person goes
+ * on from the card; the focus leaving the box keeps where it went.
  */
 export function RewriteInstructionsBox({
   onClose,
   onSend,
   onTextChange,
+  returnFocus,
+  running,
   selectAll,
   text,
 }: {
   onClose: () => void;
   onSend: (instructions: string) => void;
   onTextChange: (text: string) => void;
+  returnFocus: () => void;
+  running: boolean;
   selectAll: boolean;
   text: string;
 }): ReactNode {
@@ -88,11 +95,17 @@ export function RewriteInstructionsBox({
   }, []);
   const length = [...text.trim()].length;
   const send = (instructions: string) => {
+    if (running) return;
     const words = instructions.trim();
     if (words === "") setRefusal(REWRITE_INSTRUCTIONS_WORDS.empty);
     else if ([...words].length > INSTRUCTIONS_MAX) setRefusal(REWRITE_INSTRUCTIONS_WORDS.too_long);
-    else onSend(words);
+    else {
+      returnFocus();
+      onSend(words);
+    }
   };
+  // What the box says under its choices: that a run holds the ask, or why it sent nothing.
+  const notice = running ? ASK_MENU_WORDS.rewrite_refused : refusal;
   // Escape and Enter are the box's alone: neither reaches the card, the drawer or the page. An
   // input method's Enter or Escape (`inputMethodKey`) is the input method's.
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -100,6 +113,7 @@ export function RewriteInstructionsBox({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      returnFocus();
       onClose();
     } else if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
@@ -130,7 +144,7 @@ export function RewriteInstructionsBox({
       {/* Instructions are the model's to follow and are sent to nobody, so this box takes no
           reference picker: `rewrite-instructions` in `DISPATCH_WRITING_BOXES` says why. */}
       <textarea
-        aria-describedby={refusal === null ? undefined : `${id}-refusal`}
+        aria-describedby={notice === null ? undefined : `${id}-refusal`}
         className={`block max-h-[40vh] min-h-11 w-full resize-none rounded-lg border px-3 py-2 text-sm font-normal outline-none field-sizing-content ${tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field}`}
         data-rewrite-instructions-field=""
         id={`${id}-field`}
@@ -161,14 +175,15 @@ export function RewriteInstructionsBox({
           </span>
         ) : null}
       </div>
-      {refusal === null ? null : (
+      {notice === null ? null : (
         <p
-          className={`text-xs ${tooltips ? dangerText : ON_PAGE.failed}`}
-          data-rewrite-instructions-refusal=""
+          className={`text-xs ${running ? muted : tooltips ? dangerText : ON_PAGE.failed}`}
+          data-rewrite-instructions-refusal={running ? undefined : ""}
+          data-rewrite-instructions-running={running ? "" : undefined}
           id={`${id}-refusal`}
           role="status"
         >
-          {refusal}
+          {notice}
         </p>
       )}
     </div>
