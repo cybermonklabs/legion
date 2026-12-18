@@ -230,6 +230,9 @@ type Reconciler struct {
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
 	passClock clock.Clock
+	// unreadPerPass is the most heads one pass takes up (perPass), UnreadPerPass where it is zero,
+	// which it is in every Reconciler but a test's that reads what lies past a pass's page.
+	unreadPerPass int
 
 	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
 	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
@@ -409,6 +412,14 @@ func (r *Reconciler) deadlineClock() clock.Clock {
 		return r.passClock
 	}
 	return clock.Real()
+}
+
+// perPass is the most heads one pass takes up: UnreadPerPass, or a test's unreadPerPass.
+func (r *Reconciler) perPass() int {
+	if r.unreadPerPass > 0 {
+		return r.unreadPerPass
+	}
+	return UnreadPerPass
 }
 
 // period is the period of the loop the pass runs in, the interval it runs the pass on:

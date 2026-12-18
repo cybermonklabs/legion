@@ -44,6 +44,14 @@ func (startup *startupState) startStoreLoops() {
 			documentService.CloseDocumentSockets()
 		},
 	}).Run(store.WithTransactionTracking(ctx))
+	// The database sampler: every process reads, every minute on the shared pool, the cluster's next
+	// transaction id, the frozen id's age, the WAL position and the CI reconcile's last read of the
+	// heads it owes a CI read, and serves them on /metrics (store.DBSampler); it stops with ctx.
+	sampleInterval := store.DBSampleInterval
+	if boot.DBSampleInterval > 0 {
+		sampleInterval = boot.DBSampleInterval
+	}
+	go store.NewDBSampler(database.Pool, startup.met, sampleInterval).Run(ctx)
 	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
 	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
 	// functions set it from the deploy on, and this labels the rows stored before it, in

@@ -1,0 +1,22 @@
+# The transaction ids the Postgres cluster under Dispatch used in the hour that ends at each
+# evaluation, from envoy_dispatch_db_xid_next, which every Dispatch process serves from its own
+# read of pg_current_xact_id() (store.DBSampler). Every process reads the same cluster-wide counter,
+# so each boundary's reading is the max over the processes before the subtraction, never their sum,
+# and the processes that read the hour's start need not be those that read its end (a rollout
+# replaces them). A subtraction of the two readings counts every id of the hour, where delta(...[1h])
+# leaves out the sample at its left end and extrapolates from the rest.
+#
+# The window's ends are the read times behind those readings, each taken from the same process's
+# sample as its boundary's largest id: one process can be assigned the larger id and read its clock
+# earlier than another, so a max of the read times alone can name a read the count does not stand on.
+#
+# xid-per-hour.test.yaml tests these rules with `promtool test rules`.
+groups:
+  - name: dispatch-xid-per-hour
+    rules:
+      - record: dispatch:xid_per_hour
+        expr: max(envoy_dispatch_db_xid_next) - max(envoy_dispatch_db_xid_next offset 1h)
+      - record: dispatch:xid_window_end_seconds
+        expr: max(envoy_dispatch_db_sampled_at_seconds and on(pod) topk(1, envoy_dispatch_db_xid_next))
+      - record: dispatch:xid_window_start_seconds
+        expr: max(envoy_dispatch_db_sampled_at_seconds offset 1h and on(pod) topk(1, envoy_dispatch_db_xid_next offset 1h))

@@ -210,6 +210,10 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	if running.Instance != instance {
 		t.Errorf("the row names instance %q, want this process's %q", running.Instance, instance)
 	}
+	// The pass has read what it owes a CI read by now, and writes it with its end alone.
+	if row := newestPassRow(h, instance); row.readAt != nil || row.oldest != nil || row.undated != nil {
+		t.Errorf("a running pass's row reads %s, want all three owed columns null until it ends", row)
+	}
 
 	// The pass ends on its own bound, and the same row then says so.
 	h.endBound()
@@ -217,6 +221,9 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	ended := passOf(t, recent(t, h.pool), id)
 	if ended.State != outcomeDeadline {
 		t.Fatalf("the pass ended %q, want %q: %+v", ended.State, outcomeDeadline, ended)
+	}
+	if row := newestPassRow(h, instance); row.readAt == nil || row.oldest == nil || !row.oldest.Equal(longAgo) || row.undated == nil || *row.undated != 0 {
+		t.Errorf("the ended pass's row reads %s, want its read recorded with the one head's event, %s, and no undated head", row, longAgo.Format(time.RFC3339))
 	}
 }
 
