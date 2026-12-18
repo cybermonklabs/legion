@@ -63,6 +63,10 @@ const (
 	// KeepCommentFirstLine: a comment's first line, byte for byte, where the comment has more
 	// than one line and that line has 12 words or fewer.
 	KeepCommentFirstLine Keep = "comment_first_line"
+	// KeepRecordFacts: no fact that the record does not hold, for every kind. Preserve cannot
+	// weigh it, and the prompt holds the model to it; a reply to the reader's instructions names
+	// it where an instruction asked for such a fact and the rewrite kept to the record (keptRules).
+	KeepRecordFacts Keep = "record_facts"
 )
 
 // Sentence is the rule as a person reads it where it stopped the Rewrite they gave instructions,
@@ -97,6 +101,8 @@ func (k Keep) Sentence() string {
 		return "A rewrite keeps each option line of a decision block that holds more than plain text."
 	case KeepCommentFirstLine:
 		return fmt.Sprintf("A rewrite keeps a comment's first line of %d words or fewer.", firstLineWords)
+	case KeepRecordFacts:
+		return "A rewrite adds no fact that the record does not hold."
 	}
 	return ""
 }
@@ -118,11 +124,18 @@ func KeepsOf(kind Kind) []Keep {
 	return keeps
 }
 
-// keptOf is the rules of a text of kind that names names, each once, in Keep's order; a name of
-// no rule of the kind is dropped, and no such name is nil.
+// keptRules are the rules a reply to the reader's instructions names where an instruction asked
+// the rewrite to break one and it kept it: the rules Preserve weighs for a text of kind (KeepsOf),
+// then KeepRecordFacts, which no check weighs.
+func keptRules(kind Kind) []Keep {
+	return append(KeepsOf(kind), KeepRecordFacts)
+}
+
+// keptOf is the rules of a text of kind that names names, each once, in keptRules' order; a name
+// of no such rule is dropped, and no such name is nil.
 func keptOf(kind Kind, names []string) []Keep {
 	var kept []Keep
-	for _, keep := range KeepsOf(kind) {
+	for _, keep := range keptRules(kind) {
 		if slices.Contains(names, string(keep)) {
 			kept = append(kept, keep)
 		}

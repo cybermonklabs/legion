@@ -111,13 +111,14 @@ func keptReply(t *testing.T, kept []string) string {
 	return asJSON(t, map[string]any{"body": text.Body, "options": text.Options, "multiple": text.Multiple, "kept": kept})
 }
 
-// A rewrite with instructions names the rules of what a rewrite keeps that an instruction asked
-// it to change and it kept, in Keep's order; its reply schema asks for them, and holds them to
-// the names of the rules of its text's kind. keptOf drops a name of no such rule and a repeat. A
-// rewrite with no instructions has the reply schema of the text alone and names no rule.
+// A rewrite with instructions names the rules that an instruction asked it to break and it kept,
+// in keptRules' order: the rules of what a rewrite keeps of its text's kind, then the rule that it
+// adds no fact the record does not hold, which no check weighs; its reply schema asks for them,
+// and holds them to those names. keptOf drops a name of no such rule and a repeat. A rewrite with
+// no instructions has the reply schema of the text alone and names no rule.
 func TestARewriteNamesTheRulesItKeptAgainstAnInstruction(t *testing.T) {
-	named := []string{"no_such_rule", "comment_first_line", "first_line", "option_labels", "first_line"}
-	if got, want := keptOf(KindAsk, named), []Keep{KeepOptionLabels, KeepFirstLine}; !slices.Equal(got, want) {
+	named := []string{"record_facts", "no_such_rule", "comment_first_line", "first_line", "option_labels", "first_line"}
+	if got, want := keptOf(KindAsk, named), []Keep{KeepOptionLabels, KeepFirstLine, KeepRecordFacts}; !slices.Equal(got, want) {
 		t.Fatalf("keptOf an ask's names %v = %v, want %v", named, got, want)
 	}
 	stand := modeltest.New(t,
