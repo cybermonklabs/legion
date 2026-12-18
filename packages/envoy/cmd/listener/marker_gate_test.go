@@ -48,7 +48,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			ctx := context.Background()
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 			client, err := bus.ConnectOwningStream([]string{uri})
@@ -65,7 +65,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			}
 			durable := bus.ListenerDurable("marker-gate-" + id.New())
 			handler := func(msg *natsgo.Msg) { _ = msg.Ack() }
-			sub, err := startListenerSubscription(client, durable, handler)
+			sub, err := startListenerSubscription(t.Context(), client, durable, handler)
 			if err != nil {
 				t.Fatalf("the start's bind after the marker read: %v", err)
 			}
@@ -89,7 +89,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 
 			var refusedUnread bool
 			for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-				sub, err := startListenerSubscription(client, durable, handler)
+				sub, err := startListenerSubscription(t.Context(), client, durable, handler)
 				refusedUnread = refusedUnread || errors.Is(err, bus.ErrMarkerUnread)
 				if err == nil {
 					_ = sub.Unsubscribe()
@@ -150,7 +150,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, nil); err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		_, err := store.State(context.Background())
@@ -181,7 +181,7 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
 	state, err := store.State(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -833,9 +833,10 @@ type Issue struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment, which no
-	// phase names, so the phase alone does not say who works the issue. Absent at every other
-	// phase, whose role the phase names (phase.RoleFor).
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
+	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
+	// Absent at every other phase, whose role is Legion's own step's there: each running task's
+	// TaskView.PhaseEntryRole names it.
 	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
@@ -900,10 +901,13 @@ type Issue struct {
 	// reason, and the view shows it again once the tree is re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
-	// issue that is not held. Unlike HoldReason it is shown whatever the issue's tree is doing:
-	// the reason is a decision someone must act on, which a lingering tree has none of, while the
-	// phase is a fact of the record that costs one word, so a reader of this body is held to the
-	// simple rule that every issue at `phase: held` names the phase that stopped.
+	// issue that is not held and for a hold whose origin the record does not know: a hold an
+	// earlier release left with no phase, which the step-run upgrade keeps unknown
+	// (record.PlanTask.HoldOriginUnknown) rather than naming a phase for it. Unlike HoldReason it is
+	// shown whatever the issue's tree is doing: the reason is a decision someone must act on, which a
+	// lingering tree has none of, while the phase is a fact of the record that costs one word, so a
+	// reader of this body is held to the simple rule that every issue at `phase: held` names the
+	// phase that stopped wherever the record knows it.
 	HeldFrom string `json:"heldFrom,omitempty"`
 	// LingerUntil is when the linger of a tree whose work finished runs out
 	// (record.Issue.LingerUntil), and is absent for every issue that is not a lingering root:
@@ -990,9 +994,11 @@ type Issue struct {
 	Check *CheckView `json:"check,omitempty"`
 	// ProductionChecks lists all open checks, oldest first.
 	ProductionChecks []CheckView `json:"productionChecks,omitempty"`
-	// MergeWait is what the review round of the newest open pull request of the issue's set, else
-	// of its merge, waits on from GitHub, present only while it waits on GitHub's merge state for
-	// that pull request's head and absent for every other round (MergeWaitView).
+	// MergeWait is what the issue's review round waits on from GitHub, present only while it waits
+	// on GitHub's merge state for the head of a pull request and absent for every other round
+	// (MergeWaitView): for an issue with plan rows, the wait of its merging task on that task's own
+	// pull request (TaskView.MergeWait); for an issue with none, that of the newest open pull
+	// request of its set, else of its merge.
 	MergeWait *MergeWaitView `json:"mergeWait,omitempty"`
 	// MemoryGroup is the memory group of the issue's tree, read off the assignment of the
 	// experiment named `memory`, whichever spelling declared it (config.Project.ExperimentsDeclared),
@@ -1013,27 +1019,37 @@ type Issue struct {
 	MemoryGroup    string     `json:"memoryGroup,omitempty"`
 	MemoryDrawMode string     `json:"memoryDrawMode,omitempty"`
 	MemoryDrawnAt  *time.Time `json:"memoryDrawnAt,omitempty"`
-	// PhaseEntry is the number of the phase entry the role of the issue's current phase stands on
-	// (record.PhaseRow.Entry, the role phase.RoleFor names for that phase, and at step the role
-	// of the running step, StepRole), and GivenEntry the
+	// PhaseEntry is the number of the phase entry the role of the issue's current phase stands on,
+	// the entry the start of that role's open run raised (record.Run.Entry; the role is
+	// record.Issue.RunWorkerAt's at that phase: the role of its running step's open run, at step
+	// the role of the running step, StepRole), or, for the architect, which runs no step, the entry
+	// of its own phases row, and GivenEntry the
 	// entry of the last task that role's claim was queued (supervise.Claim.GivenEntry). The daemon
 	// sends the entry's own work to a role whose given number is below the entry its row names, on
 	// every admission pass and on a sweep of its own each minute (workflow.OwedEntry, admit's
 	// resumeSlottedWorkers), so a reader tells a role holding the work its row names from one the
 	// daemon has still to reach.
 	//
-	// A root carries them as a child does: phase.RoleFor answers the architect for admitted, the
-	// phase a root's own architect works, so the two numbers there are the architect's as they
-	// are the implementer's in implementing. Both are absent together for a phase no role works —
-	// awaiting_person, awaiting_children, done and held — where no row is read and a difference
+	// A root carries them as a child does: the architect works admitted, the phase a root's own
+	// architect works, so the two numbers there are the architect's as they are the implementer's
+	// in implementing. Both are absent together for a phase no role works —
+	// awaiting_person, awaiting_children, done and held — where no run is read and a difference
 	// written for one would never close. GivenEntry alone is absent where it is 0, which is a role
 	// the daemon holds no claim row of — the start is what creates the claim — and one whose claim
-	// has been queued no task carrying an entry; PhaseEntry alone is absent where it is 0, a role no
-	// transition has raised an entry for. They are keys of the issue and not of PhaseView because
-	// a phases row exists for a role whose claim row does not, where PhaseView.Claim is a
-	// required value no reader parses empty.
+	// has been queued no task carrying an entry; PhaseEntry alone is absent where it is 0, a role
+	// that works no open run there and a role no entry was raised for. They are keys of the
+	// issue and not of PhaseView because a phases row exists for a role whose claim row does not,
+	// where PhaseView.Claim is a required value no reader parses empty.
 	PhaseEntry int64 `json:"phaseEntry,omitempty"`
 	GivenEntry int64 `json:"givenEntry,omitempty"`
+	// PhaseEntryRole is the role PhaseEntry and GivenEntry are of (contract 20261214073354), where
+	// that pair is no task's: the architect at admitted, where no step runs. On an issue whose plan
+	// serves its Tasks, each running task carries its own pair and role (TaskView.PhaseEntry), since
+	// several tasks of one issue stand at several steps; wherever a step runs at the issue's phase
+	// this is absent there, and the pair is the first running step's, kept for a caller that reads
+	// one worker per issue. Absent too for a phase no role works and for a caller below that
+	// contract. Where present, either number is absent where it is 0.
+	PhaseEntryRole claim.Role `json:"phaseEntryRole,omitempty"`
 	// EntryQueuedAt is when a task of an entry was first queued to a claim, and EntryConfirmedAt
 	// is when a turn of that claim's worker first confirmed one (the turn the task's prompt
 	// started). They are the two halves of the handshake between the daemon and the role it hands
@@ -1095,9 +1111,10 @@ type Issue struct {
 	Assignments []AssignmentView `json:"assignments,omitempty"`
 	// PodHold is the standing hold of the issue's pod: why the idle rule keeps that pod running
 	// past the idle period, from when, until which pass, and what holds it (PodHoldView). It is
-	// the streak of store's pod_holds that no pass has ended, read in this state's own snapshot
-	// (store.StandingPodHoldsTx). Absent for an issue whose pod no hold stands on: a pod the rule
-	// has not held, one it released, and one whose streak a later pass ended. Absent from every
+	// the streak of store's pod_holds that no pass has ended, read in the response's snapshot
+	// (store.StandingPodHoldsTx for state, store.StandingPodHoldTx for a record). Absent for an
+	// issue whose pod no hold stands on: a pod the rule has not held, one it released, and one
+	// whose streak a later pass ended. Absent from every
 	// issue of the body the route serves a caller below podHoldContract (shapeIssue,
 	// withoutPodHold).
 	PodHold *PodHoldView `json:"podHold,omitempty"`
@@ -1120,6 +1137,33 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+	// CompletionPhase is the phase a completion by the claim the caller of the issue record names
+	// (`GET /legion/v1/issues/{key}/record?claim=<token>`) is of: the completion route's rule
+	// (selectCompletion), the phase of the stored run that claim runs, or last ran, at the issue's
+	// generation, else for an architect claim the phase its task stands in (completionStanding),
+	// read in the record's own snapshot (recordState). It describes the completion and grants no
+	// right to complete it. Only that route writes it, and only for a stored claim of the issue in
+	// this daemon's project on an issue's role for which the rule selects a phase: none is guessed
+	// for another claim with no such run or for a claim of no task of the plan. So it is absent
+	// from every issue of the state and from a record whose caller names no such claim. The
+	// `legion` tool's
+	// handoff_complete reads it to find the handoff record it reports
+	// (packages/pi-shared/src/handoff-record.ts, findHandoffReport). Absent from every issue of the
+	// body the route serves a caller below completionPhaseContract (shapeIssue,
+	// withoutCompletionMetadata).
+	CompletionPhase phase.Phase `json:"completionPhase,omitempty"`
+	// CompletionRetroReport says whether the named stored claim serves a no-phase retro
+	// (selectCompletion, servedRetroRun). A retained marker can remain true after its report.
+	// The retained-entry fallback, without a marker, becomes false when the retro closes.
+	// False explicitly describes a valid claim serving none. Absence is not a proven false:
+	// there is no matching recorded issue/claim, or the reader predates completionPhaseContract.
+	// No run number or report authority is exposed. The claim and retro share CompletionPhase's
+	// snapshot. Global and unclaimed records omit it (shapeIssue, withoutCompletionMetadata). The
+	// `legion` tool's handoff_complete reads it before it asks for a phase
+	// (packages/pi-shared/src/legion-phase-ops.ts, completeHandoff).
+	CompletionRetroReport *bool `json:"completionRetroReport,omitempty"`
+	// Waits are the standing declarations, each naming its exact stored run and claim.
+	Waits []*WaitView `json:"waits,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
 	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
@@ -1137,6 +1181,8 @@ type Issue struct {
 	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
 	// contracts between, finds the same list and writes its own line whichever of the two runs first.
 	startWaitsHidden bool
+	// Tasks is the current plan's tasks in task ID order. An issue without plan rows omits it.
+	Tasks []TaskView `json:"tasks,omitempty"`
 	// PodReleaseRecords is the record of each pod of the issue that no path could read
 	// (PodReleaseRecordsView): each observation of such a pod with the record of its two notices,
 	// and each confirmation a person gave that the pod's workspace may go, newest first, read in this
@@ -1145,6 +1191,62 @@ type Issue struct {
 	// route serves a caller below workspaceReleaseConfirmationContract (shapeIssue,
 	// withoutPodReleaseRecords).
 	PodReleaseRecords *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+}
+
+// TaskView is where a task stands, what its current step waits for, and its own pull request and
+// counts. A task that has not started names no place, and a branch only once one was given to it.
+// Needs is empty when it has none. Claim is the token of the claim that works the task's current
+// step: the claim its open run names, else the claim its start takes (record.StepRunClaim). It is
+// not Agent's where the step is of another role than its agent's own (record.PlaceAgents), and a
+// worker finds the task of its own step by it (packages/pi-shared/src/handoff-record.ts, stepCopy).
+//
+// PhaseEntry, GivenEntry and PhaseEntryRole are the task's own phase entry (contract
+// 20261214073354): the entry the role of the task's running step stands on, the entry Claim's
+// claim was last given of that role (supervise.Claim.GivenEntryOf), and that role, which is the
+// role of the step's open run, else of the step. The entry is the one the start of the open run
+// raised (record.Run.Entry), and for the architect, which works the owner's acceptance and runs no
+// step of its own, the entry of its own phases row (record.ArchitectRow). The daemon sends the
+// work of each task's entry to its own claim (admit's phaseWorkersOf), so a reader tells each
+// task's worker holding its work from one the daemon has still to reach. All three are absent for
+// a task that is not among the issue's running steps (record.RunningOf): one not started, waiting,
+// passed, done, left or stopped, and one whose step still waits (its agent, its join); for a held
+// task; and for every task of a held issue, where no work is sent. PhaseEntryRole is present on
+// each other running task, with either number absent where it is 0, as api.Issue's are; a caller
+// below that contract is served the tasks without the three (withoutPhaseEntryRole).
+type TaskView struct {
+	ID             string           `json:"id"`
+	State          string           `json:"state"`
+	Needs          []string         `json:"needs"`
+	Kind           string           `json:"kind,omitempty"`
+	Phase          string           `json:"phase,omitempty"`
+	Branch         string           `json:"branch,omitempty"`
+	Position       int              `json:"position,omitempty"`
+	Role           string           `json:"role,omitempty"`
+	Agent          string           `json:"agent,omitempty"`
+	Claim          claim.Token      `json:"claim,omitempty"`
+	PhaseEntry     int64            `json:"phaseEntry,omitempty"`
+	GivenEntry     int64            `json:"givenEntry,omitempty"`
+	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
+	HoldReason     string           `json:"holdReason,omitempty"`
+	StoppedReason  string           `json:"stoppedReason,omitempty"`
+	Wait           string           `json:"wait,omitempty"`
+	WaitsFor       *AgentStepView   `json:"waitsFor,omitempty"`
+	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
+	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
+	Counts         TaskCountsView   `json:"counts"`
+}
+
+// AgentStepView names the agent a task waits for and its delivered step, if it has one.
+type AgentStepView struct {
+	Agent    string `json:"agent"`
+	Task     string `json:"task,omitempty"`
+	Position int    `json:"position,omitempty"`
+}
+
+// TaskCountsView holds a task's passes through its steps and its review rounds.
+type TaskCountsView struct {
+	Pass   int `json:"pass"`
+	Rounds int `json:"rounds"`
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
@@ -1326,8 +1428,9 @@ type AssignmentView struct {
 // WaitingOnView is what a root in awaiting_person waits on from a person: record.WaitingOnView,
 // which declares its fields. An answered root then stands in admission's waiting line as well,
 // within its band of Dispatch's delivery rank, among the issues whose work came back, oldest
-// first, until the pass that resumes it (record.Waiting). The state's `waitingOn` and a state event's are the same value read
-// two ways (record.ObservationOf), and the view is declared once, under both.
+// first, until the pass that resumes it (record.Waiting). The state's `waitingOn` and a state
+// event's are the same value read two ways (record.ObservationOf), and the view is declared once,
+// under both.
 type WaitingOnView = record.WaitingOnView
 
 // PriorityView is a Dispatch priority on this wire, as Dispatch sends one: its number, 0 for P0
@@ -1480,6 +1583,14 @@ type ClaimView struct {
 	// cause word the launch chooses, and this key says which check refused it, from the first
 	// refused try on.
 	LeakCheckCause string `json:"leakCheckCause,omitempty"`
+	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`, as
+	// the claim_launches row of the highest generation that holds one names it
+	// (supervise.Claim.LaunchProfile), and absent where that row names none, a launch of the
+	// release before the profile, or the claim has no launch recorded. It is the launch's, written
+	// when the launch was recorded, never inferred at the read, so a reader places a
+	// session on the role catalog it was started on, the root architect's and the controller's
+	// among them, whose runs no step record covers.
+	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 
 // ClaimFailureView is the failure record a claim carries as a claim view shows it: Cause is the
@@ -1575,6 +1686,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		UpdateHead:        c.UpdateHead,
 		UpdateReasons:     c.UpdateReasons,
 		ProviderErrorRun:  c.ProviderErrorRun,
+		LaunchProfile:     c.LaunchProfile,
 		PendingTask:       PendingTaskViewOf(c.Pending),
 		// What the daemon last saw this claim's agent do, which the stall backstop and an
 		// operator read alike; nil for a claim whose agent has not stepped (StepViewOf).
@@ -1721,8 +1833,9 @@ func (v *StartWaitView) UnmarshalJSON(data []byte) error {
 // PhaseView is one phase worker's claim, the handoff of its current phase — the commit its
 // completion reported, the Dispatch handoff record it named — and the three counts the phase
 // carries: the passes it has made through its stretch of the workflow, which every backward move
-// counts one of, the review rounds, which only a review that requested changes counts, and the
-// counts of the moves back, by kind, that made those passes.
+// counts one of, the review rounds, which a review that requested changes counts, and so does
+// the fail of a step of the type review whose agent is not the owner, and the counts of the moves
+// back, by kind, that made those passes.
 type PhaseView struct {
 	Claim         ClaimView          `json:"claim"`
 	HandoffCommit string             `json:"handoffCommit,omitempty"`
@@ -2038,8 +2151,9 @@ const MergeWaitField = "mergeWait"
 // and the length of that list at this read, beside the waiting line's own fields for a program
 // that acts on the line rather than reading Reason: which part the issue waits in and why
 // (record.LinePart and record.LineKind), whether it already holds an admission slot, and
-// when its work came back or its own board rank and tree key if it has not started. When the
-// decision is current, PartPlace and PartLength count within the same band and part.
+// when its work came back or its own board rank and tree key if it has not started. For a member
+// the last decision ranks, current or not, PartPlace and PartLength count within the same band
+// and part.
 // The view says where the issue stands. `admission.blocked` names what holds it.
 //
 // Every field beside Place and Length is omitempty, for two readers at once: a member carries
@@ -2065,11 +2179,12 @@ type WaitingLineView struct {
 	OwnRank   string     `json:"ownRank,omitempty"`
 	RootKey   string     `json:"rootKey,omitempty"`
 	// Priority is the decision band's priority, P0 through P3 or null for the band with none.
-	// It is absent under board rank alone and while there is no current decision.
+	// It is absent under board rank alone and for a member no decision ranks.
 	Priority *PriorityView `json:"priority,omitempty"`
 	// Reason is the rendered sentence of this member's wait, the one answer a person reads: what
 	// put it in the line and when, where it stands in its own part, and what that place means
-	// for the slot it waits for. With no current decision it says why nothing starts from the line.
+	// for the slot it waits for. A member the last decision does not rank is told it waits for
+	// the next decision, and where no decision ranks the line, why nothing starts from it.
 	Reason string `json:"reason,omitempty"`
 
 	// LegacyRootRank is the tree root's board place for pre-delivery-rank callers only.
@@ -2658,8 +2773,14 @@ func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 // equals key's entry in State. The claims it answers beside it are the ones that place caller, the
 // pod of a caller that states no contract (its pod's issue's claims, or the controller's claim),
 // read in the same transaction; caller nil answers none.
+//
+// Claim answers, through the record's transaction, the stored claim of token in this daemon's
+// project in any state, and false where the project holds none: the claim a record request names
+// (`?claim=<token>`), whose completion metadata the record route reads in the same snapshot as the
+// record (issueRecordRoute). It places no caller.
 type StateSource interface {
 	State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
 	ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
 	Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (State, []supervise.Claim, error)
+	Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error)
 }

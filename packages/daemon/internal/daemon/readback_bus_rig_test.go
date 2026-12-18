@@ -73,13 +73,25 @@ func (r *busRig) key(n int) string {
 	return r.cfg.Project + "-" + strconv.Itoa(n)
 }
 
-// boot starts the daemon over the seeded store, writing its own log to logs.
-func (r *busRig) boot() {
+// boot starts the daemon over the seeded store, writing its own log to logs. tune sets only
+// this boot's overrides, as liveIssueProof.boot does.
+func (r *busRig) boot(tune ...func(*overrides)) {
+	r.t.Helper()
+	o := r.bootOverrides()
+	for _, change := range tune {
+		change(&o)
+	}
+	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
+}
+
+// bootOverrides is the bus rig's runtime and integrations, also used by a test that calls run
+// directly to stop it before it serves.
+func (r *busRig) bootOverrides() overrides {
 	r.t.Helper()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(r.t)
-	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
+	return o
 }
 
 // restart stops the daemon and boots it again on the same configuration and store, with a fresh
@@ -200,13 +212,14 @@ func (r *busRig) rootAt(key string, at phase.Phase) record.Issue {
 		Title: key, Phase: at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true}
 }
 
-// seedRoot records issue, with gates, in a tree whose lifecycle the workflow holds, and shows it
-// on the board at its status.
+// seedRoot records issue standing at its phase (seedIssueAt, which writes the copy of that phase
+// with its wait on a person in one statement, as issues_awaiting_shape holds them), with gates, in
+// a tree whose lifecycle the workflow holds, and shows it on the board at its status.
 func (r *busRig) seedRoot(issue record.Issue, gates ...record.DesignGate) {
 	r.t.Helper()
 	r.board.show(issue.Key, issue.Status)
 	r.seed("the root "+issue.Key, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
 			return err
 		}
 		for _, gate := range gates {
@@ -310,6 +323,18 @@ func (r *busRig) freshID() int64 {
 // store has the fake store e under its id, for the read-back of its envelope to find.
 func (r *busRig) store(e busEvent) {
 	r.board.storeEvent(e.Key, e.ID, e.raw())
+}
+
+// storeNext has the fake store, under its id, the event build makes of key at the issue's next
+// sequence (liveDispatch.storeAtNext), after every event of key already stored or appended, the
+// daemon's own status writes among them, and answers that event.
+func (r *busRig) storeNext(key string, build func(seq int64) busEvent) busEvent {
+	var e busEvent
+	r.board.storeAtNext(key, func(seq int64) (int64, json.RawMessage) {
+		e = build(seq)
+		return e.ID, e.raw()
+	})
+	return e
 }
 
 // dispatchSubject is the subject Dispatch's outbox publishes an event of type typ of key on.
@@ -616,9 +641,15 @@ func (r *busRig) waitingOnAsk(key, ask string) {
 	root := r.rootAt(key, phase.AwaitingPerson)
 	root.Awaiting = &record.Awaiting{Ask: ask, Since: record.EventMark{Seq: 1}}
 	r.seedRoot(root)
+	r.openQuestion(key, ask, 1)
+}
+
+// openQuestion mirrors an open question of key's tree, with the person since seq.
+func (r *busRig) openQuestion(key, ask string, seq int64) {
+	r.t.Helper()
 	r.seed("the ask "+ask+" of "+key, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: key, Ask: ask, Kind: record.AskQuestion, Open: true, Seq: 1,
-			WaitingOn: "human", WaitingOnSeq: 1, ByTree: true})
+		return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: key, Ask: ask, Kind: record.AskQuestion, Open: true, Seq: seq,
+			WaitingOn: "human", WaitingOnSeq: seq, ByTree: true})
 	})
 }
 

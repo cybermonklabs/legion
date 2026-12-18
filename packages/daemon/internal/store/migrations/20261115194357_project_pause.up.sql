@@ -80,9 +80,7 @@
 -- (record.SuperviseRequest's Pause and WakeKind).
 --
 -- The three statements are the way back, the last paragraph of this header (migrations.WayBack).
--- docs/kubernetes.md carries the same block under the heading above. internal/textcheck's
--- TestTheProjectPauseWayBackIsOneTextInTheHeaderAndTheGuide holds the two to one text, and
--- internal/store's TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads runs this one.
+-- internal/store's TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads runs it.
 --
 -- -- The controller's notices of a pause and of a resume.
 -- delete from outbox where kind = 'controller_notice'

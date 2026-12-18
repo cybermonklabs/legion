@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // subcommand is an argument envoy-dispatch takes in place of serving. run gets the arguments
@@ -117,9 +119,27 @@ var subcommands = []subcommand{
 	{"routes", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeRouteIndex(args, stdout, stderr)
 	}},
+	{"mounted-paths", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeMountedPaths(args, stdout, stderr)
+	}},
+	{"operating-limits", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeOperatingLimits(args, stdout, stderr)
+	}},
 	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
+}
+
+func writeRegistry[T any](name, key string, args []string, rows func() []T, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", name, args[0])
+		return 2
+	}
+	if err := json.NewEncoder(stdout).Encode(map[string][]T{key: rows()}); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return 1
+	}
+	return 0
 }
 
 // runSubcommand runs the subcommand args name and returns its exit code. A name it does not know
@@ -292,13 +312,13 @@ func committedOpenAPIPath(relative string) (string, error) {
 // than to the file this binary embeds. It reports each failure on out under the subcommand's
 // label. The caller closes the returned store's pool. The install opens one of the pool's
 // transactions, so its context is marked for the pool's nested-acquire guard
-// (store.WithTransactionTracking), as every entry point of the pool's transactions marks its own.
+// (poolguard.WithTransactionTracking), as every entry point of the pool's transactions marks its own.
 func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	database, ok := openMigratedWithoutBlockSchema(ctx, label, databaseURL, out)
 	if !ok {
 		return nil, false
 	}
-	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		fmt.Fprintf(out, "%s: install the block schema from the store: %v\n", label, err)
 		database.Pool.Close()
 		return nil, false
@@ -361,7 +381,7 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
 	}
-	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		fmt.Fprintf(out, "%s: install the block schema from the store: %v\n", label, err)
 		database.Pool.Close()
 		return nil, false
@@ -452,7 +472,7 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 	defer database.Pool.Close()
 	// Each batch is one of the pool's transactions, marked for its nested-acquire guard as the
 	// decisions step marks the same batches under its boot and its tick.
-	report, err := graphcensus.Backfill(store.WithTransactionTracking(ctx), database, out)
+	report, err := graphcensus.Backfill(poolguard.WithTransactionTracking(ctx), database, out)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-graph-store: %v\n", err)
 		return 1
@@ -573,7 +593,8 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 // or, for an ask it would move, from the decisions document while the step ran, each as
 // ask@person@v<version>; what became of the document's sections; whether it retired the
 // document; the versions it wrote; what became of the spec's approval; and each approval it
-// superseded, with the asks, as their nodes and their blocks, whose restore superseded it.
+// superseded, with its review's version and carried version (or null), and the asks, as their
+// nodes and their blocks, whose restore superseded it.
 //
 // kept for one release: decisions-step
 func writeDecisionIssue(w io.Writer, name string, issue docs.DecisionIssue, dryRun bool) {
@@ -592,8 +613,8 @@ func writeDecisionIssue(w io.Writer, name string, issue docs.DecisionIssue, dryR
 	}
 	superseded := make([]string, 0, len(issue.Superseded))
 	for _, approval := range issue.Superseded {
-		superseded = append(superseded, fmt.Sprintf("%s/review=%s/approved_version=%d/asks=%s/nodes=%s",
-			approval.Document, approval.Approval.ReviewID, approval.Approval.ApprovedVersion,
+		superseded = append(superseded, fmt.Sprintf("%s/review=%s/approved_version=%d/carries_version=%s/asks=%s/nodes=%s",
+			approval.Document, approval.Approval.ReviewID, approval.Approval.ApprovedVersion, approval.CarriesVersionText(),
 			strings.Join(approval.Asks, ","), strings.Join(approval.Nodes, ",")))
 	}
 	approval := issue.SpecApproval
@@ -863,7 +884,7 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 		return 1
 	}
 	if strings.TrimSpace(serverURL) == "" {
-		fmt.Fprintln(out, "rebuild-refs: dispatch.server_url is required to recognise dashboard URLs; refusing to drop URL-form mentions")
+		fmt.Fprintln(out, "rebuild-refs: Set DISPATCH_SERVER_URL, or set dispatch.serverUrl in envoy.json. A rebuild without the server URL would delete references written as dashboard URLs.")
 		return 1
 	}
 	database, ok := openMigrated(ctx, "rebuild-refs", databaseURL, out)
@@ -873,7 +894,7 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 	defer database.Pool.Close()
 	// rebuild-refs opens a transaction per source, so it marks its context like the other
 	// commands: a read taken inside one is refused rather than left to deadlock the pool.
-	report, err := refs.RebuildAll(store.WithTransactionTracking(ctx), database.Pool, origins)
+	report, err := refs.RebuildAll(poolguard.WithTransactionTracking(ctx), database.Pool, origins)
 	if err != nil {
 		fmt.Fprintf(out, "rebuild-refs: %v\n", err)
 		return 1

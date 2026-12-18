@@ -40,7 +40,7 @@ type planNode struct {
 	Plans                     []json.RawMessage `json:"Plans"`
 }
 
-// Node is one node of a plan as the walks answer it: its type, the relation and index it names,
+// Node is one node of a plan as the walks answer it: its type, relation, index and subplan name,
 // its index condition (empty where it carries none), its filter and recheck condition, the
 // position of the node it is directly under (-1 for the root), and what an analyzed plan measured
 // of it, each per loop where EXPLAIN prints a per-loop figure (Rows, RowsRemovedByFilter,
@@ -50,6 +50,7 @@ type planNode struct {
 type Node struct {
 	Type, Relation, Index        string
 	IndexCond, Filter, Recheck   string
+	SubplanName                  string
 	HasIndexCond                 bool
 	Parent                       int
 	Operation                    string
@@ -144,7 +145,7 @@ func nodesUnder(raw json.RawMessage, parent int, nodes []Node) ([]Node, error) {
 	}
 	found := Node{
 		Type: node.NodeType, Relation: node.RelationName, Index: node.IndexName,
-		Filter: node.Filter, Recheck: node.RecheckCond, Parent: parent, Operation: node.Operation,
+		Filter: node.Filter, Recheck: node.RecheckCond, Parent: parent, Operation: node.Operation, SubplanName: node.SubplanName,
 		Loops: node.ActualLoops, Rows: node.ActualRows,
 		RowsRemovedByFilter: node.RowsRemovedByFilter, RowsRemovedByIndexRecheck: node.RowsRemovedByIndexRecheck,
 		ExactHeapBlocks: node.ExactHeapBlocks, LossyBlocks: node.LossyHeapBlocks,

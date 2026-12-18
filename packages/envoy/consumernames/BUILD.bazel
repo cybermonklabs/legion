@@ -26,6 +26,8 @@ go_test(
     srcs = [
         "family_keys_test.go",
         "family_test.go",
+        "forced_order_fetch_test.go",
+        "forced_order_readiness_test.go",
         "forced_order_test.go",
         "harness_test.go",
         "kv_decode_test.go",
@@ -54,6 +56,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",

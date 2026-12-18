@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // openDocsJudgeTestStart is the drive's first dial in the judge's own run series.
@@ -660,7 +662,7 @@ func TestOpenDocsJudgeFailsADriveEndedInsideItsWindow(t *testing.T) {
 	mix := openDocsTestMix(t, openDocsMixRow{Bytes: 1500, Sockets: 1})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stdout := &syncBuffer{}
+	stdout := &logtest.Buffer{}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

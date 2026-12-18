@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -9,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A candidate the server stored from its family's own create needs no correction: the correction
@@ -23,7 +23,7 @@ import (
 func TestACandidateStoredFromItsFamilysCreateNeedsNoCorrection(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)

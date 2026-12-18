@@ -12,6 +12,9 @@
     },
     "role_notice": {
       "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

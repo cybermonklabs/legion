@@ -18,6 +18,7 @@ package migrations
 import (
 	"cmp"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -66,14 +67,25 @@ const TaskCopies = 20261202072600
 // it would leave each to write the check again beside the foreign key.
 const OutboxKinds = 20261203030347
 
+// ErrNoWayBack is what WayBack answers, wrapped with the migration's file name, for a migration
+// whose header says it carries no way back: a rollback past it runs nothing for it.
+var ErrNoWayBack = errors.New("the migration carries no way back")
+
+// noWayBack is the words by which the last paragraph of a header that is prose says the
+// migration carries no way back.
+const noWayBack = "carries no way back"
+
 // WayBack is the way back the header of migration version carries, as an operator runs it with
 // the daemon stopped: the header's last paragraph, which is its "-- " comment lines after the last
 // blank "--" line and before the first line that is no comment, the migration's first statement,
 // each without its marker. So the prose paragraphs above it are none of it, and neither is a
 // comment among the migration's statements. The paragraph is a block when its last line ends with
-// ";"; a header whose last paragraph is prose, and a version not embedded, are errors, so no caller
-// runs an empty block, or prose, against a store. That test is all this reads: what the block
-// does is held by the test of the migration that runs it.
+// ";". A header whose last paragraph is prose holds no block, and the prose says which of two
+// things that is. Where it holds the words "carries no way back", read with its lines joined by
+// one space, the migration has no way back, and WayBack answers ErrNoWayBack, naming the file.
+// Any other prose is a way back the header is missing, an error that names the file, and so is a
+// version not embedded. So no caller runs an empty block, or prose, against a store. That test is
+// all this reads: what the block does is held by the test of the migration that runs it.
 func WayBack(version int) (string, error) {
 	all, err := All()
 	if err != nil {
@@ -88,25 +100,73 @@ func wayBack(all []Migration, version int) (string, error) {
 		if migration.Version != version {
 			continue
 		}
-		var paragraph []string
-		for _, line := range strings.Split(migration.SQL, "\n") {
-			comment, isComment := strings.CutPrefix(line, "--")
-			if !isComment {
-				break
-			}
-			if strings.TrimSpace(comment) == "" {
-				paragraph = paragraph[:0]
-				continue
-			}
-			paragraph = append(paragraph, strings.TrimPrefix(comment, " "))
-		}
-		if len(paragraph) == 0 || !strings.HasSuffix(strings.TrimSpace(paragraph[len(paragraph)-1]), ";") {
-			return "", fmt.Errorf("the last paragraph of the header of %s is no way back: its last line ends with no %q",
-				migration.Name, ";")
-		}
-		return strings.Join(paragraph, "\n"), nil
+		return wayBackOf(migration)
 	}
 	return "", fmt.Errorf("no migration has version %d", version)
+}
+
+// wayBackOf is the way back the header of migration carries (WayBack).
+func wayBackOf(migration Migration) (string, error) {
+	var paragraph []string
+	for line := range strings.SplitSeq(migration.SQL, "\n") {
+		comment, isComment := strings.CutPrefix(line, "--")
+		if !isComment {
+			break
+		}
+		if strings.TrimSpace(comment) == "" {
+			paragraph = paragraph[:0]
+			continue
+		}
+		paragraph = append(paragraph, strings.TrimPrefix(comment, " "))
+	}
+	if len(paragraph) > 0 && strings.HasSuffix(strings.TrimSpace(paragraph[len(paragraph)-1]), ";") {
+		return strings.Join(paragraph, "\n"), nil
+	}
+	if strings.Contains(strings.Join(strings.Fields(strings.Join(paragraph, " ")), " "), noWayBack) {
+		return "", fmt.Errorf("the header of %s says %w", migration.Name, ErrNoWayBack)
+	}
+	return "", fmt.Errorf("the last paragraph of the header of %s is no way back: its last line ends with no %q, and it does not say the migration %s",
+		migration.Name, ";", noWayBack)
+}
+
+// MigrationWayBack is a migration and the way back its header carries (WayBack).
+type MigrationWayBack struct {
+	Migration
+	Block string
+}
+
+// WaysBackAbove is the way back of each embedded migration above version, highest version first,
+// the order a rollback runs them in on a store that applied them in version order, as a store the
+// tests migrate does. A migration whose header says it carries no way back (ErrNoWayBack) has none
+// to run and is left out. Any other migration above version whose header holds no way back fails
+// the whole chain with an error that names its version and its file, so no caller runs a chain
+// with a way back missing from it.
+func WaysBackAbove(version int) ([]MigrationWayBack, error) {
+	all, err := All()
+	if err != nil {
+		return nil, err
+	}
+	return waysBackAbove(all, version)
+}
+
+// waysBackAbove is WaysBackAbove over the set all, in ascending version order as Load reads it,
+// which a test crafts.
+func waysBackAbove(all []Migration, version int) ([]MigrationWayBack, error) {
+	var chain []MigrationWayBack
+	for _, migration := range slices.Backward(all) {
+		if migration.Version <= version {
+			break
+		}
+		block, err := wayBackOf(migration)
+		if errors.Is(err, ErrNoWayBack) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the way back of version %d, %s, is missing: %w", migration.Version, migration.Name, err)
+		}
+		chain = append(chain, MigrationWayBack{Migration: migration, Block: block})
+	}
+	return chain, nil
 }
 
 // Load reads every *.up.sql in fsys in ascending version order. A file whose

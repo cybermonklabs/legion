@@ -457,6 +457,56 @@ func TestReplayReportsFreshOnceThenSeen(t *testing.T) {
 	}
 }
 
+// TestReplayPrunesTheExpiredJTIsOnceAnInterval pins that a process prunes proof_jtis at its first
+// Replay on the pool and then at most once a jtiPruneEvery: every DPoP proof the broker verifies
+// records its jti, so a prune at each one would read the table's expired entries several times a
+// second. A jti that expired after the prune stays until the next one, and once the interval has
+// passed the next Replay prunes it.
+func TestReplayPrunesTheExpiredJTIsOnceAnInterval(t *testing.T) {
+	svc := newService(t)
+	ctx := context.Background()
+	expired := func(jti string) {
+		t.Helper()
+		if _, err := svc.Store.Pool.Exec(ctx, `insert into proof_jtis (jti, expires_at) values ($1, now() - interval '1 minute')`, jti); err != nil {
+			t.Fatalf("record the expired jti %s: %v", jti, err)
+		}
+	}
+	kept := func(jti string) bool {
+		t.Helper()
+		var present bool
+		if err := svc.Store.Pool.QueryRow(ctx, `select exists (select 1 from proof_jtis where jti = $1)`, jti).Scan(&present); err != nil {
+			t.Fatalf("read the jti %s: %v", jti, err)
+		}
+		return present
+	}
+	replay := func() {
+		t.Helper()
+		if fresh, err := svc.Replay(ctx, uuid.New().String(), time.Now().Add(time.Hour)); err != nil || !fresh {
+			t.Fatalf("Replay(a new jti) = fresh=%v err=%v, want fresh=true", fresh, err)
+		}
+	}
+
+	expired("expired-before-the-first")
+	replay()
+	if kept("expired-before-the-first") {
+		t.Fatal("the first Replay of the process left an expired jti; want it pruned")
+	}
+	expired("expired-within-the-interval")
+	for range 5 {
+		replay()
+	}
+	if !kept("expired-within-the-interval") {
+		t.Fatal("a Replay within jtiPruneEvery of the last prune pruned again; want one prune an interval")
+	}
+	svc.jtiPruneMu.Lock()
+	svc.jtiPruneAfter = time.Now().Add(-time.Second)
+	svc.jtiPruneMu.Unlock()
+	replay()
+	if kept("expired-within-the-interval") {
+		t.Fatal("the first Replay after the interval left the expired jti; want it pruned")
+	}
+}
+
 // TestReplayRecordsInTheTransactionItIsHanded pins that Replay handed a transaction's context
 // (oauthstore.WithTx) records the jti in that transaction alone: on a one-connection pool the
 // transaction holds, it answers without a second connection, a repeat in the same transaction is

@@ -392,10 +392,10 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 	}
 }
 
-// serveHeapBucket runs a NATS server with its store in storeDir, creates the CI bucket on it as the
-// listener's store does, writes the server's address and this process's id to out, and then fills
-// the bucket at each `fill <records>` line in, answering each with what the bucket holds. It
-// returns when in ends, with the server shut down. t is the child's test, whose deadline bounds
+// serveHeapBucket runs a NATS server with its store in storeDir and provisions the CI bucket as
+// the operator's create does. It writes the server's address and this process's id to out, then
+// fills the bucket at each `fill <records>` line in, answering each with what the bucket holds.
+// It returns when in ends, with the server shut down. t is the child's test, whose deadline bounds
 // each JetStream request of the server's client (testnats.MaxWait).
 func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
@@ -429,10 +429,8 @@ func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string)
 	if err != nil {
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}
-	// The bucket as the listener's store makes it (Open, WithReplicas(1), WithTTL of seven
-	// days), so the store's open finds it as it is.
 	create, cancel := context.WithTimeout(context.Background(), time.Minute)
-	_, err = bus.EnsureKeyValue(create, conn, js, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
+	_, err = bus.CreateCopiedBucket(create, conn, js, bus.CIStateBucket, 1)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)

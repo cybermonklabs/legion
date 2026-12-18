@@ -37,6 +37,10 @@ var toolSet = tools.All
 // upload and the check) and the job's own end.
 const jobMargin = 3 * time.Minute
 
+// reportCleanupTimeout is one shared grace for deferred worktree removals after the report's
+// context ends. An expired removal then uses the command helper's session and pipe bounds.
+const reportCleanupTimeout = 3 * time.Second
+
 // nowFunc is the clock the job's time left is read by. A test replaces it.
 var nowFunc = time.Now
 
@@ -56,7 +60,8 @@ func newReport(stdout io.Writer) *cobra.Command {
 		Short: "Report each linter's new, fixed and unchanged findings between a base and a head",
 		Long: "report runs each linter the change selects on the base and on the head, with the head's tool versions and the base's " +
 			"configuration, and writes report.json, summary.md, check-summary.md and conclusion. It exits 1 when a tool could not read its input, ran " +
-			"past its deadline or ran at a version other than its pin, or when a path has no class or one the census table does not " +
+			"past its deadline, ran at a version other than its pin or could not run (the job waited past --busy-limit for its runner, or its start " +
+			"is unknown), or when a path has no class or one the census table does not " +
 			"hold; never for a new finding. The conclusion is failure when it exits 1, neutral for a PARTIAL row (a tool that did " +
 			"not read all of the change), and success otherwise.",
 		Args: usageArgs(cobra.NoArgs),
@@ -90,7 +95,7 @@ func newReport(stdout io.Writer) *cobra.Command {
 	fl.StringVar(&f.out, "out", "", "the directory report.json, summary.md, check-summary.md and conclusion go to (default: a new temporary directory)")
 	fl.StringVar(&f.summary, "summary", "", "a file the summary is appended to, such as $GITHUB_STEP_SUMMARY (default: standard output)")
 	fl.StringVar(&f.tools, "tools", "", "the tools to run, comma-separated (default: all eight)")
-	fl.DurationVar(&f.busyLimit, "busy-limit", 5*time.Minute, "skip the whole-tree tools when this job waited longer than this for its runner")
+	fl.DurationVar(&f.busyLimit, "busy-limit", 5*time.Minute, "run no whole-tree tool, and fail its row, when this job waited longer than this for its runner")
 	fl.DurationVar(&f.deadline, "deadline", 14*time.Minute, "the deadline of the whole report, from its start")
 	fl.DurationVar(&f.jobTimeout, "job-timeout", 0, "the job's timeout-minutes: the report ends where it leaves the steps after it 3m (default: none known)")
 	return cmd
@@ -111,7 +116,19 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	// A GitHub runner is thrown away after its job, so there the report removes nothing it made
 	// and spends none of the step's limit on it.
 	cleanup := &cleanups{skip: getenv("GITHUB_ACTIONS") == "true"}
-	defer cleanup.run()
+	var stop context.CancelFunc
+	var stopCancel func() bool
+	// Observe the final report/job context and keep it and its cancellation link live until
+	// worktree removal finishes. Early returns before jobLimits have neither stop function.
+	defer func() {
+		cleanup.run(ctx)
+		if stopCancel != nil {
+			stopCancel()
+		}
+		if stop != nil {
+			stop()
+		}
+	}()
 
 	out, err := outputDir(f.out)
 	if err != nil {
@@ -130,7 +147,7 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if temp, err = filepath.Abs(temp); err != nil {
 		return false, err
 	}
-	cleanup.add("report directory "+temp, func() error { return os.RemoveAll(temp) })
+	cleanup.add("report directory "+temp, func(context.Context) error { return os.RemoveAll(temp) })
 	headRoot, err := headTree(ctx, repo, head, temp, cleanup)
 	if err != nil {
 		return false, err
@@ -149,10 +166,11 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	}
 	skipped := map[string]string{}
 	if slices.ContainsFunc(all, func(t run.Tool) bool { return selected[t.Name()] }) {
-		var stop context.CancelFunc
 		var notes []string
 		ctx, stop, skipped, notes = jobLimits(ctx, f, getenv, client, all, selected)
-		defer stop()
+		// Env's memoized Git reads own the original report context. End it when the job's
+		// narrower context ends too; that context keeps its own deadline status and cause.
+		stopCancel = context.AfterFunc(ctx, cancel)
 		r.Notes = append(r.Notes, notes...)
 		if note := baseTree(ctx, &env, all, selected, skipped, temp, cleanup); note != "" {
 			r.Notes = append(r.Notes, note)
@@ -165,27 +183,53 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	return report.Failed(r), nil
 }
 
-// cleanups removes what the report made, the last made first, logging a removal that fails. On a
-// runner it removes nothing.
+// cleanups removes what the report made, the last made first, logging a removal that fails.
+// Removals follow the report's context with one shared cancellation grace; on a runner none run.
 type cleanups struct {
 	skip bool
-	list []func()
+	list []func(context.Context)
 }
 
-func (c *cleanups) add(what string, remove func() error) {
+func (c *cleanups) add(what string, remove func(context.Context) error) {
 	if c.skip {
 		return
 	}
-	c.list = append(c.list, func() {
-		if err := remove(); err != nil {
-			log.Printf("quality: remove %s: %v", what, err)
+	c.list = append(c.list, func(ctx context.Context) {
+		if err := remove(ctx); err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				log.Printf("quality: remove %s: %v (%v)", what, err, cause)
+			} else {
+				log.Printf("quality: remove %s: %v", what, err)
+			}
 		}
 	})
 }
 
-func (c *cleanups) run() {
+func (c *cleanups) run(ctx context.Context) {
+	if len(c.list) == 0 {
+		return
+	}
+	cleanupCtx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		timer := time.NewTimer(reportCleanupTimeout)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel(fmt.Errorf("the %v cleanup grace after cancellation passed: %w", reportCleanupTimeout, context.DeadlineExceeded))
+		case <-cleanupCtx.Done():
+		}
+	})
+	defer func() {
+		// Wake a running grace timer before joining it; AfterFunc's stop does not wait.
+		cancel(context.Canceled)
+		if !stop() {
+			<-stopped
+		}
+	}()
 	for i := len(c.list) - 1; i >= 0; i-- {
-		c.list[i]()
+		c.list[i](cleanupCtx)
 	}
 }
 
@@ -211,7 +255,7 @@ func outputDir(out string) (string, error) {
 }
 
 // commits resolves the repository and the two commits: the head, and the base (by default the
-// head's first parent, which must be a merge commit), fetched when the clone lacks it.
+// head's first parent, which must be a merge commit), which the clone must hold.
 func commits(ctx context.Context, f reportFlags) (repo, base, head string, err error) {
 	if repo, err = repoDir(ctx, f.repo); err != nil {
 		return "", "", "", err
@@ -225,7 +269,7 @@ func commits(ctx context.Context, f reportFlags) (repo, base, head string, err e
 			return "", "", "", err
 		}
 	}
-	if err := ensureCommit(ctx, repo, base); err != nil {
+	if err := requireCommit(ctx, repo, base); err != nil {
 		return "", "", "", err
 	}
 	if base, err = gitx.Commit(ctx, repo, base); err != nil {
@@ -244,7 +288,7 @@ func headTree(ctx context.Context, repo, head, temp string, cleanup *cleanups) (
 	if err := gitx.AddWorktree(ctx, repo, head, root); err != nil {
 		return "", err
 	}
-	cleanup.add("head worktree "+root, func() error { return gitx.RemoveWorktree(repo, root) })
+	cleanup.add("head worktree "+root, func(ctx context.Context) error { return gitx.RemoveWorktree(ctx, repo, root) })
 	return root, nil
 }
 
@@ -319,7 +363,7 @@ func jobLimits(ctx context.Context, f reportFlags, getenv func(string) string, c
 		} else {
 			started = job.Started
 			if wait := job.Wait(); wait > f.busyLimit {
-				shed(fmt.Sprintf("lint waited %s for a runner, above the %s limit", shortDuration(wait.Round(time.Second)), shortDuration(f.busyLimit)))
+				shed(fmt.Sprintf("the job waited %s for a runner, above the %s limit", shortDuration(wait.Round(time.Second)), shortDuration(f.busyLimit)))
 			}
 		}
 	}
@@ -357,18 +401,19 @@ func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[st
 		return fmt.Sprintf("the base worktree could not be made: %v", err)
 	}
 	env.BaseRoot = root
-	cleanup.add("base worktree "+root, func() error { return gitx.RemoveWorktree(env.Repo, root) })
+	cleanup.add("base worktree "+root, func(ctx context.Context) error { return gitx.RemoveWorktree(ctx, env.Repo, root) })
 	return ""
 }
 
-// rows is each tool's row: skipped with its reason, FAILED with ctx's cause when the report's
-// deadline ended before it started, else what Execute read.
+// rows is each tool's row: FAILED "could not run" with its reason for a tool jobLimits skipped, so
+// a tool that never ran fails the report rather than reading as clean; FAILED with ctx's cause
+// when the report's deadline ended before it started; else what Execute read.
 func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped map[string]string, env run.Env, changes []gitx.Change) []run.Row {
 	var out []run.Row
 	for _, t := range all {
 		switch {
 		case skipped[t.Name()] != "":
-			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusSkipped, Reason: skipped[t.Name()]})
+			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: "could not run: " + skipped[t.Name()]})
 		case selected[t.Name()] && ctx.Err() != nil:
 			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: context.Cause(ctx).Error()})
 		default:
@@ -504,14 +549,15 @@ func firstParent(ctx context.Context, repo, head string) (string, error) {
 	return parents[0], nil
 }
 
-// ensureCommit fetches rev from origin, one commit deep and without blobs, when the clone lacks
-// it, as a one-commit checkout does.
-func ensureCommit(ctx context.Context, repo, rev string) error {
-	if _, err := gitx.Run(ctx, repo, nil, "cat-file", "-e", rev+"^{commit}"); err == nil {
-		return nil
-	}
-	if _, err := gitx.Run(ctx, repo, nil, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", rev); err != nil {
-		return fmt.Errorf("the base %s is not in this clone, and fetching it failed: %v", rev, err)
+// requireCommit refuses rev, naming it, when the clone's own object store lacks it. The report
+// fetches nothing: the pr-title job runs .github/scripts/fetch-main-history.sh after its checkout,
+// which leaves HEAD's and main's whole history in it, and a developer's whole clone holds its own
+// history. A fetch here with a depth would make such a clone shallow, and one without a depth,
+// the lazy fetch a partial clone makes when a read names a commit it lacks among them, would hide
+// a job whose history step did not run.
+func requireCommit(ctx context.Context, repo, rev string) error {
+	if !gitx.HoldsCommit(ctx, repo, rev) {
+		return fmt.Errorf("the base %s is not in this clone, and the report fetches nothing: fetch it first (in CI, the job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history)", rev)
 	}
 	return nil
 }

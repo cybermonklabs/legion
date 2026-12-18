@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// KeptRoleWindow bounds forwarding a kept role copy by default and retries of a refused
-// role-marked send. Dispatch can ask the listener to use a different keep window for a copy.
-const KeptRoleWindow = time.Hour
-
 // KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use. The
 // listener checks the request against this bound and reads back only headers within it.
 const KeptRoleWindowMax = 3 * time.Hour
@@ -360,6 +356,6 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, nats.MsgId(KeptExpiryMsgID(notice.Role, notice.Sequence)))
+	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, KeptExpiryMsgID(notice.Role, notice.Sequence), nil)
 	return err
 }

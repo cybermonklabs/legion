@@ -4,7 +4,6 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -13,6 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { appCredentialSources } from "./app-logins";
+import { plainPathDirectories, shellQuote } from "./script-functions";
 import {
   appPrivateKey,
   holdsNoKey,
@@ -25,6 +25,11 @@ import {
 const { url: standIn, seen, dir } = standInGitHub("github-apps-test");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
+// The directories lib/github-apps.sh writes into its credential commands: each row's $work, whose
+// app-key is write_github_apps' --key-dir. app_token_dir_ok refuses any character there but
+// letters, digits and `_ . / -`, so they sit under a base that holds no other
+// (plainPathDirectories); every other path of this file stays under `dir`, the system's tmpdir.
+const plainDirectory = plainPathDirectories("github-apps-test");
 
 // lib/github-apps.sh as a stage proof uses it: sourced under the stage scripts' shell options with
 // their check helpers, the inputs in the environment, and `then` run after. The seams are bun,
@@ -57,7 +62,7 @@ const reviewKeyFile = join(dir, "review-key.pem");
 // the file above, as an operator's own command is one. The lib never puts this text in a block:
 // it runs the command once, here on the driver, and the block carries a `cat` of the 0600 file it
 // wrote (write_github_apps --key-dir).
-const reviewKeyCommand = `cat -- ${reviewKeyFile}`;
+const reviewKeyCommand = `cat -- ${shellQuote(reviewKeyFile)}`;
 // Every directory and stand-in this file's children read, staged before the first row: `dir` is
 // reserved at module scope and made by the hook that reservation registered, so a run that
 // selects no row of this file stages nothing and leaves nothing behind.
@@ -118,7 +123,7 @@ const appInputs = {
 const busyboxSh = Bun.which("busybox") === null ? ["sh"] : ["busybox", "sh"];
 
 function spawnGithubApps(inputs: Record<string, string | undefined>, then: string) {
-  const work = mkdtempSync(join(dir, "apps."));
+  const work = plainDirectory("apps");
   // The child gets PATH with the stand-in first, a home of the test's own, the two seams and the
   // case's own inputs, never the caller's whole environment. A devbox shell exports this
   // deployment's own credential variables, and one of those left in would be swept up by the
@@ -241,18 +246,60 @@ env "\${app_key_unsets[@]}" sh -c "echo \\"left \\$(env | grep -c -E '^($names)=
     expect(stdout).toContain("left 0");
   });
 
-  test("an id that is not a number, a secret name unsafe in a shell, or one App id for both is refused", async () => {
+  test("an id that is not a number, a secret name unsafe in a shell, or one App id for both beside a review key command is refused", async () => {
     const cases: [Record<string, string>, string][] = [
       [{ LEGION_E2E_IMPLEMENT_APP_ID: "12a" }, "LEGION_E2E_IMPLEMENT_APP_ID must be"],
       [{ LEGION_E2E_IMPLEMENT_APP_SECRET: "APP;true" }, "LEGION_E2E_IMPLEMENT_APP_SECRET must be"],
-      [{ LEGION_E2E_REVIEW_APP_ID: "101" }, "are both 101: the workflow needs two Apps"],
+      [
+        { LEGION_E2E_REVIEW_APP_ID: "101" },
+        "LEGION_E2E_REVIEW_APP_KEY_COMMAND is set, but LEGION_E2E_IMPLEMENT_APP_ID and LEGION_E2E_REVIEW_APP_ID are both 101: one App works both roles and takes no review App key",
+      ],
     ];
     for (const [inputs, want] of cases) {
       const { code, stderr, work } = await githubApps({ ...appInputs, ...inputs }, proveBoth);
       expect(code).toBe(1);
       expect(stderr).toContain(want);
+      expect(stderr).not.toContain(reviewKeyCommand);
       expect(existsSync(join(work, "github-apps.yaml"))).toBe(false);
     }
+  });
+
+  // One id for both roles is one App working both roles, as the daemon's
+  // github_apps.one_app_for_both_roles runs them: the block names that App alone, with the
+  // setting, the review role reads no key, and the check proves the App for both roles. A review
+  // key command set even empty is refused (the row above refuses one that names a command).
+  test("one App id for both roles writes that App alone with one_app_for_both_roles and proves it for both roles", async () => {
+    const oneApp = {
+      LEGION_E2E_IMPLEMENT_APP_ID: "101",
+      LEGION_E2E_IMPLEMENT_APP_SECRET: "IMPLEMENT_APP",
+      LEGION_E2E_REVIEW_APP_ID: "101",
+    };
+    const proveOne = `require_app_inputs implement review
+write_github_apps implement review
+check_github_apps implement review
+echo "logins $github_app_logins"`;
+    const { code, stdout, stderr, work } = await githubApps(oneApp, proveOne);
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(Bun.YAML.parse(readFileSync(join(work, "github-apps.yaml"), "utf8"))).toEqual({
+      github_apps: {
+        implement: { app_id: "101", token_command: tokenCommand("IMPLEMENT_APP") },
+        one_app_for_both_roles: true,
+      },
+    });
+    expect(JSON.parse(line(stdout, "logins "))).toEqual({
+      implement: "example-implement[bot]",
+      review: "example-implement[bot]",
+    });
+    const refused = await githubApps(
+      { ...oneApp, LEGION_E2E_REVIEW_APP_KEY_COMMAND: "" },
+      proveOne
+    );
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      "LEGION_E2E_REVIEW_APP_KEY_COMMAND is set, but LEGION_E2E_IMPLEMENT_APP_ID and LEGION_E2E_REVIEW_APP_ID are both 101"
+    );
+    expect(existsSync(join(refused.work, "github-apps.yaml"))).toBe(false);
   });
 
   test("a malformed input is refused without printing its value, a token-shaped one by its length", async () => {
@@ -465,7 +512,7 @@ echo "logins $github_app_logins"`
     // becomes of that: no file, and no byte of it in any message.
     const cases: [string, RegExp, string][] = [
       [
-        `cat -- ${reviewKeyFile}; echo 'the key command refused' >&2; exit 4`,
+        `cat -- ${shellQuote(reviewKeyFile)}; echo 'the key command refused' >&2; exit 4`,
         /^FAIL prerequisites: the review App \(App 202, LEGION_E2E_REVIEW_APP_KEY_COMMAND\) gave no private key for .*\/review\/key\.pem: the key command exited 4 \(124 is its 35-minute timeout\); no key is printed$/m,
         "the key command refused",
       ],
@@ -556,7 +603,9 @@ app_key_left "$work/app-key" && echo "gone: returned 0"`
 
   test("a key directory the credential command could not carry in its shell text is refused, and nothing is written", async () => {
     for (const name of ["keys 'x", "keys$x", "keys;x"]) {
-      const keyDir = join(mkdtempSync(join(dir, "keys.")), name);
+      // Under a base whose path holds only those characters (plainDirectory), so the refusal is of
+      // the name's own character, whatever TMPDIR holds.
+      const keyDir = join(plainDirectory("keys"), name);
       mkdirSync(keyDir);
       const { code, stdout, stderr, work } = await githubApps(
         { ...appInputs, KEY_DIR: keyDir },
@@ -583,7 +632,7 @@ echo "wrote"`
       {
         ...appInputs,
         // The command counts its own calls, a byte a call, beside the key it prints.
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${counter}; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${shellQuote(counter)}; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `require_app_inputs implement review
 write_github_apps --key-dir "$work/app-key" implement review
@@ -638,7 +687,7 @@ echo "logins $github_app_logins"`
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${counter}; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${shellQuote(counter)}; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `require_app_inputs implement review
 write_github_apps implement review
@@ -712,7 +761,7 @@ echo wrote`
       {
         ...appInputs,
         // The guard refuses a pasted key, never a command that names a PEM header.
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `awk '/-----BEGIN/,/-----END/' ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `awk '/-----BEGIN/,/-----END/' ${shellQuote(reviewKeyFile)}`,
       },
       proveBoth
     );
@@ -735,7 +784,7 @@ echo wrote`
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf '%s' ${version} >/dev/null; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf '%s' ${version} >/dev/null; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       proveBoth
     );
@@ -997,7 +1046,7 @@ echo done`
       {
         ...appInputs,
         PATH: `${warningAwk}:${fakeBin}:${process.env.PATH}`,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf 'reading %s\\n' '${body}' >&2; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf 'reading %s\\n' '${body}' >&2; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `require_app_inputs implement review
 write_github_apps --key-dir "$work/app-key" implement review
@@ -1024,7 +1073,8 @@ echo written`
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        NUL_STDERR: `${nulLines}; printf 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\\n' >&2; cat -- ${reviewKeyFile}`,
+        // The token the command writes is printed from its two halves, so no line here holds one.
+        NUL_STDERR: `${nulLines}; printf 'ghp_%s\\n' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 >&2; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `review_app_id=202
 review_app_key_command=$NUL_STDERR

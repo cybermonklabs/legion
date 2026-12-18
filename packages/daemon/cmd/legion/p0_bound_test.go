@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -50,6 +51,11 @@ func (p p0BoundState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtim
 // whole state.
 func (p0BoundState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, nil
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (p0BoundState) Claim(context.Context, pgx.Tx, legionclaim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // newP0BoundCommandDaemon is a daemon of project LEGION as `legion project set-p0-bound`,
@@ -122,7 +128,7 @@ func TestP0BoundCommands(t *testing.T) {
 	}
 	const stateLine = "P0: 1 of the 2 issues holding a slot are P0 and hold it outside the cap of 2; P0 bound 2 in force, 4 in legion.yaml; " +
 		"set to 2 by the operator at 2026-11-24T06:00:00Z: runaway"
-	if lines := stateLines(d.succeed("state"), "P0: "); len(lines) != 1 || lines[0] != stateLine {
+	if lines := stateLines(d.succeed(append([]string{"state"}, reach...)...), "P0: "); len(lines) != 1 || lines[0] != stateLine {
 		t.Fatalf("legion state printed %q, want the one line %q", lines, stateLine)
 	}
 

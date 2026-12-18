@@ -11,8 +11,9 @@ import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/
 
 /** How long a credential request may sit unseen on an open tab before the poll below notices it:
  *  short enough that an approver waiting on it never feels the wait, long enough that one GET a
- *  tick, per open tab, is unremarkable broker load (`useAgents.ts` polls its own list at the same
- *  cadence, for the same reason, but the two are independent constants - nothing ties them). */
+ *  tick, per open tab, is unremarkable broker load (`AgentRegistryPoller` polls the agent registry
+ *  at the same cadence, for the same reason, but the two are independent constants - nothing ties
+ *  them). */
 export const CREDENTIAL_POLL_INTERVAL_MS = 15_000;
 
 /** `null` is a Dispatch with no secrets broker; anything else - even an empty list - is one that

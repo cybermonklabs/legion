@@ -1,5 +1,3 @@
-20261114064234_design_gate_basis, of dispatch://INFRA-3320, adds the basis and kept-approval columns of `design_gates` and `issues.view_of`, and touches none of the six, so the block holds over it and leaves the columns standing, which the earlier release names in no statement ([Rolling back the release that holds a parent's start while a child of it is open](#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open)).
-
 # Rolling back the release that holds a parent's start while a child of it is open
 
 This release adds a phase, `awaiting_children`, in which an issue whose phases have started waits while a Dispatch child of it is open, holding no slot, and keeps the start it held until no child of it is open (dispatch://INFRA-3320 R9 to R13).
@@ -88,40 +86,14 @@ Read it with:
 select count(*) from public.issues where phase = 'awaiting_children';
 ```
 
-Once it reads 0, everything below but the move out of `awaiting_children` is still needed: the outbox statements, the clear of `phases.entry_from` and, on a rollback below `20261111225552_phase_entry`, the clear of the three given columns.
+Once it reads 0, block D of this release's way back is not needed, while blocks A and B still are, and block C on a rollback below `20261111225552_phase_entry`.
 
-**Delete the rows an earlier release refuses, with every daemon of the database stopped, before the earlier image is pinned.**
-
-```sql
--- The four notice kinds this release adds, with the Ref and Actor they carry.
-delete from public.outbox
-  where kind = 'notice'
-    and payload->>'kind' in ('awaiting-children', 'basis-ended', 'basis-changes-requested', 'resting-root');
--- The two reads of Dispatch this release adds.
-delete from public.outbox where kind in ('pending_basis_seed', 'reparent_seed');
--- The retirement of the task a stopped worker's claim holds, and the message that its phase ended.
-delete from public.outbox where kind = 'supervise' and payload->>'op' = 'retire_task';
-delete from public.outbox where kind = 'phase_ended';
--- The message that tells the role a merge forward was asked of (the implementer, or the merger for an ask made in merging) that the move into the wait dropped it.
-delete from public.outbox
-  where kind = 'role_message'
-    and starts_with(payload->>'body', issue || ': the issue moved into awaiting_children, where it waits on its open Dispatch children.');
--- A catch-up's step entries, without the two fields an earlier release does not know.
-update public.outbox
-  set payload = jsonb_set(payload, '{catch_up,gates}',
-    (select jsonb_agg(gate - 'pending' - 'basis' order by position)
-       from jsonb_array_elements(payload->'catch_up'->'gates') with ordinality as entries(gate, position)))
-  where kind = 'notice' and payload->>'kind' = 'catch-up'
-    and jsonb_path_exists(payload, '$.catch_up.gates[*] ? (exists (@.pending) || exists (@.basis))');
-```
+The way back in the header of `20261122154643_outbox_kinds_with_the_basis_seeds.up.sql` runs with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+Its inner comments mark four blocks: A deletes the rows an earlier release refuses, B clears `phases.entry_from`, C clears the three given columns only on a rollback below the phase entry, and D moves each issue out of `awaiting_children` where the rollback cannot wait.
 
 What each costs: an architect is not told of one move into the wait, one end of a basis wait, one changes request on an ancestor or one root resting on its ancestor; a root's pending basis is read again by nobody, which the earlier release reads as a step registered and not approved; a re-parented root and its new parent's architect are not told of the move; a stopped worker keeps the task its claim held for the stopped phase and is not told that the phase ended; the role a merge forward was asked of (the implementer, or the merger for an ask made in merging) is not told that a move into the wait dropped it; and a catch-up tells its architect a step's state without the basis it rests on.
 
-**Clear `phases.entry_from` with the same daemons stopped, whichever path the rollback takes.**
-
-```sql
-update public.phases set entry_from = null where entry_from is not null;
-```
+**Block B clears `phases.entry_from`, whichever path the rollback takes.**
 
 What it costs: once this release is rolled forward, a parent whose phase's role stood on an entry a role's move back raised out of `retro` or `merging` before the rollback reads as standing on an entry no move raised, so the first admission pass that finds an open child of it, or a retry of its hold, moves it into `awaiting_children`, as it moves any parent of a phase before `retro`.
 
@@ -130,21 +102,15 @@ Their correctness there rests on no clear: this release reads a given task only 
 A clear would do harm there: an entry this release raised, and the earlier release left standing, would read as one the release before raised, so the hold of a tester of a parent would be its `entry_task`, which this release wrote with the base-merge sentence, and a return on that held task would give the sentence twice.
 What it costs: a member of a tree whose root the earlier release re-admitted keeps its own generation, so where that release raised no entry of it afterwards, the given task of its entry from before the rollback stays readable beside the `entry_task` that clear emptied, and the first admission pass that stops it holds that task where the release before would hold the phase's resume task.
 
-**On a rollback below `20261111225552_phase_entry`, clear the three with the same daemons stopped.**
+**Block C clears the three given columns on a rollback below `20261111225552_phase_entry`.**
 
-```sql
-update public.phases set entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0
-  where (entry_given_task, entry_given_entry, entry_given_generation) <> ('', 0, 0);
-```
-
-It prints `UPDATE <n>`, one for each row whose given columns are not at `''`, 0 and 0, and a rerun prints `UPDATE 0`.
 It is owed there because that rollback runs the phase entry's way back to contract 87 ([Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)), which drops `phases.entry`, and the roll forward runs `20261111225552_phase_entry` again, which puts every role the earlier release handed work at entry 1 again and leaves each issue's generation as the earlier release left it.
 A given task of entry 1 from before the rollback, in a generation its issue still stands in, would then match its row again, so the first admission pass that stops its parent would hold that task, and a return that goes back to the held start, as one of `planning` or `implementing` does, would give it back to the worker.
 A role the earlier release handed no work stays at entry 0 after the roll forward, so a given task of entry 0, which a restart of a row that stands at entry 0 writes, would match its row the same way, which is why the statement clears every row whose given columns are not at their defaults.
-On that path the clear does no harm: the same block drops `phases.entry_task`, and the roll forward fills it again from the start rows the earlier release still owes, which carry no base-merge sentence.
+On that path the clear does no harm: the phase entry's way back drops `phases.entry_task`, and the roll forward fills it again from the start rows the earlier release still owes, which carry no base-merge sentence.
 So the hold is entry 1's work as the earlier release composed it, or the phase's resume task, which is the hold of the reviewer, whose `entry_task` the roll forward of `20261116234034_phase_reviewed_head` gives its round's two sentences again, and of a row the fill left empty; either way the return decorates the held task once.
 
-**Where the rollback cannot wait, move each issue out of `awaiting_children` before the earlier image is pinned, with every daemon of the database stopped.**
+**Where the rollback cannot wait, block D moves each issue out of `awaiting_children`.**
 The statement takes each one where this release's return would have taken it (workflow's `ReturnFromChildren` and `record.ReturnStep`).
 A held start of `planning` or `implementing` goes back to that phase, and so does any held start whose pull request merged during the wait, which the statement reads from `public.pull_requests` (`state = 'merged'`, one row per issue).
 A held start of `testing`, `reviewing` or `accepting` whose pull request did not merge goes to the step right after the implementer's in the issue's walk, since no round before the wait ran on a base that carries each needed child's merge.
@@ -157,63 +123,6 @@ It clears `children_waited_at` as well: the earlier release's retry below hands 
 Its `returning` list is the record of what it moved: the key and the phase it stands in now, whether its pull request merged (`merged`), and the held start, the held task, the held reason and the held children as they stood before the update, which the statement reads from the rows it moves (`moved`), since an update's `returning` gives the row it wrote.
 It also returns the held children that merged during the wait (`held_merged`), as this release's return names them: each held child whose record stands at `done` with its pull request merged, with that pull request, in the order the wait recorded them.
 Keep it: the earlier release queues no start for any of these issues, and the statement clears the held task, the held reason and the held children, which say what each start was to hand its role.
-
-```sql
-with moved as (
-  select i.key, i.children_wait_start as held_start, i.children_wait_task as held_task, i.children_wait_reason as held_reason,
-    i.children_wait_children as held_children, i.generation, pr.merged, run.task, walk.after_position,
-    case
-      when i.children_wait_start in ('planning', 'implementing') or pr.merged then i.children_wait_start
-      when run.task is null then 'testing'
-      else coalesce(walk.after_implementing, i.children_wait_start)
-    end as back_to,
-    (select string_agg(format('%s (pull request #%s)', w.child, p.number), ', ' order by w.position)
-       from unnest(i.children_wait_children) with ordinality as w(child, position)
-       join public.issues as c on c.key = w.child and c.project = i.project and c.phase = 'done'
-       join public.pull_requests as p on p.issue = w.child and p.state = 'merged') as held_merged
-  from public.issues as i
-  cross join lateral (
-    select exists (select 1 from public.pull_requests as p where p.issue = i.key and p.state = 'merged') as merged
-  ) as pr
-  left join lateral (
-    select t.task from public.plan_tasks as t where t.issue = i.key and t.generation = i.generation
-  ) as run on true
-  left join lateral (
-    select s.position as after_position,
-      case s.role
-        when 'planner' then 'planning' when 'implementer' then 'implementing' when 'tester' then 'testing'
-        when 'reviewer' then 'reviewing' when 'acceptance' then 'accepting'
-      end as after_implementing
-    from public.plan_steps as impl
-    join public.plan_steps as s
-      on s.issue = impl.issue and s.generation = impl.generation and s.task = impl.task and s.position = impl.position + 1
-    join public.plan_steps as held
-      on held.issue = impl.issue and held.generation = impl.generation and held.task = impl.task
-        and held.position > impl.position
-        and held.role = case i.children_wait_start
-          when 'testing' then 'tester' when 'reviewing' then 'reviewer' when 'accepting' then 'acceptance'
-        end
-    where impl.issue = i.key and impl.generation = i.generation and impl.task = run.task and impl.role = 'implementer'
-  ) as walk on true
-  where i.phase = 'awaiting_children'
-),
-tasks as (
-  update public.plan_tasks as t
-    set running_kind = 'step', position = moved.after_position
-    from moved
-    where t.issue = moved.key and t.generation = moved.generation and t.task = moved.task
-      and moved.back_to <> moved.held_start
-  returning t.issue
-)
-update public.issues as i
-  set phase = moved.back_to,
-    children_wait_start = null, children_wait_task = null, children_wait_reason = null, children_wait_since = null,
-    children_wait_children = null, children_waited_at = null
-  from moved
-  where i.key = moved.key
-  returning i.key, i.phase, moved.merged, moved.held_start, moved.held_task, moved.held_reason, moved.held_children,
-    moved.held_merged;
-```
 
 The earlier release's boot writes each moved issue's Dispatch status to its phase's (`correctStatuses` in that release's `workflow/resume.go`).
 Nothing of it starts the phase's worker: the move into the wait finished every start the issue owed, and the statement writes none.
@@ -239,13 +148,13 @@ legion claims retry --operator-token-file <file> --claim <token>
 
 The retry starts the phase again on the claim's own session.
 An issue back in `accepting` has no worker to start: its architect signs it off as any issue in `accepting`.
-Nothing tells that architect: this release's return would have sent it an `awaiting-children` notice that the issue waits on its sign-off, and the outbox statements above delete such notices.
+Nothing tells that architect: this release's return would have sent it an `awaiting-children` notice that the issue waits on its sign-off, and block A of the way back in `20261122154643_outbox_kinds_with_the_basis_seeds.up.sql` deletes such notices.
 So tell it on its role topic, or in a comment on the issue, that the issue is back in `accepting`.
 Where the list shows no claim of that role, the role has never run on the issue, and its architect decides how its work goes on.
 
 **Every daemon sharing the database moves together.**
-Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and `issues` and `outbox` are one table each for all of them, so the statements above act on every project's rows.
-Run them only when every daemon of the database is stopped, and roll back every daemon of one database in the same change.
+Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and `issues` and `outbox` are one table each for all of them, so that header's way back acts on every project's rows.
+Run it only when every daemon of the database is stopped, and roll back every daemon of one database in the same change.
 
 **Each project's daemon image moves first, and its worker image with it or after it.**
 The skills and role prompts that name the new phase ship with this release: the prompts are embedded in the `legion` binary, and the release links its plugin pair.

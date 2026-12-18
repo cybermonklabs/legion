@@ -48,6 +48,11 @@ const nonEmptyString = z.string().min(1);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 /** Go emits RFC 3339 through `time.Time`; a daemon on a non-UTC clock emits an offset. */
 const timestamp = z.iso.datetime({ offset: true });
+
+export const LegionRepositoryVisibilityResponse = z.object({
+  visibility: z.string(),
+  readAt: timestamp,
+});
 /** A Dispatch priority as the daemon serves it: 0 for P0 to 3 for P3, or null for none (contract
  * 250), absent where the daemon serves the caller no such key. */
 const dispatchPriority = z.number().int().min(0).max(3).nullable().optional();
@@ -67,23 +72,24 @@ export const LegionInstant = timestamp.regex(
 );
 
 /** `api.Phase` — the state an admitted issue sits in, in the transition table's own order. Not
- * the role working it: `workers` is keyed by role, each of `LEGION_ROLES` or a role of the
- * deployment. `awaiting_person` is a root that keeps its admission slot while its architect waits
- * on a person's answer (`waitingOn` on the issue record). `awaiting_children` is a parent that an
- * open Dispatch child of it holds: no phase of a parent starts while such a child stands under it,
- * so the daemon moved it here in place of a phase start, or stopped its phase under way. It keeps
- * no slot, shows `in_progress`, and comes back to the start it held when no open child is left, a
- * held `testing`, `reviewing` or `accepting` as the first step of its walk after the implementer's
+ * the role working it: `workers` is keyed by role, each of `LEGION_ROLES`, a role of the
+ * deployment or a role of the issue's plan. `awaiting_person` is a root that keeps its admission
+ * slot while its architect waits on a person's answer (`waitingOn` on the issue record).
+ * `awaiting_children` is a parent that an open Dispatch child of it holds: no phase of a parent
+ * starts while such a child stands under it, so the daemon moved it here in place of a phase
+ * start, or stopped its phase under way. It keeps no slot, shows `in_progress`, and comes back to
+ * the start it held when no open child is left, a held `testing`, `reviewing` or `accepting`, or a
+ * held `step` after the implementer's, as the first step of its walk after the implementer's
  * (`testing` on the default steps) unless its pull request merged meanwhile. `step` runs each step
- * of a role the deployment defines, which the issue names in `stepRole` (the deployment roles'
- * contract entry). `accepting` is the architect's acceptance, where the issue's task places its
- * `acceptance:owner` step (in the default steps, between the reviewer's approval and retro): no
- * worker runs it. The merger merges in `merging`, and an issue whose work merged waits in
- * `verifying` (the verifying entry) for what its close waits on (`closeWait` on the issue record):
- * its checks, its production check, the issues beneath it, its open children and its open
- * defects. The daemon closes the issue (`done`) once nothing is left; the production check it
- * waits on is no phase (`check` on the issue record). A caller whose contract is below the entry
- * is served `merging` in place of `verifying`. */
+ * of a role the deployment or the issue's plan defines, which the issue names in `stepRole` (the
+ * deployment roles' contract entry). `accepting` is the architect's acceptance, where the issue's
+ * task places its `acceptance:owner` step (in the default steps, between the reviewer's approval
+ * and retro): no worker runs it. The merger merges in `merging`, and an issue whose work merged
+ * waits in `verifying` (the verifying entry) for what its close waits on (`closeWait` on the issue
+ * record): its checks, its production check, the issues beneath it, its open children and its
+ * open defects. The daemon closes the issue (`done`) once nothing is left; the production check
+ * it waits on is no phase (`check` on the issue record). A caller whose contract is below the
+ * entry is served `merging` in place of `verifying`. */
 export const LEGION_WORKFLOW_PHASES = [
   "admitted",
   "awaiting_person",
@@ -102,14 +108,16 @@ export const LEGION_WORKFLOW_PHASES = [
   "held",
 ] as const;
 
-/** The `api.PhaseBackwardRequest` targets contract-12's daemon accepts. Future state-only phases
- * join this list only with their daemon transition. */
+/** The `api.PhaseBackwardRequest` targets contract-12's daemon accepts, and `step` since the
+ * deployment-role-steps entry. Future state-only phases join this list only with their daemon
+ * transition. */
 export const LEGION_PHASE_BACKWARD_TARGETS = [
   "admitted",
   "planning",
   "implementing",
   "testing",
   "reviewing",
+  "step",
   "accepting",
   "retro",
   "merging",
@@ -248,6 +256,7 @@ export const LEGION_FAILURE_CAUSES = [
   "prompt_retires_exhausted",
   "provider_error",
   "cyber_policy",
+  "assigned_head_moved",
   "unrecorded",
 ] as const;
 
@@ -298,6 +307,24 @@ const legionPendingTaskView = z.object({
   lastSendError: nonEmptyString.optional(),
 });
 
+/** A declaration on one stored step run. Only its id is read by plugin code; the other fields
+ * are passed to the agent and remain optional, as the other answer views do. */
+const legionWaitView = z.object({
+  id: nonEmptyString,
+  issue: issueKey.optional(),
+  generation: z.number().int().nonnegative().optional(),
+  task: nonEmptyString.optional(),
+  kind: z.string().optional(),
+  position: z.number().int().nonnegative().optional(),
+  attempt: z.number().int().nonnegative().optional(),
+  claim: nonEmptyString.optional(),
+  waitingOn: nonEmptyString.optional(),
+  wakeAt: timestamp.optional(),
+  declaredAt: timestamp.optional(),
+  takenEntry: z.number().int().nonnegative().optional(),
+  takenDelivery: nonEmptyString.optional(),
+});
+
 /** `api.ClaimView` — `session` is empty until the claim's agent registers one, `locator` is
  * absent while no process runs (queued, suspended, failed, retired), `capabilities` is absent
  * until a session of the claim reports on `claims/ready` (the controller's never does), and
@@ -340,8 +367,9 @@ const legionClaimView = z.object({
   /** How many turns of this claim ended in a provider error in a row, absent for a claim whose
    * last turn ended with none. It bounds nothing — a limit here would fail every claim of a
    * project at once in a provider outage. At a run of six the daemon sends the `provider-errors`
-   * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow.go` says to
-   * whom), so this key is the only surface that shows the count before or after that notice. */
+   * notice once (`providerErrorRunReached` in
+   * `packages/daemon/internal/daemon/workflow_supervision.go` says to whom), so this key is the
+   * only surface that shows the count before or after that notice. */
   providerErrorRun: z.number().int().positive().optional(),
   pendingTask: legionPendingTaskView.optional(),
   /** When the claim's agent last began a turn and last ended one, each absent until that happens
@@ -401,6 +429,13 @@ const legionClaimView = z.object({
    * with no such key at all (the daemon's `withoutLeakCheckCause`), so every reader takes it as
    * optional. */
   leakCheckCause: nonEmptyString.optional(),
+  /** The role profile the claim's latest launch ran, `legacy` or `rebuilt`, as the claim_launches
+   * row of the highest generation that holds one names it; absent where that row names none, a
+   * launch of a release before the profile, or the claim has no launch recorded. It is the
+   * launch's, never the project's setting at the read. A caller whose contract is below the daemon
+   * entry `launch-profile` is served the state with no such key (the daemon's
+   * `withoutLaunchProfile`), so every reader takes it as optional. */
+  launchProfile: nonEmptyString.optional(),
 });
 
 /** `api.HandoffRecordView` — the Dispatch handoff record a worker's completion of its current
@@ -413,8 +448,9 @@ const legionHandoffRecordView = z.object({
 /** `api.PhaseView` — one phase worker's claim, the handoff of its current phase (the commit its
  * completion reported, the Dispatch handoff record it named), and the three counts the phase
  * carries: `pass`, the passes it has made through its stretch of the workflow, which every
- * backward move counts one of, `rounds`, the review rounds, which only a review that requested
- * changes counts, and `backwardMoves`, the counts of the moves back that made those passes. */
+ * backward move counts one of, `rounds`, the review rounds, which a review that requested
+ * changes counts, and so does the fail of a step of the type review whose agent is not the
+ * owner, and `backwardMoves`, the counts of the moves back that made those passes. */
 const legionPhaseView = z.object({
   claim: legionClaimView.optional(),
   handoffCommit: nonEmptyString.optional(),
@@ -539,6 +575,55 @@ const legionMergeWaitView = z.object({
    * them; absent when that decision records none. */
   toldHead: nonEmptyString.optional(),
   toldState: legionMergeState.optional(),
+});
+
+/** `api.TaskView` — one task of the current plan. Words are open to values added by a later daemon. */
+const legionTaskView = z.object({
+  id: nonEmptyString.optional(),
+  state: nonEmptyString.optional(),
+  needs: z.array(nonEmptyString).optional(),
+  kind: nonEmptyString.optional(),
+  phase: nonEmptyString.optional(),
+  branch: nonEmptyString.optional(),
+  position: z.number().int().positive().optional(),
+  role: nonEmptyString.optional(),
+  agent: nonEmptyString.optional(),
+  /** The token of the claim that works the task's current step, by which a worker finds the task
+   * of its own step: `agent` is the plan's name, which is not that claim's where the step is of
+   * another role than its agent's own. */
+  claim: nonEmptyString.optional(),
+  /** The task's own phase entry (entry 20261214073354): the entry the role of its running step
+   * stands on, the entry of that role the step's claim was last given, and that role, the open
+   * run's, else the step's. The daemon sends each step's entry to that step's own claim, so a
+   * reader tells each task's worker holding its work from one the daemon has still to reach. All
+   * three are absent for a task with no running step, a held task and every task of a held issue;
+   * where `phaseEntryRole` is present, either number is absent where it is 0. A daemon before
+   * that entry writes none of them. */
+  phaseEntry: z.number().int().nonnegative().optional(),
+  givenEntry: z.number().int().nonnegative().optional(),
+  phaseEntryRole: nonEmptyString.optional(),
+  holdReason: nonEmptyString.optional(),
+  stoppedReason: nonEmptyString.optional(),
+  wait: nonEmptyString.optional(),
+  waitsFor: z
+    .object({
+      agent: nonEmptyString.optional(),
+      task: nonEmptyString.optional(),
+      position: z.number().int().positive().optional(),
+    })
+    .optional(),
+  pullRequest: legionPullRequestView
+    .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
+    .optional(),
+  mergeWait: legionMergeWaitView
+    .extend({ mergeState: nonEmptyString.optional(), toldState: nonEmptyString.optional() })
+    .optional(),
+  counts: z
+    .object({
+      pass: z.number().int().nonnegative().optional(),
+      rounds: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
 });
 
 /** `api.GateView` — the design gate; `approvedVersion` is null until a human approves one. With a
@@ -1109,11 +1194,56 @@ const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
-  /** The role of the deployment that works the issue's running step, where the issue stands at
-   * `step` or its hold took it out of `step` (the deployment roles' contract entry): no phase
-   * names such a role, so the phase alone does not say who works the issue. Absent at every other
-   * phase, whose role the phase names, and from every issue of the body the route serves a caller
-   * below that entry, which is served an issue at `step` as `implementing`. */
+  /** The phase a completion by the claim named in `GET /legion/v1/issues/{key}/record?claim=<token>`
+   * is of (entry 20261207105549 (completion-phase), read as entry 20261214065839
+   * (completion-run-phase) says): the phase of the stored run that claim runs, or last ran, at the
+   * issue's generation, else for an architect claim the phase its task stands in, which the
+   * daemon's completion route reads that claim's completion against. It describes the completion
+   * and grants no right to complete it. Present only on a record whose query names a stored claim
+   * of that issue in the daemon's project for which the daemon selects a phase: none is guessed for
+   * another claim with no stored run or a claim of no task of the plan, which still reads
+   * `completionRetroReport`. Absent from every issue of the state and from a record whose query
+   * names no such claim. A caller below the completion-phase entry is served the record without
+   * the key. `handoff_complete` reads it to find the handoff record it reports
+   * (`packages/pi-shared/src/handoff-record.ts`). The fourteen words are the phases the daemon
+   * stores, frozen at the completion-phase entry, which is why they are listed here rather than
+   * taken from `LEGION_PHASES`. */
+  completionPhase: z
+    .enum([
+      "admitted",
+      "awaiting_person",
+      "awaiting_children",
+      "planning",
+      "implementing",
+      "testing",
+      "reviewing",
+      "step",
+      "accepting",
+      "retro",
+      "merging",
+      "verifying",
+      "done",
+      "held",
+    ])
+    .optional(),
+  /** Exactly whether servedRetroRun identifies a no-phase retro for the named stored claim
+   * (entry 20261207105549). A retained marker can remain true after a report for rated replays.
+   * Without that marker, matching the retained turn's generation/entry requires an open retro
+   * and becomes false when it closes. An unrated call after a report follows the phase/refusal
+   * route. This never overrides completionPhase or exposes the run number or report authority.
+   * It can be present without completionPhase. A POST recomputes the selection from its own
+   * snapshot, so a state change after this GET can change the outcome.
+   * False describes a valid claim serving none. Absence is not a proven false: no matching
+   * recorded issue/claim or an older reader. Global/unclaimed records omit both metadata keys.
+   * `handoff_complete` reads it before it asks for a phase: a rated completion with no verdict
+   * whose record says true is posted as that retro's report
+   * (`packages/pi-shared/src/legion-phase-ops.ts`). */
+  completionRetroReport: z.boolean().optional(),
+  /** The role of the deployment or of the issue's plan that works the issue's running step, where
+   * the issue stands at `step` or its hold took it out of `step` (the deployment roles' contract
+   * entry): no phase names such a role, so the phase alone does not say who works the issue.
+   * Absent at every other phase, whose role the phase names, and from every issue of the body the
+   * route serves a caller below that entry, which is served an issue at `step` as `implementing`. */
   stepRole: stepRole.optional(),
   status: nonEmptyString.optional(),
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
@@ -1165,14 +1295,16 @@ const legionIssue = z.object({
    * open Dispatch children. A caller whose contract (the one it states, else its pod's
    * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
    * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
-   * the hold took the issue out of, and is absent for an issue that is not held. The linger
-   * suppression is `holdReason`'s alone:
+   * the hold took the issue out of, and is absent for an issue that is not held and for a hold
+   * whose origin the record does not know: a hold an earlier release left with no phase, which
+   * the daemon keeps unknown rather than naming a phase for it. The linger suppression is
+   * `holdReason`'s alone:
    * the reason is absent while the issue's tree lingers or is closed, until it is re-admitted,
    * since it is a decision someone must act on and a lingering tree has none; the phase is a fact
    * of the record that costs one word, so every issue at `phase: held` names the phase that
-   * stopped, whatever its tree is doing. A caller in a pod whose plugin declares a contract
-   * below 75 is served every issue without `heldFrom` (the daemon's `withoutRecordFields`), so
-   * every reader takes it as optional. */
+   * stopped wherever the record knows it, whatever its tree is doing. A caller in a pod whose
+   * plugin declares a contract below 75 is served every issue without `heldFrom` (the daemon's
+   * `withoutRecordFields`), so every reader takes it as optional. */
   holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
@@ -1186,6 +1318,7 @@ const legionIssue = z.object({
    * member of a tree. A root under an unreleased child of a live tree waits for no slot while
    * any live root stands on its chain, and this is the only surface that chain reaches. */
   ancestry: z.array(issueKey).optional(),
+  waits: z.array(legionWaitView).optional(),
   architect: legionClaimView.optional(),
   /** The issue's own Dispatch priority, 0 for P0 to 3 for P3, or null for an issue with none
    * (contract 250): the priority Dispatch sends on the issue itself. Admission reads
@@ -1207,8 +1340,11 @@ const legionIssue = z.object({
   workers: z.partialRecord(z.string(), legionPhaseView).optional(),
   /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
    * round, and where the issue has none, the newest open pull request of its set, the one GitHub
-   * changed last, then the higher number (entry 20261204221307 (pull-requests)). `mergeWait`
-   * describes the round of the newest open pull request of the set, else of the merge. */
+   * changed last, then the higher number (entry 20261204221307 (pull-requests)). For an issue with
+   * plan rows, `mergeWait` is the wait of its merging task, the one task no task needs, chosen by
+   * that task's identity and read on that task's own pull request (`tasks[].mergeWait`); it is absent
+   * where that task's view holds no wait (entry 20261204155717 (tasks)). For an issue with no plan
+   * rows, it describes the round of the newest open pull request of the set, else of the merge. */
   pullRequest: legionPullRequestView.optional(),
   /** Each pull request of the issue's set, each pull request on its task's branch and each pull
    * request the issue links, in any repository, in the order of their repositories and numbers
@@ -1280,6 +1416,14 @@ const legionIssue = z.object({
    * which is why a reader takes both as optional. */
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
+  /** The role `phaseEntry` and `givenEntry` are of (entry 20261214073354), where that pair is no
+   * task's: the architect at `admitted`, where no step runs. On an issue whose `tasks` are served,
+   * each running task carries its own pair and role (`tasks[].phaseEntryRole`), and wherever a step
+   * runs at the issue's phase this is absent: the issue's own pair is then its first running
+   * step's, kept for a reader of one worker per issue. Absent too for a phase no role works, and
+   * from a daemon or for a caller before that entry. Where present, either number is absent where
+   * it is 0. */
+  phaseEntryRole: z.string().optional(),
   /** The two times of a claim's handshake of the last entry it was queued a task of (contract
    * 146): when a task of that entry was first queued to the claim, and when a turn of that
    * claim's worker first confirmed one. The claim keeps both in a record of its own, so they
@@ -1390,6 +1534,8 @@ const legionIssue = z.object({
       z.union([stepRole, z.object({ role: stepRole.optional(), token: nonEmptyString.optional() })])
     )
     .optional(),
+  /** Current plan tasks in task ID order; absent before the tasks entry or without a plan. */
+  tasks: z.array(legionTaskView).optional(),
   /** The records of the issue's pods that no path could read (`legionPodReleaseRecords`): absent
    * for an issue that holds none. A daemon before entry 20261207043452
    * (workspace-release-confirmation) writes none, and a caller whose contract is below that entry
@@ -1734,10 +1880,12 @@ const legionCapabilityState = z.object({
  * names are typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
  * contract change. `max_fix_attempts` was typed here until contract 59 removed the key.
  * `review_round_cap` moves nothing: after that many counted review rounds (the daemon's
- * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue,
- * sends the architect a `pr-blocked` notice and prompts each agent of the task's implementation,
- * testing and review steps on its role topic to agree on one list of the open findings, once for
- * each value the cap holds; the work goes on, and the architect decides what to do. */
+ * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue
+ * and prompts each agent of the task's planning, implementation, testing and review steps on its
+ * role topic to stop the rounds, agree one new plan at the root cause and work through it together
+ * in one pass, once for each value the cap holds, and sends the architect a `pr-blocked` notice at
+ * that round and at each counted round after it; the cap moves nothing, and the role prompts carry
+ * the rule. */
 const legionSettings = z.looseObject({
   review_round_cap: z.number().int().positive().optional(),
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
@@ -1851,14 +1999,17 @@ const legionConsumerLag = z.object({
  * at least the bound's count of times and its first failure is at least the bound's hour old; `did
  * not end`, a delivery whose handling never ended, which the next delivery found once the bound was
  * reached; `retention`, the stream would delete it before its next delivery; `undecodable`, it did
- * not decode, given up at its first delivery; and `consumer moved past`, an open failure the
- * consumer moved past without delivering it again. */
+ * not decode, given up at its first delivery; `consumer moved past`, an open failure the consumer
+ * moved past without delivering it again; and `gone`, a review kept for a pull request the daemon
+ * did not record yet whose body or author's permission GitHub answered 404 or 410 at the pull
+ * request's recording (the gone-review-give-ups entry). */
 const LEGION_INTAKE_GIVE_UP_REASONS = [
   "bound",
   "did not end",
   "retention",
   "undecodable",
   "consumer moved past",
+  "gone",
 ] as const;
 
 /** `api.IntakeGiveUpCountView` — one durable consumer's open give-ups (contract 228): its `name`,
@@ -2110,9 +2261,10 @@ export const LegionObservedStateResponse = z.object({
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
- * `packages/daemon/internal/record/outbox.go`), each one Dispatch observes of an issue: its phase,
- * its tree, its admission slot, what it waits on from a person, one role's claim, and the role of
- * its running step at `step` or held from it (`stepRole`, a role the deployment defines). */
+ * `packages/daemon/internal/record/outbox_dispatch.go`), each one Dispatch observes of an issue:
+ * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
+ * the role of its running step at `step` or held from it (`stepRole`, a role the deployment
+ * defines). */
 const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "stepRole"] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
@@ -2232,11 +2384,15 @@ export const legionStateMessage = z
 
 export type LegionStateMessage = z.output<typeof legionStateMessage>;
 
-/** `api.Issue` again, as the body of `GET /legion/v1/issues/{key}/record` (contract 193): one
- * issue's record, equal field for field to the value the whole-project body holds under
- * `issues.<key>`. It is the very schema `LegionStateResponse` reads that value with, so the two
- * readers cannot drift apart. The daemon answers 404 with the code `RECORD_NOT_FOUND` for an
- * issue it records nothing of, which is the client's absent-record branch and no body at all. */
+/** `api.Issue`, the body of `GET /legion/v1/issues/{key}/record` (contract 193).
+ * An unclaimed record equals the whole-project body's `issues.<key>` value field for field.
+ * A query naming a stored claim of this issue (`?claim=<token>`) can also carry completionPhase
+ * and completionRetroReport (entry 20261207105549). The former describes the claim's phase
+ * completion. The latter is exactly servedRetroRun's descriptor: a retained marker can outlast a
+ * report, but the retained-turn fallback ends when the retro closes. Absence is not a proven
+ * false. Neither grants authority, and global issues carry neither key. Older strict callers
+ * receive neither key. Both answers use the same issue schema.
+ * An unrecorded issue returns 404 RECORD_NOT_FOUND, the client's absent-record branch. */
 export const LegionIssueRecordResponse = legionIssue;
 
 /** `api.Health`, the body of `GET /healthz` (contract 193): that the daemon is serving, and the
@@ -2318,7 +2474,8 @@ export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
  * prompt the daemon sent — a phase reminder, an Envoy message, a background job's result — so no
  * prompt result comes for it and the daemon judges it from this report: a refusal whose status
  * cannot clear (a 4xx other than 401, 403, 408 and 429) fails the claim, and any other refusal
- * counts in the claim's run of provider-error turns. A refused report without it is judged by the
+ * counts in the claim's run of provider-error turns, unless the clean report of a later turn
+ * reached the daemon first. A refused report without it is judged by the
  * result of the prompt its turn ran, never by itself, and a clean report, with it or without, ends
  * that run when no later turn's report has reached the daemon before it
  * (`claim.TurnOutcomeRequest`). `code` is the class the producer gave a refused turn with the
@@ -2373,8 +2530,8 @@ export type LegionTurnOutcomeRequestBody = z.output<typeof LegionTurnOutcomeRequ
  * answers each report with and which decides nothing. `failed` is whether this report failed the
  * claim: a run of refused turns fails none (dispatch://INFRA-4508), and the one kind of report
  * that does is that of an `unprompted` turn the provider refused with a status that cannot clear
- * and that carries no `code: "cyber_policy"`, which holds the issue for its architect as such a
- * prompt's result does. This and `claim.TurnOutcomeResponse` are where that
+ * and that carries no `code: "cyber_policy"`, as such a prompt's result does; the workflow
+ * decides how to handle the failure. This and `claim.TurnOutcomeResponse` are where that
  * rule is stated; every other reader of `failed` points here. The producer acts on neither field —
  * its turn is over — and logs them, which is where an operator sees the count being made. */
 export const LegionTurnOutcomeResponse = z.object({
@@ -2438,9 +2595,11 @@ export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
  * `claims/activity` carries — the claim, the session the claim records, and the registration's
  * secret — and no generation, since the question changes nothing. A token the daemon does not
  * hold, a wrong secret and a session the claim does not record are each refused 403 with
- * `Invalid session secret`, with one exception: a claim the daemon holds failed, asked from the
- * session the claim records (from any session when it records none), is answered 200 with
- * `owes` false whatever the secret, since a failed claim holds no secret any more. */
+ * `Invalid session secret`, with two exceptions, each answered 200 with `owes` false whatever the
+ * secret, since neither claim holds a secret any more: a claim the daemon holds failed, asked from
+ * the session the claim records (from any session when it records none), and a retired claim of
+ * the daemon's project, asked from the session it records, whether or not the daemon still holds
+ * its machine (contract entry 20261211144214). */
 export const LegionOwedRequest = z.strictObject({
   claimToken: nonEmptyString,
   sessionId: nonEmptyString,
@@ -2448,6 +2607,31 @@ export const LegionOwedRequest = z.strictObject({
 });
 
 export type LegionOwedRequestBody = z.output<typeof LegionOwedRequest>;
+
+export const LegionWaitRequest = z.strictObject({
+  claimToken: nonEmptyString,
+  sessionId: nonEmptyString,
+  secret: nonEmptyString,
+  waitingOn: z.string(),
+  wakeAt: LegionInstant,
+});
+
+export const LegionWaitResponse = z.object({ wait: legionWaitView });
+
+export const LegionWaitNewsRequest = z.strictObject({
+  claimToken: nonEmptyString,
+  sessionId: nonEmptyString,
+  secret: nonEmptyString,
+  waitId: nonEmptyString,
+  deliveryKey: nonEmptyString.optional(),
+});
+
+export const LegionWaitNewsResponse = z.object({
+  ended: z.boolean(),
+  updateAsk: z.boolean().optional(),
+});
+
+export type LegionWaitNews = z.output<typeof LegionWaitNewsResponse>;
 
 /** `api.OwedResponse`, the body `POST /legion/v1/claims/owed` answers: whether the claim owes work
  * now, and what that work is called as a person reads it in a reminder — `the testing phase of
@@ -2465,13 +2649,14 @@ export type LegionOwedRequestBody = z.output<typeof LegionOwedRequest>;
  * daemon's own notices of the issue take: the issue's own architect while its claim holds its
  * role, else the nearest one above it that does, else the tree root's. It is named for a phase
  * worker whose issue the daemon records, owed or not, and absent for an architect, the
- * controller, a failed claim and an unrecorded issue; the reminder's architect notice and the
- * stall watch's notice go to it. */
+ * controller, a failed claim, a retired claim and an unrecorded issue; the reminder's architect
+ * notice and the stall watch's notice go to it. */
 export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
     work: z.string(),
     architect: nonEmptyString.optional(),
+    wait: legionWaitView.optional(),
   })
   .refine((body) => body.owes === (body.work !== ""), {
     message: "work names the owed work exactly when owes is true",
@@ -2566,16 +2751,24 @@ export const LegionReleaseRecordsResponse = z.object({
 
 export type LegionReleaseRecords = z.output<typeof LegionReleaseRecordsResponse>;
 
-/** One entry of the project's watched workflows (`api.WatchedWorkflow`, contract entry
- * 20261127193422): the owner, the repository and the workflow file as the project's
- * `legion.yaml` spells them, and the trigger events whose completed runs on that repository's
- * default branch the controller hears, never empty. The controller's plugin subscribes one
- * default-branch topic per event, built from all four, so each is required. */
+/** An entry of the declared watched-workflow wire shape (`api.WatchedWorkflow`, contract entry
+ * 20261127193422): the configured owner, repository, workflow file and trigger events.
+ * The controller secret now answers an empty list and the registration omits the key
+ * (contract entry 20261209115026); the shape remains readable for answers that carry entries. */
 const legionWatchedWorkflow = z.object({
   owner: nonEmptyString,
   repo: nonEmptyString,
   workflow: nonEmptyString,
   events: z.array(nonEmptyString).min(1),
+});
+
+/** One file of a skill of the controller's project's default repository (`api.RepositorySkillFile`,
+ * contract entry 20261205222410): its path in that repository, under `.omp/skills/` or
+ * `.claude/skills/`, its bytes in base64, and whether git holds it executable. */
+const legionRepositorySkillFile = z.object({
+  path: nonEmptyString,
+  content: z.string(),
+  executable: z.boolean().optional(),
 });
 
 /** `api.ControllerRegisterResponse`, for a session that registered as the project's controller
@@ -2586,16 +2779,21 @@ const legionWatchedWorkflow = z.object({
  * grants authenticate with. No tree, no issue. `replaces` (contract entry 20261125170509) is the session this
  * registration replaces, as on a claim's registration: the session names it as
  * `previous_session_id` in its Envoy role claim. `watchedWorkflows` (contract entry
- * 20261127193422) is the project's watched workflows, whose default-branch topics the plugin
- * subscribes once its claim is done: absent for a project that watches none, and from a daemon
- * before the entry, which reads as none. */
+ * 20261127193422) stays optional, but this daemon omits it (contract entry 20261209115026).
+ * The plugin follows no watched workflow and reads none of the list, so each part of an entry
+ * is optional, and an entry that lacks one does not refuse the registration. `repositorySkills`
+ * (contract entry 20261205222410) is the files of the default repository's skills the daemon read
+ * with its own controller's repository role file, which the plugin writes where it offers the
+ * session its skills; only the daemon's own controller is answered them, and absence reads as
+ * none. */
 export const LegionControllerRegisterResponse = z.object({
   claimToken: nonEmptyString,
   role: z.literal("controller").optional(),
   generation: z.number().int().positive(),
   secret: nonEmptyString,
   replaces: nonEmptyString.optional(),
-  watchedWorkflows: z.array(legionWatchedWorkflow).optional(),
+  watchedWorkflows: z.array(legionWatchedWorkflow.partial()).optional(),
+  repositorySkills: z.array(legionRepositorySkillFile).optional(),
 });
 
 export type LegionControllerRegistration = z.output<typeof LegionControllerRegisterResponse>;
@@ -2603,11 +2801,20 @@ export type LegionControllerRegistration = z.output<typeof LegionControllerRegis
 /** `api.ControllerSecretResponse`, the body of `POST /legion/v1/controller/secret`: the controller
  * capability the operator's bearer bought, the design-gate steps the project gates
  * (`gates.design`), in the order it gates them, which `legion controller start` tells the
- * controller (contract 55), and the project's watched workflows, which it tells the controller in
- * the same prompt (contract entry 20261127193422). Each list is empty for a deployment that names
- * none and is never absent. The CLI reads it; the plugin never does. */
+ * controller (contract 55), and `watchedWorkflows` (contract entry 20261127193422).
+ * The workflow list is always empty because the daemon handles the alerts itself (contract entry
+ * 20261209115026). The key stays required, as contract entry 20261127193422 declared it: the later
+ * entry changes its value, not its shape.
+ * `repositoryRole` is the text of `.legion/roles/controller.md` of the project's default
+ * repository, front matter included
+ * (contract entry 20261205222410), and `repositorySkills` the files of that repository's skills at
+ * the same commit; each is absent where there is none and on an older daemon, and reads as none.
+ * The CLI reads them; the plugin never does. */
 export const LegionControllerSecretResponse = z.object({
   secret: nonEmptyString,
+  roleProfile: z.enum(["legacy", "rebuilt"]).optional(),
+  repositoryRole: z.string().optional(),
+  repositorySkills: z.array(legionRepositorySkillFile).optional(),
   designGateSteps: z.array(legionDesignStep),
   watchedWorkflows: z.array(legionWatchedWorkflow),
 });
@@ -2656,9 +2863,9 @@ export const LegionErrorResponse = z.object({
 /** `api.DeliveryView` — the claim's pending task; `deliveredAt` is the latest acknowledgement of
  * this task's prompt, and with it whether the agent may have read the task (a refusal of that
  * prompt clears it, since an agent that refused it never read it), and `confirmedAt` the turn a
- * send started, each absent until it happens. `phase` is the issue phase the task was queued for, which is what
- * says whether it is still the work to do; a task of no phase — an operator's own, an
- * architect's — carries none. */
+ * send started, each absent until it happens. `phase` is the issue phase the task was queued for,
+ * which, with the run and, at `step`, the running step's role (`stepRole`), says whether it is
+ * still the work to do; a task of no phase — an operator's own, an architect's — carries none. */
 const legionDeliveryView = z.object({
   id: nonEmptyString,
   task: nonEmptyString,
@@ -2767,6 +2974,25 @@ export const LegionPodUpdateResponse = z.object({
   round: nonEmptyString.optional(),
   reasons: z.string().optional(),
   opened: z.boolean().optional(),
+});
+
+/** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
+ * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>`). It
+ * takes a controller grant alone (`CONTROLLER_REQUIRED`); a key that is no outbox key is
+ * `INVALID_KEY`, and one under which the daemon published no notice to this project's controller,
+ * or no longer keeps one past its retention, is `NOTICE_NOT_FOUND` (404). */
+export const LegionControllerNoticeRequest = z.strictObject({
+  grantId: nonEmptyString,
+  key: nonEmptyString,
+});
+
+/** `api.ControllerNoticeResponse`, the notice the daemon published under the key, as it published
+ * it (`origin`, `class` and `key` beside the notice's own fields), and the issue it is of: a
+ * project key for a notice of no one issue. No plugin code reads it; `LEGION_ANSWER_READS` names
+ * both fields, which the daemon always writes, so the reader keeps them required. */
+export const LegionControllerNoticeResponse = z.object({
+  issue: nonEmptyString,
+  notice: z.record(z.string(), z.unknown()),
 });
 
 /** `api.PodReleaseConfirmationRequest`, the project's controller recording that a person confirmed
@@ -2892,6 +3118,10 @@ export const LegionOperatorClaimResponse = z.object({
    * for another reason. These routes are the only surface the controller's claim reaches, so the
    * controller's cause is read here alone. */
   leakCheckCause: nonEmptyString.optional(),
+  /** The role profile the claim's latest launch ran, `legacy` or `rebuilt`; absent where the
+   * claim_launches row of that launch names none or the claim has none. These routes are the only
+   * surface the controller's claim reaches, so the controller's launch profile is read here alone. */
+  launchProfile: nonEmptyString.optional(),
 });
 
 export type LegionOperatorClaim = z.output<typeof LegionOperatorClaimResponse>;
@@ -2978,7 +3208,13 @@ const legionAnsweredPause = z.object({
  * `retro` or `merge`), its `place` (from 1 for a step, 0 for the retro and the merge) and the
  * `role` whose agent works it. A later version can change only the text of a running task, and
  * that agent reads no new start of it, so it is the agent the owner sends a message to for a
- * decision about the act that runs now. A plan whose content the daemon does not take is answered
+ * decision about the act that runs now. From the contract entry 20261204223640 (several-tasks)
+ * the daemon takes a plan of several tasks, each task carries `needs`, the ids of the tasks it
+ * needs as register_plan resolved them, an empty list for none, never null, and the plan carries
+ * `added`, the ids of the tasks the version adds over the version in force, in the plan's order:
+ * every task of a generation's first version, an empty list for a version that adds none, never
+ * null, and the same list for a registration of the version in force given again. A plan whose
+ * content the daemon does not take is answered
  * `409 PLAN_REFUSED`, whose `error` holds its reasons in order, the first reasons of each kind of
  * cause and one more that counts the rest of that kind; the body's `reasons` lists the same reasons
  * by task, which `LegionErrorResponse` strips. An issue whose experiment's group runs the project's
@@ -2991,11 +3227,13 @@ export const LegionPlanRegisterResponse = z.object({
   plan: z
     .object({
       version: z.number().int().positive().optional(),
+      added: z.array(nonEmptyString).optional(),
       tasks: z
         .array(
           z.object({
             id: nonEmptyString.optional(),
             steps: z.array(nonEmptyString).optional(),
+            needs: z.array(nonEmptyString).optional(),
             running: z
               .array(
                 z.object({
@@ -3172,16 +3410,24 @@ export function legionPlanRatingLoneField(
  * names (`head`, the 40-character lower-case commit the work the handoff reports was done
  * against), which is what a completion of an earlier phase entry is taken at. The plugin refuses
  * the implementer's completion before it goes when its `implement` record names no head, when the
- * commit its workspace stands on (`@-`) is not on `legion/<issue>@origin`, and when the record's
- * head is not that pushed `@-`; a record naming no head leaves the planner's, the tester's and
+ * commit its task's working copy stands on (`@-`, in the directory the task's `Working copy:` line
+ * names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own branch) is not on its
+ * task's branch at origin (`legion/<issue>@origin` for that task), and when the record's head is
+ * not that pushed `@-`; a record naming no head leaves the planner's, the tester's and
  * the reviewer's completion without one. Retro and every completion of a phase its
  * role does not work report the commit the workspace stands on instead, the merger's reports the
  * head the merger merged, and a check report or a report of the retro after a close carries
  * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
  * requires each where it applies. A named check report with any of these phase fields is refused
  * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * The daemon refuses the implementer's completion of implementing, and records nothing, when the
+ * open pull request on its task's branch is against another branch than the task's base, for a
+ * task whose base is a need's branch or its join branch (`HANDOFF_PULL_REQUEST_BASE`, entry
+ * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
+ * are held to no base.
  * `verdict` is `pass`
- * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
+ * or `fail` for the completion of the tester and of a role of the deployment or of the issue's
+ * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or `fail` for a check report
  * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
  * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
@@ -3208,9 +3454,9 @@ export function legionPlanRatingLoneField(
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
  * no handoff record, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
  * (entry 20261201105125 (retro-beside-merge)) is the same completion of the implementer while its
- * issue stands in `merging` or is held from it, and a `commit`, `handoffId` and `handoffVersion`
- * in it, which a plugin of the release before sends, are taken and ignored. The daemon takes each
- * from the retro's own agent while that retro is open
+ * issue stands in `merging` or `verifying` or is held from either, and a `commit`, `handoffId`
+ * and `handoffVersion` in it, which a plugin of the release before sends, are taken and ignored.
+ * The daemon takes each from the retro's own agent while that retro is open
  * (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), answers that agent's rated report sent again once
  * its report is recorded `HANDOFF_ALREADY_RECORDED`, and answers a completion of a `done` issue
  * that names no check with `checkOpenedAt` from a session working no retro after its close, or
@@ -3230,6 +3476,13 @@ export const LegionHandoffCompleteRequest = z
     planRating: legionPlanRatingScale(z.number()).optional(),
     planReason: legionPlanReason.optional(),
     returnTo: z.number().int().positive().optional(),
+    /** Failed implementation inputs, not step positions. A multi-input failure must name all
+     * failures; inputs not listed passed this read. Review failures use this field too. */
+    failedTasks: z
+      .array(nonEmptyString)
+      .min(1)
+      .refine((tasks) => new Set(tasks).size === tasks.length)
+      .optional(),
   })
   .refine(
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
@@ -3243,7 +3496,8 @@ export const LegionHandoffCompleteRequest = z
       request.checkOpenedAt === undefined ||
       (request.commit === undefined &&
         request.handoffId === undefined &&
-        request.handoffVersion === undefined),
+        request.handoffVersion === undefined &&
+        request.failedTasks === undefined),
     {
       message: "a report naming checkOpenedAt carries no commit, handoffId or handoffVersion",
     }
@@ -3254,10 +3508,23 @@ export const LegionHandoffCompleteRequest = z
 
 /** `api.IssueStatusRequest`, the controller's explicit board-status write. `expectedSequence` is
  * the Dispatch `last_seq` of the caller's reading of the issue, the reading the status was decided
- * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED`, writing
- * nothing, when the issue changed in Dispatch since that reading, and refuses an issue of another
- * Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request with no
- * `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. */
+ * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED` when the
+ * issue changed in Dispatch since that reading: writing nothing where the daemon knows the write
+ * did not land, and as a write that may have landed where Dispatch's answer left it unsettled
+ * (below), so a `409 ISSUE_CHANGED` does not always mean that nothing was written. It refuses an
+ * issue of another Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request
+ * with no `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. It answers
+ * `500 RECORD_UNAVAILABLE`, writing nothing, where the daemon could not record who asked for the
+ * write before it, and a `502` with the read's code, or `DISPATCH_FAILED` where it names none,
+ * writing nothing, where its read of the issue before the write fails. Every answer that leaves
+ * the write unsettled, a lost answer among them, is answered as a write that may have landed: with
+ * Dispatch's code, or `DISPATCH_FAILED` where it names none, `409` for an `ISSUE_CHANGED` and
+ * `502` otherwise, in a text that says the write may have landed and tells the caller to read the
+ * issue again before deciding again. Among them are the `502`s that carry Dispatch's own code where
+ * Dispatch answered the write under its key with one: `KEY_IN_FLIGHT` while an earlier request
+ * under the key still runs, `KEY_REUSED` where the key names another request, and `KEY_COMMITTED`
+ * where an earlier request under the key committed, which does not show whether the status was
+ * written. */
 export const LegionIssueStatusRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3397,7 +3664,14 @@ export const LegionGateRegisterRequest = z.strictObject({
   reason: nonEmptyString.optional(),
 });
 
-/** `api.WaveReleaseRequest`, the architect's selected child issues. */
+/** `api.WaveReleaseRequest`, the architect's selected child issues. Its write of `todo` on a child
+ * answers as `LegionIssueStatusRequest`'s does where it is not made or not known to be made:
+ * `500 RECORD_UNAVAILABLE`, writing nothing, where it is not made, and, where Dispatch's answer
+ * leaves it unsettled, so that it may have landed, Dispatch's code, or `DISPATCH_FAILED` where it
+ * names none: `409 ISSUE_CHANGED` for an `ISSUE_CHANGED`, so that `409` does not always mean that
+ * nothing was written, and a `502` otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED`
+ * among them. Such an answer says the write may have landed, names each child the request wrote
+ * `todo` before it, and tells the architect to read the child again before deciding again. */
 export const LegionWaveReleaseRequest = z.strictObject({
   grantId: nonEmptyString,
   issues: z.array(nonEmptyString),
@@ -3415,12 +3689,18 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
   reason: nonEmptyString,
   issue: nonEmptyString.optional(),
+  /** The step of the running task the move returns to, by its place, 1 for its first (the
+   * deployment-role-steps entry): the daemon judges it as it judges a failed step's `returnTo`,
+   * and `to` must be the phase that step runs as. */
+  returnTo: z.number().int().positive().optional(),
   /** The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
    * architect's move that names none is of the one task at `accepting`, and the daemon answers
-   * `409 TASK_REQUIRED` where two or more stand there and `409 TASK_NOT_AT_PHASE` for a named
-   * task that does not; a phase worker's move is of the task of its own step, and a task it names
-   * must be that one (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task,
-   * either move that names a task is refused `409 TASK_NOT_AT_PHASE`. */
+   * `409 TASK_REQUIRED`, naming the tasks, where two or more tasks of the issue each have a step
+   * that started and has not ended (entry 20261214162916, open-steps-task-required) or two or more
+   * stand at `accepting`, and `409 TASK_NOT_AT_PHASE` for a named task that does not stand there;
+   * a phase worker's move is of the task of its own step, and a task it names must be that one
+   * (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task, either move that
+   * names a task is refused `409 TASK_NOT_AT_PHASE`. */
   task: nonEmptyString.optional(),
 });
 
@@ -3441,16 +3721,45 @@ export const LegionPhaseRetryRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-/** `api.EscalateRequest`, the architect's report to the controller. */
+/** `api.EscalateRequest`, an architect's escalation to its project's controller (`POST
+ * /legion/v1/escalations`, entry 20261130065724, architect-escalation): its grant; `requestId`, the
+ * UUID the call names itself by and keeps across its retries; and `reason`, the architect's words
+ * and evidence for what it needs of the controller, an action on an agent or a move of a tree to
+ * the backlog. The daemon queues one `architect-escalation` notice on the architect's own issue
+ * for the controller, and a request under a `requestId` the same architect already sent queues
+ * nothing and is answered the same. It takes an architect's grant alone (`ARCHITECT_REQUIRED`)
+ * and a UUID `requestId` (`INVALID_REQUEST_ID`), and answers the empty object. */
 export const LegionEscalateRequest = z.strictObject({
   grantId: nonEmptyString,
-  issue: nonEmptyString,
+  requestId: z.uuid(),
   reason: nonEmptyString,
 });
 
+/** `api.StallStoppedRequest`, a root architect's report that its stall watch stopped short of the
+ * step that would free a stuck tool call (`POST /legion/v1/stall/stopped`, entry 20261130090804,
+ * stall-stopped): its grant; `toolCallId` and `tool`, the call; `stop`, which stop it was; and
+ * `exits`, for `exit-cap` alone, how many times the worker had ended itself. No field carries the
+ * architect's words: the daemon writes the alert's text from these, queues it as an alert, never a
+ * controller's notice, and a repeat of the same stop of the same call queues nothing. It takes an
+ * architect's grant alone (`ARCHITECT_REQUIRED`), a known stop (`INVALID_STALL_STOP`) and a call id
+ * and tool of `[A-Za-z0-9_.:-]`, 1 to 128 (`INVALID_STALL_CALL`). A call id can also contain `|`. */
+export const LegionStallStoppedRequest = z.strictObject({
+  grantId: nonEmptyString,
+  toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
+  tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
+  stop: z.enum([
+    "evidence-unwritten",
+    "exit-count-unreadable",
+    "exit-count-unwritable",
+    "exit-cap",
+  ]),
+  exits: z.number().int().positive().optional(),
+});
+
 /** `api.SignOffRequest`, the owning architect's acceptance of an issue in `accepting`, which moves
- * its task to its next step, or to `retro` where the acceptance is the task's last step; the
- * daemon refuses it in every other phase (`SIGNOFF_OUTSIDE_ACCEPTING`). From
+ * its task to its next step. Final acceptance moves a new run to `merging`, with the retro beside
+ * it, and a run that started before the retro moved beside the merge to `retro`. The daemon
+ * refuses sign-off in every other phase (`SIGNOFF_OUTSIDE_ACCEPTING`). From
  * contract 219 the daemon judges it again when it applies it, and refuses it, changing nothing,
  * where the architect no longer owns the issue (`ISSUE_NOT_OWNED`, or `ISSUE_OUTSIDE_TREE` once
  * the issue left its tree), where the run of the issue it read has ended
@@ -3469,8 +3778,10 @@ export const LegionEscalateRequest = z.strictObject({
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
  * children and the start it holds, before any of those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
- * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED` where two or more
- * stand there and `409 TASK_NOT_AT_PHASE` for a named task that does not. A sign-off that accepts
+ * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED`, naming the tasks,
+ * where two or more tasks of the issue each have a step that started and has not ended (entry
+ * 20261214162916, open-steps-task-required) or two or more stand at `accepting`, and
+ * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. A sign-off that accepts
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
@@ -3497,10 +3808,41 @@ export const LegionRootCloseRequest = z.strictObject({
 
 /** `api.ChildRequest`, an architect's rerun_child of one issue it owns: any child of its tree for
  * the tree root's architect, and only an issue under its own issue for a child's own architect
- * (`ISSUE_NOT_OWNED` otherwise). */
+ * (`ISSUE_NOT_OWNED` otherwise). Its write of `todo` answers as `LegionIssueStatusRequest`'s does
+ * where it is not made or not known to be made: `500 RECORD_UNAVAILABLE`, writing nothing, where
+ * it is not made, and, where Dispatch's answer leaves it unsettled, so that it may have landed,
+ * Dispatch's code, or `DISPATCH_FAILED` where it names none: `409 ISSUE_CHANGED` for an
+ * `ISSUE_CHANGED`, so that `409` does not always mean that nothing was written, and a `502`
+ * otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED` among them. Such an answer says the
+ * write may have landed and tells the architect to read the child again before deciding again. */
 export const LegionChildRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
+});
+
+/** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
+ * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
+ * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
+ * number; and `head`, the full commit ID the reviewer reviews. The daemon records it in place of
+ * the issue's last one, at the issue's generation and its tree's run, and while the issue's own pull
+ * request is not open, its reviewer launches at that head; a push to the pull request needs another
+ * assignment, which also retries a reviewer that failed on the moved head (cause
+ * `assigned_head_moved`), answering 503 `DAEMON_STOPPING`, the assignment recorded, where the
+ * daemon's stop refused that retry. It takes an architect of the issue's tree alone
+ * (`ARCHITECT_REQUIRED`, `ISSUE_OUTSIDE_TREE`), and refuses, among others, a
+ * head that is no full commit ID (`INVALID_HEAD`), a repository other than the issue's
+ * (`REVIEW_REPOSITORY_MISMATCH`), an issue whose own pull request is open (`OWN_PULL_REQUEST_OPEN`),
+ * a pull request an issue records or links (`PULL_REQUEST_RECORDED`), one GitHub does not know
+ * (`PULL_REQUEST_NOT_FOUND`), one from a fork (`PULL_REQUEST_FROM_FORK`) or that GitHub answers at
+ * another head (`HEAD_NOT_CURRENT`), a failed GitHub read (`GITHUB_UNREAD`), and an issue that left
+ * its generation, or whose tree left its run, during that read (`REVIEW_ASSIGNMENT_STALE`). It
+ * answers the empty object. */
+export const LegionReviewAssignRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: nonEmptyString,
+  repo: nonEmptyString,
+  pullRequest: z.number().int().positive(),
+  head: z.string().regex(/^[0-9a-f]{40}$/),
 });
 
 /** `api.PlanRegisterRequest`, register_plan (contract 219): the owner of an issue, an architect of
@@ -3518,8 +3860,10 @@ export const LegionPlanRegisterRequest = z.strictObject({
 /** `api.TaskStopRequest`, stop_task (contract 219): the owner of a recorded issue stops one task of
  * the plan Legion runs for it, so that a later version of the plan may change that task; the issue
  * is then held with `holdReason` `task-stopped`. On an issue whose first step has not run, the
- * stop first settles the plan that step would walk, the newest plan its owner gave or the
- * project's default steps. A task the plan does not hold is refused (`TASK_NOT_FOUND`), and so is
+ * stop first settles the plan that step would walk, then stops its task: its current-generation
+ * plan or, without one, the project's default steps (task `default`) for a next change and the
+ * newest plan its owner gave or the default steps for any other run. A task the plan does not
+ * hold is refused (`TASK_NOT_FOUND`), and so is
  * one that is done (`TASK_DONE`), a stop in a tree that lingers after it left the workflow
  * (`TREE_LINGERING`), a stop of an issue outside the architect's tree or one that left it
  * (`ISSUE_OUTSIDE_TREE`), a stop of a run of the issue that ended before the daemon applied it
@@ -3593,11 +3937,18 @@ export const LegionDefectWithdrawResponse = z.object({
   defect: nonEmptyString.optional(),
   state: nonEmptyString.optional(),
 });
-/** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads the
- * issue's phase for a fieldless `handoff_complete`, and hands its pull request to
- * `handoff-record.ts`, which reads that pull request's state and head to let an implementer's
- * completion in implementing through at the merged head once GitHub deleted the branch; a named
- * check report reads no record.
+/** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads, for a
+ * fieldless `handoff_complete` read for its claim, whether the claim serves a retro of no phase
+ * (`completionRetroReport`), which sends a rated completion with no verdict as that retro's
+ * report, and otherwise hands the issue's phase, its pull request, the phase of the claim's
+ * completion (`completionPhase`) and the claim's delivered task to `handoff-record.ts`, which
+ * reads that phase to find the handoff record the completion reports, the issue's phase to tell a
+ * phase the claim's run has left, and the pull request's state and head to let an implementer's
+ * completion in implementing through at the merged head once GitHub deleted the branch; the record
+ * route writes both completion keys for the claim the tool names. Each task's claim, state, wait,
+ * branch and phase find the claim's delivered task, whose pull request and working copy the
+ * handoff reader uses in place of the issue's. A named production-check report reads no issue
+ * record.
  * The controller's `read_state` summary (`pi-legion/src/tools.ts`) reads each issue's status, hold
  * reason, slot and design gate, and the spec step's entry in its gated steps (its step, status and
  * basis). It also reads the state and both turn times of the architect's claim and every worker's
@@ -3612,6 +3963,19 @@ export const LegionDefectWithdrawResponse = z.object({
  * makes one of them required for the state makes it required on the record route too. */
 const ISSUE_RECORD_READS = [
   "phase",
+  "completionPhase",
+  "completionRetroReport",
+  // The same wait view is read by id in the owed and declare_wait answers.
+  "waits[].id",
+  "tasks",
+  "tasks[].claim",
+  "tasks[].state",
+  "tasks[].wait",
+  "tasks[].branch",
+  "tasks[].phase",
+  "tasks[].pullRequest",
+  "tasks[].pullRequest.state",
+  "tasks[].pullRequest.head",
   "pullRequest",
   "pullRequest.state",
   "pullRequest.head",
@@ -3801,21 +4165,24 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "replaces",
   ],
   // `controller-session.ts` checks the controller's claim token, mints every controller grant
-  // with the secret, names `replaces` in the role claim, sends the generation on
-  // `claims/ready`, and subscribes each watched workflow's default-branch topic for each of its
-  // events, built from its owner, repository and workflow file.
+  // with the secret, names `replaces` in the role claim, and sends the generation on `claims/ready`.
+  // The daemon's own controller hands each repository skill file to `repository-skills.ts`, which
+  // writes its content at its path, executable where it says so (contract entry 20261205222410).
   LegionControllerRegisterResponse: [
     "claimToken",
     "generation",
     "secret",
     "replaces",
-    "watchedWorkflows",
-    "watchedWorkflows[].owner",
-    "watchedWorkflows[].repo",
-    "watchedWorkflows[].workflow",
-    "watchedWorkflows[].events",
+    "repositorySkills",
+    "repositorySkills[].path",
+    "repositorySkills[].content",
+    "repositorySkills[].executable",
   ],
   LegionGrantResponse: ["grantId"],
+  // The client parses the controller notice answer of the route the daemon serves, and no plugin
+  // code reads it; the set names both fields, which the daemon always writes, so the reader keeps
+  // them required.
+  LegionControllerNoticeResponse: ["issue", "notice"],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is
   // shown. A body in this shape is the daemon's answer, which the restart retry never waits out.
@@ -3884,5 +4251,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   // `pi-shared/src/phase-reminder.ts` decides whether a due reminder goes out by `owes`, names
   // the work it gives by `work`, and sends the architect notice to `architect`, as the stall
   // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104).
-  LegionOwedResponse: ["owes", "work", "architect"],
+  LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id"],
+  LegionWaitResponse: ["wait", "wait.id"],
+  LegionWaitNewsResponse: ["ended", "updateAsk"],
 };
