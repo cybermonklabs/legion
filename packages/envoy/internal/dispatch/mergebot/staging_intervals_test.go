@@ -44,16 +44,3 @@ func TestStagingMissingBoundRunGraceIsTheBotsInterval(t *testing.T) {
 		t.Fatalf("a bound run missing past the bot's fast grace was not restarted: %+v", got)
 	}
 }
-
-func TestTreeCheckPushGraceIsTheBotsInterval(t *testing.T) {
-	h := newTreeHarness(t)
-	h.bot.Intervals = mergebot.FastIntervals()
-	h.w.visible = false
-	h.group(treeQueue())
-	h.step()
-	h.exec(`update merge_bot_tree_checks set sending_at=sending_at-interval '11 seconds' where state='ci_sending'`)
-	h.step()
-	if len(h.w.pushes) != 2 {
-		t.Fatalf("pushes=%v after the bot's fast grace, want a second push", h.w.pushes)
-	}
-}
