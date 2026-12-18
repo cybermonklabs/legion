@@ -1,36 +1,47 @@
 #!/usr/bin/env python3
 """One reading of measure/run.sh's output: for each test target, what its database work cost, read
-from the PostgreSQL log of each server the target started and from its test log. Never merged.
+from the PostgreSQL log of each server the target used and from its test log. Never merged.
 
 Usage: measure/read.py <out dir> <json out> [--shapes <file>]
 
 The servers log under log_line_prefix '%m|%p|%d|%a| ' with log_min_duration_statement=0 and
-log_checkpoints=on (bazel/postgres/defs.bzl on this branch). Each logged statement, each phase of
-an extended-protocol statement included, lands in exactly one bucket:
+log_checkpoints=on. Each logged statement, each phase of an extended-protocol statement included,
+lands in exactly one bucket:
 
-  clone      CREATE DATABASE ... TEMPLATE ...                 (count, seconds)
-  create     CREATE DATABASE with no TEMPLATE clause           (count, seconds)
-  drop       DROP DATABASE                                      (count, seconds)
+  clone      CREATE DATABASE ... TEMPLATE ...
+  create     CREATE DATABASE with no TEMPLATE clause
+  drop       DROP DATABASE
   migration  a statement in a template database up to the last write of the migration runner's
              version table there (schema_migrations, Dispatch's pgmigrate; schema_version, the
              daemon's store)
   seed       a statement in a template database after that write, or in one with no such write
-  admin      any other statement in the server's postgres database (JIT off, allow_connections,
-             renames, advisory locks, the template hold, catalog reads)
+  admin      any other statement in the server's postgres database
   test       any other statement: the test's own work in its own database
 
-A template database is one whose name a helper gives its templates: dispatch_shared_v1_build_*
-(storetest's server template build), dispatch_template_* (storetest's binary templates, and the
-store package's per-version ladder), dispatch_scratch_template_* (the daemon's scratch Dispatch,
-migrated by its boot), legion_*_template_* (the daemon's testdb.Template, testpg.Main's prefix and
-"_template"), broker_template_* (the broker's storetest).
+A template database is one whose name a shared helper gives the databases it builds templates and
+seeds in: dispatch_shared_v1_build_* (storetest's server template), dispatch_template_*
+(storetest's binary templates, and the store package's per-version ladder),
+dispatch_scratch_template_* (the daemon's scratch Dispatch, migrated by its boot),
+legion_*_template_* (the daemon's testdb.Template: testpg.Main's prefix and "_template"),
+broker_template_* (the broker's storetest).
 
-A checkpoint the log names as requested (its flags hold neither time, wal, shutdown nor
-end-of-recovery) is joined to each CREATE DATABASE, DROP DATABASE or CHECKPOINT whose execution
-window, its log time less its duration, covers the checkpoint's start; one checkpoint that several
-requests share counts once. A requested checkpoint no statement covers is unattributed. Timed,
-WAL-size, shutdown and end-of-recovery checkpoints are counted by cause.
+A target's own server (test.outputs/postgres-<port>.log) serves its binary alone. On the Job's
+shared server (shared-server/*), an entry is the binary its application_name names: PGAPPNAME, the
+target's label (its last 63 bytes); psql's entries are the Job's own (the image's start, the
+runner's read-back, this branch's log copy); any other name is unattributed.
+
+A checkpoint whose logged cause holds neither time, wal, shutdown nor end-of-recovery is requested.
+It is joined to each CREATE DATABASE, DROP DATABASE or CHECKPOINT whose execution window, its log
+time less its duration with 1 ms of slack each side, covers the checkpoint's start; a checkpoint
+that several requests share counts once for each binary among them. On the shared server, a
+binary's checkpoints requested by others are the requested checkpoints within its span (its first
+statement's start to its last statement's end) that none of its own statements covers. Requested
+checkpoints no statement covers are listed as unattributed.
+
+The log is read twice, entry by entry, so memory holds aggregates and the requesting statements
+alone.
 """
+import bisect
 import collections
 import json
 import pathlib
@@ -40,19 +51,21 @@ import sys
 from datetime import datetime, timedelta
 
 ENTRY = re.compile(
-    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) (\w+)\|(\d+)\|([^|]*)\|([^|]*)\| "
-    r"(LOG|ERROR|WARNING|FATAL|PANIC|DETAIL|HINT|CONTEXT|STATEMENT|NOTICE|INFO|DEBUG\d?):  (.*)$"
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \w+\|(\d+)\|([^|]*)\|([^|]*)\| "
+    r"(LOG|ERROR|WARNING|FATAL|PANIC|DETAIL|HINT|CONTEXT|STATEMENT|NOTICE|INFO|DEBUG\d?):  "
 )
-DURATION = re.compile(r"^duration: (\d+(?:\.\d+)?) ms(?:  (statement|execute|parse|bind|fastpath function call)(?: ([^:]*))?: ?(.*))?$", re.S)
-CHECKPOINT_START = re.compile(r"^checkpoint starting: (.*)$")
+DURATION = re.compile(r"duration: (\d+(?:\.\d+)?) ms(?:  (statement|execute|parse|bind|fastpath function call)[^:]*: ?)?", re.S)
+CHECKPOINT_START = "checkpoint starting: "
 TEMPLATE_DB = re.compile(r"^(dispatch_shared_v1_build_|dispatch_template_|dispatch_scratch_template_|legion_[a-z0-9_]*_template_|broker_template_)")
-CLONE = re.compile(r"^\s*create\s+database\b.*\btemplate\b", re.I | re.S)
-CREATE = re.compile(r"^\s*create\s+database\b", re.I | re.S)
-DROP = re.compile(r"^\s*drop\s+database\b", re.I | re.S)
-CHECKPOINT_STMT = re.compile(r"^\s*checkpoint\b", re.I)
+CLONE = re.compile(r"\s*create\s+database\b.*\btemplate\b", re.I | re.S)
+CREATE = re.compile(r"\s*create\s+database\b", re.I)
+DROP = re.compile(r"\s*drop\s+database\b", re.I)
+CHECKPOINT_STMT = re.compile(r"\s*checkpoint\b", re.I)
 VERSION_WRITE = re.compile(r"\b(insert\s+into|update|delete\s+from)\s+(schema_migrations|schema_version)\b", re.I)
 UNREQUESTED = {"time", "wal", "shutdown", "end-of-recovery"}
 CLONE_LINE = re.compile(r"storetest clones: n=(\d+) wait_s=([\d.]+) wait_max_s=([\d.]+) create_s=([\d.]+) create_max_s=([\d.]+) open_s=([\d.]+) in_progress_s=([\d.]+) tests_s=([\d.]+)")
+JOB = "<the Job: psql>"
+STATEMENT_PHASES = ("statement", "execute", "fastpath function call")
 
 
 def parse_time(stamp):
@@ -60,104 +73,159 @@ def parse_time(stamp):
 
 
 def entries(path):
-    """Each prefixed entry of one server log, with its continuation lines joined."""
+    """(time, pid, db, app, level, message) of each prefixed entry, continuation lines joined."""
     current = None
-    preamble = 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
-            line = line.rstrip("\n")
             m = ENTRY.match(line)
             if m:
                 if current:
                     yield current
-                current = {
-                    "time": parse_time(m.group(1)),
-                    "pid": int(m.group(3)),
-                    "db": m.group(4),
-                    "app": m.group(5),
-                    "level": m.group(6),
-                    "message": m.group(7),
-                }
-            elif current is None:
-                preamble += 1
-            else:
-                current["message"] += "\n" + line
+                current = [m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), line[m.end():].rstrip("\n")]
+            elif current is not None:
+                current[5] += "\n" + line.rstrip("\n")
     if current:
         yield current
 
 
-def statement_text(phase, rest):
-    return rest if phase else ""
-
-
-def read_server(path):
-    durations = []
-    checkpoints = []
-    other_levels = collections.Counter()
-    for e in entries(path):
-        msg = e["message"]
-        if e["level"] == "LOG":
+def durations(path):
+    """(stamp, db, app, ms, phase, text) of each duration entry, and the checkpoint starts."""
+    for stamp, _pid, db, app, level, msg in entries(path):
+        if level != "LOG":
+            yield ("other", level)
+            continue
+        if msg.startswith("duration: "):
             d = DURATION.match(msg)
-            if d:
-                durations.append({
-                    "time": e["time"], "pid": e["pid"], "db": e["db"], "app": e["app"],
-                    "ms": float(d.group(1)), "phase": d.group(2) or "", "text": d.group(4) or "",
-                })
-                continue
-            c = CHECKPOINT_START.match(msg)
-            if c:
-                checkpoints.append({"time": e["time"], "flags": c.group(1).split()})
-                continue
-            other_levels["LOG other"] += 1
+            yield ("duration", stamp, db, app, float(d.group(1)), d.group(2) or "", msg[d.end():])
+        elif msg.startswith(CHECKPOINT_START):
+            yield ("checkpoint", stamp, msg[len(CHECKPOINT_START):].split())
         else:
-            other_levels[e["level"]] += 1
-    return durations, checkpoints, other_levels
+            yield ("other", "LOG other")
 
 
-def classify(durations):
-    """The bucket of each duration entry, by the rules in the module's docstring."""
-    last_version_write = {}
-    for i, d in enumerate(durations):
-        if TEMPLATE_DB.match(d["db"]) and VERSION_WRITE.search(d["text"]):
-            last_version_write[d["db"]] = i
-    # A parse or bind phase carries its statement's text; the bucket follows the text.
-    for i, d in enumerate(durations):
-        text = d["text"]
-        if CLONE.match(text):
-            d["bucket"] = "clone"
-        elif CREATE.match(text):
-            d["bucket"] = "create"
-        elif DROP.match(text):
-            d["bucket"] = "drop"
-        elif TEMPLATE_DB.match(d["db"]):
-            d["bucket"] = "migration" if i <= last_version_write.get(d["db"], -1) else "seed"
-        elif d["db"] == "postgres":
-            d["bucket"] = "admin"
-        else:
-            d["bucket"] = "test"
+def bucket_of(db, text, index, last_write):
+    if CLONE.match(text):
+        return "clone"
+    if CREATE.match(text):
+        return "create"
+    if DROP.match(text):
+        return "drop"
+    if TEMPLATE_DB.match(db):
+        return "migration" if index <= last_write.get(db, -1) else "seed"
+    if db == "postgres":
+        return "admin"
+    return "test"
 
 
-def join_checkpoints(durations, checkpoints):
-    requesters = [d for d in durations if d["bucket"] in ("clone", "create", "drop") or CHECKPOINT_STMT.match(d["text"])]
-    windows = [(d["time"] - timedelta(milliseconds=d["ms"]) - timedelta(milliseconds=1), d["time"] + timedelta(milliseconds=1), d) for d in requesters]
-    result = {"requested": 0, "requested_by": collections.Counter(), "unattributed": [], "by_cause": collections.Counter()}
-    for c in checkpoints:
-        flags = set(c["flags"])
-        cause = flags & UNREQUESTED
+def shape(text):
+    s = re.sub(r"\s+", " ", text).strip()
+    s = re.sub(r"\b[a-z_]+_[0-9a-f]{8,}\b", "<name>", s)
+    s = re.sub(r"\$\d+", "$n", s)
+    s = re.sub(r"'[^']*'", "'…'", s)
+    s = re.sub(r"\b\d+\b", "N", s)
+    return s[:200]
+
+
+class Row:
+    def __init__(self, label):
+        self.label = label
+        self.buckets = collections.defaultdict(lambda: [0, 0, 0.0])
+        self.span = None
+        self.requested = 0
+        self.requested_by = collections.Counter()
+        self.others = 0
+        self.by_cause = collections.Counter()
+        self.unattributed = []
+        self.servers = []
+        self.tests = None
+        self.clones_line = None
+
+    def add(self, start, end, bucket, phase, ms):
+        b = self.buckets[bucket]
+        b[0] += 1
+        if phase in STATEMENT_PHASES:
+            b[1] += 1
+        b[2] += ms / 1000
+        self.span = (min(self.span[0], start), max(self.span[1], end)) if self.span else (start, end)
+
+    def json(self):
+        return {
+            "label": self.label,
+            "servers": self.servers,
+            "tests": self.tests,
+            "storetest_clones_line": self.clones_line,
+            "buckets": {k: {"entries": v[0], "statements": v[1], "seconds": round(v[2], 3)} for k, v in sorted(self.buckets.items())},
+            "checkpoints": {"requested": self.requested, "requested_by": dict(self.requested_by),
+                            "other_binaries_same_server": self.others, "by_cause": dict(self.by_cause),
+                            "unattributed": self.unattributed},
+            "span": [t.isoformat() for t in self.span] if self.span else None,
+        }
+
+
+def read_log(path, row_of, shapes, shape_all):
+    """Two passes over one server log. row_of(app) gives the Row of an entry, or None."""
+    per_db = collections.Counter()
+    last_write = {}
+    for e in durations(path):
+        if e[0] == "duration":
+            db, text = e[2], e[6]
+            per_db[db] += 1
+            if TEMPLATE_DB.match(db) and VERSION_WRITE.search(text):
+                last_write[db] = per_db[db]
+    per_db.clear()
+    requesters = []  # (start, end, row)
+    checkpoints = []
+    levels = collections.Counter()
+    unattributed = collections.Counter()
+    seen = {}
+    for e in durations(path):
+        if e[0] == "other":
+            levels[e[1]] += 1
+            continue
+        if e[0] == "checkpoint":
+            checkpoints.append((parse_time(e[1]), e[2]))
+            continue
+        _, stamp, db, app, ms, phase, text = e
+        per_db[db] += 1
+        end = parse_time(stamp)
+        start = end - timedelta(milliseconds=ms)
+        bucket = bucket_of(db, text, per_db[db], last_write)
+        row = row_of(app)
+        if row is None:
+            unattributed[(app, db.split("_")[0], bucket, shape(text) if phase in STATEMENT_PHASES else phase)] += 1
+            continue
+        row.add(start, end, bucket, phase, ms)
+        seen[id(row)] = row
+        if phase in STATEMENT_PHASES and (shape_all or bucket != "test"):
+            shapes[(row.label, bucket, db.split("_")[0])][shape(text)] += 1
+        if bucket in ("clone", "create", "drop") or (phase in STATEMENT_PHASES and CHECKPOINT_STMT.match(text)):
+            requesters.append((start - timedelta(milliseconds=1), end + timedelta(milliseconds=1), row))
+    requesters.sort(key=lambda r: r[0])
+    starts = [r[0] for r in requesters]
+    longest = max((r[1] - r[0] for r in requesters), default=timedelta(0))
+    summary = {"log": path.name, "requested": 0, "unattributed_checkpoints": [], "by_cause": collections.Counter(),
+               "other_log_entries": dict(levels),
+               "unattributed_statements": [list(k) + [n] for k, n in unattributed.most_common()]}
+    for row in seen.values():
+        row.servers.append(path.name)
+    requested = []
+    for t, flags in checkpoints:
+        cause = set(flags) & UNREQUESTED
         if cause:
-            result["by_cause"][",".join(sorted(cause))] += 1
+            summary["by_cause"][",".join(sorted(cause))] += 1
             continue
-        covering = [d for start, end, d in windows if start <= c["time"] <= end]
-        if not covering:
-            result["unattributed"].append({"time": c["time"].isoformat(), "flags": c["flags"]})
+        lo = bisect.bisect_left(starts, t - longest)
+        hi = bisect.bisect_right(starts, t)
+        owners = {id(r[2]): r[2] for r in requesters[lo:hi] if r[0] <= t <= r[1]}
+        if not owners:
+            summary["unattributed_checkpoints"].append({"time": t.isoformat(), "flags": flags})
             continue
-        result["requested"] += 1
-        for d in covering:
-            d.setdefault("checkpoints", 0)
-            d["checkpoints"] += 1
-        kinds = sorted({d["bucket"] if d["bucket"] != "test" else "checkpoint" for d in covering})
-        result["requested_by"]["+".join(kinds)] += 1
-    return result
+        summary["requested"] += 1
+        requested.append((t, owners))
+        for row in owners.values():
+            row.requested += 1
+    summary["by_cause"] = dict(summary["by_cause"])
+    return summary, requested
 
 
 def test_events(test_log, package):
@@ -173,132 +241,53 @@ def test_events(test_log, package):
             continue
         if e.get("Test") and e.get("Action") in ("pass", "fail", "skip"):
             counts[("sub" if "/" in e["Test"] else "top") + "_" + e["Action"]] += 1
-    return counts
-
-
-def shape(text):
-    s = re.sub(r"\s+", " ", text).strip()
-    s = re.sub(r"\b[a-z_]+_[0-9a-f]{8,}\b", "<name>", s)
-    s = re.sub(r"\$\d+", "$n", s)
-    s = re.sub(r"'[^']*'", "'…'", s)
-    s = re.sub(r"\b\d+\b", "N", s)
-    return s[:200]
-
-
-def new_row(label):
-    return {
-        "label": label,
-        "servers": [],
-        "buckets": collections.defaultdict(lambda: {"entries": 0, "statements": 0, "seconds": 0.0}),
-        "checkpoints": {"requested": 0, "requested_by": collections.Counter(), "by_cause": collections.Counter(),
-                        "unattributed": [], "other_binaries_same_server": 0},
-        "span": None,
-    }
-
-
-def add_durations(row, durations, shape_rows):
-    for d in durations:
-        b = row["buckets"][d["bucket"]]
-        b["entries"] += 1
-        if d["phase"] in ("statement", "execute", "fastpath function call"):
-            b["statements"] += 1
-        b["seconds"] += d["ms"] / 1000
-        if d["phase"] in ("statement", "execute"):
-            shape_rows[row["label"]][(d["bucket"], d["db"].split("_")[0] if d["db"] else "", shape(d["text"]))] += 1
-        start = d["time"] - timedelta(milliseconds=d["ms"])
-        span = row["span"]
-        row["span"] = (min(span[0], start), max(span[1], d["time"])) if span else (start, d["time"])
-
-
-def own_server(row, log, shape_rows):
-    """A target's own server: every entry is that target's binary."""
-    durations, checkpoints, levels = read_server(log)
-    classify(durations)
-    j = join_checkpoints(durations, checkpoints)
-    c = row["checkpoints"]
-    c["requested"] += j["requested"]
-    c["requested_by"].update(j["requested_by"])
-    c["by_cause"].update(j["by_cause"])
-    c["unattributed"] += j["unattributed"]
-    row["servers"].append({"log": log.name, "kind": "own", "other_log_entries": dict(levels)})
-    add_durations(row, durations, shape_rows)
-
-
-def shared_server(rows, log, shape_rows, unattributed):
-    """The Job's shared server: each entry is the binary its application_name names (the label's
-    last 63 bytes); an entry whose name names no target is unattributed. A requested checkpoint is
-    each covering binary's; for every other binary it is one another binary requested where it
-    falls within that binary's span."""
-    durations, checkpoints, levels = read_server(log)
-    classify(durations)
-    by_tail = {row["label"][-63:]: row for row in rows.values()}
-    for d in durations:
-        d["row"] = by_tail.get(d["app"])
-    j = join_checkpoints(durations, checkpoints)
-    for row in rows.values():
-        row["servers"].append({"log": log.name, "kind": "shared"})
-    for d in durations:
-        if d["row"] is None:
-            unattributed[(d["app"], d["db"].split("_")[0] if d["db"] else "", d["bucket"], shape(d["text"]))] += 1
-    for row in {id(d["row"]): d["row"] for d in durations if d["row"]}.values():
-        add_durations(row, [d for d in durations if d["row"] is row], shape_rows)
-    requested = []
-    for cp in checkpoints:
-        if set(cp["flags"]) & UNREQUESTED:
-            continue
-        covering = [d for d in durations if d.get("checkpoints") and
-                    d["time"] - timedelta(milliseconds=d["ms"] + 1) <= cp["time"] <= d["time"] + timedelta(milliseconds=1)]
-        requested.append((cp, {id(d["row"]): d["row"] for d in covering if d["row"]}))
-    for row in rows.values():
-        if not row["span"]:
-            continue
-        for cp, owners in requested:
-            if id(row) in owners:
-                row["checkpoints"]["requested"] += 1
-            elif row["span"][0] <= cp["time"] <= row["span"][1]:
-                row["checkpoints"]["other_binaries_same_server"] += 1
-    return {"log": log.name, "requested": j["requested"], "by_cause": dict(j["by_cause"]),
-            "unattributed_checkpoints": j["unattributed"], "other_log_entries": dict(levels)}
+    return dict(counts)
 
 
 def main():
     out, json_out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     shapes_out = pathlib.Path(sys.argv[sys.argv.index("--shapes") + 1]) if "--shapes" in sys.argv else None
     rows = {}
-    shape_rows = collections.defaultdict(collections.Counter)
+    shapes = collections.defaultdict(collections.Counter)
+    own = []
     for test_log in sorted(out.glob("testlogs/**/test.log")):
-        target_dir = test_log.parent
-        rel = target_dir.relative_to(out / "testlogs")
-        label = f"//{rel.parent}:{rel.name}"
-        row = rows[label] = new_row(label)
-        text = test_log.read_text(encoding="utf-8", errors="replace")
-        m = CLONE_LINE.search(text)
-        row["storetest_clones_line"] = m.group(0) if m else None
+        rel = test_log.parent.relative_to(out / "testlogs")
+        row = rows[f"//{rel.parent}:{rel.name}"] = Row(f"//{rel.parent}:{rel.name}")
+        m = CLONE_LINE.search(test_log.read_text(encoding="utf-8", errors="replace"))
+        row.clones_line = m.group(0) if m else None
         try:
-            row["tests"] = dict(test_events(test_log, str(rel.parent)))
+            row.tests = test_events(test_log, str(rel.parent))
         except (OSError, subprocess.CalledProcessError) as err:
-            row["tests"] = f"not read: {err}"
-        for log in sorted(target_dir.glob("test.outputs/**/postgres-*.log")):
-            own_server(row, log, shape_rows)
-    unattributed = collections.Counter()
-    shared = [shared_server(rows, log, shape_rows, unattributed) for log in sorted(out.glob("shared-server/*"))]
-    result = {"targets": [], "shared_servers": shared,
-              "unattributed_shared_statements": [list(k) + [n] for k, n in unattributed.most_common()]}
-    for row in rows.values():
-        row["buckets"] = {k: {**v, "seconds": round(v["seconds"], 3)} for k, v in sorted(row["buckets"].items())}
-        row["checkpoints"]["requested_by"] = dict(row["checkpoints"]["requested_by"])
-        row["checkpoints"]["by_cause"] = dict(row["checkpoints"]["by_cause"])
-        row["span"] = [t.isoformat() for t in row["span"]] if row["span"] else None
-        result["targets"].append(row)
-    json_out.write_text(json.dumps(result, indent=2, default=str) + "\n")
+            row.tests = f"not read: {err}"
+        own += [(row, log) for log in sorted(test_log.parent.glob("test.outputs/**/postgres-*.log"))]
+    servers = []
+    for row, log in own:
+        summary, _ = read_log(log, lambda app, row=row: row, shapes, True)
+        summary["kind"], summary["target"] = "own", row.label
+        servers.append(summary)
+    by_tail = {label[-63:]: row for label, row in rows.items()}
+    job = rows[JOB] = Row(JOB)
+    for log in sorted(out.glob("shared-server/*")):
+        summary, requested = read_log(log, lambda app: job if app == "psql" else by_tail.get(app), shapes, False)
+        summary["kind"] = "shared"
+        servers.append(summary)
+        for row in rows.values():
+            if row.span and log.name in row.servers:
+                for t, owners in requested:
+                    if id(row) not in owners and row.span[0] <= t <= row.span[1]:
+                        row.others += 1
+    result = {"targets": [r.json() for r in rows.values()], "servers": servers}
+    json_out.write_text(json.dumps(result, indent=1, default=str) + "\n")
     if shapes_out:
         with open(shapes_out, "w") as f:
-            for label, counter in shape_rows.items():
-                for (bucket, db, s), n in counter.most_common():
+            for (label, bucket, db), counter in shapes.items():
+                for s, n in counter.most_common(40):
                     f.write(f"{label}\t{bucket}\t{db}\t{n}\t{s}\n")
     for r in result["targets"]:
-        print(r["label"], json.dumps(r["buckets"]), json.dumps(r["checkpoints"], default=str))
-    print("unattributed shared statements:", sum(k[-1] for k in result["unattributed_shared_statements"]))
+        print(r["label"], json.dumps(r["buckets"]), json.dumps(r["checkpoints"]["requested"]), r["checkpoints"]["other_binaries_same_server"])
+    for s in servers:
+        print(s["log"], s["kind"], "requested", s["requested"], "unattributed checkpoints", len(s["unattributed_checkpoints"]),
+              "unattributed statements", sum(x[-1] for x in s["unattributed_statements"]), s["by_cause"])
 
 
 if __name__ == "__main__":

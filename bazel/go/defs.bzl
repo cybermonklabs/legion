@@ -174,6 +174,13 @@ _SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 def _label(name):
     return "//%s:%s" % (native.package_name(), name)
 
+def _measurement_name(name, job_services, env):
+    """A measurement branch only, never merged: a service owner that also reads the job's server
+    names its binary there by its label, as an external test does (PGAPPNAME)."""
+    if not job_services or "PGAPPNAME" in env:
+        return {}
+    return {"PGAPPNAME": _label(name)[-63:]}
+
 def _services_of(test):
     """The names _SERVICES gives the services of the service_test `test`, an existing_rule."""
     names = {str(Label(service.label)): name for name, service in _SERVICES.items()}
@@ -402,7 +409,7 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         test = ":" + name + "_run",
         services = [_SERVICES[service].label for service in services],
         data = service_data_files,
-        env = env | given,
+        env = env | given | _measurement_name(name, job_services, env),
         args = args,
         env_inherit = with_job_urls(public.get("env_inherit", []), job_service_urls(job_services)),
         tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,

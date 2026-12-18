@@ -274,7 +274,9 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         name = service_name,
         test = ":" + name + "_run",
         services = [SERVICES[service].label for service in services],
-        env = env | given,
+        # A measurement branch only, never merged: a service owner that also reads the job's
+        # server names its binary there by its label (PGAPPNAME), as an external Go test does.
+        env = env | given | ({"PGAPPNAME": ("//%s:%s" % (native.package_name(), name))[-63:]} if job_services and "PGAPPNAME" not in env else {}),
         data = data,
         args = args,
         env_inherit = env_inherit,
