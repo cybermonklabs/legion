@@ -1870,7 +1870,8 @@ func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) 
 		{name: "an agent's delivery not written", words: " dropped", undecided: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "--resume", sessionID)
 			w, inbox := r.idleWatch(), r.dialInbox()
 			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: row.message, Content: toolStop + row.words}
 			inbox.writeLine(delivery)
@@ -1884,6 +1885,12 @@ func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) 
 				c.stopAnswer("stop", "stopped")
 				inbox.noAnswer()
 			default:
+				if row.code == "withdrawn" {
+					// This Claude Code reports no state of the Send, so the Stop cancelled it, and the
+					// fake answered that cancel false: the Stop waits for a decision of the Send until
+					// cancelAnswerBound after its press (awaitsEvidence), and the clock must reach it.
+					clock.raise(cancelAnswerBound)
+				}
 				inbox.deliveryAnswer("pasted", want, row.code)
 				c.stopAnswer("stop", "stopped", row.withdrawn...)
 			}
