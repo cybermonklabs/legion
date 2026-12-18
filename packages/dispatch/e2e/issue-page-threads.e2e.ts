@@ -2282,10 +2282,11 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
 
-    // The same issue's Plan view, cold, in a tab of its own: what the page sends beside Threads.
+    // The same issue's Plan view, cold, in a tab of its own: what the page sends beside Threads,
+    // its timers' requests among them, as the Threads load below counts its own.
     const plan = await page.context().newPage();
-    const planReads = watchApiRequests(plan);
-    await expectQueriesSettled(plan, planReads, () => gotoIssue(plan, presetPath(key, "plan")));
+    const planReads = await watchLoad(plan);
+    await expectNothingLater(plan, planReads, () => gotoIssue(plan, presetPath(key, "plan")));
     const planKeys = new Set(
       planReads.requests.filter((sent) => sent.method === "GET").map(readKey)
     );
@@ -2294,7 +2295,7 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     // `/threads`, cold, in a tab of its own. Its live socket brings each read mark's event
     // (`user_thread_state.updated`), which names the thread marked.
     const cold = await page.context().newPage();
-    const reads = watchApiRequests(cold);
+    const reads = await watchLoad(cold);
     const markEvents: string[] = [];
     cold.on("websocket", (socket) => {
       if (!isLiveSocket(socket)) return;
@@ -2306,7 +2307,9 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       });
     });
     await loadThreads(cold, key);
-    await expectQueriesSettled(cold, reads, () => expectRowsDrawn(cold, "a cold load of /threads"));
+    // A request a timer of the page starts after the load's reads have answered, a row's thread
+    // read among them, is one the checks below hold the load to, so the wait runs those timers.
+    await expectNothingLater(cold, reads, () => expectRowsDrawn(cold, "a cold load of /threads"));
     const all = reads.requests.filter((sent) => sent.method === "GET");
     // The page may read the states of the sessions it draws a registry value for (R6 of the
     // spec), judged apart; every other read is held to the exact comparison below. The Legion

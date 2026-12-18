@@ -87,7 +87,12 @@ import {
   verificationUnreadable,
 } from "./issue-page-v";
 import { expect, type Request, type Route, test } from "./test";
-import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import {
+  expectNothingLater,
+  expectQueriesSettled,
+  watchApiRequests,
+  watchLoad,
+} from "./traffic";
 
 /**
  * The rows of the new issue page's Verification view, read on the real stack. Each row turns the
@@ -826,8 +831,10 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       (results.checks ?? []).find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");
 
-    const traffic = watchApiRequests(page);
-    await expectQueriesSettled(page, traffic, async () => {
+    // The load's requests, its timers' among them, are what `t k` may send again; the wait runs
+    // those timers, so none of them is taken below for a request of the view switch.
+    const traffic = await watchLoad(page);
+    await expectNothingLater(page, traffic, async () => {
       await gotoIssue(page, presetPath(seeded.key, "conversation"));
       await expectIssuePageDrawn(page);
     });
@@ -861,7 +868,9 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     expect(top, "t k left the view's top below the screen").toBeLessThan(
       page.viewportSize()?.height ?? 0
     );
-    await expectQueriesSettled(page, traffic, () =>
+    // A request a timer of the view starts after `t k` is one the switch sent, so the wait runs
+    // the page's timers before the check reads what was sent.
+    await expectNothingLater(page, traffic, () =>
       expect(verificationIssueRow(page)).toBeFocused()
     );
     // An existing states request may recur on the poller's cadence; only new requests belong

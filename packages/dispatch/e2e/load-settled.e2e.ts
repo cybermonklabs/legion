@@ -39,7 +39,13 @@
  * chunk: `idle-prefetch.patch` fetches that chunk 300 ms after the page's last fetch answered,
  * which the row must catch, and `no-timer-run.patch` makes the helper run no timer, with which
  * the row misses it. `unclocked-load.patch` watches that load with no page clock installed, which
- * the helper must refuse with its own message rather than pass on timers it cannot run.
+ * the helper must refuse with its own message rather than pass on timers it cannot run. Three rows
+ * that read what a load sent after the helper have a fault of their own, each a read a page timer
+ * starts 1 s after the page's fetches have all answered, which the row must catch:
+ * `late-thread-read.patch` reads a row's thread on the cold `/threads` load of
+ * `issue-page-threads.e2e.ts`, `late-roster-read.patch` reads the full roster once `t k` of
+ * `issue-page-v.e2e.ts` draws the Verification view, and `late-summary-read.patch` reads the
+ * summary of each issue the rows of `issue-page-g.e2e.ts` cite.
  *
  * The rows load the Spec view, not the issue's bare address: that address opens the Dashboard,
  * whose chunk loads after the page's own, and whose render reads the issue's handoffs once that

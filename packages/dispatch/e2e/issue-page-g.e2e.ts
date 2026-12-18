@@ -58,7 +58,7 @@ import {
 import { answerTo } from "./keyed-writes";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
-import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 // What this file's init script keeps on the page's window.
@@ -133,10 +133,12 @@ test("a node draws its kind at the right of its row and every node starts at one
   test.setTimeout(180_000);
   await phase(browser, seedRows, async (page, seeded) => {
     // Each width is a load waited out until the page has nothing left to do, then read whole.
+    // The load's requests are read below for a row's read of its own, which a timer of the page
+    // could start once the load's reads have answered, so the wait runs the page's timers.
     const readAt = async (size: typeof DESKTOP | typeof PHONE) => {
       await page.setViewportSize(size);
-      const settling = watchApiRequests(page);
-      await expectQueriesSettled(page, settling, () => openIssue(page, seeded.key));
+      const settling = await watchLoad(page);
+      await expectNothingLater(page, settling, () => openIssue(page, seeded.key));
       const where = `the conversation at ${size.width} px`;
       if (size.width === PHONE.width) {
         // The outline's load puts the focus on the first question that waits on the reader, in
