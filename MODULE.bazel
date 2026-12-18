@@ -104,6 +104,18 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The connect-4.123.0 row: telemetrytest.ReaderImage, the reader
+# //packages/envoy/internal/dispatch/telemetry:telemetry_containers_test starts.
+oci.pull(
+    name = "ci_redpanda_connect",
+    digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
@@ -111,6 +123,7 @@ use_repo(
     "ci_nats_2_10",
     "ci_nats_2_15_4_alpine",
     "ci_pgvector_textsearch",
+    "ci_redpanda_connect",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
