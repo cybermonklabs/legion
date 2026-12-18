@@ -39,15 +39,16 @@ import (
 // that are valid (MissingSearchIndexes, api's searchIndexesMissing), marked degraded
 // indexes_building.
 
-// SearchIndex names an index and its concurrent-build statement template. A bm25 index's
-// template holds searchBM25ConfigMarker where its text_config goes, and only the builder
-// (buildSearchIndexes) replaces it with the configuration search_items_bm25_config() names.
+// SearchIndex names an index, the table it is on and its concurrent-build statement template. A
+// bm25 index's template holds searchBM25ConfigMarker where its text_config goes, and only the
+// builder (buildSearchIndexes) replaces it with the configuration search_items_bm25_config() names.
 type SearchIndex struct {
 	Name      string
+	Table     string
 	Statement string
 }
 
-// searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them, which is the
+// searchIndexes are the fourteen indexes, in the order BuildSearchIndexes builds them, which is the
 // order a search of the present gets them back in while they build: each step makes the search it
 // answers fuller (api's searchBM25ReadSQL reads each one only once it is valid), and the cheapest
 // steps come first. The btree index of each kind's newest items, seconds to build, so a query of
@@ -125,6 +126,16 @@ type SearchIndex struct {
 // answer's own order, so the read tests the conditions and the reader's visibility on the items it
 // reads until the kind's depth is met and stops there.
 //
+// The last three are the btrees the capped read of a search at a past time walks from the cut back,
+// newest first (api's searchAsOfCappedQuery): search_text_versions_kind_started, each kind's
+// versions of the keyword table by the time each started, for a search of every project;
+// search_text_versions_project_kind_started, the same within each project, for a search of one
+// project; and document_search_created_at, each document by the time its newest version was made.
+// No search of the present reads them, so MissingSearchIndexes leaves them out of what such a
+// search reads around, and they come after every index of search_items. Each is seconds to build.
+// While one of them is not valid, the capped read reads each arm's first matches in the order of
+// the GIN indexes the exact statement reads instead (api's searchAsOfCapped).
+//
 // What a build costs. Each is CREATE INDEX CONCURRENTLY: two passes over the table's heap under
 // SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, and a wait for every older
 // snapshot between them. It holds up an autovacuum, an ANALYZE or DDL of search_items while it
@@ -132,46 +143,61 @@ type SearchIndex struct {
 // worker, the settings the migration runner gives a concurrent build, since BuildSearchIndexes
 // builds through the runner's own ExecNonTransactional.
 var searchIndexes = []SearchIndex{
-	{"search_items_kind_written_at", `create index concurrently if not exists search_items_kind_written_at
+	{"search_items_kind_written_at", "search_items", `create index concurrently if not exists search_items_kind_written_at
     on search_items (kind, written_at desc, id);`},
-	{"search_items_name_bm25_issue", `create index concurrently if not exists search_items_name_bm25_issue
+	{"search_items_name_bm25_issue", "search_items", `create index concurrently if not exists search_items_name_bm25_issue
     on search_items using bm25 (name)
     with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'issue' and name <> '';`},
-	{"search_items_name_bm25_document", `create index concurrently if not exists search_items_name_bm25_document
+	{"search_items_name_bm25_document", "search_items", `create index concurrently if not exists search_items_name_bm25_document
     on search_items using bm25 (name)
     with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'document' and name <> '';`},
-	{"search_items_name_bm25", `create index concurrently if not exists search_items_name_bm25
+	{"search_items_name_bm25", "search_items", `create index concurrently if not exists search_items_name_bm25
     on search_items using bm25 ((name || ''))
     with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where name <> '';`},
-	{"search_items_bm25_ask", `create index concurrently if not exists search_items_bm25_ask
+	{"search_items_bm25_ask", "search_items", `create index concurrently if not exists search_items_bm25_ask
     on search_items using bm25 (text)
     with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'ask';`},
-	{"search_items_bm25_message", `create index concurrently if not exists search_items_bm25_message
+	{"search_items_bm25_message", "search_items", `create index concurrently if not exists search_items_bm25_message
     on search_items using bm25 (text)
     with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'message';`},
-	{"search_items_bm25_issue", `create index concurrently if not exists search_items_bm25_issue
+	{"search_items_bm25_issue", "search_items", `create index concurrently if not exists search_items_bm25_issue
     on search_items using bm25 (text)
     with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'issue';`},
-	{"search_items_bm25_comment", `create index concurrently if not exists search_items_bm25_comment
+	{"search_items_bm25_comment", "search_items", `create index concurrently if not exists search_items_bm25_comment
     on search_items using bm25 (text)
     with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'comment';`},
-	{"search_items_bm25_document", `create index concurrently if not exists search_items_bm25_document
+	{"search_items_bm25_document", "search_items", `create index concurrently if not exists search_items_bm25_document
     on search_items using bm25 (text)
     with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'document';`},
-	{"search_items_search", `create index concurrently if not exists search_items_search
+	{"search_items_search", "search_items", `create index concurrently if not exists search_items_search
     on search_items using gin (search) with (fastupdate = off);`},
-	{"search_items_bm25", `create index concurrently if not exists search_items_bm25
+	{"search_items_bm25", "search_items", `create index concurrently if not exists search_items_bm25
     on search_items using bm25 ((text || ''))
     with (text_config = __dispatch_bm25_config__, compaction = 'manual');`},
+	{SearchTextVersionsNewestIndex, "search_text_versions", `create index concurrently if not exists search_text_versions_kind_started
+    on search_text_versions (kind, started_at);`},
+	{SearchTextVersionsProjectNewestIndex, "search_text_versions", `create index concurrently if not exists search_text_versions_project_kind_started
+    on search_text_versions (project_key, kind, started_at);`},
+	{SearchDocumentsNewestIndex, "document_search", `create index concurrently if not exists document_search_created_at
+    on document_search (created_at);`},
 }
+
+// The three indexes the capped read of a search at a past time reads, newest first (api's
+// searchAsOfCappedQuery): each kind's versions of every project by the time each started, each
+// kind's versions of one project so, and every document by the time its newest version was made.
+const (
+	SearchTextVersionsNewestIndex        = "search_text_versions_kind_started"
+	SearchTextVersionsProjectNewestIndex = "search_text_versions_project_kind_started"
+	SearchDocumentsNewestIndex           = "document_search_created_at"
+)
 
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test
 // harness that names them (storetest's template, which a change to one of them must move) and a
@@ -286,7 +312,7 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 	return errors.Join(err, keyErr)
 }
 
-// buildSearchIndexes builds each of indexes, each an index on search_items, that is not yet valid,
+// buildSearchIndexes builds each of indexes, each on its own table, that is not yet valid,
 // in order, and answers the names of those it built. It runs on one connection of the shared pool,
 // which it ends as the migration runner ends the connection it holds its key on: it frees the key,
 // then closes the connection and drops it from the pool rather than give it back
@@ -308,7 +334,7 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 // (pgmigrate.Locking.ExecNonTransactionalOutlivingCancel), which gives the session the runner's
 // build settings, each stated with its reason beside pgmigrate's indexBuildSettings, bounds each
 // lock wait by pgmigrate.IndexBuildLockTimeout, and first drops an INVALID index of the same name
-// on search_items with DROP INDEX CONCURRENTLY:
+// on its table with DROP INDEX CONCURRENTLY:
 // the leftover of a build that failed, which IF NOT EXISTS would skip over. It logs each build's
 // start, and its end with how long it took, and after a bm25 build over a search_items that held a
 // row when its first bm25 build began (or as it leaves such a build to run on past ctx's end),
@@ -352,7 +378,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	// read once, before that build (searchIndexBM25RepackLine).
 	var heldRows, readRows bool
 	for _, index := range indexes {
-		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
+		state, err := searchIndexStateOn(ctx, conn, index.Table, index.Name)
 		if err != nil {
 			return built, err
 		}
@@ -377,7 +403,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
 		var buildErr error
-		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", func(building context.Context, sent func()) error {
+		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, index.Table, func(building context.Context, sent func()) error {
 			migration := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
 			return locking.ExecNonTransactionalOutlivingCancel(building, conn, migration, nil, sent)
 		})
@@ -572,9 +598,10 @@ func searchIndexStateOn(ctx context.Context, conn *pgx.Conn, table, name string)
 	return searchIndexLeftover, nil
 }
 
-// SearchIndexSet is a set of searchIndexes, one bit for each, at its place in searchIndexes: the
-// indexes MissingSearchIndexes reads missing or not valid, which a search of the present reads
-// around, and the zero set where every one is built.
+// SearchIndexSet is a set of the searchIndexes on search_items, one bit for each, at its place in
+// searchIndexes: the indexes MissingSearchIndexes reads missing or not valid, which a search of the
+// present reads around, and the zero set where every one is built. No set holds an index of
+// another table: no search of the present reads one.
 type SearchIndexSet uint32
 
 // searchIndexBit is the bit of the index name in a SearchIndexSet, and 0 for a name that is none of
@@ -592,14 +619,18 @@ func (set SearchIndexSet) Has(name string) bool {
 	return set&searchIndexBit(name) != 0
 }
 
-// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexes are not on
-// search_items valid, ready and live, which is when a search of the present can read them: none
-// where every one is built (the zero set), and every one where search_items is not there. A
-// search of the present reads around the ones it answers (api's searchIndexesMissing).
+// MissingSearchIndexes reads, in one statement of the catalog, which of the searchIndexes on
+// search_items are not valid, ready and live there, which is when a search of the present can read
+// them: none where every one is built (the zero set), and every one where search_items is not
+// there. A search of the present reads around the ones it answers (api's searchIndexesMissing).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
-	names := make([]string, len(searchIndexes))
-	for i, index := range searchIndexes {
-		names[i] = index.Name
+	var names []string
+	var missing SearchIndexSet
+	for at, index := range searchIndexes {
+		if index.Table == "search_items" {
+			names = append(names, index.Name)
+			missing |= 1 << at
+		}
 	}
 	var valid []string
 	if err := s.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
@@ -608,18 +639,42 @@ func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error
 		names).Scan(&valid); err != nil {
 		return 0, fmt.Errorf("read which search indexes are built: %w", err)
 	}
-	missing := SearchIndexSet(1)<<len(searchIndexes) - 1
 	for _, name := range valid {
 		missing &^= searchIndexBit(name)
 	}
 	return missing, nil
 }
 
-// SearchIndexesReady is whether every one of searchIndexes is on search_items valid, ready and
-// live (MissingSearchIndexes answers none), which ends the background build's task.
+// SearchIndexesBuilt is whether each index names names, each one of searchIndexes, is valid, ready
+// and live on its table, read in one statement of the catalog.
+func (s *Store) SearchIndexesBuilt(ctx context.Context, names ...string) (bool, error) {
+	tables := make([]string, len(names))
+	for i, name := range names {
+		at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
+		if at < 0 {
+			return false, fmt.Errorf("%s is none of the search indexes", name)
+		}
+		tables[i] = searchIndexes[at].Table
+	}
+	var built int
+	if err := s.Pool.QueryRow(ctx, `select count(*)
+		from unnest($1::text[], $2::text[]) as wanted(name, on_table)
+		join pg_class c on c.relname = wanted.name
+		join pg_index i on i.indexrelid = c.oid
+		where i.indrelid = to_regclass(wanted.on_table) and `+searchIndexReadable, names, tables).Scan(&built); err != nil {
+		return false, fmt.Errorf("read whether the search indexes %s are built: %w", strings.Join(names, ", "), err)
+	}
+	return built == len(names), nil
+}
+
+// SearchIndexesReady is whether every one of searchIndexes is valid, ready and live on its table
+// (SearchIndexesBuilt), which ends the background build's task.
 func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
-	missing, err := s.MissingSearchIndexes(ctx)
-	return missing == 0 && err == nil, err
+	names := make([]string, len(searchIndexes))
+	for i, index := range searchIndexes {
+		names[i] = index.Name
+	}
+	return s.SearchIndexesBuilt(ctx, names...)
 }
 
 // SearchItemsSize is pg_total_relation_size of search_items: its heap, its TOAST and every index

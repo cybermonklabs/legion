@@ -131,29 +131,46 @@ import (
 // (searchAsOfQueryTree), a scalar subquery of q that PostgreSQL computes once and tests as a
 // one-time filter, so the select that does not apply reads nothing and casts nothing.
 func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
-	columns, posts := "v.kind, v.id, ", searchAsOfPosts
-	if ranksFirst {
-		columns, posts = "v.kind, v.id, v.project_key, ", searchAsOfBoundedPosts(seen)
-	}
+	columns := searchAsOfMatchedColumns(ranksFirst)
 	onlyKinds := ""
 	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
 		onlyKinds = " and not (" + exclude + ")"
 	}
 	matched := "select " + columns + searchKeywordRank("v.search") + " as r"
-	return "text_versions as not materialized " + versions.SQL() + ",\n" +
-		"text_matched as materialized (\n" +
-		"  " + matched + "\n" +
-		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + onlyKinds + "\n" +
-		"          offset 0) v, q\n" +
-		"   where v.search @@ q.tsq\n" +
-		"  union all\n" +
-		"  " + matched + "\n" +
-		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " = 'T'" + onlyKinds + "\n" +
-		"          offset 0) v, q\n" +
-		"   where v.search @@ q.tsq\n" +
-		"),\n" + posts + searchAsOfIssues
+	return searchAsOfVersionsAround(versions, ranksFirst, seen, "text_matched as materialized (\n"+
+		"  "+matched+"\n"+
+		"    from (select "+columns+"v.search from text_versions v, q\n"+
+		"           where "+searchAsOfQueryTree+" <> 'T' and v.match_search @@ "+searchAsOfQueryWords+onlyKinds+"\n"+
+		"          offset 0) v, q\n"+
+		"   where v.search @@ q.tsq\n"+
+		"  union all\n"+
+		"  "+matched+"\n"+
+		"    from (select "+columns+"v.search from text_versions v, q\n"+
+		"           where "+searchAsOfQueryTree+" = 'T'"+onlyKinds+"\n"+
+		"          offset 0) v, q\n"+
+		"   where v.search @@ q.tsq\n"+
+		"),\n")
+}
+
+// searchAsOfVersionsAround is the members of a past-time statement's WITH list after q around
+// matched, its text_matched: text_versions before it, and the matched posts and text_issues after
+// it (searchAsOfVersions).
+func searchAsOfVersionsAround(versions store.TextVersions, ranksFirst bool, seen int, matched string) string {
+	posts := searchAsOfPosts
+	if ranksFirst {
+		posts = searchAsOfBoundedPosts(seen)
+	}
+	return "text_versions as not materialized " + versions.SQL() + ",\n" + matched + posts + searchAsOfIssues
+}
+
+// searchAsOfMatchedColumns is the columns of text_matched before its rank, each over a version
+// aliased v: with the version's project_key where the search ranks first, which text_standing
+// narrows by (searchAsOfBoundedPosts).
+func searchAsOfMatchedColumns(ranksFirst bool) string {
+	if ranksFirst {
+		return "v.kind, v.id, v.project_key, "
+	}
+	return "v.kind, v.id, "
 }
 
 // searchAsOfQueryTree is querytree of the query of q, as a scalar subquery of q: the query with
@@ -327,17 +344,18 @@ func searchAsOfLiteral(versions store.TextVersions) string {
 	return asof.CutAt(versions.Cut).Literal()
 }
 
-// searchAsOfKeywordLegs is searchKeywordLegs at the cut, a timestamptz literal: the same arms,
-// filters and rank (searchKeywordRank), over the version of each item at the cut that the query
-// matches (text_matched, searchAsOfVersions, which carries each match's rank as r) in place of the
-// item's search column. The issue arm joins the issues shadow by the version's id. The comment,
-// ask and message arms read text_posts and text_issues: what ranks a row, scores it and orders the
-// page (own, r, updated_at and id) and what the filters read comes from there. They are
-// searchAsOfBoundedPostArms for a search that ranks first (ranksFirst, searchAsOfBoundedPosts) and
-// searchAsOfPostArms for one that reads each post kind's matches whole. The columns a hit only
+// searchAsOfKeywordLegs is searchKeywordLegs at the cut: the same arms, filters and rank
+// (searchKeywordRank), over the version of each item at the cut that the query matches
+// (text_matched, searchAsOfVersions, which carries each match's rank as r) in place of the item's
+// search column, and documents, the document arm's legs (searchAsOfDocumentLegs, or the capped
+// read's searchAsOfCappedDocumentLegs). The issue arm joins the issues shadow by the version's id.
+// The comment, ask and message arms read text_posts and text_issues: what ranks a row, scores it
+// and orders the page (own, r, updated_at and id) and what the filters read comes from there. They
+// are searchAsOfBoundedPostArms for a search that ranks first (ranksFirst, searchAsOfBoundedPosts)
+// and searchAsOfPostArms for one that reads each post kind's matches whole. The columns a hit only
 // shows that a write changes - a comment's document as its anchor names it, an ask's documents and
 // its typed block - are null here and read for the page's rows alone (searchAsOfShown).
-func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) string {
+func searchAsOfKeywordLegs(documents string, ranksFirst bool, kinds searchKinds) string {
 	posts := searchAsOfPostArms
 	if ranksFirst {
 		posts = searchAsOfBoundedPostArms
@@ -360,7 +378,7 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) strin
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
    where i.key = named.key and v.kind = 'issue' and v.id = i.key and ` + searchOneProject.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
-	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + searchAsOfDocumentLegs(cut), posts[0], posts[1], posts[2]})
+	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + documents, posts[0], posts[1], posts[2]})
 	if ranksFirst && kinds&asOfPostKinds != asOfPostKinds {
 		legs = "select * from (" + legs + ") kept\n  union all\n" + searchAsOfBoundedTail
 	}
@@ -643,7 +661,8 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 // artifacts once for each match. Other keyword searches keep their plans.
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
 	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
-		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
+		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfDocumentLegs(searchAsOfLiteral(versions)), ranksFirst, kinds.candidateKinds()),
+			searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam, false)
 }
 
 // searchAsOfMeaningQuery is searchQueryMeaningBody's meaning statement at the cut of versions: the same nineteen
@@ -782,7 +801,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 ` + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds
 	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
+		searchMeaningRankedPage(searchAsOfKeywordLegs(searchAsOfDocumentLegs(cut), ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
 // searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of

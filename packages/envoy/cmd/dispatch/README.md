@@ -7215,6 +7215,31 @@ So a search at a cut matches `match_search` through the index by its query's wor
 The relation's `deleted_at` is the post's own delete mark on every version of a deleted comment or message, at every cut, so a reader gives no deleted post's words, and a search at a cut finds no post deleted after the cut.
 `GET /api/v1/search` and `GET /api/v1/search/results` search at a past time through the relation (Reads at a past time, below).
 
+**A search at a past time whose exact statement runs out answers a capped read, newest versions first.**
+A search by keywords at a cut, with `keywords_only` or by words alone, runs its exact statement (`searchAsOfQuery`, `searchAsOfKeywordQuery`) under the keyword half's 4.5 s (`exactReadBound`); where Postgres ends it at that bound while the caller still waits, the search runs the capped read in a transaction of its own, begun after the first ended, under 4.5 s again (`runCappedAtACut`), so each transaction ends within 5 s.
+The capped page shows whenever the exact statement misses its bound: cold, after a restart or a failover, for any word, and warm for a common word, every day: on a copy of the keyword table at production's size (`SEED1`'s versions copied until its commonest word, `brab`, matched 68,639 of them), that word's exact statement took 4.5 s by words alone and 5.1 s by keywords alone at the median warm, and 72 to 92 s cold.
+The capped read takes each arm's newest versions first (`readAsOfWindows`): for issues, comments, asks and messages the versions of the kind that started newest at or before the cut, of the project the search names or of every project, and for documents those made newest at or before the cut, in windows of 1,000 that grow four times at each step, until the arm holds 20 matches (`searchAsOfCappedDepth`), its window holds every version, or what is left of the bound is the page statement's 1 s (`searchAsOfPageReserve`).
+A window's statement reads the window through a bitmap of a newest-first btree, `search_text_versions_kind_started`, `search_text_versions_project_kind_started` or `document_search_created_at`, ANDed with the GIN index where the words are rare enough, with plain index scans and sequential scans off for that statement alone (`searchAsOfWindowSettings`): left alone, the planner read a common word's window of 16,000 versions on that copy with no index, testing the words on every version's vector, 42,638 TOAST blocks and 18 s cold; `work_mem` stays the server's, at whose 4 MB no window's bitmap went lossy.
+Each step rolls back to its savepoint after its read, so the page statement plans under the transaction's own settings (`TestTheCappedReadsWindowStepLeavesTheTransactionsSettingsAsItFoundThem`).
+The page statement (`searchAsOfCappedQuery`) then reads the matches found by key, ranks them among themselves as the exact statement ranks every match, and its `total` is the visible rows among them, always marked as a lower bound: `total_capped` is true, which `dispatch search` and the web show as `N+`.
+That mark is the only sign a page is capped: the answer carries no `degraded` marker.
+While one of the three btrees is missing or not valid, the page statement alone keeps each arm's first 20 matches in the order of the GIN indexes the exact statement reads, `search_text_versions_search` and `document_search_vector` (`asOfCappedIndexesReady`).
+The depth is 20 matches an arm because the page statement's reads of each match's owner, visibility and text grow with it: on that copy, with every cache emptied and reads at 0.70 ms, the whole capped read with no bound took 1.2 to 2.1 s at depth 20 over the twelve searches measured (the common, a middling and a rare word, by keywords alone and by words alone, in one project and in every project), and 2.4 to 5.3 s at depth 100; warm it took 107 to 158 ms.
+The capped page is the best-ranked of each arm's 20 newest matches at the cut, not an approximation of the exact statement's best-ranked page, which ranks every match.
+Of the exact statement's first ten, run to completion, the capped page's first ten held none at the median over those twelve searches, at depth 20 and at depth 100 alike, since the exact page draws its best from up to 214,055 matches:
+
+| Word (its matches by keywords alone, one project / every project) | Kept by keywords alone, one project / every project: depth 20, depth 100 | Kept by words alone, one project / every project: depth 20, depth 100 |
+| --- | --- | --- |
+| `brab` (80,727 / 214,055) | 0, 0 / 0, 0 | 0, 0 / 0, 0 |
+| `tyog` (3,420 / 8,671) | 0, 1 / 0, 1 | 0, 0 / 0, 0 |
+| `vierm` (447 / 1,025) | 3, 4 / 1, 4 | 1, 0 / 1, 1 |
+
+Reading the exact statement in slices does not keep a common word within the bound, so the capped page stays.
+On that copy, warm, the exact statement itself took 11 to 12 s for `brab` in every project, past its 4.5 s.
+Cut by time into 2 to 8 slices, each in a transaction of its own, run back to back, it took as long as whole: 4.9 to 5.7 s in one project and 7.9 to 9.5 s in every project.
+Run at once, only the one-project search fit 5.2 s (2.0 s at 4 slices), holding 4 of the shared pool's 63 connections (`sharedPoolSize`) for the whole read, and every project took 4.4 to 15 s; cold, one slice alone took 12 to 23 s at 8 slices.
+So whenever the exact statement misses its bound, cold for any word and warm for a common word, the answer is the capped page: the best-ranked of each arm's 20 newest matches at the cut, its total marked `N+`.
+
 **The search table holds every searchable item, and a search of the present reads it.**
 `search_items` (migration `20261201082431`) holds one row for each item the five keyword arms search: every issue, every document of kind `doc` whose latest version holds markdown, every comment, every ask and every message on an issue.
 A row holds the item's kind and id, its project, its issue, its author, its own written time, the node `refs.VisibleEnd` reads for the item (a document's by its `ref_key`), its name, its text, made by the functions that make the kind's `search` column, and its vector, the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
@@ -7237,7 +7262,7 @@ Such an index score is a float4, which for a row still in the index's memtable i
 with an average length of 300 the two differ by about 1.3% at 95 tokens and 6% at 2,500 tokens, so a spill can move a row's rank without an edit.
 Reading a missing index's items some other way costs too much at production's size: on a copy of production's shape (701,617 items), the comments' newest items read through the btree index against a word none of them holds took 60.4 s, and the GIN index answered the first 2,000 matches of `dispatch` among 430,395 in 1.3 s.
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
-A search at a past time reads none of the indexes and is not refused.
+A search at a past time reads none of these indexes and is not refused; its capped read reads three btrees of its own, which the same build builds last (A search at a past time whose exact statement runs out, above).
 Each process reads the fill's record and the catalog on each search of the present until it reads them ready, and then no more, since nothing undoes the fill or drops an index at run time: a concurrent rebuild of an index (The bm25 compaction, in Background loops above) swaps the rebuilt index in under the index's name, so the name stands valid throughout.
 
 **Keyword search of the present.**
@@ -7413,7 +7438,7 @@ The total adds the hits that count leaves out and that the fused lists hold befo
 an issue named by key alone, and a hit the meaning list alone found.
 It reads the `search_items` row of those hits alone: a hit that a keyword or title list holds came from the bm25 read, which matched it by the same words and conditions in the same transaction.
 Past the cap `total_capped` is true, and the total is the cap and those hits, so it may be more than 1,000, which `dispatch search` shows with a `+` (`1034+`).
-A search at a past time counts every match in `total`, with no cap.
+A search at a past time counts every match in `total`, with no cap, unless its exact statement runs out and its capped read answers: then the visible rows among the capped read's matches, marked as a lower bound (A search at a past time whose exact statement runs out, above).
 The count of the matches is a statement of its own, run after the bm25 read in the search's transaction (`countBM25`): a search by meaning's, and a keyword statement's after an exact read that is not complete; after any other read a keyword statement's count of the rows of the read's own items is a statement of its own too, which reads them by key (`searchBM25OwnCountSQL`). The page statement binds the count's answer, and while the GIN index is missing it counts inside itself instead, in one count of the fused hits' or the read's own items' rows, which reads no bitmap.
 A write between the count and the page statement changes neither the total nor the page (`TestAWriteBetweenTheCountAndThePageChangesNeither`).
 The count runs under what the read left of the search's bound, and the page statement under what the count left of it, so the three end within that one bound (`TestEverySearchStatementRunsInsideItsBoundedTransaction`).

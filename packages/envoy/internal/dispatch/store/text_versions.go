@@ -113,9 +113,35 @@ func (p TextVersionParts) Whole() string {
 // a request carried. Its tables are named with their schema, so a common table expression of the
 // statement that joins it cannot stand in for them.
 func (v TextVersions) SQL() string {
+	return v.over("public.search_text_versions", false)
+}
+
+// Of is SQL over rows, a from item that gives a few rows of search_text_versions, in place of the
+// whole table: each of those rows that holds at the cut, with SQL's columns. Its test for a later
+// version reads the whole table, so a row of rows holds at the cut exactly where it holds in SQL,
+// and it is a scalar subquery, which PostgreSQL runs once for each row that reaches it, a probe of
+// search_text_versions_item_start: written as SQL's not exists, over a few thousand rows of one
+// kind, the planner made it an anti-join that read the whole table. The capped read of a search at
+// a past time reads a window's matches, and then those matches by key, through it (api's
+// searchAsOfWindowMatchSQL, searchAsOfCappedMatched).
+func (v TextVersions) Of(rows string) string {
+	return v.over(rows, true)
+}
+
+// over is the relation over rows, which tests for a later version by a probe of each row where
+// probed holds, and by a not exists otherwise (Of, SQL).
+func (v TextVersions) over(rows string, probed bool) string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	whole := TextVersionPartsOf("v.search", `(select a.search from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
+	later := `not exists (select from public.search_text_versions l
+                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
+                       and l.started_at <= ` + cut + `)`
+	if probed {
+		later = `(select l.event_seq from public.search_text_versions l
+          where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
+            and l.started_at <= ` + cut + ` limit 1) is null`
+	}
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'
@@ -132,11 +158,9 @@ func (v TextVersions) SQL() string {
                                 where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
         end as deleted_at,
         v.search as match_search
-   from public.search_text_versions v
+   from ` + rows + ` v
   where v.started_at <= ` + cut + `
-    and not exists (select from public.search_text_versions l
-                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
-                       and l.started_at <= ` + cut + `))`
+    and ` + later + `)`
 }
 
 type TextVersionsNotReachedError struct {

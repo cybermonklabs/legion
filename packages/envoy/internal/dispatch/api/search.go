@@ -1159,12 +1159,13 @@ var (
 // with an exclusion (searchKindsCTE): every CTE it reads q from and the page. seen is the
 // parameter the acting credential is bound at, which every caller numbers after its own.
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
-	return searchQueryBodyReading(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
+	return searchQueryBodyReading(keywordLegs, fused, exclude, searchPresentTexts, "", seen, false)
 }
 
 // searchQueryBodyReading is searchQueryBody with the page's texts and shown
-// (searchPageAndTailReading).
-func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int) string {
+// (searchPageAndTailReading), whose total is marked as a lower bound where capped holds: the
+// capped read's at a cut (searchAsOfCappedQuery), whose legs hold only the matches it read.
+func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int, capped bool) string {
 	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
@@ -1176,7 +1177,7 @@ legs as (
 ` + fused + `totals as (
   select (select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind) as total,
          (select count(*) from fused) as reachable,
-         false as capped
+         ` + strconv.FormatBool(capped) + ` as capped
 ),
 ` + searchPageAndTailReading("legs", texts, shown, seen)
 }
@@ -1352,12 +1353,17 @@ const searchBM25ExactBound = 3 * time.Second
 const searchBM25ScopedExactBound = searchKeywordBound
 
 // exactReadBound is the bound on the exact pass of parameters' search by keywords on s:
-// searchBM25ScopedExactBound for a search that names one project and searchBM25ExactBound for
-// any other on every server the deployment builds, since register sets no searchExactRead, and
-// whatever a test set on its own server otherwise.
+// searchBM25ScopedExactBound for a search of the present that names one project,
+// searchBM25ExactBound for any other search of the present, and the keyword half's whole bound
+// (searchKeywordBound) for a search at a cut, whose exact statement reads no bm25 index, on every
+// server the deployment builds, since register sets no searchExactRead, and whatever a test set on
+// its own server otherwise.
 func (s *server) exactReadBound(parameters searchParameters) time.Duration {
 	if s.searchExactRead != 0 {
 		return s.searchExactRead
+	}
+	if parameters.versions != nil {
+		return searchKeywordBound
 	}
 	if parameters.namesOneProject() {
 		return searchBM25ScopedExactBound
@@ -3492,7 +3498,9 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // again in a transaction of its own over the capped read (readCappedBM25), under bound, or what is
 // left of the caller's deadline where that is sooner, so a search whose pages are not in memory
 // answers the capped read's hits rather than 503 SEARCH_TIMEOUT. A query that writes a phrase runs
-// that transaction alone. Each transaction ends within its own bound, and so within the 5 s the
+// that transaction alone. A search at a cut runs its exact statement the same way, and where its
+// bound ends it, the capped read at the cut in a transaction of its own after it
+// (runCappedAtACut). Each transaction ends within its own bound, and so within the 5 s the
 // server keeps each of its transactions to; the search ends within the exact pass's bound and its
 // own. The caller receives the PostgreSQL error of its last transaction, with the bound of the
 // statement Postgres ended on it (searchEndedAt). A failed fallback keeps the original timeout.
@@ -3511,7 +3519,13 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	var response displaymodel.SearchResponse
 	var err error
 	if parameters.versions != nil {
-		response, err = s.runKeywordPass(ctx, parameters, statement, bound, searchKeywordRead{})
+		response, err = s.runKeywordPass(ctx, parameters, statement, min(bound, s.exactReadBound(parameters)), searchKeywordRead{})
+		if deadline, ok := ctx.Deadline(); ok {
+			bound = min(bound, time.Until(deadline))
+		}
+		if searchStatementEnded(err) && ctx.Err() == nil && bound >= time.Millisecond {
+			response, err = s.runCappedAtACut(ctx, parameters, bound)
+		}
 	} else {
 		trace := searchTraceOf(ctx)
 		open := trace.statementStep()
