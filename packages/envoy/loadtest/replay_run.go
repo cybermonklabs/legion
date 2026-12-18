@@ -672,7 +672,7 @@ func renderArg(a replayArg, local map[replayRef]string, state *replayActionState
 		if state.lastSeq == nil {
 			return "0"
 		}
-		return strconv.FormatInt(max(0, *state.lastSeq-10), 10)
+		return strconv.FormatInt(max(0, *state.lastSeq-replayReadEventLimit), 10)
 	case a.URI && a.Sub != nil:
 		return url.QueryEscape("dispatch://" + local[*a.Ref] + "/comment/" + local[*a.Sub])
 	case a.URI:

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -107,7 +106,17 @@ func backlogMsgID(p backlogPlan) string {
 }
 
 func runBacklog(args []string) error {
-	fs := flag.NewFlagSet("backlog", flag.ExitOnError)
+	fs := newCommandFlagSet("backlog", "-sessions <n> -per <n> [flags]", `Publishes envelopes to the sessions' NATS agent subjects.
+Prints a JSON summary to stdout and also writes it to -out when set.
+
+Summary fields:
+  nats, sessions, per, over_s, id_base, id_from, id_to, envelopes, started_at,
+  started_ns, ended_ns, published, publish_duplicates, publish_errors,
+  publish_pending and first_error (when set).
+
+Failed or unacknowledged publishes are counted and reported on stderr.
+These counts do not make the command fail unless no envelopes were stored.
+Exits 1 if published is 0 and envelopes is greater than 0.`)
 	stack := fs.String("stack", "", "stack.json path (default $LOADTEST_ROOT/stack.json)")
 	natsURL := fs.String("nats", "", "NATS URL (default: the stack's)")
 	sessions := fs.Int("sessions", 0, "number of sessions to publish to (ses-lg-0000 ...)")
@@ -116,7 +125,9 @@ func runBacklog(args []string) error {
 	idBase := fs.Int64("id-base", backlogIDBase, "event id of the first envelope")
 	out := fs.String("out", "", "write the summary here as well as to stdout")
 	wait := fs.Duration("ack-wait", 60*time.Second, "how long to wait for the acknowledgements once every envelope is sent")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if *sessions <= 0 || *per <= 0 {
 		return fmt.Errorf("-sessions and -per are required and must be above 0")
 	}

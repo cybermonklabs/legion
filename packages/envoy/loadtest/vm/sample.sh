@@ -9,14 +9,16 @@
 # (cluster/cluster.sh:1046-1056) is the model: the deployment runs its containers on plain
 # virtual machines, so only the transport changes, from kubectl exec to ssh.
 #
-# usage: sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE] [-c CGROUP ROOT] [-p PROC]
-#                  ROLE[=CGROUP DIR] ...
+#   sample.sh -h | --help
+#   sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE] [-c CGROUP ROOT] [-p PROC]
+#             [--] ROLE[=CGROUP DIR] ...
 #
-# A role with no "=" reads <cgroup root>/<role>. -n 0, the default, never stops: the collector
-# holds the ssh open for the whole run and ends it itself. -c and -p point the reads at a
-# prepared tree, which is how sample.test.sh reads this script without a cgroup or a /proc of its
-# own. A file this VM cannot read is an "error" line of that reading, never a dropped reading,
-# as cluster.sh's SAMPLE_SCRIPT reports one.
+# -i is the interval (default 5 s); -n is the number of sampling rounds (default 0, no limit).
+# The collector keeps ssh open for the whole run and ends it itself. -m names the role for
+# the machine reading (default vm). -c is the cgroup root (default /sys/fs/cgroup); a role
+# with no "=" reads <cgroup root>/<role>. -p sets the proc directory (default /proc).
+# -- ends the options. -c and -p let sample.test.sh read a prepared tree. An unreadable file
+# yields an "error" line in that reading rather than dropping the reading.
 set -u
 
 interval=5
@@ -33,6 +35,10 @@ die() {
 while [ $# -gt 0 ]; do
   flag=$1
   case $flag in
+    -h | --help)
+      sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'
+      exit 0
+      ;;
     -i | -n | -m | -c | -p)
       [ $# -ge 2 ] || die "$flag needs a value"
       case $flag in

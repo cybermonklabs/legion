@@ -4,7 +4,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -366,13 +365,42 @@ func readJSONFile(path string, v any) error {
 }
 
 func runRestartReport(args []string) error {
-	fs := flag.NewFlagSet("restart-report", flag.ExitOnError)
+	fs := newCommandFlagSet("restart-report", "-run <step dir> [flags]", fmt.Sprintf(`Reads the relay frames, restart timings and backlog summary from a listener restart step.
+Prints the report as JSON to stdout and writes the same JSON to restart-report.json.
+
+Report fields:
+  run, listener_down_s, starts, first_start_to_restart_ms,
+  restart_to_first_answer_ms, frames, sessions_with_backlog, backlog_frames,
+  backlog_frames_per_session_median, backlog_ms_after_restart (n, p50, p90, p99, max),
+  backlog_ms_after_first_answer_max, backlog_published, backlog_publish_errors,
+  backlog_envelopes_received_once, backlog_envelopes_received_more_than_once,
+  backlog_envelopes_missing, backlog_envelopes_missing_ids (when any are missing),
+  duplicate_counts and duplicates.
+  duplicate_counts covers all duplicates: total, before_the_kill, after_the_kill,
+  ledger_dedupe, unwritten_redelivery, shown_twice.
+  Each duplicates row has session, event_id, stream_seq, subject, when, recv_ns,
+  earlier_copy_done_answered, identity, verdict.
+  If there are more than %d rows, the report lists every defect first, then adds
+  other rows up to that limit. It exceeds the limit only to keep every defect.
+
+Duplicate verdicts under the plugin's rules:
+  %s: The earlier copy was written. The ledger matches the identity and
+    answers done without showing this copy.
+  %s: The earlier copy was not written. The stream-sequence claim
+    holds this copy, or this copy is the first write. The transcript shows it once.
+  %s: The earlier copy was written. Without a dedupe identity, this copy
+    would be written again. This is a defect.
+
+Exits 1 if any duplicate has verdict %s. The error names the run and up to 5 frames.`,
+		maxDuplicatesListed, verdictLedgerDedupe, verdictUnwrittenRedelivery, verdictShownTwice, verdictShownTwice))
 	run := fs.String("run", "", "the run directory (relay-frames.csv, restart.json, backlog.json)")
 	framesPath := fs.String("frames", "", "relay-frames.csv path (default <run>/relay-frames.csv)")
 	restartPath := fs.String("restart", "", "restart.json path (default <run>/restart.json)")
 	backlogPath := fs.String("backlog", "", "backlog.json path (default <run>/backlog.json)")
 	out := fs.String("out", "", "where to write the report (default <run>/restart-report.json)")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if *run == "" {
 		return errors.New("-run is required: the directory restart-step.sh wrote")
 	}

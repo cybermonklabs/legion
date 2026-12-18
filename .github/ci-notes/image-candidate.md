@@ -12,7 +12,7 @@ so release-envoy-listener.yaml's image legs, docker and merge_window_docker, pus
 hands its image over as an OCI archive, and on main docker_push and merge_window_push push it
 (.github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main).
 A branch still needs its image: the load test pulls `envoy:<full sha>` of a branch head
-(packages/envoy/loadtest/README.md, "An image for a commit"), and 96 of the 100 dispatches of
+(`packages/envoy/loadtest/cluster/cluster.sh --help`, "An image for a commit"), and 96 of the 100 dispatches of
 release-envoy-listener.yaml from 2026-11-07T06:08Z to 2026-11-27T18:33Z were from branches (read
 with `gh run list --workflow release-envoy-listener.yaml --event workflow_dispatch --limit 100` at
 2026-11-30T09:05Z).

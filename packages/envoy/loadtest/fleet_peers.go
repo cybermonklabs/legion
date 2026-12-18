@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,7 +32,7 @@ const selectFleetProcesses = `
 	order by started_at, instance`
 
 func runFleetPeers(args []string) error {
-	fs := flag.NewFlagSet("fleet-peers", flag.ExitOnError)
+	fs := newCommandFlagSet("fleet-peers", "", "")
 	var pg, pgFile string
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")
@@ -47,7 +46,7 @@ func runFleetPeers(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "-images does not name is written with an empty digest and listed in missing_images, never guessed.")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
