@@ -551,7 +551,7 @@ func ParseCIRun(run CIRun) (Run, error) {
 	}
 	for _, field := range []struct{ claim, value string }{{"sha", run.SHA}, {"job_workflow_sha", run.JobWorkflowSHA}} {
 		if !commitid.Valid(field.value) {
-			return Run{}, fmt.Errorf("%s claim is not a whole commit id: %s", field.claim, commitid.Words)
+			return Run{}, fmt.Errorf("%s claim is not %s", field.claim, commitid.Words)
 		}
 	}
 	read := Run{

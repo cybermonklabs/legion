@@ -112,7 +112,7 @@ func TestARunCarriesTheJobsWorkflowAtTheCommitThatRan(t *testing.T) {
 	for name, sha := range map[string]string{"no job_workflow_sha": "", "a short job_workflow_sha": ran[:7], "an upper-case job_workflow_sha": "89ABCDEF0123456789ABCDEF0123456789ABCDEF"} {
 		spoiled := run
 		spoiled.JobWorkflowSHA = sha
-		if _, err := oauthwire.ParseCIRun(spoiled); err == nil || !strings.Contains(err.Error(), "job_workflow_sha claim is not a whole commit id") {
+		if _, err := oauthwire.ParseCIRun(spoiled); err == nil || !strings.Contains(err.Error(), "job_workflow_sha claim is not 40 lowercase hex characters") {
 			t.Errorf("ParseCIRun(a run with %s) = %v, want a refusal naming job_workflow_sha", name, err)
 		}
 	}
