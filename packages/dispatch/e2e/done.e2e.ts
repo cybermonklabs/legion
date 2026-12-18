@@ -272,10 +272,11 @@ const watchedPages = new WeakSet<Page>();
 /** Walks the whole loaded list once (`loadedDoneIds`, which fails on a gap, a duplicate id, a
  *  changed total or a scroll that cannot reach a row) and keeps its ids for `showDoneRow`. A row
  *  walks once for each state of the list: after each document load, on its first `showDoneRow`,
- *  and after each action that changes which rows the list holds, such as a filter. An action
- *  that changes no row of the list (a pick, a press of Agree, a save the row then holds keeps
- *  the list's place and order) walks nothing. Each walk is a step of the row, `walk Done's loaded
- *  list`, so the row's blob report counts its walks. */
+ *  and after each action that changes which rows the list holds, such as a filter. A pointer
+ *  save keeps the page, so the row walks once after it to show the list still holds every loaded
+ *  row once, in its order. An action that changes no row of the list (a pick, a press of Agree)
+ *  walks nothing. Each walk is a step of the row, `walk Done's loaded list`, so the row's blob
+ *  report counts its walks. */
 async function walkDone(page: Page, expected?: number): Promise<string[]> {
   if (!watchedPages.has(page)) {
     watchedPages.add(page);
@@ -662,6 +663,13 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     // R4 by the pointer, at every width: one click of Change answer on the question whose
     // answer was changed once, its current answer Hold saved back to Ship.
     await pointerChange(page, seed, seed.changed, at);
+    // The pointer save keeps the page, so its walk is the one before the save: walk again, so a
+    // save that drops or repeats a loaded row outside the window fails here.
+    const beforeSave = walkedRows.get(page) ?? [];
+    expect(
+      await walkDone(page, beforeSave.length),
+      `${at}: after the pointer save Done lists every loaded row once, in its order`
+    ).toEqual(beforeSave);
 
     // After both changes the view still draws no mark of disagreement: the changed rows say
     // Answer changed, and their act lines hold Agree and Change answer alone.
