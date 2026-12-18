@@ -40,6 +40,7 @@ interface Entry {
   readonly message?: {
     readonly role: string;
     readonly toolCallId?: string;
+    readonly toolName?: string;
     readonly timestamp: number;
     readonly details?: { readonly phases?: readonly Phase[] };
   };
@@ -249,6 +250,35 @@ describe("Oh My Pi's tool calls in the live view", () => {
       ["ChronicPerch", "incomplete"],
       ["DefiniteSparrow", "pending"],
     ]);
+  });
+
+  // Behind a compaction's cut Oh My Pi reads a result's details back from its store, all but the
+  // newest to-do snapshot's, which it keeps whole (`entriesKeptWholeOnPath`).
+  test("behind a compaction's cut the newest to-do list restores, and no task or wait result's details are read", () => {
+    const behindCut = recorded().map((entry) => {
+      const message = entry.message;
+      if (message?.toolName !== "task" && message?.toolName !== "wait") return entry;
+      const cold = { ...message };
+      Object.defineProperty(cold, "details", {
+        enumerable: true,
+        get: () => {
+          throw new Error(
+            `the details of ${String(message.toolCallId)}, behind the cut, were read`
+          );
+        },
+      });
+      return { ...entry, message: cold };
+    });
+    const live: Entry = {
+      type: "message",
+      timestamp: new Date(10_000).toISOString(),
+      message: { role: "user", timestamp: 10_000 },
+    };
+    const branch = [...behindCut, live];
+    const { tools } = session(branch);
+    tools.restore(branch, branch.length - 1);
+    expect(tools.plan()).toEqual(restored(recorded()).tools.plan());
+    expect(tools.subagents()).toEqual([]);
   });
 
   test("a task call's live progress moves its children on, and a journal entry behind it moves none back", () => {

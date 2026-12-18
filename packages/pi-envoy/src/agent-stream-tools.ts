@@ -535,8 +535,12 @@ export class OmpAgentStreamTools {
   /**
    * Reads `branch` again from its start: the call starts of its live part (from `liveStart`, the
    * part the publisher restores) now and those before it when a page asks, its newest to-do list,
-   * and every subagent its `task` calls started. A child whose session process ended before any
-   * record ended it reads `incomplete`, as does one `running` says the host no longer runs.
+   * and every subagent the live part's records report. Behind a compaction's cut Oh My Pi keeps
+   * in memory a message's role, tool name and error flag and the newest to-do snapshot whole
+   * (`entriesKeptWholeOnPath`), which the to-do walk reads, and a `task` or `wait` result's
+   * details only in its store, so a subagent recorded only there is not read. A child whose
+   * session process ended before any record ended it reads `incomplete`, as does one `running`
+   * says the host no longer runs.
    */
   restore(
     branch: readonly unknown[],
@@ -562,7 +566,9 @@ export class OmpAgentStreamTools {
       this.#plan = snapshot;
       break;
     }
-    for (const entry of branch) this.#noteChildren(entry);
+    for (let index = liveStart; index < branch.length; index += 1) {
+      this.#noteChildren(branch[index]);
+    }
     if (running === undefined) return;
     for (const child of this.#children.values()) {
       if (rank(child.state) < 2 && running(child.id) === false) child.state = "incomplete";
