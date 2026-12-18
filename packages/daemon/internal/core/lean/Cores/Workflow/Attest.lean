@@ -753,10 +753,20 @@ runs of the issue's current generation alone, so a task a re-admission carried i
 joined head with it, has none, and the read of its head names that run's entry (`queueAttestationRead`). The settle's
 last pass returns such a task that implements, passed or waiting for attestation at the merge's gate, to its last
 implementation step through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such
-a passed task that implements nothing (`rejoinAttester`, 08:05Z), unless it stands as on main (`returnLacking`,
-`Step.lean`). INFRA-3570. -/
+a task that implements nothing, passed (`rejoinAttester`, 08:05Z) or waiting for attestation at the merge's gate
+(2026-12-18 08:34Z, #10082), unless it stands as on main (`returnLacking`, `Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
   inputsDone s.tasks t && !ownHeadCovered t && !(latestRunAt s.runs t.id t.«at»).2
+
+/-- Go's `pullMovedAfterPass`: the read of `t`'s own head stands (`ownHeadCovered`, of its joined head, the head of its
+last own pass), and its own pull request stands at another head: no step passed the head the pull request now holds,
+and no read of the joined head can make `passedHeadCurrent` true, so the finish never makes `t` done and the merge's
+gate never opens on it. The settle's last pass returns such a task that implements, passed or waiting at the merge's
+gate, to its last implementation step through the ordinary start, and rejoins such a passed task that implements
+nothing (`rejoinAttester`, R13's stale-pass rerun), unless it stands as on main (`returnLacking`, `Step.lean`; LEGION's
+decision of 2026-12-18 08:34Z on #10082). -/
+def pullMovedAfterPass (t : Task) : Bool :=
+  ownHeadCovered t && t.pullState != "" && t.pullHead != t.joinedHead
 
 /-- Go's `queueAttestationRead`: the ancestry read of `t`'s head, asked where its needs are done and no read of its own
 current head stands (`ownHeadCovered`), once in a step. A head is read once: a read that stands answers for it, whether
@@ -816,6 +826,17 @@ def finishAttested (st : Stepping) : Stepping :=
 
 def merges (t : Task) : Bool :=
   t.line.any fun step => step.phase == Merging
+
+/-- LEGION's decision of 2026-12-18 19:40Z (#10082, ProgressProof's `MergeMissingAttestationHead`): `t` runs and waits
+for its attestation at its merge's gate, its needs are done and its join is ready, a read of its own current head stands
+(`ownHeadCovered`), and that read lacks the head at which an input was attested by an attester that does not read `t`
+(`containsAttestationHeads`). The outbox puts a needed `attestation:` head in the read's answer only where GitHub finds
+it an ancestor of `t`'s head, and the engine keeps an answer that lacks one; the head cannot change, so no read of it
+says otherwise. The settle's last pass rejoins such a task that implements nothing (`rejoinsUnread`, `Step.lean`), as
+it returns one that implements (`readLacksInput`): its new join brings in the head. -/
+def gateReadLacksHead (s : State) (t : Task) : Bool :=
+  t.state == TaskRunning && t.wait == WaitAttestation && merges t && inputsDone s.tasks t &&
+    (joinInputs s.tasks t).2 && ownHeadCovered t && !containsAttestationHeads s t
 
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone

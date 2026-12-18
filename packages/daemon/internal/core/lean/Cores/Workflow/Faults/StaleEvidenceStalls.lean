@@ -82,17 +82,18 @@ def oldRounds : Nat → Stepping → Stepping
 def oldSettleAttestations (st : Stepping) : Stepping := oldRounds (st.s.tasks.length + 1) st
 
 /-- The rule over a settle of the attestations `p` (`StaleEvidence.settle_rejoins_stale`): the settle asks the join of
-every attester of its input that implements nothing, whose own work is not on main, that holds stale own evidence for
-an input it reads, and whose first attesting place is on its line, where either it passed or waits for its attestation
-where its work stands and its join is ready on the state the rerun of the done attesters leaves (LEGION 15:08Z (b)), or
-it is done, its join is ready, and its issue is in the workflow with no task verifying (LEGION 08:34Z, 15:08Z (a)). -/
+every attester of its input that implements nothing, that holds stale own evidence for an input it reads, and whose
+first attesting place is on its line, where either its own work is not on main and it passed or waits for its
+attestation where its work stands and its join is ready on the state the rerun of the done attesters leaves (LEGION
+15:08Z (b)), or it is done, its join is ready, and its issue is in the workflow with no task verifying (LEGION 08:34Z,
+15:08Z (a); on main or not, LEGION 20:55Z (a)). -/
 def RejoinsStale (p : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∀ j, j < st.s.tasks.length →
-      implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
+      implements (st.s.tasks.getD j default) = false →
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
-      ((JoinReady (rerunDone st).s (st.s.tasks.getD j default) ∧
+      ((onMain (st.s.tasks.getD j default) = false ∧ JoinReady (rerunDone st).s (st.s.tasks.getD j default) ∧
           ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default))) ∨
         ((st.s.tasks.getD j default).state = TaskDone ∧ JoinReady st.s (st.s.tasks.getD j default) ∧
           st.s.outOfWorkflow = false ∧ ∀ u ∈ st.s.tasks, u.state ≠ TaskVerifying)) →
@@ -415,8 +416,8 @@ theorem controls :
 theorem refutes_open : ¬ RejoinsStale oldSettleAttestations := by
   intro h
   obtain ⟨hN, ha, hl, hi, hm, -, hw, hs, hok, -, he, -, -, -, -, -, -, -, -, -, -, -, hjr, -⟩ := facts
-  obtain ⟨m, hm', f, hf, -⟩ := h (at300 waiting) hN ha hl 1 (by decide) hi hm ((ownEvidenceStale_iff _ _).mp hs) hok
-    (Or.inl ⟨hjr, Or.inr hw⟩)
+  obtain ⟨m, hm', f, hf, -⟩ := h (at300 waiting) hN ha hl 1 (by decide) hi ((ownEvidenceStale_iff _ _).mp hs) hok
+    (Or.inl ⟨hm, hjr, Or.inr hw⟩)
   have hm0 : m = [] := by
     rw [he] at hm'
     simpa [at300] using hm'.symm
@@ -428,8 +429,8 @@ rule. -/
 theorem refutes_finished : ¬ RejoinsStale oldSettleAttestations := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hN, ha, hl, hi, hm, -, hw, hs, hok, -, he, -, hjr⟩ := facts
-  obtain ⟨m, hm', f, hf, -⟩ := h (at300 finished) hN ha hl 1 (by decide) hi hm ((ownEvidenceStale_iff _ _).mp hs) hok
-    (Or.inl ⟨hjr, Or.inr hw⟩)
+  obtain ⟨m, hm', f, hf, -⟩ := h (at300 finished) hN ha hl 1 (by decide) hi ((ownEvidenceStale_iff _ _).mp hs) hok
+    (Or.inl ⟨hm, hjr, Or.inr hw⟩)
   have hm0 : m = [] := by
     rw [he] at hm'
     simpa [at300] using hm'.symm

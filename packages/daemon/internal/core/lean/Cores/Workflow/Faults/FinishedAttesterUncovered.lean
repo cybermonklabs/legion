@@ -134,8 +134,8 @@ theorem controls :
 rule. -/
 theorem refutes : ¬ RejoinsStale widenedSettleAttestations := by
   intro h
-  obtain ⟨hN, ha, hl, hi, hm, hj, hd, hs, hok, -, he, ho, hv⟩ := facts
-  obtain ⟨m, hm', f, hf, -⟩ := h (at300 testerFinished) hN ha hl 1 (by decide) hi hm
+  obtain ⟨hN, ha, hl, hi, -, hj, hd, hs, hok, -, he, ho, hv⟩ := facts
+  obtain ⟨m, hm', f, hf, -⟩ := h (at300 testerFinished) hN ha hl 1 (by decide) hi
     ((ownEvidenceStale_iff _ _).mp hs) hok (Or.inr ⟨hd, hj, ho, hv⟩)
   have hm0 : m = [] := by
     rw [he] at hm'

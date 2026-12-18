@@ -474,6 +474,7 @@ MODULES = {
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.EvidenceSorted",
         "Cores.Workflow.EvidenceSortedStep",
+        "Cores.Workflow.Faults.ApprovalBehindWaits",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Faults.AttestationReleasable",
@@ -498,6 +499,8 @@ MODULES = {
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.FinishOwed",
         "Cores.Workflow.Faults.FinishedAttesterUncovered",
+        "Cores.Workflow.Faults.FinishedOnMainRerun",
+        "Cores.Workflow.Faults.GateAttesterUnreadWaits",
         "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.GateUnreadWaits",
         "Cores.Workflow.Faults.GateWaits",
@@ -505,6 +508,7 @@ MODULES = {
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.MergeMissingWaits",
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
         "Cores.Workflow.Faults.MergedHeadProves",
@@ -519,6 +523,7 @@ MODULES = {
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
+        "Cores.Workflow.Faults.PullMovedStays",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.RefusalReceipt",
@@ -559,16 +564,20 @@ MODULES = {
         "Cores.Workflow.Faults.StartWhileBusy",
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
+        "Cores.Workflow.GateLackRules",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.GateUnreadRules",
         "Cores.Workflow.HeadsWalk",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.MergedRejectionRules",
+        "Cores.Workflow.OnMainRerun",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
+        "Cores.Workflow.PullHeadRules",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
@@ -602,10 +611,12 @@ MODULES = {
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
+        "Cores.Workflow.Witnesses.GateUnreadable",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
+        "Cores.Workflow.Witnesses.PullHead",
         "Cores.Workflow.Witnesses.RerunOnce",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
@@ -697,6 +708,9 @@ MODULES = {
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.EvidenceSorted",
     ],
+    "Cores.Workflow.Faults.ApprovalBehindWaits": [
+        "Cores.Workflow.Witnesses.PullHead",
+    ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
     ],
@@ -777,6 +791,15 @@ MODULES = {
     "Cores.Workflow.Faults.FinishedAttesterUncovered": [
         "Cores.Workflow.Faults.StaleEvidenceStalls",
     ],
+    "Cores.Workflow.Faults.FinishedOnMainRerun": [
+        "Cores.Workflow.Faults.FinishedAttesterUncovered",
+        "Cores.Workflow.OnMainRerun",
+        "Cores.Workflow.StaleInputOnMain",
+    ],
+    "Cores.Workflow.Faults.GateAttesterUnreadWaits": [
+        "Cores.Workflow.Witnesses.GateUnreadable",
+        "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
     "Cores.Workflow.Faults.GateReadAfterOthers": [
         "Cores.Workflow.Faults.SettleGateFaults",
     ],
@@ -799,6 +822,11 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.MergeMissingWaits": [
+        "Cores.Workflow.Faults.StaleEvidenceStalls",
+        "Cores.Workflow.GateLackRules",
+        "Cores.Workflow.PullHeadRules",
     ],
     "Cores.Workflow.Faults.MergedGateUnloaded": [
         "Cores.Workflow.MergedGate",
@@ -846,6 +874,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.OweAgain": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.PullMovedStays": [
+        "Cores.Workflow.Witnesses.PullHead",
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
@@ -976,8 +1007,14 @@ MODULES = {
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.GateLackRules": [
+        "Cores.Workflow.GateUnreadRules",
+    ],
     "Cores.Workflow.GateRules": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.GateUnreadRules": [
+        "Cores.Workflow.UnreadRules",
     ],
     "Cores.Workflow.GoText": [
         "Cores.Workflow.Types",
@@ -1014,6 +1051,9 @@ MODULES = {
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
     ],
+    "Cores.Workflow.OnMainRerun": [
+        "Cores.Workflow.StaleEvidenceRules",
+    ],
     "Cores.Workflow.OwnHeadRead": [
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.OwnHeadRead",
@@ -1042,6 +1082,11 @@ MODULES = {
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.SettleRepeat",
+    ],
+    "Cores.Workflow.PullHeadRules": [
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettlePasses",
+        "Cores.Workflow.UnreadRules",
     ],
     "Cores.Workflow.PullRequestMergeWitness": [
         "Cores.Workflow.Step",
@@ -1239,6 +1284,9 @@ MODULES = {
         "Cores.Workflow.StartAgentStep",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Witnesses.GateUnreadable": [
+        "Cores.Workflow.GateUnreadRules",
+    ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",
     ],
@@ -1250,6 +1298,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.OwnHeadRead": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Witnesses.PullHead": [
+        "Cores.Workflow.PullHeadRules",
     ],
     "Cores.Workflow.Witnesses.RerunOnce": [
         "Cores.Workflow.Faults.StaleEvidenceStalls",

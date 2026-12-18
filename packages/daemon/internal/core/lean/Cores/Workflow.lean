@@ -153,6 +153,17 @@ import Cores.Workflow.EvidenceSortedStep
 import Cores.Workflow.HeadsWalk
 import Cores.Workflow.StaleEvidenceOnce
 import Cores.Workflow.Witnesses.RerunOnce
+import Cores.Workflow.GateUnreadRules
+import Cores.Workflow.Witnesses.GateUnreadable
+import Cores.Workflow.Faults.GateAttesterUnreadWaits
+import Cores.Workflow.PullHeadRules
+import Cores.Workflow.Witnesses.PullHead
+import Cores.Workflow.Faults.PullMovedStays
+import Cores.Workflow.GateLackRules
+import Cores.Workflow.Faults.MergeMissingWaits
+import Cores.Workflow.OnMainRerun
+import Cores.Workflow.Faults.FinishedOnMainRerun
+import Cores.Workflow.Faults.ApprovalBehindWaits
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

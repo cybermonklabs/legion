@@ -714,6 +714,22 @@ theorem KeepsHeads.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice}
          rw [getD_default_of_le (by omega)] at hc
          exact hc (by decide))
 
+/-- A review entered again (R13's stale-pass rerun, 9bee5662): its task written with its wait ended, then entered. -/
+theorem KeepsHeads.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsHeads a x) :
+    KeepsHeads a (reenterReview x ti) := by
+  by_cases hc : taskIndex x.s.tasks (x.s.tasks.getD ti default).id = (ti, true) ∧
+      (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase = Reviewing
+  · rw [SettleFrame.reenterReview_of_index x ti hc.1 hc.2]
+    have hti : ti < x.s.tasks.length := by
+      have := SettleFrame.taskIndex_bound (l := x.s.tasks) (id := (x.s.tasks.getD ti default).id) (by rw [hc.1])
+      rwa [hc.1] at this
+    have hput : KeepsHeads a
+        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with wait := "" } } :=
+      KeepsHeads.put h rfl (HeadOK.congr (h.task ti) rfl)
+    exact KeepsHeads.enter hput (EnterHeadOK.congr (KeepsHeads.fresh_at h hti) rfl)
+  · rw [SettleFrame.reenterReview_of_not x ti hc]
+    exact h
+
 /-! ### The settle's pass, task by task -/
 
 open SettleFrame SettleAttest RerunDone SettleWaits in
@@ -751,6 +767,10 @@ theorem heads_body (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (n : Na
   all_goals first
     | with_reducible exact ⟨hx.1.skip, hx.2⟩
     | with_reducible exact ⟨rejoin_step hx.1, KeepsHeads.rejoinAttester hx.2⟩
+    | (rename_i hrv
+       refine ⟨reenter_step hx.1 hS hxl hxN hr hw ?_, KeepsHeads.reenterReview hx.2⟩
+       simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hrv
+       exact hrv.1.1)
     | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _), KeepsHeads.moveOn hx.2 hwx⟩
 
 open SettleFrame SettleAttest RerunDone SettleWaits in
