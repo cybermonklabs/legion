@@ -482,8 +482,7 @@ Check, in order:
    While Dispatch's decision is not current, the daemon asks Dispatch for a new decision.
    It still starts the issues that the last decision ranks, in that decision's order.
    It starts no issue that the last decision does not rank.
-   The exception is where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`.
-   There the daemon starts the line in the order it used before that release, priority first.
+   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon starts the line in the order it used before that release, priority first.
    It logs `delivery rank fallback` at each such read.
 
 5. **GitHub refuses its branch.** Before the architect starts, the daemon creates the issue's
