@@ -15,8 +15,9 @@ another.
 - `cx_mergeAtClosedPull`: the merge at rest while the issue holds no pull request (neither open, merged nor closed).
   `fact_mergeAtClosedPull` reaches it by one fact, the merger's report, from a state with a next move (M3), so
   `factKeepsProgress_false : ¬ FactKeepsProgress step`.
-- `cx_pullMovedAfterPass`, `cx_finishedAttesterUncovered`, `cx_ownAttestationStale` (one implementing task, which the
-  stale-evidence rerun skips), `cx_approvalNotAtHead`, `cx_gateUnreadable`, `cx_workNotStanding`.
+- `cx_pullMovedAfterPass`, `cx_finishedAttesterOnMain` (a done attester on main, which the rerun of done attesters
+  skips), `cx_ownAttestationStale` (one implementing task, which the stale-evidence rerun skips),
+  `cx_approvalNotAtHead`, `cx_gateUnreadable`, `cx_workNotStanding`.
   `ProgressCloseCx3.lean` holds the other cases the rerun leaves (an attester that implements and failed itself, one
   on main, a current pass with no read head).
 - One fact from a state with a next move reaches each of these: `fact_pullMovedAfterPass` and
@@ -50,7 +51,7 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (HandOffNotStale s e) := by unfold HandOffNotStale; infer_instance
+instance (s : State) : Decidable (IdsRoom s) := by unfold IdsRoom; infer_instance
 instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
@@ -316,45 +317,48 @@ theorem fact_pullMovedAfterPass :
 
 /-! ## An attester finished before its input passed again (`FinishedAttesterUncovered`) -/
 
-/-- Task `a` implements and passed again at `h1`, its own head read; task `b`, its tester, is done, and its evidence
-attests `a` at `h0`. -/
+/-- Task `a` implements and passed again at `h1`, its own head read. -/
 def inputAgain : Task :=
   { (default : Task) with
     id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "h1", joinedHead := "h1",
     joinedInputs := [{ key := "head:a", head := "h1" }] }
 
-def doneTester : Task :=
+/-- Task `b`, `a`'s tester, is done, and its last passed head is on main (`passedHeadOnMain`, the engine's ancestry
+read). -/
+def mainTester : Task :=
   { (default : Task) with
     id := "b", line := [testStep], «at» := 1, state := TaskDone, needs := ["a"], passedHead := "hb", joinedHead := "hb",
-    joinedInputs := [{ key := "a", head := "h0" }] }
+    joinedInputs := [{ key := "a", head := "h0" }], passedHeadOnMain := true }
 
-def testerFinished : State :=
+/-- `b`'s evidence attests `a` at `h0`. -/
+def testerOnMain : State :=
   { (default : State) with
-    attests := true, tasks := [inputAgain, doneTester], runningAgentsKnown := true,
+    attests := true, tasks := [inputAgain, mainTester], runningAgentsKnown := true,
     evidence := [{ (default : Attestation) with
       task := "a", attester := "b", position := 1, sourceHead := "h0", readHead := "r0", verdict := VerdictPass }] }
 
 /-- `b` needs `a`. -/
 def testerRank (x : String) : Nat := if x = "b" then 1 else 0
 
-/-- **Copy defect (a done attester whose evidence went stale).** Task `a` passed again at `h1`; its tester `b` is done
-and attests `a` at `h0`; `b`'s one input `a` passed its steps, so `a` waits for no input through `b`
-(`WaitsFor.throughFinished` needs one that has not passed). The close changes nothing: `finishAttested` skips `a`
-(`taskAttested` reaches `b`, which does not cover `a` at `h1`), the settle's pass rejoins no done task, and
-`returnLacking` does not return `a` (its read stands and lacks nothing). `WaitsFor.attester` needs the attester open, so
-`a` has no next move. Read from the code: a fact reaches it. `b` finishes only once `a` is done (`inputsDone`), and a
-later failure that names `a`, such as the merge's review rejecting it (`returnAttested`, then `returnInputs`, whose
-`revocable` takes a done task), returns `a` to its implementation; `a` passes again at a new head, and no pass rejoins
-the done `b`. The done attester's rerun (`rerunDone`, LEGION 2026-12-18 15:08Z, not in the copy this file reads) is the
-fix. -/
-theorem cx_finishedAttesterUncovered :
-    Inv testerFinished ∧ Inv (closeFact step testerFinished 300 []) ∧ CloseOK step 300 [] testerFinished ∧
-      FinishedAttesterUncovered (closeFact step testerFinished 300 []) ∧
-      ¬ Progressing (fun _ => True) (closeFact step testerFinished 300 []) := by
-  have hc : closeFact step testerFinished 300 [] = testerFinished := by decide +kernel
+/-- **A done attester on main whose evidence went stale.** Task `a` passed again at `h1`; its tester `b` is done, its
+last passed head on main, and attests `a` at `h0`; `b`'s one input `a` passed its steps, so `a` waits for no input
+through `b` (`WaitsFor.throughFinished` needs one that has not passed). The close changes nothing: `finishAttested`
+skips `a` (`taskAttested` reaches `b`, which does not cover `a` at `h1`), the settle's rerun of a done attester whose
+evidence is stale (LEGION 2026-12-18 08:34Z, `RejoinsIdle`) skips `b` because its work is on main (`onMain`), and
+`returnLacking` does not return `a` (its read stands and lacks nothing). `WaitsFor.attester` needs the attester open,
+so `a` has no next move. The same state with `b` not on main was this finding's witness until the rerun covered done
+attesters: the copy now rejoins that `b` (planted against the old settle in `Faults/FinishedAttesterUncovered.lean`).
+Whether a fact reaches this one is read from the code, not built: the engine's ancestry read sets `b`'s
+`passedHeadOnMain` (`EngineWrite.ancestry`), and a later failure that names `a` returns it while its own work is not on
+main (`revocable`). -/
+theorem cx_finishedAttesterOnMain :
+    Inv testerOnMain ∧ Inv (closeFact step testerOnMain 300 []) ∧ CloseOK step 300 [] testerOnMain ∧
+      FinishedAttesterUncovered (closeFact step testerOnMain 300 []) ∧
+      ¬ Progressing (fun _ => True) (closeFact step testerOnMain 300 []) := by
+  have hc : closeFact step testerOnMain 300 [] = testerOnMain := by decide +kernel
   rw [hc]
   refine ⟨by inv_dec testerRank, by inv_dec testerRank, closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨inputAgain, doneTester, "a", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    ⟨inputAgain, mainTester, "a", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
       AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩, ?_⟩
   exact not_progressing_of (t := inputAgain) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
@@ -725,8 +729,8 @@ theorem closeProgress_false : ¬ CloseProgress step := by
 #guard_msgs in #print axioms cx_pullMovedAfterPass
 /-- info: 'Workflow.Progress.Close.Cx.fact_pullMovedAfterPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fact_pullMovedAfterPass
-/-- info: 'Workflow.Progress.Close.Cx.cx_finishedAttesterUncovered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cx_finishedAttesterUncovered
+/-- info: 'Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cx_finishedAttesterOnMain
 /-- info: 'Workflow.Progress.Close.Cx.cx_ownAttestationStale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms cx_ownAttestationStale
 /-- info: 'Workflow.Progress.Close.Cx.gate_cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/

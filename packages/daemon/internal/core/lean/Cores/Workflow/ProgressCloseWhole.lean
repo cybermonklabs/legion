@@ -19,9 +19,10 @@ the invariant the run end and the release keep every task (`release_none`), and 
 it returns alone (`returnLacking_tasks`); each act inside the close keeps each task or moves it to a state that is
 neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
 (`closeAct_keeps`: a run's end or start and the snapshot write no task, the move of a task that has not started puts it
-at place 1, a hand-off holds its task in a wait for its agent or enters it from that wait); the release keeps each task
-or releases it from its wait for its agent, and writes that task's rows alone (`agentAvailable_frame`). All three keep
-the fields the attestation's readers read and every run (`returnLacking_keeps`, `MidKeeps`, `agentAvailable_fields`).
+at place 1, a hand-off ends its task's wait, enters it from that wait, or holds it in a wait for its agent); the release
+keeps each task or releases it from its wait for its agent, and writes that task's rows alone (`agentAvailable_frame`).
+All three keep the fields the attestation's readers read and every run (`returnLacking_keeps`, `MidKeeps`,
+`agentAvailable_fields`).
 So the close's result stands to the last pass's input as `CloseRel` says (`closeRel`) and to the settle's fixpoint as
 `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSettled_of_rel`), and every open task has a next move
 (`progressing_of_settled`).
@@ -176,13 +177,68 @@ theorem rows_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe
   dsimp only [Id.run, pure, bind]
   exact SettleAttest.rows_mootAgentTask _ _ _
 
+/-- The free branch's end of the wait of the task at `ti`, which runs (`AwaitAgentRepeat.endWait`), keeps what the acts
+inside the close keep: the task runs and waits for nothing, of the same view, and no row changes. -/
+theorem endWait_keeps {x : State} {ti : Nat} (hrun : (x.tasks.getD ti default).state = TaskRunning) :
+    MidKeeps x (AwaitAgentRepeat.endWait x ti) := by
+  have hm : CloseMoved (x.tasks.getD ti default) { x.tasks.getD ti default with wait := "" } :=
+    Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl ⟨hrun, empty_ne_attestation⟩⟩
+  obtain ⟨h1, h2⟩ := moved_set hm
+  exact ⟨h1, h2, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
+
+/-- An entry from a held start (`fromAgent`) of the task at index `ti`, which runs and does not attest, keeps what the
+acts inside the close keep: it writes the task only at a merge the step takes (verifying), and the rows of its own id
+alone. -/
+theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {stp : LineStep} {claim reason : String}
+    {mb : Bool} {c : Handoff} {failed : FailedInput} (hti : ti < y.tasks.length) (hyT : y.tasks.getD ti default = T)
+    (hidx : taskIndex y.tasks T.id = (ti, true)) (hnat : ¬ Attesting T)
+    (hmerge : stp.phase = Merging → merges T = true) :
+    MidKeeps y (enterReady { s := y, effects := [], «at» := at_ } T stp claim mb c reason default true failed).s := by
+  subst hyT
+  have hrows : ∀ (z : Stepping), z.s.tasks.length = y.tasks.length →
+      (∀ j, CloseMoved (y.tasks.getD j default) (z.s.tasks.getD j default)) →
+      (∀ id, (y.tasks.getD ti default).id ≠ id → ∀ p r, rowOf z.s.rows id p r = rowOf y.rows id p r) →
+      ∀ id, (∀ u ∈ z.s.tasks, u.id = id → Attesting u) → ∀ p r, rowOf z.s.rows id p r = rowOf y.rows id p r := by
+    intro z hl hm hr id hid p r
+    refine hr id (fun he => hnat ?_) p r
+    have hya := hid _ (Rows.getD_mem (by rw [hl]; exact hti)) (by rw [(hm ti).view.1]; exact he)
+    rw [← closeMoved_attesting (hm ti) hya]
+    exact hya
+  have hre : ∀ id, (y.tasks.getD ti default).id ≠ id → ∀ p r,
+      rowOf (enterReady { s := y, effects := [], «at» := at_ } (y.tasks.getD ti default) stp claim mb c reason default
+        true failed).s.rows id p r = rowOf y.rows id p r :=
+    fun id hne p r => rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ hne p r
+  have hF := Fields.enterReady (Fields.refl { s := y, effects := [], «at» := at_ })
+    (t := y.tasks.getD ti default) (step := stp) (claim := claim) (mb := mb) (c := c) (reason := reason)
+    (n := default) (fromAgent := true) (failed := failed)
+  rcases enterReady_agent_tasks { s := y, effects := [], «at» := at_ } (y.tasks.getD ti default) stp claim reason mb c
+      default failed with ht | ⟨hph, ht⟩
+  · have hl : (enterReady { s := y, effects := [], «at» := at_ } (y.tasks.getD ti default) stp claim mb c reason default
+        true failed).s.tasks.length = y.tasks.length := by
+      rw [ht]
+    have hm : ∀ j, CloseMoved (y.tasks.getD j default) ((enterReady { s := y, effects := [], «at» := at_ }
+        (y.tasks.getD ti default) stp claim mb c reason default true failed).s.tasks.getD j default) := fun j => by
+      rw [ht]; exact Or.inl rfl
+    exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre)
+  · have hi : (taskIndex y.tasks (y.tasks.getD ti default).id).1 = ti := by rw [hidx]
+    have hmv : CloseMoved (y.tasks.getD ti default) { y.tasks.getD ti default with state := TaskVerifying } :=
+      Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inr (Or.inr ⟨rfl, hmerge hph⟩)⟩
+    obtain ⟨h1, h2⟩ := moved_set hmv
+    have hl : (enterReady { s := y, effects := [], «at» := at_ } (y.tasks.getD ti default) stp claim mb c reason default
+        true failed).s.tasks.length = y.tasks.length := by
+      rw [ht]; unfold putTask; rw [hi]; exact h1
+    have hm : ∀ j, CloseMoved (y.tasks.getD j default) ((enterReady { s := y, effects := [], «at» := at_ }
+        (y.tasks.getD ti default) stp claim mb c reason default true failed).s.tasks.getD j default) := fun j => by
+      rw [ht]; unfold putTask; rw [hi]; exact h2 j
+    exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre)
+
 /-- **What an act inside the close keeps**: a run's end or start and the snapshot write no task; the move of a task that
-has not started puts it at its first step, running and waiting for nothing; a hand-off changes nothing, enters its task
-from its wait for its agent (verifying where the step takes the merge), or holds it in a wait for its agent. A
-hand-off's task runs and waits for nothing or its agent (`StartMatches`), so it does not attest, and the rows it writes
-are its own. -/
-theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a = .event e → EventOK x e) :
-    MidKeeps x (applyAct step x a) := by
+has not started puts it at its first step, running and waiting for nothing; a hand-off changes nothing, ends its task's
+wait (where the core owes the start already), ends it and enters the task (verifying where the step takes the merge),
+or holds it in a wait for its agent (LEGION's rule of 2026-12-18 08:34Z: the free branch ends the wait). A hand-off's
+task runs (`AwaitAgentRepeat.Takes`) and, where it is entered, waits for nothing, so it does not attest, and the rows it
+writes are its own. -/
+theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) : MidKeeps x (applyAct step x a) := by
   cases h with
   | runEnd r => exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
   | startRun r => exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
@@ -194,72 +250,39 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
     obtain ⟨h1, h2⟩ := moved_set hm
     exact ⟨h1, h2, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
   | handOff at_ start =>
-    have hsm : StartMatches x start := (hok _ rfl).1 rfl
     show MidKeeps x (step x (NewAwaitAgent at_ start)).1
     rw [step_awaitAgent_eq (rfl : (NewAwaitAgent at_ start).kind = EventAwaitAgent)]
     show MidKeeps x (awaitAgent x at_ start).1
     rcases AwaitAgentRepeat.awaitAgent_cases x at_ start with h | ⟨ti, stp, hT, -, -, h⟩ |
-      ⟨ti, stp, since, hT, -, h⟩
+      ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩
     · rw [h]; exact MidKeeps.refl x
+    · rw [h]; exact endWait_keeps hT.2.2.2.1
     · rw [h]
       unfold AwaitAgentRepeat.owes
       have hti : ti < x.tasks.length := by
         have h := SettleFrame.taskIndex_bound (show (taskIndex x.tasks start.task).2 = true by rw [hT.1])
         rw [hT.1] at h
         exact h
-      have hxid : (x.tasks.getD ti default).id = start.task := by
-        have h := SettleFrame.taskIndex_found (show (taskIndex x.tasks start.task).2 = true by rw [hT.1])
-        rw [hT.1] at h
-        exact h
-      obtain ⟨hrun, hwx, -⟩ := hsm.2 _ (Rows.getD_mem hti) hxid hT.2.2.1
-      have hnat : ¬ Attesting (x.tasks.getD ti default) := by
-        rintro (hp | ⟨-, hw⟩)
-        · rw [hp] at hrun; exact absurd hrun passed_ne_running
-        · rcases hwx with h' | h' <;> rw [h'] at hw
-          · exact empty_ne_attestation hw
-          · exact waitAgent_ne_attestation hw
-      have hrows : ∀ (y : Stepping), y.s.tasks.length = x.tasks.length →
-          (∀ j, CloseMoved (x.tasks.getD j default) (y.s.tasks.getD j default)) →
-          (∀ id, (x.tasks.getD ti default).id ≠ id → ∀ p r, rowOf y.s.rows id p r = rowOf x.rows id p r) →
-          ∀ id, (∀ u ∈ y.s.tasks, u.id = id → Attesting u) → ∀ p r, rowOf y.s.rows id p r = rowOf x.rows id p r := by
-        intro y hl hm hr id hid p r
-        refine hr id (fun he => hnat ?_) p r
-        have hya := hid _ (Rows.getD_mem (by rw [hl]; exact hti)) (by rw [(hm ti).view.1]; exact he)
-        rw [← closeMoved_attesting (hm ti) hya]
-        exact hya
-      have hre : ∀ id, (x.tasks.getD ti default).id ≠ id → ∀ p r,
-          rowOf (enterReady { s := x, effects := [], «at» := at_ } (x.tasks.getD ti default) stp start.claim
-            start.movedBack start.report start.reason default true start.failed).s.rows id p r = rowOf x.rows id p r :=
-        fun id hne p r => rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ hne p r
-      have hF := Fields.enterReady (Fields.refl { s := x, effects := [], «at» := at_ })
-        (t := x.tasks.getD ti default) (step := stp) (claim := start.claim) (mb := start.movedBack) (c := start.report)
-        (reason := start.reason) (n := default) (fromAgent := true) (failed := start.failed)
-      rcases enterReady_agent_tasks { s := x, effects := [], «at» := at_ } (x.tasks.getD ti default) stp start.claim
-          start.reason start.movedBack start.report default start.failed with ht | ⟨hph, ht⟩
-      · have hl : (enterReady { s := x, effects := [], «at» := at_ } (x.tasks.getD ti default) stp start.claim
-            start.movedBack start.report start.reason default true start.failed).s.tasks.length = x.tasks.length := by
-          rw [ht]
-        have hm : ∀ j, CloseMoved (x.tasks.getD j default) ((enterReady { s := x, effects := [], «at» := at_ }
-            (x.tasks.getD ti default) stp start.claim start.movedBack start.report start.reason default true
-            start.failed).s.tasks.getD j default) := fun j => by rw [ht]; exact Or.inl rfl
-        exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre)
-      · have hidx : (taskIndex x.tasks (x.tasks.getD ti default).id).1 = ti := by rw [takes_index hT]
-        have hmerge : merges (x.tasks.getD ti default) = true := by
-          apply phase_merging_merges
-          unfold phaseAt
-          rw [hT.2.2.1, hT.2.1]
-          exact hph
-        have hmv : CloseMoved (x.tasks.getD ti default) { x.tasks.getD ti default with state := TaskVerifying } :=
-          Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inr (Or.inr ⟨rfl, hmerge⟩)⟩
-        obtain ⟨h1, h2⟩ := moved_set hmv
-        have hl : (enterReady { s := x, effects := [], «at» := at_ } (x.tasks.getD ti default) stp start.claim
-            start.movedBack start.report start.reason default true start.failed).s.tasks.length = x.tasks.length := by
-          rw [ht]; unfold putTask; rw [hidx]; exact h1
-        have hm : ∀ j, CloseMoved (x.tasks.getD j default) ((enterReady { s := x, effects := [], «at» := at_ }
-            (x.tasks.getD ti default) stp start.claim start.movedBack start.report start.reason default true
-            start.failed).s.tasks.getD j default) := fun j => by
-          rw [ht]; unfold putTask; rw [hidx]; exact h2 j
-        exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre)
+      have hti' : ti < (AwaitAgentRepeat.endWait x ti).tasks.length := by
+        unfold AwaitAgentRepeat.endWait putTask
+        rw [List.length_set]
+        exact hti
+      have hyT : (AwaitAgentRepeat.endWait x ti).tasks.getD ti default = { x.tasks.getD ti default with wait := "" } := by
+        unfold AwaitAgentRepeat.endWait putTask
+        simp [List.getD_eq_getElem?_getD, hti]
+      have hidx : taskIndex (AwaitAgentRepeat.endWait x ti).tasks ({ x.tasks.getD ti default with wait := "" } : Task).id =
+          (ti, true) := by
+        rw [SettleAttest.taskIndex_ids (AwaitAgentRepeat.endWait_ids x ti)]
+        exact takes_index hT
+      have hmerge : stp.phase = Merging → merges ({ x.tasks.getD ti default with wait := "" } : Task) = true := by
+        intro hph
+        show merges (x.tasks.getD ti default) = true
+        apply phase_merging_merges
+        unfold phaseAt
+        rw [hT.2.2.1, hT.2.1]
+        exact hph
+      exact (endWait_keeps hT.2.2.2.1).trans (enterAgent_keeps hti' hyT hidx
+        (not_attesting_of_running hT.2.2.2.1 empty_ne_attestation) hmerge)
     · rw [h]
       unfold AwaitAgentRepeat.held
       generalize hq : forgetRunningAgent (mootOwed { s := x, effects := [], «at» := at_ }
@@ -294,12 +317,12 @@ theorem mid_keeps (final : State → Prop) : ∀ (mid : List Act) (x : State) (P
   | [], x, _, _ => MidKeeps.refl x
   | .event e :: mid, x, P, h => by
     simp only [ActsOK] at h
-    obtain ⟨hg, hok, -, hrest⟩ := h
-    exact (closeAct_keeps hg fun e' he => by cases he; exact hok).trans (mid_keeps final mid _ _ hrest)
+    obtain ⟨hg, -, -, hrest⟩ := h
+    exact (closeAct_keeps hg).trans (mid_keeps final mid _ _ hrest)
   | .write s' :: mid, x, P, h => by
     simp only [ActsOK] at h
     obtain ⟨hg, Q, R, -, -, -, -, hrest⟩ := h
-    exact (closeAct_keeps hg fun e' he => by cases he).trans (mid_keeps final mid _ _ hrest)
+    exact (closeAct_keeps hg).trans (mid_keeps final mid _ _ hrest)
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
 each of its attesting tasks: the last pass writes the rows of the tasks it returns, a hand-off those of its task, which

@@ -1,4 +1,5 @@
 import Cores.Workflow.ProgressCloseRead
+import Cores.Workflow.AttestHeadScope
 
 /-!
 # What the close leaves of the attesting tasks (INFRA-6532)
@@ -22,8 +23,10 @@ The proof reads each open attesting task `t`:
   finished and `t` waits for an input of its own that has not passed (`WaitsFor.throughFinished`), or is finished with
   every input passed (`FinishedAttesterUncovered`); so the attestation is complete on `Z` (`covered_back`, `reach_back`).
 * passed: the last pass did not return or rejoin it, so its own head's read stands, or its read is due on `S`; where it
-  implements, the read lacks no input. Then each finish condition holds on `Z`, or is a finding (`MissingAttestationHead`,
-  `PullMovedAfterPass`), and the fixpoint's pass would make it done.
+  implements, the read lacks no input. Then each finish condition holds on `Z`, or is a finding
+  (`MergeMissingAttestationHead`, `PullMovedAfterPass`), and the fixpoint's pass would make it done. A task that
+  neither implements nor merges passes the attestation-head fence (`AttestHeadScope.fence_scope`, LEGION 2026-12-18
+  08:34Z), so the fixpoint's finish makes it done (`AttestHeadScope.tester_finishes`).
 * waiting at a step that does not merge: its work does not stand (`WorkNotStanding`), its approval is not at its head
   (`ApprovalNotAtHead`), it waits for an input that has not passed, or the fixpoint's pass would move it on.
 * waiting at the merge's gate: another open task is a gate edge; else, its read is due, or it is returned by the last
@@ -634,7 +637,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hX : Excluded S
   have hrule := (fix_rule Z hZN hZa hZl hF.fix j hjZ).2.1
   rw [hZj, hfa] at hrule
   rcases hv.2.2 with hpass | ⟨hrun, hwt⟩
-  · exact absurd (hrule (Or.inl ⟨himp, hon, hreadyZ, Or.inr ⟨hpass, hstale⟩, Or.inl hpass⟩)) (by decide)
+  · exact absurd (hrule (Or.inl ⟨himp, hon, hreadyZ, Or.inr ⟨Or.inl hpass, hstale⟩, Or.inl hpass⟩)) (by decide)
   · have hns : ¬ WorkUnstood S v := fun h => hX.workNotStanding ⟨v, hv.1, hv.2.1, hrun, hwt, h⟩
     have hrowZ : SettleAttest.stepRow Z.s v = rowHere S v := by
       unfold SettleAttest.stepRow rowHere
@@ -1002,7 +1005,9 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hX : Exc
       cases hc : containsAttestationHeads S t
       · exfalso
         cases himp : implements t
-        · exact hX.missingAttestationHead ⟨t, hOA, himp, hc⟩
+        · cases hm : merges t
+          · rw [AttestHeadScope.fence_scope himp hm] at hc; exact absurd hc (by decide)
+          · exact hX.mergeMissingAttestationHead ⟨t, ht, hOA, himp, hm, hc⟩
         · have hrl : returnsLacking A t = true := by
             unfold returnsLacking; simp [hattA, hlA, hOn, hp, hLack himp hOHC (Or.inr hc)]
           rw [hRL] at hrl; exact absurd hrl (by decide)
@@ -1060,7 +1065,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hX : Exc
         cases hc : containsAttestationHeads S t
         · exfalso
           cases himp : implements t
-          · exact hX.missingAttestationHead ⟨t, hOA, himp, hc⟩
+          · exact hX.mergeMissingAttestationHead ⟨t, ht, hOA, himp, hm, hc⟩
           · have hrl : returnsLacking A t = true := by
               unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hOHC (Or.inr hc)]
             rw [hRL] at hrl; exact absurd hrl (by decide)

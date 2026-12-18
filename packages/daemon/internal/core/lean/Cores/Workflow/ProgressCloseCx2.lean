@@ -14,7 +14,7 @@ progress there.
 Neither is an ordering inside the settle: no pass of the settle handles them, and the close changes no task
 (`close_static`).
 
-* `cx_missingAttestationHead`: a tester's join lacks the head another attester read.
+* `cx_mergeMissingAttestationHead`: the merge task, which implements nothing, holds in its read no head a tester read.
 * `cx_headsRecorded`: a need passed at no commit and with no pull request.
 
 The three ordering configurations this file once held (`FinishOwed`, `StaleJoinUnrejoined`, `AttestationReleasable`,
@@ -23,6 +23,12 @@ changes nothing (`settleAttestations`, `Step.lean`), so its result is a fixpoint
 `SettleFixpoint.lean`, LEGION 2026-12-18 01:41Z) and holds none of the three. Their states and facts are planted
 against the old single pass in `Faults/FinishOwed.lean`, `Faults/StaleJoinUnrejoined.lean` and
 `Faults/AttestationReleasable.lean`.
+
+`cx_missingAttestationHead` (a tester's join lacks the head another attester read, over the state `sD`) is gone: LEGION's
+decision of 2026-12-18 08:34Z (#10082) applies the attestation-head fence only to a task that implements or merges
+(`AttestHeadScope.fence_scope`), so the copy's finish now makes that tester done (`AttestHeadScope.tester_finishes`).
+Its state is planted against the old fence in `Faults/SiblingHeadsWait.lean`, its route in
+`Witnesses/SiblingTesters.lean`.
 -/
 
 namespace Workflow
@@ -43,7 +49,7 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (HandOffNotStale s e) := by unfold HandOffNotStale; infer_instance
+instance (s : State) : Decidable (IdsRoom s) := by unfold IdsRoom; infer_instance
 instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
@@ -83,7 +89,9 @@ def testStep : LineStep :=
 
 def reviewStep : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r" }
 
-/-! ## `MissingAttestationHead` -/
+def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
+
+/-! ## `MergeMissingAttestationHead` -/
 
 /-- `w` implements and is done at `hw`. -/
 def wDone : Task := { (default : Task) with
@@ -95,15 +103,16 @@ def vDone : Task := { (default : Task) with
   id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], passedHead := "hv", joinedHead := "hv",
   joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }] }
 
-/-- `t` tests `w`, implements nothing, and passed. Its join holds `w` at `hw` and its own head, and no
-`attestation:w:v:1`. -/
-def tD : Task := { (default : Task) with
-  id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], passedHead := "h", joinedHead := "h",
-  joinedInputs := [{ key := "head:t", head := "h" }, { key := "w", head := "hw" }] }
+/-- `t` is the merge task, the plan's one sink: it tests `w`, then merges, implements nothing, needs `w` and `v`, and
+passed. Its join holds `v` at `hv`, `w` at `hw` and its own head, and no `attestation:w:v:1`. -/
+def tM : Task := { (default : Task) with
+  id := "t", line := [testStep, mergeStep], «at» := 2, state := TaskPassed, needs := ["w", "v"], passedHead := "h",
+  joinedHead := "h",
+  joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }] }
 
 /-- `t` and `v` each attested `w` at `hw` passing. `v` read at `r`. -/
-def sD : State := { (default : State) with
-  attests := true, tasks := [wDone, vDone, tD], runningAgentsKnown := true,
+def sM : State := { (default : State) with
+  attests := true, tasks := [wDone, vDone, tM], runningAgentsKnown := true,
   evidence := [{ (default : Attestation) with
                   task := "w", attester := "t", position := 1, entry := 1, sourceHead := "hw", readHead := "rt",
                   verdict := VerdictPass },
@@ -111,23 +120,27 @@ def sD : State := { (default : State) with
                   task := "w", attester := "v", position := 1, entry := 2, sourceHead := "hw", readHead := "r",
                   verdict := VerdictPass }] }
 
-/-- The rank of the needs `t → w`, `v → w`. -/
-def rankD (x : String) : Nat := if x = "w" then 0 else 1
+/-- The rank of the needs `v → w`, `t → w`, `t → v`. -/
+def rankM (x : String) : Nat := if x = "w" then 0 else if x = "v" then 1 else 2
 
-/-- **Finding `MissingAttestationHead`, reachable by facts (a copy defect), not an ordering.** `t` passed its test of
-`w` before `v` attested `w`. `t` was not finished then, because `w` was not yet done: `v`'s coverage was missing. So
-`t`'s join holds no `attestation:w:v:1`. Then `v`'s pass of `w`, at read head `r`, made `w` done, and the finish now
-waits for `t`'s join to hold `r` (`containsAttestationHeads`). Nothing gives it that head. `returnLacking` returns only
-a task that implements (`readLacksInput`) and rejoins only one that cannot be read (`rejoinsUnread`), and the settle
-rejoins a passed task only where its join is stale or its evidence is, while `t`'s join is current and its own
-evidence passes `w` at `w`'s current passed head. The close changes no task (`close_static`). `w` and `v` are done,
-and `v`'s attestation covers `w`, so `t` waits for no task. Its own head's read stands, so it has no next move. -/
-theorem cx_missingAttestationHead :
-    Inv sD ∧ Inv (closeFact step sD 5 []) ∧ CloseOK step 5 [] sD ∧
-      MissingAttestationHead (closeFact step sD 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sD 5 []) := by
-  refine ⟨by inv_dec rankD, by inv_dec rankD, closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨(closeFact step sD 5 []).tasks.getD 2 default, by decide +kernel⟩, ?_⟩
-  exact not_progressing_at (t := (closeFact step sD 5 []).tasks.getD 2 default) (by decide +kernel)
+/-- **Finding `MergeMissingAttestationHead`: the case the fence's scope leaves.** LEGION's decision of 2026-12-18 08:34Z
+(#10082) keeps the attestation-head fence for a task that merges (`containsAttestationHeads`, `Attest.lean`), on the
+reading that the merge task, the plan's one sink, holds each tester's head through its joins. Here the merge task `t`
+implements nothing and needs both `w` and `v`, so the plan has one sink, as Go's plan check asks
+(`plan/validate.go:831`). Its join is current and its own evidence covers `w`, but its read holds no
+`attestation:w:v:1`: `v`, which does not read `t`, read `w` at `r`, and the read's answer (`EngineWrite.readAnswer`)
+holds whatever inputs the engine wrote. So the finish waits for `t`'s read to hold `r`. `returnLacking` returns only a
+task that implements (`readLacksInput`), the settle rejoins a passed task only where its join or its own evidence is
+stale, and the read of `t`'s own head stands, so no read is due. The close changes no task (`close_static`). `w` and
+`v` are done and `v`'s attestation covers `w`, so `t` waits for no task, and it has no next move. Go writes into the
+read's answer only the heads that are ancestors of the task's head (`daemon/outbox_task_attestations.go:85-103`). The
+copy states nothing of that. A guard on the read's answer, like the one asked for `PullMovedAfterPass` (`ReadAnswerOK`),
+or a rule for the merge task's fence may close this case. -/
+theorem cx_mergeMissingAttestationHead :
+    Inv sM ∧ Inv (closeFact step sM 5 []) ∧ CloseOK step 5 [] sM ∧
+      MergeMissingAttestationHead (closeFact step sM 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sM 5 []) := by
+  refine ⟨by inv_dec rankM, by inv_dec rankM, closeOK_nil (by decide +kernel) (by decide +kernel), by decide +kernel, ?_⟩
+  exact not_progressing_at (t := (closeFact step sM 5 []).tasks.getD 2 default) (by decide +kernel)
     (by decide +kernel)
     (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
@@ -173,23 +186,24 @@ theorem cx_headsRecorded :
 /-! ## The control: the close changes no task -/
 
 /-- **The two configurations are static: the close changes no task.** -/
-theorem close_static : (closeFact step sD 5 []).tasks = sD.tasks ∧ (closeFact step sE 5 []).tasks = sE.tasks := by
+theorem close_static : (closeFact step sM 5 []).tasks = sM.tasks ∧ (closeFact step sE 5 []).tasks = sE.tasks := by
   decide +kernel
 
 /-! ## The part is false -/
 
-/-- **`CloseProgress step` is false**, by `cx_missingAttestationHead`, at the close with no engine acts (`mid = []`). -/
+/-- **`CloseProgress step` is false**, by `cx_mergeMissingAttestationHead`, at the close with no engine acts
+(`mid = []`). -/
 theorem closeProgress_false_heads : ¬ CloseProgress step := by
   intro h
-  obtain ⟨h0, h1, hC, -, hn⟩ := cx_missingAttestationHead
-  exact hn (h (fun _ => True) sD 5 [] h0 h1 hC (fun _ _ _ => trivial))
+  obtain ⟨h0, h1, hC, -, hn⟩ := cx_mergeMissingAttestationHead
+  exact hn (h (fun _ => True) sM 5 [] h0 h1 hC (fun _ _ _ => trivial))
 
 /--
-info: 'Workflow.Progress.Close.CxOrdering.cx_missingAttestationHead' depends on axioms: [propext,
+info: 'Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
 -/
-#guard_msgs in #print axioms cx_missingAttestationHead
+#guard_msgs in #print axioms cx_mergeMissingAttestationHead
 
 /--
 info: 'Workflow.Progress.Close.CxOrdering.cx_headsRecorded' depends on axioms: [propext, Classical.choice, Quot.sound]
