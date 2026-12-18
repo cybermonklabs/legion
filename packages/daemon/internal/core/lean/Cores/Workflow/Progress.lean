@@ -537,8 +537,10 @@ def pendAfter (P : List (String × Int64)) (e : Event) : List (String × Int64) 
 /-- A start the engine hands the core is the start of the step at its place, as the core reads it, where its task runs
 there (`Events.AwaitAgent`, `corerun/workflowcore/events.go:180-203`: `agentStart` of the line at that place), and the
 engine hands only the start of a step that stands, waiting for nothing (`giveBusyStarts`), or that waits for its agent
-(`adoptWaits`, `events.go:120-160`). -/
+(`adoptWaits`, `events.go:120-160`). It hands no merge's start: a merge never waits for an agent (`agentBusyUnder`,
+`Step.lean:186-187`), so no busy start and no wait of a merge reaches the core. -/
 def StartMatches (s : State) (start : Owe) : Prop :=
+  start.phase ≠ Merging ∧
   ∀ t ∈ s.tasks, t.id = start.task → t.«at» = start.place →
     t.state = TaskRunning ∧ (t.wait = "" ∨ t.wait = WaitAgent) ∧
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
