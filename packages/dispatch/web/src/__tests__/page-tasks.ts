@@ -33,8 +33,12 @@ export function stepPageTasks() {
     tasks.delete(id);
     return run;
   };
+  // Each steps the page's zero-delay tasks one at a time, in the order they were set, until its
+  // fact holds or no task is left, and counts none: how many tasks a paint takes is each task's
+  // budget of this machine's time (`useRenderedMarkdown`'s `SLICE_MS`). A paint is finite, so
+  // the tasks run out where its fact never comes.
   const stepUntil = (done: () => boolean): void => {
-    for (let step = 0; step < 20 && !done(); step += 1) {
+    while (!done()) {
       const run = takeTask();
       if (run === undefined) break;
       act(run);
@@ -42,7 +46,7 @@ export function stepPageTasks() {
     expect(done()).toBe(true);
   };
   const stepUntilError = (): unknown => {
-    for (let step = 0; step < 20; step += 1) {
+    for (;;) {
       const run = takeTask();
       if (run === undefined) break;
       let threw = false;
