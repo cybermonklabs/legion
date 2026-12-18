@@ -2264,3 +2264,22 @@ func TestLean_LackingOnce_returnLacking_no_new_case(t *testing.T) {
 func TestLean_LackingOnce_returnLacking_again(t *testing.T) {
 	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_again")
 }
+
+var regNoObsoleteHoldSettleAll = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldSettleAll",
+	"Workflow.NoObsoleteHold.settle_leaves_all")
+
+func TestLean_NoObsoleteHold_settle_leaves_all(t *testing.T) {
+	regNoObsoleteHoldSettleAll.Check(t, "Workflow.NoObsoleteHold.settle_leaves_all")
+}
+
+var regNoObsoleteHoldProof = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldProof",
+	"Workflow.NoObsoleteHold.fact_keeps",
+	"Workflow.NoObsoleteHold.run_keeps")
+
+func TestLean_NoObsoleteHold_fact_keeps(t *testing.T) {
+	regNoObsoleteHoldProof.Check(t, "Workflow.NoObsoleteHold.fact_keeps")
+}
+
+func TestLean_NoObsoleteHold_run_keeps(t *testing.T) {
+	regNoObsoleteHoldProof.Check(t, "Workflow.NoObsoleteHold.run_keeps")
+}

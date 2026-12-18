@@ -1053,10 +1053,17 @@ MODULES = {
     "Cores.Workflow.NoObsoleteHoldProof": [
         "Cores.Workflow.NoObsoleteHoldContract",
         "Cores.Workflow.NoObsoleteHoldHand",
-        "Cores.Workflow.NoObsoleteHoldSettle",
+        "Cores.Workflow.NoObsoleteHoldSettleAll",
     ],
     "Cores.Workflow.NoObsoleteHoldSettle": [
         "Cores.Workflow.NoObsoleteHoldSettleFrame",
+    ],
+    "Cores.Workflow.NoObsoleteHoldSettleAll": [
+        "Cores.Workflow.NoObsoleteHoldSettle",
+        "Cores.Workflow.NoObsoleteHoldSettleAllLow",
+    ],
+    "Cores.Workflow.NoObsoleteHoldSettleAllLow": [
+        "Cores.Workflow.LackingOnce",
     ],
     "Cores.Workflow.NoObsoleteHoldSettleFrame": [
         "Cores.Workflow.EntryZeroRuns",
@@ -1441,6 +1448,7 @@ ENTRIES = {
             "Cores.Workflow.NoObsoleteHoldHand",
             "Cores.Workflow.NoObsoleteHoldProof",
             "Cores.Workflow.NoObsoleteHoldSettle",
+            "Cores.Workflow.NoObsoleteHoldSettleAll",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",

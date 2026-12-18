@@ -82,7 +82,8 @@
       "Cores.Workflow.NoObsoleteHoldSettle",
       "Cores.Workflow.NoObsoleteHoldHand",
       "Cores.Workflow.NoObsoleteHoldContract",
-      "Cores.Workflow.NoObsoleteHoldProof"
+      "Cores.Workflow.NoObsoleteHoldProof",
+      "Cores.Workflow.NoObsoleteHoldSettleAll"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5303,6 +5304,21 @@
       "name": "Workflow.NoObsoleteHold.run_keeps_no_obsolete_hold",
       "module": "Cores.Workflow.NoObsoleteHoldProof",
       "test": "TestLean_NoObsoleteHold_run_keeps_no_obsolete_hold"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.settle_leaves_all",
+      "module": "Cores.Workflow.NoObsoleteHoldSettleAll",
+      "test": "TestLean_NoObsoleteHold_settle_leaves_all"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.fact_keeps",
+      "module": "Cores.Workflow.NoObsoleteHoldProof",
+      "test": "TestLean_NoObsoleteHold_fact_keeps"
+    },
+    {
+      "name": "Workflow.NoObsoleteHold.run_keeps",
+      "module": "Cores.Workflow.NoObsoleteHoldProof",
+      "test": "TestLean_NoObsoleteHold_run_keeps"
     }
   ],
   "faults": [

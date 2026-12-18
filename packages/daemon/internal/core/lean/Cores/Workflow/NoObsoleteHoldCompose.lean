@@ -140,4 +140,53 @@ theorem fact_keeps_of (hA : ContractKept) (hC : SettleLeaves) (hK : CloseActKeep
 /-- info: 'Workflow.NoObsoleteHold.fact_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fact_keeps_of
 
+/-! ## The guarantee itself, once the settle repeats its pass (LEGION 2026-12-18 01:41Z) -/
+
+/-- After a `Settle`, every task the core holds, but one waiting for its agent, has a reason the spec names: the
+settle repeats its pass until it changes nothing, so no next pass would act on a task it leaves. -/
+def SettleLeavesAll : Prop :=
+  ∀ (x : State) (at_ : Core.Time), at_ ≠ 0 → HoldContract x → HoldContract (step x (NewSettle at_)).1 →
+    ∀ t ∈ (step x (NewSettle at_)).1.tasks, Held (step x (NewSettle at_)).1 t →
+      ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent) → HoldReason (step x (NewSettle at_)).1 t
+
+/-- The parts give the guarantee with no exclusion, where the settle leaves every held task a reason. -/
+theorem fact_keeps_all_of (hA : ContractKept) (hC : SettleLeavesAll) (hK : CloseActKeeps) (hB : HandOnLeaves) :
+    FactKeepsNoObsoleteHold step := by
+  intro s acts a mid hs ha hc
+  have h0 := acts_contract hA s acts hs ha
+  unfold Progress.factOf Progress.closeFact
+  dsimp only
+  generalize Progress.runActs step s acts = s0 at h0 hc ⊢
+  obtain ⟨ha0, hp1, hmid, hp2⟩ := hc
+  have hz := hA s0 (NewSettle a) h0 (EventGuard.of_kind (by show EventSettle ≠ EventAwaitAgent; decide)) ha0 hp1
+  generalize hzdef : (step s0 (NewSettle a)).1 = z at hz hmid hp2 ⊢
+  obtain ⟨hx, hzx⟩ := close_acts_keep hA hK z mid hz hmid
+  generalize hxdef : Progress.runActs step z mid = x at hx hzx hp2 ⊢
+  have hgen : x.generation = z.generation := hzx.1
+  have hy := hA x (NewAgentAvailable a z.generation) hx
+    (EventGuard.of_kind (by show EventAgentAvailable ≠ EventAwaitAgent; decide)) ha0 hp2
+  refine ⟨?_, hy⟩
+  rw [← hgen] at hy ⊢
+  obtain ⟨hw, hT, hR⟩ := hB x a hx hy
+  intro t ht hh
+  by_cases hwa : t.state = TaskRunning ∧ t.wait = WaitAgent
+  · exact Or.inl (hT t ht hwa.1 hwa.2)
+  · rcases hR t ht hwa with hrun | ⟨hmx, hkr, -⟩
+    · exact absurd hh.2.2 (by rw [hrun.1, hrun.2]; simp)
+    · rcases hzx.2.2 t hmx hwa with hrun | hfin | ⟨hmz, hkr', -⟩
+      · exact absurd hh.2.2 (by rw [hrun.1, hrun.2]; simp)
+      · exact absurd hfin hh.2.1
+      · have hhz : Held z t := by
+          refine ⟨?_, hh.2.1, hh.2.2⟩
+          have := hh.1
+          unfold Wants at this ⊢
+          rw [← hzx.2.1, ← hw]; exact this
+        rw [← hzdef] at hmz hhz
+        have hr := hC s0 a ha0 h0 (hzdef ▸ hz) t hmz hhz hwa
+        rw [hzdef] at hr
+        exact hkr (hkr' hr)
+
+/-- info: 'Workflow.NoObsoleteHold.fact_keeps_all_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fact_keeps_all_of
+
 end Workflow.NoObsoleteHold
