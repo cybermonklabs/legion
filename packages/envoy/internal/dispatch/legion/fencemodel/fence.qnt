@@ -39,12 +39,12 @@ module fence {
   // refuses it (STALE_EPOCH).
   pure def passes(epoch: int, seen: int): bool = epoch >= seen
 
-  // The first check (fenceDaemonWrites, judgeLegionEpoch): the request reads the fence with no lock
-  // and passes only at the fence's own epoch.
+  // The first check (fenceDaemonWrites, legion.JudgeEpoch): the request reads the fence with no
+  // lock and passes only at the fence's own epoch. A request it refuses changes nothing, and the
+  // write stays idle.
   action check(w: int): bool = all {
     writes.get(w).phase == "idle",
-    w == fence,
-    writes' = writes.setBy(w, x => { ...x, phase: "open" }),
+    writes' = if (w == fence) writes.setBy(w, x => { ...x, phase: "open" }) else writes,
     fence' = fence,
     raises' = raises,
   }
@@ -84,10 +84,12 @@ module fence {
     raises' = raises,
   }
 
-  // The raise's request (putLegionFence) reads the fence with no lock: a raise to an epoch at or
-  // below it returns at once, and any other calls RaiseFence, which waits for the gate.
+  // The raise's request (putLegionFence, legion.RaiseAnswersAtOnce) reads the fence with no lock: a
+  // raise to an epoch at or below it returns at once, and any other calls RaiseFence, which waits
+  // for the gate. A raise that returned may be sent again, as a daemon repeats a raise, and the
+  // fence is at or above its epoch then, so it returns at once.
   action ask(r: int): bool = all {
-    raises.get(r) == "idle",
+    raises.get(r) == "idle" or raises.get(r) == "returned",
     raises' = raises.set(r, if (r <= fence) "returned" else "waiting"),
     fence' = fence,
     writes' = writes,
