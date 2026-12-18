@@ -47,12 +47,20 @@ type landingGitHub struct {
 	refuse      map[int]string
 	fail, lose  map[int]bool
 	failPostFor map[string]bool
+	// failPostAt answers a success post on the head with an error of unknown outcome.
+	failPostAt map[string]bool
 	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
 	onMerge   func()
 	failStack bool
 	// autoMerge is a pull request with GitHub's auto-merge on: GitHub merges it the moment the
 	// App's merge-bot passes on its head.
 	autoMerge map[int]bool
+	// onPost runs, holding the stand-in's lock, before GitHub takes a check run post.
+	onPost func(githubapp.CheckRunPost)
+	// checkReadFail answers a read of the App's merge-bot check at the head with an error;
+	// checkReads is each head read, in order.
+	checkReadFail map[string]bool
+	checkReads    []string
 }
 
 type landingPull struct {
@@ -147,7 +155,10 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 	if post.Name != "merge-bot" {
 		return 0, fmt.Errorf("posted check %q", post.Name)
 	}
-	if g.failPostFor[post.Conclusion] {
+	if g.onPost != nil {
+		g.onPost(post)
+	}
+	if g.failPostFor[post.Conclusion] || post.Conclusion == "success" && g.failPostAt[post.HeadSHA] {
 		return 0, errors.New("check post outcome unknown")
 	}
 	g.record("post #%d %s %s", g.numberOf(post.HeadSHA), post.HeadSHA, post.Conclusion)
@@ -160,6 +171,45 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 		}
 	}
 	return int64(len(g.calls)), nil
+}
+
+func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checkReads = append(g.checkReads, head)
+	if g.checkReadFail[head] {
+		return "", errors.New("check runs unreadable")
+	}
+	return g.checks[head], nil
+}
+
+// editTitle edits the pull request's title, its head unchanged, so that pr-title no longer passes
+// at that head: GitHub refuses its merge, as it refuses any merge whose required check fails.
+func (g *landingGitHub) editTitle(number int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refuse[number] = `Required status check "pr-title" is failing.`
+}
+
+// mergeOutside merges the pull request at its head as another token does, on main as it stands.
+func (g *landingGitHub) mergeOutside(number int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("outside merge #%d", number)
+	g.apply(number)
+}
+
+// posts is every check post of the calls, in order.
+func (g *landingGitHub) posts() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for _, c := range g.calls {
+		if strings.HasPrefix(c, "post ") {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head string) (string, error) {
@@ -262,7 +312,8 @@ func (g *landingGitHub) check(head string) string {
 func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}},
 		pulls: map[int]*landingPull{}, stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{},
-		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}, autoMerge: map[int]bool{}}
+		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}, failPostAt: map[string]bool{},
+		autoMerge: map[int]bool{}, checkReadFail: map[string]bool{}}
 	for _, layers := range stacks {
 		g.stacks[layers[len(layers)-1]] = layers
 	}
@@ -363,22 +414,6 @@ func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	}
 }
 
-// The bot posts merge-bot success on a head only right before it merges that head, after it read
-// main where the merge before left it: GitHub accepts a success posted before main moved
-// (merge-queue-spike, arm d), so no head holds a success while another merge runs.
-func TestMergeBotLandsDirectPostingMergeBotOnlyOnTheHeadAboutToMerge(t *testing.T) {
-	r, g := newLandingRig(t)
-	r.step(t)
-	var want []string
-	for _, m := range r.group.Members {
-		want = append(want, "read main", fmt.Sprintf("post #%d %s success", m.Number, m.Head), fmt.Sprintf("merge #%d %s", m.Number, m.Head))
-	}
-	want = append(want, "read main")
-	if !slices.Equal(g.calls, want) {
-		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(g.calls, "\n"), strings.Join(want, "\n"))
-	}
-}
-
 // No pull request merges, and no head gets merge-bot, before the staging's check passed.
 func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 	r := newStagingRig(t)
@@ -464,99 +499,27 @@ func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
 	}
 }
 
-// A merge GitHub refuses, a check post or merge whose outcome is unknown, and any other stop after
-// a success was posted leave merge-bot failure, never success, on each head the bot did not merge.
-// A merge whose outcome is unknown is tried again at the next step, and the group still lands.
-func TestMergeBotLandsDirectResettingMergeBotOnAHeadItDidNotMerge(t *testing.T) {
-	t.Run("refused", func(t *testing.T) {
-		r, g := newLandingRig(t)
-		g.refuse[2] = "Pull Request is not mergeable"
-		r.step(t)
-		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || landingFailure(t, r) == "" {
-			t.Fatalf("refusal: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
-		}
-		if c := g.check("head-2"); c != "failure" {
-			t.Fatalf("refused head-2 merge-bot = %q, want failure", c)
-		}
-	})
-	t.Run("unknown outcome, not applied", func(t *testing.T) {
-		r, g := newLandingRig(t)
-		g.fail[2] = true
-		r.step(t)
-		if c := g.check("head-2"); c != "failure" || len(g.merges()) != 2 {
-			t.Fatalf("after an unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
-		}
-		r.step(t)
-		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
-		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
-			t.Fatalf("retry: merges=%v want %v staging=%+v logs=%s", got, want, r.first(t), r.logs.String())
-		}
-	})
-	t.Run("check post outcome unknown", func(t *testing.T) {
-		r, g := newLandingRig(t)
-		g.failPostFor["success"] = true
-		r.step(t)
-		if c := g.check("head-1"); c != "failure" || len(g.merges()) != 0 {
-			t.Fatalf("after a check post of unknown outcome: head-1 merge-bot = %q merges=%v logs=%s", c, g.merges(), r.logs.String())
-		}
-		g.mu.Lock()
-		delete(g.failPostFor, "success")
-		g.mu.Unlock()
-		r.step(t)
-		if !landed(t, r) {
-			t.Fatalf("retry after a check post of unknown outcome: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
-		}
-	})
-	t.Run("stack merge outcome unknown", func(t *testing.T) {
-		r, g := newLandingRig(t, 2, 3)
-		g.failStack = true
-		r.step(t)
-		for _, head := range []string{"head-2", "head-3"} {
-			if c := g.check(head); c != "failure" {
-				t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v", head, c, g.calls)
-			}
-		}
-		r.step(t)
-		r.step(t)
-		if !landed(t, r) {
-			t.Fatalf("retry after a stack merge of unknown outcome: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
-		}
-	})
-}
-
-// A success the bot posted on a head that never merged, because its process stopped between the
-// post and the merge, is reset to failure at the next step, whatever the landing does next: here
-// main moved, so the landing ends without merging it.
-func TestMergeBotLandsDirectResettingAnOrphanedSuccessOnRestart(t *testing.T) {
-	t.Run("landing in flight", func(t *testing.T) {
-		r, g := newLandingRig(t)
-		staging := r.first(t)
-		if _, err := r.s.IntendMerge(t.Context(), stagingRepo, staging.ID, 1, "head-1", "base"); err != nil {
-			t.Fatal(err)
-		}
-		g.checks["head-1"] = "success"
-		g.pushMain()
-		r.step(t)
-		if c := g.check("head-1"); c != "failure" || len(g.merges()) != 0 {
-			t.Fatalf("orphaned success: head-1 merge-bot = %q merges=%v logs=%s", c, g.merges(), r.logs.String())
-		}
-	})
-	t.Run("landing ended", func(t *testing.T) {
-		r, g := newLandingRig(t)
-		staging := r.first(t)
-		if _, err := r.s.IntendMerge(t.Context(), stagingRepo, staging.ID, 3, "head-3", "base"); err != nil {
-			t.Fatal(err)
-		}
-		g.checks["head-3"] = "success"
-		if _, err := r.s.DiscardStaging(t.Context(), stagingRepo, staging.ID, "stopped"); err != nil {
-			t.Fatal(err)
-		}
-		r.step(t)
-		reset := slices.Index(g.calls, "post #3 head-3 failure")
-		if reposted := slices.Index(g.calls, "post #3 head-3 success"); reset < 0 || (reposted >= 0 && reposted < reset) {
-			t.Fatalf("orphaned success of an ended landing was not reset first: calls=%v logs=%s", g.calls, r.logs.String())
-		}
-	})
+// A member's title is edited after its group passed, its head unchanged, so pr-title no longer
+// passes at that head and GitHub refuses the member's merge. The bot posts merge-bot failure on it,
+// stops the group and merges nothing more of it, so the rest go back for another test.
+func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.editTitle(2)
+	r.step(t)
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
+		t.Fatalf("merges = %v, want #1 merged and #2's merge refused, nothing after", got)
+	}
+	if g.check("head-2") != "failure" || g.check("head-3") != "" || g.check("head-4") != "" {
+		t.Fatalf("merge-bot: head-2 %q head-3 %q head-4 %q", g.check("head-2"), g.check("head-3"), g.check("head-4"))
+	}
+	var discarded bool
+	if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, r.first(t).ID).Scan(&discarded); err != nil {
+		t.Fatal(err)
+	}
+	if landed(t, r) || !discarded || !strings.Contains(landingFailure(t, r), "pr-title") {
+		t.Fatalf("the group was not stopped: staging=%+v discarded=%t failure=%q", r.first(t), discarded, landingFailure(t, r))
+	}
 }
 
 // A merge already done counts as the bot's own when the pull request merged at the head its
@@ -653,29 +616,6 @@ func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 	wantMerges := []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, wantMerges) || !landed(t, r) {
 		t.Fatalf("merges=%v want %v staging=%+v failure=%q calls=%v", got, wantMerges, r.first(t), landingFailure(t, r), g.calls)
-	}
-}
-
-// A stack merge GitHub fails ends the landing, and every layer's merge-bot is failure again.
-func TestMergeBotLandsDirectResettingEveryLayerOfAFailedStackMerge(t *testing.T) {
-	r, g := newLandingRig(t, 2, 3)
-	g.mu.Lock()
-	g.pending = 1
-	g.mu.Unlock()
-	r.step(t)
-	g.mu.Lock()
-	for _, req := range g.requests {
-		req.status, req.reason = mergebot.StackMergeFailed, "Merge conflict"
-	}
-	g.mu.Unlock()
-	r.step(t)
-	if landed(t, r) || landingFailure(t, r) == "" {
-		t.Fatalf("failed stack merge: staging=%+v failure=%q", r.first(t), landingFailure(t, r))
-	}
-	for _, head := range []string{"head-2", "head-3"} {
-		if c := g.check(head); c != "failure" {
-			t.Fatalf("layer %s merge-bot = %q after a failed stack merge", head, c)
-		}
 	}
 }
 

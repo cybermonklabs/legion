@@ -171,6 +171,8 @@ type Bot struct {
 	lastSeen map[string]time.Time
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
+	// swept holds each repository whose start sweep this process finished (sweepAtStart).
+	swept map[string]bool
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
