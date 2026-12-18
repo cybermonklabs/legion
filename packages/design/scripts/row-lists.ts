@@ -14,7 +14,7 @@ export default class RowLists implements Reporter {
     return false;
   }
 
-  preprocess({ suite }: { config: FullConfig; suite: Suite }): void {
+  async preprocess({ suite }: { config: FullConfig; suite: Suite }): Promise<void> {
     write("selection", suite);
   }
 
