@@ -41,7 +41,7 @@ type Server struct {
 	mu                   sync.RWMutex
 	health               listenerwire.Health
 	handler              http.Handler
-	refusedHeaders       func(delivery.Route)
+	refusedByServer      func(delivery.Route, int)
 	connected            func() bool
 	drain                func() error
 	stopping             bool
@@ -65,7 +65,7 @@ func NewServer(public, observations string, registry *metrics.Registry, logger *
 	s.public = &http.Server{Addr: public, Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 7 * time.Second, WriteTimeout: 8 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: maxRequestHeaderBytes}
 	s.public.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
 		c := conn.(*requestConnection)
-		c.refusedHeaders = s.recordRefusedHeaders
+		c.refusedByServer = s.recordServerRefusal
 		return context.WithValue(ctx, firstByteKey{}, c)
 	}
 	s.public.ConnState = func(conn net.Conn, state http.ConnState) {
@@ -141,18 +141,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	handler.ServeHTTP(w, r)
 }
 
-// recordRefusedHeaders records net/http's 431 for a request above maxRequestHeaderBytes, which no
-// handler sees: through the refusal Ready installed, and before Ready, when no receiver counts yet,
-// as a refusal line alone.
-func (s *Server) recordRefusedHeaders(route delivery.Route) {
+// recordServerRefusal records an answer net/http writes before any handler runs (requestConnection):
+// through the refusal Ready installed, and before Ready, when no receiver counts yet, as a refusal
+// line alone.
+func (s *Server) recordServerRefusal(route delivery.Route, status int) {
 	s.mu.RLock()
-	refused := s.refusedHeaders
+	refused := s.refusedByServer
 	s.mu.RUnlock()
 	if refused != nil {
-		refused(route)
+		refused(route, status)
 		return
 	}
-	s.logger.Warn(RefusedLine, "sender_id", "", "route", route, "hook", UnverifiedHook, "reason", HeadersTooLarge)
+	reason, err := serverRefusal(status)
+	s.logger.Warn(RefusedLine, "sender_id", "", "route", route, "hook", UnverifiedHook, "reason", reason, "error", err)
 }
 
 // Waiting names the dependency currently being opened without declaring readiness.
@@ -164,18 +165,17 @@ func (s *Server) Waiting(reason string) {
 	}
 }
 
-// Ready installs the routes only after startup checks succeed, with refusedHeaders, which records
-// net/http's 431 for a request whose line and headers pass maxRequestHeaderBytes
-// (Receiver.RefusedHeaders). A stop that won a race with boot cannot become ready again.
-// connected is read without network I/O.
-func (s *Server) Ready(handler http.Handler, refusedHeaders func(delivery.Route), connected func() bool, drain func() error) {
+// Ready installs the routes only after startup checks succeed, with refusedByServer, which records
+// each answer net/http writes before any handler runs (Receiver.RefusedByServer). A stop that won
+// a race with boot cannot become ready again. connected is read without network I/O.
+func (s *Server) Ready(handler http.Handler, refusedByServer func(delivery.Route, int), connected func() bool, drain func() error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.drain = drain
 	if s.stopping {
 		return
 	}
-	s.handler, s.refusedHeaders, s.connected = handler, refusedHeaders, connected
+	s.handler, s.refusedByServer, s.connected = handler, refusedByServer, connected
 	s.health = listenerwire.Health{Status: listenerwire.HealthHealthy}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,29 +32,33 @@ func (l *requestListener) Accept() (net.Conn, error) {
 // resets it for the next request on a keep-alive connection. The stamp lives on
 // the connection's request context, not in any sender-controlled header.
 //
-// It also sees the one answer net/http writes for a request no handler ran for that this receiver
-// must count: 431 for a request line and headers past maxRequestHeaderBytes. net/http writes that
-// answer on the connection itself, so the connection reports it (refusedHeaders), with the route
-// of the request line it read.
+// It also sees each answer net/http writes for a request no handler ran for, which this receiver
+// must count: 431 for a request line and headers past maxRequestHeaderBytes, and the 400, 417, 501
+// and 505 net/http answers a request it cannot read as HTTP. net/http writes those answers on the
+// connection itself, so the connection reports them (refusedByServer), under the route of its
+// first request line where it read that line whole, and NoRoute otherwise: the bytes read after an
+// answer can begin anywhere in a later request net/http has already buffered, so they name no
+// request line.
 type requestConnection struct {
 	net.Conn
-	clock          clock.Clock
-	refusedHeaders func(delivery.Route)
-	mu             sync.Mutex
-	at             time.Time
-	buffered       time.Time
-	line           []byte // the request's first bytes, up to its line's end or requestLineCap
-	lineRead       bool
-	handled        bool // a handler ran for the request, or its refusal was reported
+	clock           clock.Clock
+	refusedByServer func(route delivery.Route, status int)
+	mu              sync.Mutex
+	at              time.Time
+	buffered        time.Time
+	line            []byte // the first request line's first bytes, up to requestLineCap
+	lineWhole       bool   // the first request line was read to its end
+	later           bool   // the connection answered its first request, so no line is read
+	handled         bool   // a handler ran for the request, or its refusal was reported
 }
 
 // requestLineCap is the most of a request line kept to name its route: a route's method and
 // path, with room to spare.
 const requestLineCap = 256
 
-// headersRefused is how net/http v1.27 begins its answer to a request whose line and headers pass
-// MaxHeaderBytes or MaxHeaderValueCount.
-var headersRefused = []byte("HTTP/1.1 431 ")
+// answerLine is how Go 1.27's net/http begins each answer it writes, its refusals of a request no
+// handler ran for among them.
+var answerLine = []byte("HTTP/1.1 ")
 
 // CloseWrite preserves net/http's half-close when a refusal leaves an upload unread.
 func (c *requestConnection) CloseWrite() error {
@@ -70,13 +75,13 @@ func (c *requestConnection) Read(p []byte) (int, error) {
 		if c.at.IsZero() {
 			c.at = c.clock.Now()
 		}
-		if !c.lineRead {
-			read := p[:min(n, requestLineCap-len(c.line))]
-			if end := bytes.IndexByte(read, '\n'); end >= 0 {
-				read, c.lineRead = read[:end], true
+		if !c.later && !c.lineWhole {
+			read := p[:n]
+			end := bytes.IndexByte(read, '\n')
+			if end >= 0 {
+				read, c.lineWhole = read[:end], true
 			}
-			c.line = append(c.line, read...)
-			c.lineRead = c.lineRead || len(c.line) >= requestLineCap
+			c.line = append(c.line, read[:min(len(read), requestLineCap-len(c.line))]...)
 		}
 		c.mu.Unlock()
 	}
@@ -84,17 +89,34 @@ func (c *requestConnection) Read(p []byte) (int, error) {
 }
 
 func (c *requestConnection) Write(p []byte) (int, error) {
-	if bytes.HasPrefix(p, headersRefused) {
+	if status := refusalStatus(p); status != 0 {
 		c.mu.Lock()
-		report := !c.handled && c.refusedHeaders != nil
+		report := !c.handled && c.refusedByServer != nil
 		c.handled = true
-		line := string(c.line)
+		route := NoRoute
+		if c.lineWhole {
+			route = lineRoute(string(c.line))
+		}
 		c.mu.Unlock()
 		if report {
-			c.refusedHeaders(lineRoute(line))
+			c.refusedByServer(route, status)
 		}
 	}
 	return c.Conn.Write(p)
+}
+
+// refusalStatus is the status of the answer p begins where that is a 4xx or 5xx status line, and
+// 0 otherwise.
+func refusalStatus(p []byte) int {
+	rest, ok := bytes.CutPrefix(p, answerLine)
+	if !ok || len(rest) < 4 || rest[3] != ' ' {
+		return 0
+	}
+	status, err := strconv.Atoi(string(rest[:3]))
+	if err != nil || status < 400 || status > 599 {
+		return 0
+	}
+	return status
 }
 
 // handling marks that a handler runs for the connection's current request, so no answer written
@@ -105,6 +127,8 @@ func (c *requestConnection) handling() {
 	c.handled = true
 }
 
+// reset readies the connection for its next request once it answered one: that request's line is
+// never read (requestConnection), so a refusal of it counts under NoRoute.
 func (c *requestConnection) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -112,7 +136,7 @@ func (c *requestConnection) reset() {
 		c.buffered = c.at
 	}
 	c.at = time.Time{}
-	c.line, c.lineRead, c.handled = c.line[:0], false, false
+	c.line, c.lineWhole, c.later, c.handled = nil, false, true, false
 }
 
 // lineRoute is the route whose path a request line names, NoRoute for any other.

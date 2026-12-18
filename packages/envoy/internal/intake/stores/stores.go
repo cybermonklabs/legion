@@ -35,8 +35,9 @@ const (
 	// DeliveriesBytes and DeliveriesMessages are the delivery stream's byte and message limits.
 	DeliveriesBytes    = 27 << 30
 	DeliveriesMessages = 1_600_000
-	// LargestMessage is the delivery stream's maximum message size.
-	LargestMessage = 1 << 20
+	// LargestMessage is the delivery stream's maximum message size, the most a stored delivery's
+	// message takes (delivery.Message refuses a larger one).
+	LargestMessage = delivery.LargestMessage
 	// DuplicateWindow bounds stream-level deduplication.
 	DuplicateWindow = 2 * time.Minute
 	// The route durables' bounds and acknowledgement wait.

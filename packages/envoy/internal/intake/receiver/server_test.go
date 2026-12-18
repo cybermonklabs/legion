@@ -57,7 +57,7 @@ func openReceiverServer(t *testing.T, c clock.Clock) (*receiver.Server, string) 
 func serveOnReceiverServer(t *testing.T, rig *routeRig, c clock.Clock) string {
 	t.Helper()
 	server, address := openReceiverServer(t, c)
-	server.Ready(rig.handler, rig.receiver.RefusedHeaders, func() bool { return true }, nil)
+	server.Ready(rig.handler, rig.receiver.RefusedByServer, func() bool { return true }, nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -100,7 +100,7 @@ func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	server.Ready(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(returned)
 		served.handler.ServeHTTP(w, r)
-	}), served.receiver.RefusedHeaders, func() bool { return true }, nil)
+	}), served.receiver.RefusedByServer, func() bool { return true }, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -130,7 +130,7 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 	// Exercise Server's connection wrapper, not httptest's direct handler path.
 	server, address := openReceiverServer(t, clock.Real())
 	served := newRouteRig(t, func(c *receiver.Config) { c.BodyBudget = 1 })
-	server.Ready(served.handler, served.receiver.RefusedHeaders, func() bool { return true }, nil)
+	server.Ready(served.handler, served.receiver.RefusedByServer, func() bool { return true }, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -218,7 +218,9 @@ func exchange(t *testing.T, address string, requests ...[]byte) []int {
 // and one byte more gets 431. On a kept-alive connection, the largest head net/http can read, with
 // an object body and a received time of the longest form, so that the stored header block is the
 // largest any request gives, is stored with its hook id whole and its block within the 65,535
-// bytes nats-server stores; one byte more gets 431. Each 431 is counted and logged as a refusal.
+// bytes nats-server stores; one byte more gets 431. Each 431 is counted and logged as a refusal:
+// under github where it answers a connection's first request, whose line the receiver read whole,
+// and under none where it answers a later request on a kept-alive connection.
 func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.T) {
 	t.Parallel()
 	rig, served := realReceiver(t, nil, intaketest.BodiesLimit(8<<20))
@@ -238,11 +240,15 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 	// net/http can answer a sender still writing its headers by closing the connection, so a
 	// sender with no answer is refused too.
 	refused := func(code int) bool { return code == http.StatusRequestHeaderFieldsTooLarge || code == 0 }
-	refusals := 0
+	refusals := map[string]int{} // by the route each 431 counts under
 	count := func(codes []int) []int {
-		for _, code := range codes {
+		for i, code := range codes {
 			if refused(code) {
-				refusals++
+				route := "github"
+				if i > 0 {
+					route = string(receiver.NoRoute)
+				}
+				refusals[route]++
 			}
 		}
 		return codes
@@ -308,11 +314,14 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 	}
 	require.NotEmpty(t, stored[keptSender].Header.Get("Envoy-Intake-Object"), "the kept-alive probe's body is not an object")
 
-	refusal := map[string]string{"route": "github", "hook": receiver.UnverifiedHook, "reason": string(receiver.HeadersTooLarge)}
-	require.Equal(t, int64(refusals), intaketest.Count(served.registry, receiver.RefusalsMetric, refusal),
-		"%s:\n%s", receiver.RefusalsMetric, served.registry.Text(receiver.RefusalsMetric))
-	lines := slices.DeleteFunc(intaketest.LinesOf(t, served.logs, receiver.RefusedLine), func(line map[string]any) bool {
-		return line["reason"] != string(receiver.HeadersTooLarge) || line["route"] != "github"
-	})
-	require.Len(t, lines, refusals, "one %q line for each 431", receiver.RefusedLine)
+	require.Positive(t, refusals[string(receiver.NoRoute)], "no 431 answered a later request on a kept-alive connection")
+	for _, route := range []string{"github", string(receiver.NoRoute)} {
+		refusal := map[string]string{"route": route, "hook": receiver.UnverifiedHook, "reason": string(receiver.HeadersTooLarge)}
+		require.Equal(t, int64(refusals[route]), intaketest.Count(served.registry, receiver.RefusalsMetric, refusal),
+			"%s:\n%s", receiver.RefusalsMetric, served.registry.Text(receiver.RefusalsMetric))
+		lines := slices.DeleteFunc(intaketest.LinesOf(t, served.logs, receiver.RefusedLine), func(line map[string]any) bool {
+			return line["reason"] != string(receiver.HeadersTooLarge) || line["route"] != route
+		})
+		require.Len(t, lines, refusals[route], "one %q line for each 431 under %s", receiver.RefusedLine, route)
+	}
 }
