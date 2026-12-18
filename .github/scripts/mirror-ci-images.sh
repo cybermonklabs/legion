@@ -80,9 +80,11 @@
 # bytes: a file under a testdata directory, which a test compares as it was recorded, the history
 # under docs/plans and docs/solutions, and a CHANGELOG.md, which only a release writes. It writes
 # every file or none: a refusal or a write that fails leaves the tree as it was. It adds no row: a
-# Dockerfile's first row is written by hand.
+# Dockerfile's first row is written by hand. gh's refusal of an identity, a source ref or a runner
+# names no field, so a refusal of the attestation adds the signer workflow, source ref and runner
+# of each attestation gh finds for the digest with --repo alone, a read that decides nothing.
 # A person runs it at the root of a checkout, with crane, gh and git on PATH, after the
-# dispatch of image-publish.yaml prints the digest.
+# dispatch of image-publish.yaml, or for the tar-build row the push to main, prints the digest.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -193,13 +195,52 @@ for platform in image.platforms:
             else f"carries no {image.label} label" if carried is None
             else f"carries recipe {carried} in its {image.label} label"
         )
+        remedy = (
+            f"Pin the digest the push to {image.source_ref} printed for this recipe"
+            if image.source_ref else "Dispatch image-publish.yaml on this branch and pin the digest it prints"
+        )
         refuse(
             f"{reference} on {platform} {why}, and this tree's recipe of {dockerfile} hashes to "
-            f"{recipe}. Dispatch image-publish.yaml on this branch and pin the digest it prints."
+            f"{recipe}. {remedy}."
         )
     print(f"label  {reference} {platform} carries recipe {recipe}")
 
-run("gh", *attestation_verify_args(dockerfile, registry, digest, REPOSITORY))
+
+def signers(reference):
+    """What the certificate of each attestation gh finds for `reference` in REPOSITORY states:
+    its signer workflow and ref, its source ref and its runner. gh's refusal of a certificate
+    identity, a source ref or a runner names none of them, so a refusal names them from this read;
+    it verifies with --repo alone, and decides nothing."""
+    done = subprocess.run(
+        ("gh", "attestation", "verify", f"oci://{reference}", "--repo", REPOSITORY, "--format", "json"),
+        capture_output=True, text=True, check=False,
+    )
+    try:
+        found = json.loads(done.stdout) if done.returncode == 0 else []
+    except json.JSONDecodeError:
+        found = []
+    certificates = [
+        ((record.get("verificationResult") or {}).get("signature") or {}).get("certificate") or {}
+        for record in found if isinstance(record, dict)
+    ]
+    named = "; ".join(
+        f"signer workflow {certificate.get('subjectAlternativeName')}, source ref "
+        f"{certificate.get('sourceRepositoryRef')}, runner {certificate.get('runnerEnvironment')}"
+        for certificate in certificates
+    )
+    return (
+        f" The attestation gh finds for it in {REPOSITORY} names {named}, read with --repo alone "
+        f"for this message." if named else ""
+    )
+
+
+args = attestation_verify_args(dockerfile, registry, digest, REPOSITORY)
+verified = subprocess.run(("gh", *args), capture_output=True, text=True, check=False)
+if verified.returncode:
+    refuse(
+        f"`gh {' '.join(args)}` exited {verified.returncode}: {verified.stderr.strip().rstrip('.')}."
+        f"{signers(f'{registry}@{digest}')}"
+    )
 print(
     f"attest {registry}@{digest} carries an attestation whose identity matches "
     f"{publisher_identity(dockerfile, REPOSITORY)} on a GitHub-hosted runner"

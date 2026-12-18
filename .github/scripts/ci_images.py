@@ -21,7 +21,9 @@ verifier of a built row holds it to one signer policy.
 
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
@@ -139,11 +141,12 @@ class BuiltImage(NamedTuple):
 
 # Each registered Dockerfile, its recipe label, the platforms the row must run on, its signer and
 # the ref its attestation must name. .github/workflows/image-publish.yaml calls BUILT_WORKFLOW
-# for each of them, on a push to main and on a dispatch of any branch or tag, and that workflow's
-# attest job signs every digest it pushes, so the reusable workflow is the signer GitHub names in
-# the attestation's certificate. A row that accepts any ref takes the digest a pull request that
-# changes its recipe dispatched on its own branch. The tar-build row builds the tar of the worker
-# image that production runs, so it takes only a digest that main published.
+# for each of them on a push to main, and for each row that accepts any ref on a dispatch of any
+# branch or tag too, and that workflow's attest job signs every digest it pushes, so the reusable
+# workflow is the signer GitHub names in the attestation's certificate. A row that accepts any ref
+# takes the digest a pull request that changes its recipe dispatched on its own branch. The
+# tar-build row builds the tar of the worker image that production runs, so it takes only a
+# digest that main published, and build_outputs refuses to build its image on any other ref.
 BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
 BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
@@ -249,6 +252,17 @@ def row_tag(kind: str, source: str, digest: str) -> str:
     return "-".join(parts)
 
 
+def recipe_tag(dockerfile: str, recipe: str) -> str:
+    """The second tag an image of a row that names a source ref carries once that ref built it:
+    the stem of the Dockerfile's name, the word recipe, then the first twelve hex characters of
+    the recipe's sha256 (recipe_sha256). image-publish.yaml's tar-build-recipe-tag job writes it,
+    and build_outputs reads it on a push to that ref, so a row that still pins an older recipe's
+    image reuses the image that ref already built rather than building it on every push. It is a
+    pointer and not a proof: any writer of the package can move a tag, so the build still holds
+    the image's label to the recipe, and pin-built still verifies its attestation."""
+    return f"{PurePosixPath(dockerfile).stem}-recipe-{recipe[:12]}"
+
+
 # ---------------------------------------------------------------- a built row's build recipe
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
@@ -320,8 +334,35 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     return folded.hexdigest()
 
 
+def tagged_digest(registry: str, tag: str) -> str:
+    """The digest `registry:tag` names, or empty where the package holds no such tag or crane
+    cannot read it: either way the build reads the row's own digest instead, which is the safe
+    side, since a read it cannot make costs a build and never a reuse."""
+    try:
+        done = subprocess.run(
+            ("crane", "digest", f"{registry}:{tag}"),
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"::notice::crane could not read {registry}:{tag}: {error}", file=sys.stderr)
+        return ""
+    found = done.stdout.strip()
+    return found if done.returncode == 0 and DIGEST.fullmatch(found) else ""
+
+
 def build_outputs(dockerfile: str, context: str) -> None:
-    """Write the build's row and recipe metadata as GitHub Actions step outputs."""
+    """Write the build's row and recipe metadata as GitHub Actions step outputs. `digest` is the
+    published digest the build reuses when its label carries this recipe; empty, it publishes.
+
+    A row whose BuiltImage names a source ref is built on that ref alone, and this refuses any
+    other before the build, so neither a dispatch of image-publish.yaml nor one of
+    BUILT_WORKFLOW pushes or attests its image there. The refusal is here, which the build's
+    prepare job runs, because BUILT_WORKFLOW is part of every row's recipe: an edit of it would
+    move every row. On that ref a push reuses the image recipe_tag names for this recipe where
+    the package holds one, since the row keeps an older recipe's digest until a change of its
+    own moves it; and a dispatch publishes the image even when its label carries this recipe,
+    since a push publishes only a changed recipe: it is how such a row whose pin another ref
+    built gets a digest its own ref built and attested."""
     import yaml
 
     image = BUILT_IMAGES.get(dockerfile)
@@ -329,6 +370,13 @@ def build_outputs(dockerfile: str, context: str) -> None:
         raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
     if context != Path(dockerfile).parent.as_posix():
         raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
+    ref = os.environ.get("GITHUB_REF", "")
+    if image.source_ref is not None and ref != image.source_ref:
+        raise SystemExit(
+            f"::error::{dockerfile}'s image is built and attested on {image.source_ref} alone, "
+            f"and this run is on {ref or 'no ref'}, so it builds, pushes and attests nothing. "
+            f"Merge the recipe change, and the push to {image.source_ref} publishes the image."
+        )
     images = Path(".github/ci-images.yaml")
     document = yaml.safe_load(images.read_text())
     rows = [
@@ -337,16 +385,42 @@ def build_outputs(dockerfile: str, context: str) -> None:
     ]
     if len(rows) > 1:
         raise SystemExit(f"::error file={images}::{len(rows)} rows are built from {dockerfile}. Leave one row.")
+    recipe = recipe_sha256(dockerfile, BUILT_WORKFLOW)
     # The first push publishes without a row. A later push records the digest it printed.
+    digest = rows[0]["digest"] if rows else ""
+    if image.source_ref is not None:
+        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            print(f"::notice::a dispatch on {ref} publishes {dockerfile}'s image whatever label the row's image carries", file=sys.stderr)
+            digest = ""
+        else:
+            digest = tagged_digest(document["registry"], recipe_tag(dockerfile, recipe)) or digest
     print(f"registry={document['registry']}")
-    print(f"digest={rows[0]['digest'] if rows else ''}")
+    print(f"digest={digest}")
     print(f"label={image.label}")
     print(f"platforms={json.dumps(image.platforms)}")
     print(f"image-key={Path(dockerfile).stem}")
-    print(f"source={recipe_sha256(dockerfile, BUILT_WORKFLOW)}")
+    print(f"source={recipe}")
+
+
+def recipe_tag_output(dockerfile: str, digest: str) -> None:
+    """Print the recipe tag image-publish.yaml's tar-build-recipe-tag job puts on `digest`, the
+    digest its build reported, or nothing where that is the row's own digest: a build that
+    reused the row's image built nothing, and that image may be one another ref built."""
+    import yaml
+
+    document = yaml.safe_load(Path(".github/ci-images.yaml").read_text())
+    pinned = {
+        row["digest"] for row in document["images"]
+        if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]) == Path(dockerfile)
+    }
+    if digest not in pinned:
+        print(recipe_tag(dockerfile, recipe_sha256(dockerfile, BUILT_WORKFLOW)))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: ci_images.py <dockerfile> <context>")
-    build_outputs(*sys.argv[1:])
+    if len(sys.argv) == 4 and sys.argv[1] == "recipe-tag":
+        recipe_tag_output(*sys.argv[2:])
+    elif len(sys.argv) == 3:
+        build_outputs(*sys.argv[1:])
+    else:
+        raise SystemExit("usage: ci_images.py <dockerfile> <context> | ci_images.py recipe-tag <dockerfile> <digest>")

@@ -60,7 +60,11 @@
 # pgvector-textsearch rows and at main for the tar-build row, and only then moves the row's
 # `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
 # snapshots and history as they were. A pin that names neither, such as one written as another
-# digest, moves by hand in that push or stays where it is.
+# digest, moves by hand in that push or stays where it is. The tar-build row is built on main
+# alone, so a change to its recipe keeps the row's digest, which rule 10 admits at the digest
+# the change base pins; after that change merges, a change of its own runs pin-built on the digest
+# the push to main printed. A dispatch of image-publish.yaml on main publishes the tar-build image
+# even with its recipe unchanged, for a pin that main did not build.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
 # row and leaves every consumer on the row it has. Dispatch image-publish.yaml to copy the new

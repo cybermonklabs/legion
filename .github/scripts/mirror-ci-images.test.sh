@@ -329,14 +329,17 @@ chmod +x "$work/pin-bin/crane"
 # record per line: the subject digest, the certificate's workflow identity
 # (https://github.com/<owner>/<repo>/<workflow path>@<ref>), the source repository and ref, and
 # the runner, github-hosted or self-hosted. It applies each flag as gh documents it: --repo is
-# required and must be the record's repository; --cert-identity-regex must match the identity
-# (Python's re.search, which agrees with Go's RE2 on these patterns); --signer-workflow W asks
-# only that the identity start with https://github.com/W, which is gh's prefix rule; with
+# required and fetches the records of that repository alone; --cert-identity-regex must match the
+# identity (Python's re.search, which agrees with Go's RE2 on these patterns); --signer-workflow W
+# asks only that the identity start with https://github.com/W, which is gh's prefix rule; with
 # neither, the identity must be a workflow of the --repo repository; --deny-self-hosted-runners
 # refuses a self-hosted record; and --source-ref must be the record's ref. A digest passes when
 # one of its records satisfies every flag given. It refuses a flag it does not know, so what
-# decides a run is what the flags pin-built passes restrict. Each call appends its arguments, as
-# a JSON list, to `gh-calls`.
+# decides a run is what the flags pin-built passes restrict. Its refusals are gh 2.98's own words:
+# a 404 of the attestations API where --repo holds no record of the digest, and, where a record
+# fails a flag, `verifying with issuer "sigstore.dev"`, which names no field. With
+# `--format json` it prints each passing record's certificate, as gh does. Each call appends its
+# arguments, as a JSON list, to `gh-calls`.
 cat > "$work/pin-bin/gh" <<'PY'
 #!/usr/bin/env python3
 import json
@@ -351,13 +354,13 @@ with open(os.path.join(state, "gh-calls"), "a") as calls:
 
 
 def fail(message):
-    print(f"gh: {message}", file=sys.stderr)
+    print(f"Error: {message}", file=sys.stderr)
     sys.exit(1)
 
 
 if args[:2] != ["attestation", "verify"]:
     fail(f"this test's stand-in runs attestation verify, not {' '.join(args) or 'nothing'}")
-VALUED = ("--repo", "--cert-identity-regex", "--signer-workflow", "--source-ref")
+VALUED = ("--repo", "--cert-identity-regex", "--signer-workflow", "--source-ref", "--format")
 SWITCHES = ("--deny-self-hosted-runners",)
 subjects, flags, rest = [], {}, args[2:]
 while rest:
@@ -381,43 +384,59 @@ if "--repo" not in flags:
     fail("one of --owner or --repo is required")
 if "--cert-identity-regex" in flags and "--signer-workflow" in flags:
     fail("--cert-identity-regex and --signer-workflow cannot both be set")
+if flags.get("--format", "json") != "json":
+    fail(f"invalid argument \"{flags['--format']}\" for \"--format\" flag")
 subject = re.fullmatch(r"oci://[^@]+@(sha256:[0-9a-f]{64})", subjects[0])
 if subject is None:
     fail(f"{subjects[0]} names no OCI image by digest")
 digest, repository = subject.group(1), flags["--repo"]
 with open(os.path.join(state, "attestations")) as stream:
     records = [json.loads(line) for line in stream if line.strip()]
-records = [record for record in records if record["digest"] == digest]
+records = [
+    record for record in records
+    if record["digest"] == digest and record["repository"] == repository
+]
 if not records:
-    fail(f"no attestation of {digest} found")
+    fail(
+        f"HTTP 404: Not Found (https://api.github.com/repos/{repository}/attestations/{digest}"
+        f"?per_page=30&predicate_type=https%3A%2F%2Fslsa.dev%2Fprovenance%2Fv1)"
+    )
 
 
-def refusal(record):
+def passes(record):
     identity = record["identity"]
-    if record["repository"] != repository:
-        return f"its source repository {record['repository']} is not --repo {repository}"
+    # A record whose certificate holds every field the policy asks for, and which gh still
+    # refuses under that policy, as it refuses a signature that does not verify.
+    if record.get("policy") == "refused" and "--cert-identity-regex" in flags:
+        return False
     if "--cert-identity-regex" in flags:
-        flag = "--cert-identity-regex"
-        holds = re.search(flags[flag], identity) is not None
+        holds = re.search(flags["--cert-identity-regex"], identity) is not None
     elif "--signer-workflow" in flags:
-        flag = "--signer-workflow"
-        holds = identity.startswith(f"https://github.com/{flags[flag]}")
+        holds = identity.startswith(f"https://github.com/{flags['--signer-workflow']}")
     else:
-        flag = "--repo"
         holds = identity.startswith(f"https://github.com/{repository}/")
-    if not holds:
-        return f"its certificate identity {identity} fails {flag} {flags[flag]}"
-    if "--deny-self-hosted-runners" in flags and record["runner"] != "github-hosted":
-        return "it was made on a self-hosted runner, which --deny-self-hosted-runners refuses"
-    if "--source-ref" in flags and record["source_ref"] != flags["--source-ref"]:
-        return f"its source ref {record['source_ref']} is not --source-ref {flags['--source-ref']}"
-    return None
+    return (
+        holds
+        and ("--deny-self-hosted-runners" not in flags or record["runner"] == "github-hosted")
+        and ("--source-ref" not in flags or record["source_ref"] == flags["--source-ref"])
+    )
 
 
-reasons = [refusal(record) for record in records]
-if all(reasons):
-    fail(f"verification of {subjects[0]} failed: {'; '.join(reasons)}")
-print(f"Verification succeeded! {subjects[0]} carries an attestation every flag accepts")
+passing = [record for record in records if passes(record)]
+if not passing:
+    fail('verifying with issuer "sigstore.dev"')
+if "--format" in flags:
+    print(json.dumps([
+        {"verificationResult": {"signature": {"certificate": {
+            "subjectAlternativeName": record["identity"],
+            "sourceRepositoryURI": f"https://github.com/{record['repository']}",
+            "sourceRepositoryRef": record["source_ref"],
+            "runnerEnvironment": record["runner"],
+        }}}}
+        for record in passing
+    ]))
+else:
+    print(f"Verification succeeded! {subjects[0]} carries an attestation every flag accepts")
 PY
 chmod +x "$work/pin-bin/gh"
 
@@ -532,11 +551,12 @@ image_config() {
     "${4#*/}" "${4%/*}" "$5" "$6" > "$file"
 }
 
-# attest <root> <digest> <identity> <source repository> <source ref> <runner>: adds to that
-# fixture's attestation store a record of <digest>, as gh reads one.
+# attest <root> <digest> <identity> <source repository> <source ref> <runner> [policy]: adds to
+# that fixture's attestation store a record of <digest>, as gh reads one. A policy of `refused`
+# makes gh refuse the record under pin-built's policy whatever its certificate holds.
 attest() {
-  printf '{"digest": "%s", "identity": "%s", "repository": "%s", "source_ref": "%s", "runner": "%s"}\n' \
-    "$2" "$3" "$4" "$5" "$6" >> "${1%/repo}/state/attestations"
+  printf '{"digest": "%s", "identity": "%s", "repository": "%s", "source_ref": "%s", "runner": "%s", "policy": "%s"}\n' \
+    "$2" "$3" "$4" "$5" "$6" "${7-}" >> "${1%/repo}/state/attestations"
 }
 
 # move_fixture <name> <dockerfile>: a checkout for a move of the row built from <dockerfile>
@@ -982,8 +1002,8 @@ run_pin "$root" pin-built "$BROWSER_DOCKERFILE" "$BROWSER_NEXT"
 check_refused 1 "$root" "$before"
 check "names the verification that refused it" \
   "$(contains "$out" "gh attestation verify oci://$REGISTRY@$BROWSER_NEXT .*exited 1")"
-check "for the workflow its certificate names" \
-  "$(contains "$out" "certificate identity https://github.com/cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/main fails")"
+check "where gh names no field, the workflow its certificate names" \
+  "$(contains "$out" 'exited 1: Error: verifying with issuer "sigstore.dev"\. The attestation gh finds for it in cybermonklabs/legion names signer workflow https://github.com/cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/main, source ref refs/heads/main, runner github-hosted')"
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a workflow whose name only starts like the signer's"
@@ -998,12 +1018,13 @@ check_refused 1 "$root" "$before"
 check "names the verification that refused it" \
   "$(contains "$out" "gh attestation verify oci://$REGISTRY@$BROWSER_NEXT .*exited 1")"
 check "for the workflow its certificate names" \
-  "$(contains "$out" "certificate identity $SIGNER-other.yaml@refs/heads/main fails")"
+  "$(contains "$out" "names signer workflow $SIGNER-other.yaml@refs/heads/main, source ref")"
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses an attestation of another repository"
 # Another repository can call this repository's reusable signer workflow, and the certificate
-# then names that workflow: only the source repository, which --repo reads, tells the two apart.
+# then names that workflow: --repo reads this repository's attestations alone, and the other
+# repository's run stored its attestation in that other repository.
 root=$(move_fixture pin-other-repository "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" someone/legion-fork refs/heads/main \
   github-hosted
@@ -1012,8 +1033,8 @@ run_pin "$root" pin-built "$BROWSER_DOCKERFILE" "$BROWSER_NEXT"
 check_refused 1 "$root" "$before"
 check "names the verification that refused it" \
   "$(contains "$out" "gh attestation verify oci://$REGISTRY@$BROWSER_NEXT .*exited 1")"
-check "for the repository the run was for" \
-  "$(contains "$out" "source repository someone/legion-fork is not --repo cybermonklabs/legion")"
+check "for the repository whose attestations gh read" \
+  "$(contains "$out" "HTTP 404: Not Found (https://api.github.com/repos/cybermonklabs/legion/attestations/$BROWSER_NEXT")"
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses an attestation made on a self-hosted runner"
@@ -1027,7 +1048,7 @@ run_pin "$root" pin-built "$BROWSER_DOCKERFILE" "$BROWSER_NEXT"
 check_refused 1 "$root" "$before"
 check "names the verification that refused it" \
   "$(contains "$out" "gh attestation verify oci://$REGISTRY@$BROWSER_NEXT .*exited 1")"
-check "for the runner it was made on" "$(contains "$out" "made on a self-hosted runner")"
+check "for the runner it was made on" "$(contains "$out" "names signer workflow $SIGNER@refs/heads/main, source ref refs/heads/main, runner self-hosted")"
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a digest with no attestation"
@@ -1040,7 +1061,8 @@ run_pin "$root" pin-built "$BROWSER_DOCKERFILE" "$BROWSER_NEXT"
 check_refused 1 "$root" "$before"
 check "names the verification that refused it" \
   "$(contains "$out" "gh attestation verify oci://$REGISTRY@$BROWSER_NEXT .*exited 1")"
-check "for the digest it found no attestation of" "$(contains "$out" "no attestation of $BROWSER_NEXT found")"
+check "for the digest it found no attestation of" \
+  "$(contains "$out" "HTTP 404: Not Found (https://api.github.com/repos/cybermonklabs/legion/attestations/$BROWSER_NEXT")"
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a tar-build attestation for a branch whose workflow called the signer at main"
@@ -1057,7 +1079,7 @@ check_refused 1 "$root" "$before"
 check "names the verification that refused it" \
   "$(contains "$out" "gh attestation verify oci://$REGISTRY@$TAR_NEXT .*exited 1")"
 check "for the ref the run was for" \
-  "$(contains "$out" "source ref refs/heads/feature is not --source-ref refs/heads/main")"
+  "$(contains "$out" "names signer workflow $SIGNER@refs/heads/main, source ref refs/heads/feature, runner github-hosted")"
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a tar-build attestation whose signer ran at a ref that only starts with main"
@@ -1073,7 +1095,23 @@ check_refused 1 "$root" "$before"
 check "names the verification that refused it" \
   "$(contains "$out" "gh attestation verify oci://$REGISTRY@$TAR_NEXT .*exited 1")"
 check "for the ref its certificate names" \
-  "$(contains "$out" "certificate identity $SIGNER@refs/heads/main-next fails")"
+  "$(contains "$out" "names signer workflow $SIGNER@refs/heads/main-next, source ref refs/heads/main")"
+check "and says no file was written" "$(contains "$out" 'No file was written\.')"
+
+echo "case: pin-built refuses what gh refuses, whatever certificate it names"
+# gh refuses this attestation under pin-built's policy with only `verifying with issuer`, and the
+# certificate pin-built then reads for its message names the signer at main on a GitHub-hosted
+# runner, every field the policy asks for: the read names them and decides nothing.
+root=$(move_fixture pin-refused-matching-certificate "$TAR_DOCKERFILE")
+attest "$root" "$TAR_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
+  github-hosted refused
+before=$(snapshot "$root")
+run_pin "$root" pin-built "$TAR_DOCKERFILE" "$TAR_NEXT"
+check_refused 1 "$root" "$before"
+check "names gh's refusal, which names no field" \
+  "$(contains "$out" "gh attestation verify oci://$REGISTRY@$TAR_NEXT .*exited 1: Error: verifying with issuer \"sigstore.dev\"")"
+check "and the certificate it read for the message" \
+  "$(contains "$out" "names signer workflow $SIGNER@refs/heads/main, source ref refs/heads/main, runner github-hosted")"
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a PostgreSQL digest carrying another image's label"
