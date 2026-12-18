@@ -23,7 +23,7 @@ function run(argv: string[], env: Record<string, string>) {
 
 // A process of its own per import: the refusal is the module's evaluation, which runs once.
 const importPorts = (env: Record<string, string>) =>
-  run(["bun", "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
+  run([process.execPath, "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
 
 const oidc = { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_SIGNIN: "oidc" };
 // Any executable file stands for the listener binary where nothing starts it: this Bun.
