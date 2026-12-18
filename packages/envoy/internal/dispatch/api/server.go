@@ -2047,6 +2047,9 @@ func actorNamesWriter(supplied *model.Actor) bool {
 // actScopes preserves the scope vocabulary deployed readers of recorded acts accept. Neither
 // force-start nor legion-status is an historical approval scope. In particular, a token's
 // explicit force-start grant must never enter the strict ActorActSchema of an older client.
+// legion-status proves a Legion daemon's own broker token for the records a daemon writes of an
+// issue, its step records, its plans, its role holders and the step_session of its own project's
+// handoffs (isIssueDaemon).
 func actScopes(credential *model.Credential) []string {
 	if credential.Holds(model.ScopeLegionStatus) {
 		return nil

@@ -161,8 +161,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	// both people, because its own body holds the phrase, so its own windows are read, the private
 	// block's window among them (searchOwnWindowLegs); for the second person no result is either
 	// private node and none names the private block as the block it matched, and the author finds
-	// both. The same search at a past time reads the document's windows through its document arm
-	// (step 2b).
+	// both. At a past time the document matches by its body too, but neither reader gets a block.
 	searchTarget := "/api/v1/search?q=" + url.QueryEscape(privateNodePhrase)
 	searches := map[string]displaymodel.SearchResponse{}
 	for _, who := range []string{"bob", "alice"} {
@@ -209,14 +208,9 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 			searches["bob"].Total, never)
 	}
 
-	// 2b. The same search at a past time, a cut after every window was embedded: its document arm
-	// reads the document's window, which covers the private block (searchAsOfMeaningBody), so the
-	// author's hit of the document names the private block as the block it matched, the block
-	// whose text holds the phrase. The second person's hit of the document names a block of that
-	// window too, and never the private one: the page's test of each covered block
-	// (searchPageAndTailReading's visible block) leaves it out for them alone. The second person's
-	// search at the cut is recorded as every read of theirs is, so each statement it issues is held
-	// to binding the registry's predicate (requirePredicatesInSQL).
+	// The present-time author hit above proves the fixture has a matching private block. At a cut
+	// a document has no meaning arm or own-window scoring, so its keyword hit names no block for
+	// either reader. The recorded second-person read still has to bind every visibility predicate.
 	cut := databaseCut(t, held.database)
 	fillTextVersionsPast(t, held.database, cut)
 	pastTarget := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(privateNodePhrase), cut)
@@ -248,12 +242,10 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 			t.Fatalf("search at the cut as %s names no hit of the document, and the document's own body holds the phrase: %+v", who, found.Results)
 		}
 	}
-	if !namesPrivateBlock(*past["alice"], held) {
-		t.Errorf("the author's search at the cut names block %q of the document, want the private block %q, which holds the phrase",
-			*cmp.Or(past["alice"].BlockID, new("none")), privateBlockID)
-	}
-	if past["bob"].BlockID == nil {
-		t.Errorf("the second person's search at the cut names no block of the document, so its meaning arm never reached the window that covers the private block")
+	for _, who := range []string{"alice", "bob"} {
+		if past[who].BlockID != nil {
+			t.Errorf("search at the cut as %s names block %q of the document, want none for a historical keyword hit", who, *past[who].BlockID)
+		}
 	}
 
 	// 3. The tuples of each public neighbour, in both directions, through the route a

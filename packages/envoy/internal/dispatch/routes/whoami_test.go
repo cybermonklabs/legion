@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,7 +61,7 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	ctx, err := BuildAppContext(AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
@@ -125,7 +126,7 @@ func whoamiAnswerOf(t *testing.T, response *httptest.ResponseRecorder) whoamiAns
 // request, so its force-start answer must come from the current stored grant, not the cookie.
 func cookieWhoamiRouter(t *testing.T, database *store.Store) (http.Handler, *http.Cookie) {
 	t.Helper()
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	generation, err := sessions.EnsureSession(t.Context(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish the cookie's session: %v", err)
@@ -137,7 +138,7 @@ func cookieWhoamiRouter(t *testing.T, database *store.Store) (http.Handler, *htt
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey:  testSigningKey,
 		Sessions:    sessions,
-		People:      store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+		People:      peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 		Identity:    identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		Store:       database,
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
