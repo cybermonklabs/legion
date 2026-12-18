@@ -2242,3 +2242,25 @@ func TestLean_Faults_AttestationReleasable_releasable_differs(t *testing.T) {
 func TestLean_Faults_AttestationReleasable_refutes(t *testing.T) {
 	faultsAttestationReleasable.Check(t, "Workflow.Faults.AttestationReleasable.refutes")
 }
+
+var lackingOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.LackingOnce",
+	"Workflow.LackingOnce.RunsAt.returnLacking",
+	"Workflow.LackingOnce.lacking_low",
+	"Workflow.LackingOnce.returnLacking_no_new_case",
+	"Workflow.LackingOnce.returnLacking_again")
+
+func TestLean_LackingOnce_RunsAt_returnLacking(t *testing.T) {
+	lackingOnce.Check(t, "Workflow.LackingOnce.RunsAt.returnLacking")
+}
+
+func TestLean_LackingOnce_lacking_low(t *testing.T) {
+	lackingOnce.Check(t, "Workflow.LackingOnce.lacking_low")
+}
+
+func TestLean_LackingOnce_returnLacking_no_new_case(t *testing.T) {
+	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_no_new_case")
+}
+
+func TestLean_LackingOnce_returnLacking_again(t *testing.T) {
+	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_again")
+}

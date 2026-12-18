@@ -550,6 +550,7 @@ MODULES = {
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
         "Cores.Workflow.MergedGate",
@@ -974,6 +975,12 @@ MODULES = {
     ],
     "Cores.Workflow.Held": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.LackingOnce": [
+        "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.LackingRules",
+        "Cores.Workflow.RejoinMono",
+        "Cores.Workflow.SettleKeeps",
     ],
     "Cores.Workflow.LackingRules": [
         "Cores.Workflow.OwnHeadRead",

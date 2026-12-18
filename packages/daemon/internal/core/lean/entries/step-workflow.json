@@ -5240,6 +5240,26 @@
       "test": "TestLean_Faults_AttestationReleasable_facts"
     },
     {
+      "name": "Workflow.LackingOnce.RunsAt.returnLacking",
+      "module": "Cores.Workflow.LackingOnce",
+      "test": "TestLean_LackingOnce_RunsAt_returnLacking"
+    },
+    {
+      "name": "Workflow.LackingOnce.lacking_low",
+      "module": "Cores.Workflow.LackingOnce",
+      "test": "TestLean_LackingOnce_lacking_low"
+    },
+    {
+      "name": "Workflow.LackingOnce.returnLacking_no_new_case",
+      "module": "Cores.Workflow.LackingOnce",
+      "test": "TestLean_LackingOnce_returnLacking_no_new_case"
+    },
+    {
+      "name": "Workflow.LackingOnce.returnLacking_again",
+      "module": "Cores.Workflow.LackingOnce",
+      "test": "TestLean_LackingOnce_returnLacking_again"
+    },
+    {
       "name": "Workflow.NoObsoleteHold.run_of_fact",
       "module": "Cores.Workflow.NoObsoleteHold",
       "test": "TestLean_NoObsoleteHold_run_of_fact"
