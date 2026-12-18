@@ -161,9 +161,6 @@ func Owed(ctx context.Context, pool *store.Pool, identity ProcessIdentity, now t
 	if cursors.changes.Seq < heads.changes.position {
 		observation.Debt = append(observation.Debt, "delivery_changes_tail")
 	}
-	if pending {
-		observation.Debt = append(observation.Debt, "delivery_changes_pending")
-	}
 	if len(observation.Debt) > 0 {
 		slices.Sort(observation.Debt)
 		return observation, nil
