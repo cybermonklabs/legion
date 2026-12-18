@@ -16,13 +16,11 @@ body: |-
   best matches it finds as the exact read does, but finds fewer: on the fixture its page kept on
   average 0.81 of the exact read's first ten, and of the most common word in the largest project
   none.
-  A search answered by its keyword statement counts one plain word with no filter from the
-  projects' term statistics, which are rebuilt every 10 minutes, so its total can lag writes by up
-  to 10 minutes; they are not read while any item of the reader's search kinds is reserved for
-  another author, and they hold no item of no project, so the count never counts an item its reader
-  may not see. After the capped read, a total it cannot count exactly is the read's own hits,
-  marked as a lower bound with `total_capped` (shown as `6+`). A search whose exact read answers
-  counts as it did.
+  A search answered by its keyword statement counts, after an exact read that does not hold every
+  match, as a search by meaning does: the matches' rows, each project label first, exact to 1,000
+  and shown as `1000+` past it. After the capped read its total is the read's own hits, always
+  marked as a lower bound with `total_capped` (shown as `6+`). Neither counts an item its reader
+  may not see or one a delete removed, and a write the page shows is in the count.
   A search naming only projects its reader may not read answers the page of no hit at once, with
   no search statement, as a search naming a project that does not exist does: on the fixture such
   a search took up to 9.6 s warm.
