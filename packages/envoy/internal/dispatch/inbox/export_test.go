@@ -14,7 +14,7 @@ func StatementForTest(ctx context.Context, r Request, threads bool) (string, []a
 	if threads {
 		which = threadHalf
 	}
-	built, err := build(ctx, r, which)
+	built, err := statementOf(ctx, r, which)
 	return built.text, built.args, err
 }
 

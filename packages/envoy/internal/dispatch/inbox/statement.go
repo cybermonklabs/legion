@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -37,12 +38,96 @@ const (
 	threadHalf
 )
 
-// binder binds each new argument at the next placeholder.
-type binder struct {
-	args []any
+// argument is where one argument of a statement comes from: the request it is sent for, or a value
+// of this build.
+type argument func(Request) any
+
+// fixed is the argument value whatever the request.
+func fixed(value any) argument { return func(Request) any { return value } }
+
+// template is a statement's text, with where each of its arguments comes from. Every request of
+// one shape (shapeOf) is sent the same text, so a half's template is built once for each shape and
+// kept (statementOf): building one splices a few kilobytes of fragments for a statement that
+// counts and some hundred for a list, which is on the read's path before either half can start.
+type template struct {
+	text            string
+	args            []argument
+	counting, atCut bool
 }
 
-func (b *binder) bind(value any) string {
+// bound is t's statement for r.
+func (t template) bound(r Request) statement {
+	args := make([]any, len(t.args))
+	for index, arg := range t.args {
+		args[index] = arg(r)
+	}
+	return statement{text: t.text, args: args, counting: t.counting, atCut: t.atCut}
+}
+
+// shape is everything of a request that a half's text depends on (build): any two requests of one
+// shape differ in their arguments alone.
+type shape struct {
+	which half
+	// counting is Request.CountsOnly; unread is State StateUnread; trees is Trees.
+	counting, unread, trees bool
+	// mine is a request whose ask entries wait on the reader (waitingOf), which reads no other
+	// person's ask.
+	mine bool
+	// narrowed is a request that names an issue or an artifact, which reads no agent conversation.
+	narrowed bool
+}
+
+func shapeOf(r Request, which half) shape {
+	return shape{
+		which: which, counting: r.CountsOnly, unread: r.State == StateUnread, trees: r.Trees,
+		mine: waitingOf(r) == any(r.Reader), narrowed: r.Issue != "" || r.Artifact != "",
+	}
+}
+
+// templates are the templates statementOf built, by shape.
+var templates sync.Map
+
+// statementOf is the statement of r's half which: its shape's template (templates), built the
+// first time a request of that shape is read, bound to r. A read at a cut is built each time, since
+// its text names the cut (asof.AskEventsAtCut).
+func statementOf(ctx context.Context, r Request, which half) (statement, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		built, err := build(ctx, r, which)
+		if err != nil {
+			return statement{}, err
+		}
+		return built.bound(r), nil
+	}
+	key := shapeOf(r, which)
+	if kept, held := templates.Load(key); held {
+		return kept.(template).bound(r), nil
+	}
+	built, err := build(ctx, r, which)
+	if err != nil {
+		return statement{}, err
+	}
+	templates.Store(key, built)
+	return built.bound(r), nil
+}
+
+// waitingOf is whom r's ask entries wait on: the reader, the person r names, or nil for anyone.
+func waitingOf(r Request) any {
+	switch r.WaitingOn {
+	case "", WaitingOnMe:
+		return r.Reader
+	case WaitingOnAnyone:
+		return nil
+	default:
+		return r.WaitingOn
+	}
+}
+
+// binder binds each new argument at the next placeholder.
+type binder struct {
+	args []argument
+}
+
+func (b *binder) bind(value argument) string {
 	b.args = append(b.args, value)
 	return "$" + strconv.Itoa(len(b.args))
 }
@@ -84,7 +169,7 @@ func rankOf(issue string) string {
 
 // lazy binds value at the next placeholder the first time its answer is called, so a statement
 // that names it nowhere binds no argument, which PostgreSQL could not type.
-func (b *binder) lazy(value any) func() string {
+func (b *binder) lazy(value argument) func() string {
 	var bound string
 	return func() string {
 		if bound == "" {
@@ -94,7 +179,9 @@ func (b *binder) lazy(value any) func() string {
 	}
 }
 
-// build writes the half of r's read that which names.
+// build writes the template of the half of r's read that which names, for every request of r's
+// shape (shapeOf): each choice of text it makes reads a field of the shape, and each value of r it
+// sends is an argument taken from the request it is bound to.
 //
 // Its first three arguments are what the agent and thread fragments name as $1 to $3
 // (unreadDirectRepliesArgs): the reader's canonical login, the raw id of the actor and the
@@ -107,36 +194,33 @@ func (b *binder) lazy(value any) func() string {
 // them alone, each part by the statement the older read sends for it, over the ids of the half's
 // rows of its kind. A statement that counts reads no entry and no part. Both halves answer the
 // same columns, in the same order (columns, read.go), a column the other half reads as null.
-func build(ctx context.Context, r Request, which half) (statement, error) {
+func build(ctx context.Context, r Request, which half) (template, error) {
 	var b binder
-	login := b.bind(r.Reader)
-	rawID := b.lazy(r.Who.ID)
+	login := b.bind(func(r Request) any { return r.Reader })
+	rawID := b.lazy(func(r Request) any { return r.Who.ID })
 	_, atCut := asof.CutFrom(ctx)
-	st := statement{counting: r.CountsOnly, atCut: atCut}
+	sh := shapeOf(r, which)
+	st := template{counting: sh.counting, atCut: atCut}
 	asks := which == askHalf
 	if atCut && !asks {
-		return statement{}, fmt.Errorf("build the inbox's thread half at a cut, which reads no thread")
+		return template{}, fmt.Errorf("build the inbox's thread half at a cut, which reads no thread")
 	}
 
-	var waiting any
-	switch r.WaitingOn {
-	case "", WaitingOnMe:
-		waiting = r.Reader
-	case WaitingOnAnyone:
-	default:
-		waiting = r.WaitingOn
-	}
-	var types any
-	if len(r.Types) > 0 {
-		types = r.Types
-	}
+	// r is read only through sh below, and every value of it the statement sends is an argument.
 	// The narrowing binds lazily: a statement that counts names none of it.
-	typesArg, issueArg := b.lazy(types), b.lazy(r.Issue)
-	var artifact any
-	if r.Artifact != "" {
-		artifact = r.Artifact
-	}
-	artifactArg := b.lazy(artifact)
+	typesArg := b.lazy(func(r Request) any {
+		if len(r.Types) > 0 {
+			return r.Types
+		}
+		return nil
+	})
+	issueArg := b.lazy(func(r Request) any { return r.Issue })
+	artifactArg := b.lazy(func(r Request) any {
+		if r.Artifact != "" {
+			return r.Artifact
+		}
+		return nil
+	})
 	issue := func() string { return issueArg() + `::text` }
 	artifactParam := func() string { return artifactArg() + `::uuid` }
 
@@ -153,7 +237,7 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 		// whole Inbox whatever the request narrows. Where the entries are the reader's own asks too
 		// (waiting_on me), or there are no entries, no other person's ask is read.
 		mine := ``
-		if st.counting || waiting == r.Reader {
+		if st.counting || sh.mine {
 			mine = `
 		  and ` + inboxsql.AskedOfPersonExpression + ` = ` + login
 		}
@@ -172,7 +256,7 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 		  and (o.snoozed_until is null or o.snoozed_until <= now())
 	)`
 		if !st.counting {
-			waitingOn := b.bind(waiting) + `::text`
+			waitingOn := b.bind(waitingOf) + `::text`
 			ctes += `,
 	ask_entries as (
 		select 'ask'::text as kind, o.id::text as id, o.type, o.at
@@ -198,7 +282,7 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 		if !st.counting {
 			threadRows := inboxsql.MyRepliesInbox
 			agentRoots := inboxsql.MyAgentInboxRoots
-			if r.State == StateUnread {
+			if sh.unread {
 				threadRows, agentRoots = inboxsql.MyRepliesUnread, inboxsql.MyAgentUnreadRoots
 			}
 			ctes += `,
@@ -213,7 +297,7 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 		from thread_rows t
 	)`
 			entries = `select * from thread_entries`
-			if r.Issue == "" && r.Artifact == "" {
+			if !sh.narrowed {
 				ctes += `,
 	agent_rows as materialized (
 		` + bindFragment(agentRoots+inboxsql.MyAgentRowsSelect, login, rawID(), `null`) + `
@@ -264,9 +348,9 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 	columns := []string{`array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
 	var gateKeys string
 	if asks {
-		askColumns, askCTEs, err := buildAskParts(ctx, r, &b, login, snoozeColumn, snoozeJoin, atCut)
+		askColumns, askCTEs, err := buildAskParts(ctx, &b, login, snoozeColumn, snoozeJoin, atCut)
 		if err != nil {
-			return statement{}, err
+			return template{}, err
 		}
 		ctes += askCTEs
 		columns = append(columns, askColumns...)
@@ -283,7 +367,7 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 		columns = append(columns, nulls(askPartColumns)...)
 		gateKeys = `
 			select null::text as issue_key where false`
-		if r.State != StateUnread {
+		if !sh.unread {
 			gateKeys = `
 			select u.issue_key from user_threads u
 			where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `) and u.issue_key is not null`
@@ -306,18 +390,18 @@ func build(ctx context.Context, r Request, which half) (statement, error) {
 	if asks {
 		columns = append(columns, nulls(threadPartColumns)...)
 	} else {
-		columns = append(columns, buildThreadParts(r, login)...)
+		columns = append(columns, buildThreadParts(sh, login)...)
 	}
-	if asks && r.Trees {
-		latest := b.bind(int16(pmdoc.DisplayLatest)) + `::smallint`
-		body := b.bind(int16(pmdoc.DisplayBody)) + `::smallint`
+	if asks && sh.trees {
+		latest := b.bind(fixed(int16(pmdoc.DisplayLatest))) + `::smallint`
+		body := b.bind(fixed(int16(pmdoc.DisplayBody))) + `::smallint`
 		ctes += `,
 	page_texts as materialized (
 		select row_number() over () as n, sha256(convert_to(t.text, 'UTF8')) as sum, t.mode from (` + pageTexts(pageAsks, latest, body) + `
 		) t where t.text <> ''
 	)`
 		columns = append(columns, `array(select row(tree.*) from (`+bindFragment(texttrees.ReadStatement,
-			b.bind(pmdoc.DisplayTreeVersionNow()),
+			b.bind(func(Request) any { return pmdoc.DisplayTreeVersionNow() }),
 			`array(select t.sum from page_texts t order by t.n)`, `array(select t.mode from page_texts t order by t.n)`)+`) tree)`)
 	} else {
 		columns = append(columns, `null::record[]`)
@@ -358,8 +442,8 @@ func nulls(n int) []string {
 
 // buildAskParts writes the ask half's parts: the CTEs over the page's asks and the askPartColumns
 // columns, in read.go's order.
-func buildAskParts(ctx context.Context, r Request, b *binder, login, snoozeColumn, snoozeJoin string, atCut bool) ([]string, string, error) {
-	visibility := b.bind(refs.VisibilityArg(r.Who))
+func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJoin string, atCut bool) ([]string, string, error) {
+	visibility := b.bind(func(r Request) any { return refs.VisibilityArg(r.Who) })
 	askBlocks, err := refs.ReplyBlocksStatement(refs.ItemAsk)
 	if err != nil {
 		return nil, "", err
@@ -420,13 +504,13 @@ func buildAskParts(ctx context.Context, r Request, b *binder, login, snoozeColum
 	if err != nil {
 		return nil, "", err
 	}
-	countArgs := []string{pageAsks + `::text[]`, b.bind(kinds), visibility}
+	countArgs := []string{pageAsks + `::text[]`, b.bind(fixed(kinds)), visibility}
 	if excluded != nil {
-		countArgs = append(countArgs, b.bind(excluded))
+		countArgs = append(countArgs, b.bind(fixed(excluded)))
 	}
 	return append(columns,
 		`array(select row(parts.*) from (`+bindFragment(refs.AskPartRowsStatement, pageAsks)+`) parts)`,
-		`array(select row(rewritten.*) from (`+bindFragment(inboxsql.AskRewrites, pageAsks, b.bind(intervalOf(r.RewriteBound)))+`) rewritten)`,
+		`array(select row(rewritten.*) from (`+bindFragment(inboxsql.AskRewrites, pageAsks, b.bind(func(r Request) any { return intervalOf(r.RewriteBound) }))+`) rewritten)`,
 		`array(select row(counted.*) from (`+bindFragment(count, countArgs...)+`) counted)`,
 	), ctes, nil
 }
@@ -435,12 +519,12 @@ func buildAskParts(ctx context.Context, r Request, b *binder, login, snoozeColum
 // page's thread rows as readMyReplies reads them, the answers of the asks whose newest write by
 // somebody else is that answer, each row's priority rank, and the agent rows with their sessions'
 // names, which an owner's narrowing leaves out.
-func buildThreadParts(r Request, login string) []string {
+func buildThreadParts(sh shape, login string) []string {
 	answered := `array(select u.thread_id from user_threads u
 				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `)
 				  and u.kind = 'ask' and u.last_reply_id = u.thread_id)`
 	agents, titles := `null::record[]`, `null::record[]`
-	if r.Issue == "" && r.Artifact == "" {
+	if !sh.narrowed {
 		agents = `array(select row(a.*) from agent_rows a
 				where a.root_id = any(` + pageRoots + `)
 				order by array_position(` + pageRoots + `, a.root_id))`
