@@ -27,8 +27,9 @@ import (
 // free. For each, the statement ExplainSearch answers is the one the search's transaction ran last,
 // the settings it answers are the ones that transaction opened with, its shape is the one the
 // search's record names, and its plan is an executed one. Its arguments are the ones the search
-// bound, the BM25 read's answer among them, but for the credential and the viewer: the search's
-// caller is a person, alice, and ExplainSearch reads as a caller who sees every project.
+// bound, the BM25 read's answer and the capped count's among them, but for the credential and the
+// viewer: the search's caller is a person, alice, and ExplainSearch reads as a caller who sees
+// every project.
 func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	t.Parallel()
 	const title, spec, words = "Celestial navigation device maintenance", "Celestial navigation upkeep notes.", "celestial navigation"
@@ -74,13 +75,20 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 				t.Errorf("the search's transaction ran %q first, want the settings ExplainSearch answers, %q", opened, settings)
 			}
 			requireSearchPlanArguments(t, statement.arguments, plan.Arguments, row.seen)
-			// The BM25 read's answer is the statement's last four arguments
-			// (searchBM25StatementArguments), and a read that found nothing binds four empty
-			// arrays, which would hold neither read to the other.
-			if len(plan.Arguments) < 4 {
+			// The BM25 read's answer is four arrays after the statement's own arguments, and the
+			// capped count's answer follows them where the count ran (countBM25,
+			// searchBM25StatementArguments). A read that found nothing binds four empty arrays,
+			// which would hold neither read to the other.
+			answer := plan.Arguments
+			if len(answer) > 0 {
+				if _, counted := answer[len(answer)-1].(int64); counted {
+					answer = answer[:len(answer)-1]
+				}
+			}
+			if len(answer) < 4 {
 				t.Fatalf("ExplainSearch binds %d arguments, fewer than the BM25 read's answer alone", len(plan.Arguments))
 			}
-			if ids, _ := plan.Arguments[len(plan.Arguments)-2].([]string); len(ids) == 0 {
+			if ids, _ := answer[len(answer)-2].([]string); len(ids) == 0 {
 				t.Fatalf("the BM25 read found no candidate for %q, so no read's answer is compared", words)
 			}
 			if record := oneSearchRecord(t, database, "id = $1::uuid", id); plan.Shape != record.Shape {
