@@ -28,6 +28,7 @@ GROUPS = [
         "TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder",
         "TestAWriteThatClearsTheOwnerIsRefused",
         "TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce",
+        "TestAnEarlierBuildsRegistrationIsRefusedWithinItsBoundOnTheClock",
         "TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound",
         "TestAnExpiredRecordIsTakenOver",
         "TestAnOlderBuildsWriteLeavesTheItemOwed",
