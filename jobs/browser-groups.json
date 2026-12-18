@@ -459,82 +459,82 @@
     ]
   },
   {
-    "label": "v262-textarea-list-tab",
+    "label": "v264-textarea-list-tab",
     "entry": "e2e/textarea-list-tab.e2e.ts",
     "titles": null
   },
   {
-    "label": "v262-textarea-list-tab-selection",
+    "label": "v264-textarea-list-tab-selection",
     "entry": "e2e/textarea-list-tab-selection.e2e.ts",
     "titles": null
   },
   {
-    "label": "v262-textarea-box-heights",
+    "label": "v264-textarea-box-heights",
     "entry": "e2e/textarea-box-heights.e2e.ts",
     "titles": null
   },
   {
-    "label": "v262-textarea-list-continue",
+    "label": "v264-textarea-list-continue",
     "entry": "e2e/textarea-list-continue.e2e.ts",
     "titles": null
   },
   {
-    "label": "v262-textarea-list-controls",
+    "label": "v264-textarea-list-controls",
     "entry": "e2e/textarea-list-controls.e2e.ts",
     "titles": null
   },
   {
-    "label": "v262-textarea-undo-list-tab",
+    "label": "v264-textarea-undo-list-tab",
     "entry": "e2e/textarea-undo.e2e.ts::a list Tab over a (forward|backward) selection",
     "titles": null
   },
   {
-    "label": "v262-list-tab",
+    "label": "v264-list-tab",
     "entry": "e2e/list-tab.e2e.ts",
     "titles": null
   },
   {
-    "label": "v262-rich-list-tab",
+    "label": "v264-rich-list-tab",
     "entry": "e2e/rich-list-tab.e2e.ts",
     "titles": null
   },
   {
-    "label": "v262-keyboard-stub",
+    "label": "v264-keyboard-stub",
     "entry": "e2e/keyboard.stub.e2e.ts",
     "titles": null
   },
   {
-    "label": "v262-agent-skill-completion",
+    "label": "v264-agent-skill-completion",
     "entry": "e2e/agent-skill-completion.e2e.ts",
     "titles": null
   },
   {
-    "label": "v262-agent-live-layout",
+    "label": "v264-agent-live-layout",
     "entry": "e2e/agent-live-layout.e2e.ts::the live view's header holds|the row under the message box holds|the line under the box reads nothing at rest",
     "titles": null
   },
   {
-    "label": "v262-agent-context-ring",
+    "label": "v264-agent-context-ring",
     "entry": "e2e/agent-context-ring.e2e.ts::gives the focus back to the row under the message box",
     "titles": null
   },
   {
-    "label": "v262-agent-view-help",
+    "label": "v264-agent-view-help",
     "entry": "e2e/agent-view.e2e.ts::an empty box refuses Send|completes the session's slash commands|has published nothing renders as empty",
     "titles": null
   },
   {
-    "label": "v262-btw-empty",
+    "label": "v264-btw-empty",
     "entry": "e2e/btw.e2e.ts::/btw with nothing after it",
     "titles": null
   },
   {
-    "label": "v262-agents-hint",
+    "label": "v264-agents-hint",
     "entry": "e2e/agents.e2e.ts::Agents puts who needs you first",
     "titles": null
   },
   {
-    "label": "v262-agents-mode",
+    "label": "v264-agents-mode",
     "entry": "e2e/agents.e2e.ts::a mode no selected agent advertises leaves Send dead",
     "titles": null
   }

@@ -872,94 +872,45 @@
     "expect": 1
   },
   {
-    "label": "v262c-list-tab-control-comment",
-    "entry": "e2e/textarea-list-tab.e2e.ts::comment: (bullet|numbered|task) list keys",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^e2e/textarea-list-tab\\.e2e\\.ts:137:"
-  },
-  {
-    "label": "v262c-list-tab-control-ask-answer",
-    "entry": "e2e/textarea-list-tab.e2e.ts::ask answer: (bullet|numbered|task) list keys",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^e2e/textarea-list-tab\\.e2e\\.ts:137:"
-  },
-  {
-    "label": "v262c-list-continue-control-comment",
-    "entry": "e2e/textarea-list-continue.e2e.ts::comment: the newline key continues each list item form",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
-  },
-  {
-    "label": "v262c-list-continue-control-reply",
-    "entry": "e2e/textarea-list-continue.e2e.ts::reply: the newline key continues each list item form",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
-  },
-  {
-    "label": "v262c-list-continue-control-ask-answer",
-    "entry": "e2e/textarea-list-continue.e2e.ts::ask answer: the newline key continues each list item form",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
-  },
-  {
-    "label": "v262c-list-continue-control-decline-note",
-    "entry": "e2e/textarea-list-continue.e2e.ts::decline note: the newline key continues each list item form",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
-  },
-  {
-    "label": "v262c-list-continue-control-reason",
-    "entry": "e2e/textarea-list-continue.e2e.ts::reason: the newline key continues each list item form",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
-  },
-  {
-    "label": "v262c-list-continue-control-broadcast",
-    "entry": "e2e/textarea-list-continue.e2e.ts::broadcast: the newline key continues each list item form",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
-  },
-  {
-    "label": "v262c-list-continue-control-message",
-    "entry": "e2e/textarea-list-continue.e2e.ts::message: the newline key continues each list item form",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
-  },
-  {
-    "label": "v262c-list-continue-control-agent-live-composer",
-    "entry": "e2e/textarea-list-continue.e2e.ts::agent live composer: the newline key continues each list item form",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
-  },
-  {
-    "label": "v262c-list-continue-control-issue-page-composer",
-    "entry": "e2e/textarea-list-continue.e2e.ts::issue page composer: the newline key continues each list item form",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
-  },
-  {
-    "label": "v262t-list-continue-timing-control",
-    "entry": "e2e/textarea-list-continue.e2e.ts::comment: the newline key at the end of a long text's last list item answers within",
-    "dist": "dist-main",
-    "expect": 1,
-    "fail_at": "^Error: the newline key('s press \\d+ landed| answered within 200 ms)"
-  },
-  {
     "label": "v262h-heights-at-main",
     "entry": "e2e/textarea-box-heights.e2e.ts",
     "dist": "dist-main",
     "expect": 1,
     "fail_at": "^Error: the boxes taller than at main"
+  },
+  {
+    "label": "v264c-list-tab-control-comment",
+    "entry": "e2e/textarea-list-tab.e2e.ts::comment: (bullet|numbered|task) list keys",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: Tab indents the item$"
+  },
+  {
+    "label": "v264c-list-tab-control-ask-answer",
+    "entry": "e2e/textarea-list-tab.e2e.ts::ask answer: (bullet|numbered|task) list keys",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: Tab indents the item$"
+  },
+  {
+    "label": "v264m-list-continue-control",
+    "entry": "e2e/textarea-list-continue.e2e.ts::: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v264m-tab-newline-control",
+    "entry": "e2e/textarea-list-tab.e2e.ts::: (bullet|numbered|task) list keys, native undo",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key writes the next marker$"
+  },
+  {
+    "label": "v264w-timing-control",
+    "entry": "e2e/textarea-list-continue.e2e.ts::: the newline key at the end of a long text's last list item answers within",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key('s press \\d+ returned within 2 s| answered within 200 ms at the ninth-fastest)"
   }
 ]
