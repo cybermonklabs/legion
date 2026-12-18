@@ -103,7 +103,7 @@ func RequireTag(t testing.TB, dir, tag string) {
 			dir, tag, tag, strings.Join(misshapen, "\n\t"), tag)
 	}
 	read, broken, marked, err := serialTestsIn(selected)
-	report(t, "the `//go:build "+tag+"` files of "+dir, read, broken, marked, err)
+	report(t, "the files of the tag "+tag+" in "+dir, read, broken, marked, err)
 }
 
 // report is the verdict of Require and RequireTag on the tests read in where, which serialTests
@@ -205,14 +205,14 @@ func filesOfTag(paths []string, tag string) (selected, misshapen []string, err e
 // reads one (notTagChar in tools/bazelci/cmd/tagged-tests).
 var notTagWord = regexp.MustCompile(`[^[:alnum:]_.]`)
 
-// inDisjunction reports whether constraint is a disjunction of bare tags one of whose terms is
-// tag, as the tagged-tests wrapper's filter reads it (inDisjunction in
-// tools/bazelci/cmd/tagged-tests): every term between the `||`s is a build-tag word, whitespace
-// aside, and one of them is exactly tag. The bare tag is the disjunction of one term. A term
-// holding `!`, `&&` or a parenthesis is no tag word, and neither is an empty term.
-func inDisjunction(constraint, tag string) bool {
+// inDisjunction reports whether expr is a disjunction of bare tags one of whose terms is tag, as
+// the tagged-tests wrapper's filter reads it (inDisjunction in tools/bazelci/cmd/tagged-tests):
+// every term between the `||`s is a build-tag word, whitespace aside, and one of them is exactly
+// tag. The bare tag is the disjunction of one term. A term holding `!`, `&&` or a parenthesis is
+// no tag word, and neither is an empty term.
+func inDisjunction(expr, tag string) bool {
 	named := false
-	for _, term := range strings.Split(constraint, "||") {
+	for _, term := range strings.Split(expr, "||") {
 		term = strings.TrimSpace(term)
 		if term == "" || notTagWord.MatchString(term) {
 			return false
