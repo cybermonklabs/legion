@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -418,6 +419,71 @@ func TestAHandoverTheShutdownEndsAfterALostLaneReadLogsNoError(t *testing.T) {
 
 			rig.requireNoErrorLine(t, "the handover the listener's shutdown ended in the pause after a read its connection lost")
 			rig.requireShutdownLine(t, laneReadLine)
+		})
+	}
+}
+
+// detachedFlushClock is the window clock of a client whose confirming flushes, like production's
+// (FlushTimeout), take no caller context: each window it hands out runs under its caller's context
+// without its cancellation. Once hold is set, a flush that returns waits, before its error is read,
+// until release closes; entered closes at the first such flush.
+type detachedFlushClock struct {
+	clock.Clock
+	hold    atomic.Bool
+	enter   sync.Once
+	entered chan struct{}
+	free    sync.Once
+	release chan struct{}
+}
+
+func newDetachedFlushClock() *detachedFlushClock {
+	return &detachedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (c *detachedFlushClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	window, cancel := c.Clock.WithTimeout(context.WithoutCancel(ctx), d)
+	return window, func() {
+		if c.hold.Load() {
+			c.enter.Do(func() { close(c.entered) })
+			<-c.release
+		}
+		cancel()
+	}
+}
+
+func (c *detachedFlushClock) unblock() { c.free.Do(func() { close(c.release) }) }
+
+// The listener's shutdown can end a handover while its read of the kept lane is still confirming
+// its publish: production's flush takes no context, so the read waits on until the link is cut,
+// and the reconnect can finish before the bus names the flush's nats.ErrConnectionClosed. The
+// shutdown, not the connection, ended that handover, so it writes nothing at ERROR, from every
+// start that hands lanes over. The relay holds the read and its flush's PING; the row ends the
+// handover, cuts the link, waits for the reconnect in place, and only then lets the flush's error
+// be read.
+func TestAHandoverTheShutdownEndsDuringALaneReadsFlushLogsNoError(t *testing.T) {
+	t.Parallel()
+	for _, start := range handoverStarts {
+		t.Run(start.name, func(t *testing.T) {
+			t.Parallel()
+			flushes := newDetachedFlushClock()
+			t.Cleanup(flushes.unblock)
+			rig := newReportRig(t, "kept-report-shutdown-flush", nil, bus.WithWindowClock(flushes))
+			conn := rig.harness.client.Connection()
+			before := conn.Stats().Reconnects
+			rig.holdLaneRead()
+			ended, shutdown := start.run(t, rig)
+			rig.awaitHeldLaneRead(t)
+			flushes.hold.Store(true)
+			shutdown()
+			rig.relay.drop()
+			testwait.Receive(t, "the lane read's flush to end at the cut", flushes.entered)
+			testwait.Eventually(t, "the listener's connection to reconnect in place", func() bool {
+				return rig.harness.client.Connection() == conn && conn.Status() == natsgo.CONNECTED && conn.Stats().Reconnects > before
+			})
+			flushes.unblock()
+			testwait.Receive(t, "the handover the listener's shutdown ended to return", ended)
+
+			rig.requireNoErrorLine(t, "the handover the listener's shutdown ended while its lane read's flush was pending")
 		})
 	}
 }

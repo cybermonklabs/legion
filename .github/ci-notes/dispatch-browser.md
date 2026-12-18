@@ -27,8 +27,8 @@ Scheduled main also runs that caller alongside the full lane.
 Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
 The merge queue, a workflow_dispatch and the nightly run run the full lane's slow shards too.
 
-The shard targets carry `daily-compare`, the shared comparator's registration tag, and `external`.
-The configured lanes run their selected shards without cached test results.
+The shard targets carry `daily-compare`, the shared comparator's registration tag.
+The full-lane and pull-request shards may be served from the cache.
 The configured catalog owns the shard invocation flags; each public target owns tool activation through `with_tools_test` and the existing checkout runner.
 Before that configured run, the step "Declare the browser runtime inputs" builds `//tools/bazelci/cmd/runtime-inputs` itself, so a job without the remote cache (the nightly's, a fork's) runs it too, and writes `runtime-inputs browser <lane>`'s two identity assignments, of the job-supplied browser bytes, to `GITHUB_ENV`; `.bazelrc` forwards them into each test, on the configured run and on the by-name run alike.
 

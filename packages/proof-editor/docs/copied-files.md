@@ -316,6 +316,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 84. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
 
+85. `src/lib.ts` installs `copySelectionPlugin` from `./copy-selection`, the plugin that reads the browser selection before a read-only copy, right after `codeHighlightingPlugin`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

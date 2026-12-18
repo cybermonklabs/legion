@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
@@ -73,6 +72,11 @@ const (
 	// once the request is gone.
 	verifyForget = time.Hour
 
+	// verifyCaller is the caller kind of every call to GitHub the verify loop makes to answer its
+	// requests (githubrate.WithCaller), the verify requests' and the read requests' alike, which
+	// answer tags: the rate reading and the GitHub series on /metrics count them apart from the
+	// reconcile pass's own (githubreads.CIReconcile).
+	verifyCaller = "ci_verify"
 	// actionsSuiteQuiet is how long the verify loop still holds its answer after the newest change
 	// of a GitHub Actions check suite that has not completed and whose runs on the head all have
 	// (judgeSuites). It covers the moment between one job's end and GitHub's creation of the jobs
@@ -177,10 +181,10 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // has finished then reaches the record and the head settles; one GitHub still runs leaves the
 // record as it was, and the listener asks again later.
 //
-// The GitHub calls of a read request count under the CI reconcile's caller kind, ci_reconcile,
-// as the pass's own do, in the rate reading (githubrate). Each answer logs them on its own INFO
-// line, "ci verify read a held head from GitHub", with requests. The verify loop's answers to
-// verify requests count as other.
+// The GitHub calls of a read request count under the verify loop's caller kind, ci_verify, as its
+// answers to verify requests do, apart from the pass's own ci_reconcile, in the rate reading
+// (githubrate) and the GitHub series on /metrics. Each answer logs them on its own INFO line,
+// "ci verify read a held head from GitHub", with requests.
 //
 // A limit in force on the App's budget ends the pass with the requests it has not reached left in
 // place; a limit on one installation's budget costs that installation's heads alone. A head the
@@ -263,6 +267,7 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 // answer answers the verify requests (answerVerify) and then the read requests in turn (read),
 // until the pass's end or a limit on the App's budget.
 func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
+	ctx = githubrate.WithCaller(ctx, verifyCaller)
 	goOn := func() bool {
 		return ctx.Err() == nil && r.limited(ctx, githubapp.AppScope) == nil
 	}
@@ -769,15 +774,9 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 }
 
 // read answers one read request (Verify), and reports whether the pass goes on to the next: false
-// when a limit on the App's budget stopped it, or the pass ended.
-//
-// Its calls to GitHub count under the CI reconcile's caller kind (githubreads.CIReconcile), the
-// kind the pass's own calls count under: a read request stands in for the read of a held head the
-// open pull request listing made, so the rate reading's ci_reconcile count is what both cost. The
-// verify loop's answers to verify requests are left untagged and count as githubrate.Other, as
-// they did before read requests.
+// when a limit on the App's budget stopped it, or the pass ended. Its calls to GitHub count under
+// the verify loop's caller kind (verifyCaller), which answer tags, as a verify request's do.
 func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.CIReadRequest) bool {
-	ctx = githubrate.WithCaller(ctx, string(githubreads.CIReconcile))
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
 	failed, held := r.readFailed[key]

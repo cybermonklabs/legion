@@ -200,6 +200,10 @@ type Credential struct {
 	// run's commit, repository and check run, and its stored columns come from this one reading.
 	// Nil for every other credential.
 	CI *oauthwire.Run
+	// ServiceAccount is a Kubernetes projected service-account token verified by
+	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
+	// other credential, the deployment's shared agent token included.
+	ServiceAccount bool
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a
@@ -549,8 +553,18 @@ type Project struct {
 	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
 	// A project with no stored value reads priority_first. A reader treats an absent
 	// rank_order from an older release as priority_first.
-	RankOrder string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
-	CreatedAt time.Time `json:"created_at"`
+	RankOrder string `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
+	// RankRevision is the project's delivery-rank revision, which a change of its rank setting or
+	// its visibility advances; a project whose setting and visibility never changed is at 0. The
+	// project reads answer it, and project.created and project.updated carry it as their row.
+	RankRevision *int64    `json:"rank_revision,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p Project) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
 }
 
 // The two visibilities a project has (projects.visibility). Every full member sees a public
@@ -672,18 +686,27 @@ const (
 )
 
 // ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project and which change it
-// was, and nothing else: every reader of the project's events reads it - the event log, the live
-// socket's events view and the bus, credentials without the person scope included - so it carries
-// no email, group name or channel id. Who the change named, and the project's owner and visibility
-// as it left them, are the server's own record of the event (project_access_changes), which a
-// later slice's live resume is to read to tell whether the change moved what its caller sees. A
-// reader that needs the list reads it under the read rule of the route a later slice adds, and
-// every reader that resolved a viewer resolves again. It is owned by the project and never
-// notifies.
+// visibility, access list or Slack channels committed. It names the project, which change it was
+// and the project's delivery-rank revision, and nothing else: every reader of the project's events
+// reads it - the event log, the live socket's events view and the bus, credentials without the
+// person scope included - so it carries no email, group name or channel id. Who the change named,
+// and the project's owner and visibility as it left them, are the server's own record of the event
+// (project_access_changes), which a later slice's live resume is to read to tell whether the
+// change moved what its caller sees. A reader that needs the list reads it under the read rule of
+// the route a later slice adds, and every reader that resolved a viewer resolves again. It is
+// owned by the project and never notifies.
 type ProjectAccessEventPayload struct {
 	Project string `json:"project"`
 	Change  string `json:"change"`
+	// RankRevision is the project's delivery-rank revision after the change, which a change of
+	// its visibility advances.
+	RankRevision *int64 `json:"rank_revision,omitempty"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectAccessEventPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
 }
 
 // The Change of a ProjectAccessEventPayload.
@@ -985,6 +1008,9 @@ type Issue struct {
 	// kept for one release: compat-objects
 	DecisionsArtifactID string `json:"decisions_artifact_id"`
 	LastSeq             int    `json:"last_seq"`
+	// RankRevision advances only when a delivery-rank input of this issue changes. A read that
+	// does not load it leaves it out, so a reader compares sequences instead.
+	RankRevision *int64 `json:"rank_revision,omitempty"`
 }
 
 // Route statuses: whether an issue's route reaches a running session right now.
@@ -1091,6 +1117,7 @@ type IssueSummary struct {
 	UpdatedAt         time.Time     `json:"updated_at"`
 	ClosedAt          *time.Time    `json:"closed_at"`
 	LastSeq           int           `json:"last_seq"`
+	RankRevision      *int64        `json:"rank_revision,omitempty"`
 	PrimaryArtifactID string        `json:"primary_artifact_id"`
 	OpenAsks          int           `json:"open_asks"`
 	Progress          IssueProgress `json:"progress"`
@@ -2814,6 +2841,13 @@ func NewIssueEventPayload(issue Issue, changes ReferenceChanges) IssueEventPaylo
 // (events.Broker.QueueAppend) and no writer counts the events queued before its own.
 func (p IssueEventPayload) WithOwnerLastSeq(seq int) any {
 	p.LastSeq = seq
+	return p
+}
+
+// WithRankRevision records the rank revision from the issue row at event insertion, as the
+// issue's own rank_revision (Issue.RankRevision): the payload names it once.
+func (p IssueEventPayload) WithRankRevision(revision *int64) any {
+	p.Issue.RankRevision = revision
 	return p
 }
 

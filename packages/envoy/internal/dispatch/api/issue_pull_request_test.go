@@ -22,7 +22,7 @@ var issueReadKeysWithoutPullRequest = []string{
 	"claim", "closed_at", "comment_count", "components", "created_at", "created_by",
 	"decisions_artifact_id", "design_gates", "due_date", "external_links", "holder_state", "key", "labels",
 	"last_seen", "last_seq", "needs", "number", "open_asks", "parent", "plan_artifact_id",
-	"primary_artifact_id", "priority", "priority_from", "progress", "project", "rank",
+	"primary_artifact_id", "priority", "priority_from", "progress", "project", "rank", "rank_revision",
 	"referenced_by_count", "repo", "resolved_priority", "resolved_repo", "route", "route_holder",
 	"route_status", "route_status_reason", "status", "takeable_at", "title", "updated_at",
 	"verification_artifact_id",

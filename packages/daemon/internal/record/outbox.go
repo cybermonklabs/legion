@@ -2422,8 +2422,9 @@ type StateBoot stateevent.Boot
 func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 
 // StepRecord is one write of an issue's record of one step onto Dispatch (PUT
-// /api/v1/issues/{key}/steps/{id}): the start of the step, its end, or the report alone of a
-// completion that landed after that end (workflow's reportEndedStep). ID is the record's id, a
+// /api/v1/issues/{key}/steps/{id}): the start of the step, its end, the report alone of a
+// completion that landed after that end (workflow's reportEndedStep), or the answers a late count
+// gave after that end (workflow's CountLateFinal). ID is the record's id, a
 // uuid every write of one run of the step computes, and the row's issue column is the issue. Each
 // other field is a field of the route's body under the same name, but the commits (StartCommit and
 // EndCommit), which Dispatch takes on a route of their own.
@@ -2437,12 +2438,13 @@ func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 // ReturnedTo it is what tells "not known" apart from a value: a zero time would be a moment
 // Dispatch keeps for good, and ReturnedTo 0 is a return to the retro, whose place is 0.
 //
-// SetModel and Answers are written by the end of a step alone. SetModel is the model the step's
-// role was set to. Answers is each model that answered the step's agent, with its calls. A nil
-// Answers says the end does not know them, and a pointer to an empty list is a step with no call.
-// A pointer to a nil list is refused where it is queued (validateOutboxPayload).
+// SetModel and Answers are written by the end of a step, or by its late count where the end did
+// not know them because the final totals of a launch were not kept yet (LateCount). SetModel is
+// the model the step's role was set to. Answers is each model that answered the step's agent, with
+// its calls. A nil Answers says the write does not know them, and a pointer to an empty list is a
+// step with no call. A pointer to a nil list is refused where it is queued (validateOutboxPayload).
 //
-// Profile is written by the end of a step alone too, as Model is: the role profile the launch of
+// Profile is written by the end of a step alone, as Model is: the role profile the launch of
 // the step's agent ran (`legacy` or `rebuilt`), which that launch's claim_launches row names
 // (workflow.StepAgent), so `dispatch steps` reads which roles a run's agent was started on. Nil
 // where the end reads none, a launch of the release before the profile among them: the record

@@ -392,6 +392,34 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	})
 }
 
+// A hand-over can fail because a send was refused during reconnect, or because its pull
+// reconnected while the inbox drained. The latter can happen even after every NAK succeeded.
+func reconnectHandOverFailure(failure, sessionID string) bool {
+	drainReconnect := fmt.Sprintf("bus: the connection of the pull of consumer %q reconnected while its inbox subscription drained", "s-"+sessionID)
+	return strings.Contains(failure, reconnectingReason) || strings.Contains(failure, drainReconnect)
+}
+
+func TestReconnectHandOverFailureNamesItsCause(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_control"
+	for _, row := range []struct {
+		name, failure string
+		want          bool
+	}{
+		{"refused send", "bus: NATS is reconnecting", true},
+		{"reconnected drain", `bus: the connection of the pull of consumer "s-ses_control" reconnected while its inbox subscription drained, so the server may still deliver into it what is then not returned`, true},
+		{"another consumer", `bus: the connection of the pull of consumer "s-ses_other" reconnected while its inbox subscription drained`, false},
+		{"unrelated error", "bus: permission denied", false},
+		{"empty error", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := reconnectHandOverFailure(row.failure, sessionID); got != row.want {
+				t.Errorf("reconnectHandOverFailure(%q, %q) = %t, want %t", row.failure, sessionID, got, row.want)
+			}
+		})
+	}
+}
+
 // A session relay run through two NATS outages writes no line that holds nats.go's "outbound
 // buffer limit exceeded", and each send it makes in an outage that nats.go refuses names the
 // reconnect. The ack nats.go refused is not sent once the bus is back: the relay that takes the
@@ -409,7 +437,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 // The second outage stops the server and starts it again. A stopping server ends each pull
 // request it holds with "409 Server Shutdown" (nats-server v2.15.1 signalPullConsumers), so a
 // restart line the relay writes then names that; a restart line for a pull request nats.go
-// refused names the reconnect.
+// refused names the reconnect. A hand-over can also report a reconnect during the pull's drain.
 func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing.T) {
 	t.Parallel()
 	const (
@@ -489,8 +517,16 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		relays.setOwned(false)
 		testwait.Until(t, "the relay to log "+handOverFailed, func() (string, bool) {
 			logs := rig.harness.logs.String()[from:]
-			return logs, strings.Contains(logs, handOverFailed)
+			return logs, len(linesIn(logs, handOverFailed, map[string]any{"session_id": sessionID})) > 0
 		})
+		// This hand-over completed before restore, so it must report the refused NAK rather
+		// than merely a later reconnect during a different run's drain.
+		for _, record := range linesIn(rig.harness.logs.String()[from:], handOverFailed, map[string]any{"session_id": sessionID}) {
+			failure, _ := record["error"].(string)
+			if !strings.Contains(failure, reconnectingReason) {
+				t.Errorf("the hand-over while disconnected logged error %q, want it naming %q", failure, reconnectingReason)
+			}
+		}
 		proxy.Restore()
 		reconnected(t, from)
 		relays.setOwned(true)
@@ -528,40 +564,23 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		}
 	}
 	written := map[string]int{}
-	for _, record := range warnLinesNaming(logs[:pulledBefore], sessionID) {
-		message, _ := record["msg"].(string)
-		failure, _ := record["error"].(string)
-		if message == answerFailed || message == handOverFailed {
-			written[message]++
-			if !strings.Contains(failure, reconnectingReason) {
-				t.Errorf("the relay logged %q with error %q, want it naming %q", message, failure, reconnectingReason)
-			}
-		}
-	}
 	for _, record := range warnLinesNaming(logs, sessionID) {
 		message, _ := record["msg"].(string)
 		failure, _ := record["error"].(string)
-		if message == pullEnded && !strings.Contains(failure, reconnectingReason) && !strings.Contains(failure, serverShutdown) {
-			t.Errorf("the relay logged %q with error %q, want it naming %q or the server's %q", message, failure, reconnectingReason, serverShutdown)
-		}
-	}
-	// Check every answer failure in the second outage too. A hand-over there may also observe a
-	// reconnect across its inbox drain, but a failed return must still name the reconnect.
-	for _, record := range warnLinesNaming(logs[pulledBefore:], sessionID) {
-		message, _ := record["msg"].(string)
-		failure, _ := record["error"].(string)
-		if message == answerFailed {
+		switch {
+		case message == answerFailed:
 			written[message]++
 			if !strings.Contains(failure, reconnectingReason) {
 				t.Errorf("the relay logged %q with error %q, want it naming %q", message, failure, reconnectingReason)
 			}
-		}
-		if message == handOverFailed {
-			if strings.Contains(failure, "could not return") && !strings.Contains(failure, reconnectingReason) {
-				t.Errorf("the second outage's hand-over logged a failed return with error %q, want it naming %q", failure, reconnectingReason)
+		case message == handOverFailed:
+			written[message]++
+			if !reconnectHandOverFailure(failure, sessionID) {
+				t.Errorf("the relay logged %q with error %q, want a refused send or a reconnect during this consumer's drain", message, failure)
 			}
-			if !strings.Contains(failure, reconnectingReason) && !strings.Contains(failure, "reconnected while its inbox subscription drained") {
-				t.Errorf("the second outage's hand-over logged error %q, want the reconnect or the interrupted drain", failure)
+		case message == pullEnded:
+			if !strings.Contains(failure, reconnectingReason) && !strings.Contains(failure, serverShutdown) {
+				t.Errorf("the relay logged %q with error %q, want it naming %q or the server's %q", message, failure, reconnectingReason, serverShutdown)
 			}
 		}
 	}

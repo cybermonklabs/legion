@@ -112,9 +112,11 @@ func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
 }
 
 // loadProject reads the project row, every column model.Project carries but the open-ask count,
-// which only the project list reads. A project.updated event carries what this answers, so its
-// payload is the whole row a reader of the project list sees, and a stored list of gated steps is
-// read without the retired `decisions` step here as the list reads it (scanListedProject). An
+// which only the project list reads, and the rank revision, which a project event's append stamps
+// as it stores the event (events.Broker.QueueAppend) and which a read at a cut, where this runs
+// too, could read only outside the shadows. A project.updated event carries what this answers, so
+// its payload is the whole row a reader of the project list sees, and a stored list of gated steps
+// is read without the retired `decisions` step here as the list reads it (scanListedProject). An
 // unknown key is 404 PROJECT_NOT_FOUND (errProjectNotFound).
 func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.Project, error) {
 	var project model.Project

@@ -18,13 +18,20 @@ check and ShellCheck share one pooled command: the contract check runs only whil
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed.
 
-lint-fast queues its twenty-five commands the same way, in two groups.
-Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel:
+lint-fast pools its commands the same way, in two groups: twenty-six on a pull request, and
+twenty-five in a merge group and on the daily run, where the Gazelle diff is skipped.
+On a pull request, twenty-five are queued after checkout, Setup Bun, `bun install`, the bun.lock check and setup-bazel — the Gazelle diff among them, which a merge group and the daily run skip:
 the install gives them node_modules, the bun.lock check rewrites bun.lock, which
 check-playwright-version.sh and the tree-wide scans read, and setup-bazel puts bazel on the PATH.
-The first of them runs the image trigger check and then `bazel/test-inventory.sh`, the job's only
-Bazel command, and fails when either failed; the test inventory's bound, 2 minutes, is a `timeout`
-from its own start. The ignored-directories case reads tracked paths and `REPO.bazel` without Bazel.
+The first of them runs the image trigger check and then `bazel/test-inventory.sh`, both bazel query,
+and fails when either failed; the test inventory's bound, 2 minutes, is a `timeout` from its own
+start. The Gazelle diff is a second Bazel command, queued after setup-bazel and run on every pull
+request (`if: github.event_name == 'pull_request'`): `bazel run //:gazelle -- -mode=diff` executes
+an action, so on a pull request lint-fast reads and writes the remote cache, reusing the Gazelle
+binary's build rather than compiling it locally; setup-bazel takes the cache secrets only on a pull
+request, so a merge group, where `lint` runs the diff, starts no remote cache. The diff's bound, 4
+minutes, is a `timeout` from its own start. The ignored-directories case reads tracked paths and
+`REPO.bazel` without Bazel.
 gofmt is queued after setup-go, since it takes the PATH setup-go leaves.
 Its wait comes before "Keep the bun test reports", since the worker tar test runs in its pool.
 
@@ -55,14 +62,14 @@ Each job's time is its `completed_at` less its `started_at`.
 Over those 129, by nearest rank, the median is 11.2 minutes and the 90th percentile 13.3 minutes, and 71% took more than 10.
 
 With `lint` in the merge group only, a fault one of its checks finds fails a merge group and every pull request in it, and the group is built again.
-So the checks that end in seconds and read the checkout alone run in lint-fast, which has no `if:` of its own and runs on the pull request and in the merge group, and so do the image trigger check and the test inventory.
-Each check is in one of the two jobs, so a merge group runs each of them once.
+So the checks that end in seconds and read the checkout alone run in lint-fast, which has no `if:` of its own and runs on the pull request and in the merge group, and so do the image trigger check and the test inventory; the Gazelle diff runs in lint-fast on a pull request.
+Each check but the Gazelle diff is in one of the two jobs; the Gazelle diff runs in `lint` on a merge group and in `lint-fast` on a pull request, so a merge group still runs each check once.
 Two of them failed merge groups after the hold: the tree half of `.github/scripts/check-ci-images.sh` refused a Postgres image no row named (group 71, run 49239033676), and `.github/scripts/check-ci-tools.sh` refused release URLs no row named (group 72, run 49263173890).
 The image trigger check failed `lint` in merge-group runs 49038972667, 49142183603 and 49143973464, each time on a path the worker image reads that its trigger did not cover; it took 169 s at the median and 278 s at most in lint's pull-request runs of 2026-12-10, and the test inventory 10 s and 16 s.
 In the harness pool of 11 green pull-request runs of `lint` on 2026-12-10, each other command lint-fast ran took at most 25 seconds: the slowest were the image build inputs check (21 s at the median, 25 s at most), the names census (17 s, 18 s), the worker tar test (14 s, 15 s) and gofmt (7 s, 22 s).
 The whole-tree Biome check and the ignored-directories case also run in lint-fast; Biome took 50.8 s in pull-request job 152141103799, and the ignored-directories case took 0.077 s in group run 49411796916.
 
-These stay in `lint`: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the Gazelle diff and the other inventory cases, which load Bazel's graph and run go after the `go-notices` restore (107 s and 181 s for the inventory cases); the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); and the boundary step (179 s).
+These stay in `lint`: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the inventory cases, which load Bazel's graph and run go after the `go-notices` restore (181 s); the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); and the boundary step (179 s). The Gazelle diff runs in `lint` on a merge group and in `lint-fast` on a pull request.
 
 ## Why every buildx step skips the builder's teardown
 
@@ -108,8 +115,9 @@ It runs the check with every proxy and package index pointed at a closed port an
 
 ## The full-tree Gazelle check
 
-Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, in the merge group and the daily run; the `lint` job skips a pull request ([which checks run on a pull request](#which-checks-run-on-a-pull-request)).
-It does not filter packages by the changed paths and does not write into the checkout.
-A difference or a failed Gazelle command fails lint and therefore ci-ok.
+`lint` runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, in the merge group and on the daily run; its `if:` skips a pull request ([which checks run on a pull request](#which-checks-run-on-a-pull-request)).
+`lint-fast` runs the same diff on every pull request (`if: github.event_name == 'pull_request'`), so the drift a merge group used to find first fails a pull request's own run; lint-fast reads and writes the remote cache for it, reusing the Gazelle binary's build rather than compiling it locally, and takes the cache secrets only on a pull request.
+Neither filters packages by the changed paths, and neither writes into the checkout.
+A difference or a failed Gazelle command fails its job and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
-It runs in the pool, first in the command queued after the `go-notices` restore and before the inventory cases, with the caches ci-caches.yaml fills, and before the pool's wait.
+In `lint` it runs in the pool, first in the command queued after the `go-notices` restore and before the inventory cases; in `lint-fast` it runs in the pool as its own command, each before the pool's wait.

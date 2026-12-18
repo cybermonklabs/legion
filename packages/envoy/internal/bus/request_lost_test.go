@@ -1,10 +1,16 @@
 package bus
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,8 +18,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,10 +46,11 @@ func awaitRelaySent(t *testing.T, relay *testnats.UnansweredRelay, want int) {
 	}
 }
 
-// awaitFlushedSinceDrop waits until the server's answer to the flush behind the request relay
-// dropped is in the client's socket (testnats.UnansweredRelay.FlushedSinceDrop), so a cut made
-// after it finds the publish confirmed and the call waiting on its reply rather than on its flush,
-// which nats.go would fail at the cut on its own.
+// awaitFlushedSinceDrop waits until the server's answer to the first PING after the request relay
+// dropped is in the client's socket (testnats.UnansweredRelay.FlushedSinceDrop). A client without
+// WithSilentCutDetection keeps nats.go's two-minute PingInterval, past any row, so that PING is
+// the flush's, and a cut made after it finds the publish confirmed and the call waiting on its
+// reply rather than on its flush, which nats.go would fail at the cut on its own.
 func awaitFlushedSinceDrop(t *testing.T, relay *testnats.UnansweredRelay) {
 	t.Helper()
 	deadline := time.Now().Add(lostRequestWait)
@@ -594,15 +603,15 @@ func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound
 	}
 }
 
-// A read of a kept copy (Client.NextStoredMessage on the kept role lanes), the read the listener's
-// kept-role sweep walks the copies with (cmd/listener's walkKeptCopies), fails with
-// ErrRequestLostWithConnection at the reconnect when its connection is cut before the answer
-// comes, rather than waiting out its bound: the read goes through requestConfirmed, which waits
-// for the reply under a watch of the connection it went out on, since nats.go fails no request
-// whose connection drops. The relay drops the read's STREAM.MSG.GET but passes the flush behind
-// it, so the publish is confirmed and the read is waiting on its reply when the link is cut, as
-// the consumer call's row does: a cut before the flush's answer would fail the read on its own
-// (nats.go closes a flush its connection drops), with no watch to show.
+// A read of a kept lane fails with ErrRequestLostWithConnection at the reconnect when its
+// connection is cut before the answer comes, rather than waiting out its bound: the read goes
+// through requestConfirmed, which waits for the reply under a watch of the connection it went out
+// on, since nats.go fails no request whose connection drops. The lost read is the listener's head
+// read (LastStoredMessage); the read made again after the reconnect is the kept-role sweep's walk
+// (NextStoredMessage, cmd/listener's walkKeptCopies). The relay drops the read's STREAM.MSG.GET,
+// and the cut comes only once the read is in its connection-watched wait (replyWaitBegins), which
+// it enters after its publish's flush has answered: a cut before that answer fails the flush
+// itself, the case TestAStoredReadNamesAnInterruptedFlush covers.
 func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
 	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
@@ -623,20 +632,33 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *t
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
+	waiting := make(chan struct{}, 1)
+	replyWait := func() {
+		if relay.Sent() == 1 {
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+		}
+	}
+	client.replyWaitBegins.Store(&replyWait)
+	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 
 	relay.Arm(1)
 	readCtx, cancelRead := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancelRead()
 	answers := make(chan lostAnswer, 1)
 	go func() {
-		_, err := client.NextStoredMessage(readCtx, subject, stored.Sequence)
+		_, err := client.LastStoredMessage(readCtx, subject)
 		answers <- lostAnswer{err: err, at: time.Now()}
 	}()
-	awaitRelaySent(t, relay, 1)
-	awaitFlushedSinceDrop(t, relay)
+	testwait.Receive(t, "the read to enter its connection-watched wait for the reply", waiting)
 	reconnected := cutAndAwaitReconnect(t, relay, conn)
 
-	requireLostAtTheReconnect(t, "a read of a kept copy", answers, reconnected)
+	requireLostAtTheReconnect(t, "a read of a kept lane", answers, reconnected)
+	if sent := relay.Sent(); sent != 1 {
+		t.Fatalf("the lost read sent %d requests, want one: a request that may have reached the server is not sent again", sent)
+	}
 
 	// The read made again on the connection that came back is answered with the copy.
 	ctx, cancel := context.WithTimeout(context.Background(), lostRequestWait)
@@ -945,5 +967,324 @@ func TestARequestWithoutAdmissionKeepsItsWatchAcrossAReconnectBeforeSend(t *test
 	}
 	if ctx.Err() != nil || conn.Stats().Reconnects == before {
 		t.Fatalf("control: the caller ended (%v) or the pre-send reconnect never completed", ctx.Err())
+	}
+}
+
+// heldFlushClock holds flushWithin after nats.go has returned from FlushWithContext, but before
+// confirmFlushed can inspect its error. Only the first timeout armed after arm is held.
+type heldFlushClock struct {
+	clock.Clock
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *heldFlushClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	child, cancel := c.Clock.WithTimeout(ctx, d)
+	if !c.armed.CompareAndSwap(true, false) {
+		return child, cancel
+	}
+	return child, func() {
+		close(c.entered)
+		<-c.release
+		cancel()
+	}
+}
+
+func (c *heldFlushClock) unblock() {
+	c.once.Do(func() { close(c.release) })
+}
+
+type heldFlushLink struct {
+	client net.Conn
+	server net.Conn
+}
+
+// heldFlushRelay drops the selected request and holds its following PING on the same link. The
+// PING's arrival proves FlushWithContext registered its pending flush before the link is cut.
+// forward passes the selected request on instead of dropping it, so its reply can come before the
+// cut; refuse closes every link the client dials, so a reconnect cannot finish.
+type heldFlushRelay struct {
+	url      string
+	subject  string
+	armed    atomic.Bool
+	forward  atomic.Bool
+	refuse   atomic.Bool
+	sends    atomic.Int64
+	pending  chan heldFlushLink
+	stop     chan struct{}
+	stopOnce sync.Once
+}
+
+func startHeldFlushRelay(t *testing.T, target, subject string) *heldFlushRelay {
+	t.Helper()
+	server, err := url.Parse(target)
+	if err != nil || server.Host == "" {
+		t.Fatalf("parse NATS URL %q: %v", target, err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for held flush relay: %v", err)
+	}
+	relayed := *server
+	relayed.Host = listener.Addr().String()
+	r := &heldFlushRelay{
+		url:     relayed.String(),
+		subject: subject,
+		pending: make(chan heldFlushLink, 1),
+		stop:    make(chan struct{}),
+	}
+	t.Cleanup(func() {
+		r.stopOnce.Do(func() { close(r.stop) })
+		_ = listener.Close()
+	})
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if r.refuse.Load() {
+				_ = client.Close()
+				continue
+			}
+			upstream, err := net.Dial("tcp", server.Host)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			go r.relay(client, upstream)
+		}
+	}()
+	return r
+}
+
+func (r *heldFlushRelay) relay(client, server net.Conn) {
+	defer client.Close()
+	defer server.Close()
+	go func() {
+		_, _ = io.Copy(client, server)
+		_ = client.Close()
+	}()
+	reader := bufio.NewReader(client)
+	dropped := false
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		fields := strings.Fields(line)
+		var payload []byte
+		if len(fields) >= 3 && (fields[0] == "PUB" || fields[0] == "HPUB") {
+			size, err := strconv.Atoi(fields[len(fields)-1])
+			if err != nil {
+				return
+			}
+			payload = make([]byte, size+2)
+			if _, err := io.ReadFull(reader, payload); err != nil {
+				return
+			}
+			if r.armed.Load() && fields[1] == r.subject {
+				if r.sends.Add(1) == 1 {
+					dropped = true
+					if !r.forward.Load() {
+						continue
+					}
+				}
+			}
+		}
+		if dropped && strings.TrimSpace(line) == "PING" {
+			select {
+			case r.pending <- heldFlushLink{client: client, server: server}:
+			case <-r.stop:
+				return
+			}
+			<-r.stop
+			return
+		}
+		if _, err := io.WriteString(server, line); err != nil {
+			return
+		}
+		if len(payload) != 0 {
+			if _, err := server.Write(payload); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// A stored read and a core request both confirm their publish with a flush. A link cut that ends
+// that flush is named from the connection watch taken before the send (nameInterruptedFlush); an
+// explicit close, and a caller whose context ended, keep their own errors.
+func TestAStoredReadNamesAnInterruptedFlush(t *testing.T) {
+	t.Parallel()
+	interruptedFlushCases(t, false)
+}
+
+func TestACoreRequestNamesAnInterruptedFlush(t *testing.T) {
+	t.Parallel()
+	interruptedFlushCases(t, true)
+}
+
+// interruptedFlushRow is one way a request's confirming flush ends: the relay drops the request
+// (or, with reply, passes it on and lets its reply reach the inbox first) and holds the flush's
+// PING, then the row cuts the link (or, with close, closes the connection). With refuse the relay
+// closes every redial, so the connection still reconnects when the error is named; with cancel the
+// caller's context ends after the reconnect, before the error is named.
+type interruptedFlushRow struct {
+	name   string
+	reply  bool
+	refuse bool
+	close  bool
+	cancel bool
+}
+
+func interruptedFlushCases(t *testing.T, core bool) {
+	t.Helper()
+	const replyData = "held-flush-answer"
+	for _, row := range []interruptedFlushRow{
+		{name: "reconnected"},
+		{name: "queued reply, reconnected", reply: true},
+		{name: "still reconnecting", refuse: true},
+		{name: "queued reply, still reconnecting", reply: true, refuse: true},
+		{name: "explicit close", close: true},
+		{name: "context ended after the reconnect", cancel: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			owner, err := ConnectOwningStream([]string{uri})
+			if err != nil {
+				t.Fatalf("connect stream owner: %v", err)
+			}
+			t.Cleanup(owner.Close)
+			subject := storedMessageAPI
+			if core {
+				subject = "notifications.test.held-flush"
+			}
+			if row.reply {
+				if core {
+					_, err = owner.Connection().Subscribe(subject, func(msg *nats.Msg) {
+						_ = msg.Respond([]byte(replyData))
+					})
+					if err != nil {
+						t.Fatalf("subscribe the core responder: %v", err)
+					}
+					if err := owner.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+						t.Fatalf("flush the core responder: %v", err)
+					}
+				} else if _, err := owner.JS().Publish(KeptRoleSubject("held-flush"), []byte(replyData)); err != nil {
+					t.Fatalf("store the lane's reply: %v", err)
+				}
+			}
+			relay := startHeldFlushRelay(t, uri, subject)
+			gate := &heldFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
+			// Keep periodic PINGs out of this fixture: the first PING after its dropped PUB
+			// must be the confirming flush, not nats.go's keepalive.
+			client, err := Connect([]string{relay.url}, WithWindowClock(gate), WithPromptReconnect(),
+				WithStreamSubjectsRefresh(time.Hour), WithSilentCutDetection(), WithSilentCutPingInterval(time.Duration(1<<63-1)))
+			if err != nil {
+				t.Fatalf("connect through held flush relay: %v", err)
+			}
+			t.Cleanup(client.Close)
+			t.Cleanup(gate.unblock)
+			conn := client.Connection()
+			before := conn.Stats().Reconnects
+			incomingBefore := conn.Stats().InMsgs
+			subscriptionsBefore := conn.NumSubscriptions()
+			connected := conn.StatusChanged(nats.CONNECTED)
+			defer conn.RemoveStatusListener(connected)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			relay.forward.Store(row.reply)
+			relay.armed.Store(true)
+			gate.armed.Store(true)
+			type answer struct {
+				data string
+				err  error
+			}
+			answers := make(chan answer, 1)
+			go func() {
+				if core {
+					msg, err := client.RequestCore(ctx, subject, conn.NewInbox(), nil)
+					if err != nil {
+						answers <- answer{err: err}
+					} else {
+						answers <- answer{data: string(msg.Data)}
+					}
+				} else {
+					msg, err := client.LastStoredMessage(ctx, KeptRoleSubject("held-flush"))
+					answers <- answer{data: string(msg.Data), err: err}
+				}
+			}()
+			link := testwait.Receive(t, "the request's pending PING", relay.pending)
+			if row.reply {
+				if subscriptions := conn.NumSubscriptions(); subscriptions != subscriptionsBefore+1 {
+					t.Fatalf("the request connection has %d subscriptions, want exactly one more than its initial %d", subscriptions, subscriptionsBefore)
+				}
+				// The reply is the only message this connection can receive. Its read loop must
+				// finish enqueueing it before it processes EOF and reconnects after the cut.
+				testwait.Eventually(t, "the response to reach the request connection", func() bool {
+					return conn.Stats().InMsgs > incomingBefore
+				})
+			}
+			relay.refuse.Store(row.refuse)
+			if row.close {
+				conn.Close()
+			} else {
+				_ = link.client.Close()
+				_ = link.server.Close()
+			}
+			testwait.Receive(t, "the interrupted flush to return", gate.entered)
+			switch {
+			case row.close:
+			case row.refuse:
+				// nats.go counts a refused redial in Reconnects before its handshake fails, so the
+				// count is racy here; the status is the sound check, since no refused redial reaches
+				// CONNECTED.
+				if status := conn.Status(); status != nats.RECONNECTING {
+					t.Fatalf("with every redial refused the connection is %v, want RECONNECTING", status)
+				}
+			default:
+				testwait.Receive(t, "the same connection to reconnect", connected)
+				if client.Connection() != conn || conn.Stats().Reconnects <= before {
+					t.Fatal("the original connection did not reconnect in place")
+				}
+			}
+			if row.cancel {
+				cancel()
+			}
+			gate.unblock()
+			got := testwait.Receive(t, "the request to return", answers)
+			err = got.err
+			switch {
+			case row.reply:
+				if err != nil || got.data != replyData {
+					t.Fatalf("interrupted flush with a queued reply = %q, %v; want %q without error", got.data, err, replyData)
+				}
+			case row.close:
+				if !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrReconnecting) ||
+					errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, context.Canceled) {
+					t.Fatalf("flush on explicitly closed connection = %v; want nats.ErrConnectionClosed with neither name", err)
+				}
+			case row.cancel:
+				if !errors.Is(err, context.Canceled) || !errors.Is(err, nats.ErrConnectionClosed) ||
+					errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) {
+					t.Fatalf("interrupted flush whose caller ended = %v; want context.Canceled retaining nats.ErrConnectionClosed, with neither name", err)
+				}
+			case row.refuse:
+				if !errors.Is(err, ErrReconnecting) || !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrRequestLostWithConnection) {
+					t.Fatalf("interrupted flush while still reconnecting = %v; want ErrReconnecting retaining nats.ErrConnectionClosed", err)
+				}
+			default:
+				if !errors.Is(err, ErrRequestLostWithConnection) || !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrReconnecting) {
+					t.Fatalf("interrupted flush after reconnect = %v; want ErrRequestLostWithConnection retaining nats.ErrConnectionClosed", err)
+				}
+			}
+			if got := relay.sends.Load(); got != 1 {
+				t.Fatalf("the request was sent %d times; want exactly one, since it may have been sent", got)
+			}
+		})
 	}
 }

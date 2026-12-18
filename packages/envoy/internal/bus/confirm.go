@@ -28,6 +28,13 @@ var ErrPublishDenied = errors.New("NATS denied the publish")
 // did not acknowledge, from one that is not known to have reached the server at all.
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
 
+// publishFlushError marks an error returned by the confirming flush after PublishMsg accepted the
+// send. Its text and error chain stay the same; requests use the marker to distinguish that
+// ambiguous send from a publish refused before its flush.
+type publishFlushError struct{ error }
+
+func (e publishFlushError) Unwrap() error { return e.error }
+
 // ErrWindowEndedBeforePublish is also the error of a publish whose window had already ended when
 // publishConfirmed came to make it, its deadline spent or its context cancelled, so that nothing
 // was sent. Its text is no part of that error's, which stays the spent window's (errWindowElapsed)
@@ -120,7 +127,7 @@ func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject st
 		return errWindowElapsed(subject)
 	}
 	if err := c.flushWithin(ctx, conn, remaining); err != nil {
-		return fmt.Errorf("bus: flush publish to %q: %w", subject, err)
+		return publishFlushError{fmt.Errorf("bus: flush publish to %q: %w", subject, err)}
 	}
 	return confirmPublished(ctx, conn, subject, before)
 }

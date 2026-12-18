@@ -15,7 +15,11 @@ import (
 
 // ErrReconnecting is wrapped by the error of a send made while nats.go connects or reconnects the
 // connection the send would go on. Nothing of such a send was sent, and nothing of it is sent
-// later: the client keeps no reconnect buffer (connect.go, options).
+// later: the client keeps no reconnect buffer (connect.go, options). The exception is a request
+// whose error is named while nats.go reconnects after the request went out: one whose wait or
+// confirming flush the connection's drop ended (namedOn, connWatch.nameInterruptedFlush). nats.go
+// may have sent that request, so the caller cannot tell whether it reached the server; the request
+// is not sent again (sentNothingWhileDown).
 //
 // Two errors wrap it. A send that waited for the connection (ensureConnWithContext for a publish
 // or a request, Bounded for a bucket call a caller bounds by its deadline) and whose ctx ended

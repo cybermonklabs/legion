@@ -14,6 +14,7 @@ go_library(
 go_test(
     name = "githubrate_test",
     srcs = [
+        "counting_test.go",
         "githubrate_test.go",
         "native_test.go",
         "window_expiry_test.go",

@@ -778,10 +778,11 @@ func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T
 	}
 }
 
-// The verify loop's reads of the listener's read requests count under the CI reconcile's caller
-// kind, as the pass's own reads do, so the rate reading's ci_reconcile count is what the CI
-// reconcile costs. The control is the same read untagged, whose calls count as other.
-func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
+// The verify loop's reads of the listener's read requests count under the verify loop's caller
+// kind (verifyCaller), as its answers to verify requests do, apart from the pass's own reads
+// (ci_reconcile), so the rate reading and the GitHub series on /metrics say what the verify loop
+// costs. The control is the same read untagged, whose calls count as other.
+func TestReadRequestCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	// The counter judges each window by the reset the stand-in names, stamped from the stand-in's
@@ -799,9 +800,9 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
 	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[string(githubreads.CIReconcile)] != 2 || core[githubrate.Other] != 0 {
+	if core[verifyCaller] != 2 || core[githubrate.Other] != 0 {
 		t.Fatalf("the read request's calls counted %v, want its two reads (check runs, check suites) under %s and none under %s",
-			core, githubreads.CIReconcile, githubrate.Other)
+			core, verifyCaller, githubrate.Other)
 	}
 }
 
