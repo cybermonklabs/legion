@@ -15,7 +15,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { type Dirent, readdirSync, readFileSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
 import { entryChunkIn } from "./harness-processes";
@@ -61,7 +61,10 @@ const notLoaded = /\.(br|gz|map)$/;
 
 /** Reads the web dist at `dir`. A directory with no `index.html`, or whose `index.html` names no
  *  entry chunk, is refused by name: it is no dist a page comes from, and an empty list of lazy
- *  files read from it would pass for a build that loads nothing lazily. */
+ *  files read from it would pass for a build that loads nothing lazily. A file under `assets/` may
+ *  be a symbolic link to the file, as each is in a Bazel test's runfiles (the target's
+ *  `//packages/dispatch:web_dist` and its previous release): the link is read as the file it
+ *  names. */
 export function readDist(dir: string): Dist {
   const page = join(dir, "index.html");
   let html: Buffer;
@@ -85,8 +88,9 @@ export function readDist(dir: string): Dist {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   for (const file of listed) {
-    if (!file.isFile() || notLoaded.test(file.name)) continue;
+    if (notLoaded.test(file.name)) continue;
     const path = join(file.parentPath, file.name);
+    if (!(file.isFile() || (file.isSymbolicLink() && statSync(path).isFile()))) continue;
     const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
     files.set(`/assets/${relative(assets, path)}`, sha256);
   }

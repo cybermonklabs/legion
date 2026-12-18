@@ -84,8 +84,7 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 - go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs,
   and release-envoy-listener.yaml's build, docker and dispatch_grant jobs.
 - go-envoy-test: ci.yaml's test-x86_64 legs, for targets that run host Go, and its test-arm64 leg
-  whose part holds readme_guard; and the browser multiprocess job, which builds the previous
-  release's Dispatch server with cgo enabled.
+  whose part holds readme_guard.
 - go-envoy-infra: the release-envoy-infra build, and ci.yaml's test-x86_64 legs that need the infra
   module's host-Go provider build (host_pulumilive_test).
 
@@ -454,14 +453,15 @@ of an x64 machine.
 
 The two-build targets that build an earlier Dispatch build from git history use it beside this
 tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml, the browser
-cross-build and multiprocess targets of //packages/dispatch, and the two builders of
+cross-build targets of //packages/dispatch, and the two builders of
 //packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
 `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
 main's history, and the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`.
 The legs restore those entries; a target with no matching entry builds the requested commit and
 saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
-pull request and merge group reads. The cacheable two-build targets hold their releases as Bazel
-outputs (`//packages/envoy/scripts:dispatch_*_release`) and read none of these entries, so the base
+pull request and merge group reads. The cacheable two-build targets, and the browser multiprocess
+target //packages/dispatch:e2e_multiprocess, hold their releases as Bazel outputs
+(`//packages/envoy/scripts:dispatch_*_release`) and read none of these entries, so the base
 release and the keyed-write rollback build, which only those targets read, have no entry here.
 
 The deleted dispatch-two-builds job saved them in its run's own ref before the fill took over.

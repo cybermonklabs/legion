@@ -558,7 +558,7 @@ The script makes the namespace as the user who runs it, with util-linux's `unsha
 While `kernel.apparmor_restrict_unprivileged_userns` is 1, Ubuntu 24.04's AppArmor gives an unconfined program's new user namespace no capabilities, so the network namespace cannot be made; `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts that, and each CI job that builds or tests runs it and fails unless an unprivileged user namespace then works (`.github/actions/setup-bazel`).
 Where the host refuses one, the script and its target fail with `unshare`'s error; they never run the rows on the host's network.
 
-The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
+The two-builds rows take B's web dist alone, served by this tree's server, as `//packages/dispatch:e2e_multiprocess` gives them the previous release's, Bazel's build of the commit `packages/envoy/scripts/dispatch-build-pins.txt` pins as `PREVIOUS_RELEASE_COMMIT` (`//packages/envoy/scripts:dispatch_previous_release`, which `e2e/multiprocess-run.sh` reads from the target's runfiles):
 
 ```bash
 DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
@@ -572,7 +572,8 @@ A direction with no witness cannot show that the survivor answered the outgoing 
 `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.
 It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first with `build-dispatch-build.sh` until one qualifies.
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
-`DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
+`DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as `e2e/multiprocess-run.sh` sets it from the tool's last line; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
+Inside the Bazel target the tool can build nothing: a walk reads the release tags of the repository's history, which the target's copy of its files does not hold, so it fails by name; the target's pair, this tree's dashboard stamped `bazel` against a release, holds witnesses both ways and needs no walk.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
@@ -671,7 +672,7 @@ Bazel builds the web app and every Go program the profile runs: `//packages/disp
 It runs in a copy of the files it declares with the declared install (`bazel/bun/runner.sh`), builds the API documents and contracts' dist there first, and declares what its stacks run beside those programs (`_HOST_BROWSER_TOOLS` in `packages/dispatch/BUILD.bazel`): Playwright's Chromium as `playwright install chromium` lays it out, at the revisions this Playwright names (`bazel/chromium.bzl`), and the PostgreSQL 18 tree of `//bazel/postgres`, with pgvector and pg_textsearch, which its script, `e2e/verified-github-run.sh`, hands the harness as `DISPATCH_E2E_PG_BIN`.
 It then runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
 Each run writes its traces under the target's undeclared outputs (`test.outputs` beside its `test.log`).
-Run it on a remote build machine or in CI rather than a shared workstation, on Linux x86_64; it needs no install, contracts build, browser download or Postgres of the machine's, though Playwright runs on the machine's Node and Chromium loads the machine's system libraries and fonts, whose digests its repository records (`host-runtime.json`):
+Run it on a remote build machine or in CI rather than a shared workstation, on Linux x86_64; it needs no install, contracts build, browser download, Node or Postgres of the machine's (Playwright runs on the declared `node` tool), though Chromium loads the machine's system libraries and fonts, whose digests its repository records (`host-runtime.json`):
 
 ```bash
 bazel test //packages/dispatch:e2e_verified_github
@@ -1663,7 +1664,7 @@ of `twoProcessWitnessSpecs`).
 This project's argument is that nothing publishes its flaky rows.
 The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
 Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
-The multiprocess job uploads `e2e/test-results` of the checkout it ran in; the verified-github and multiprocess-witness jobs upload their target's test outputs (the `test.outputs` directory `bazel info bazel-testlogs` names), since those targets run in a copy of their declared files and write their traces there (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/..."`), which ci.yaml's legs also keep in their `bazel-bep-*` artifacts.
+The multiprocess, verified-github and multiprocess-witness jobs upload their target's test outputs (the `test.outputs` directory `bazel info bazel-testlogs` names), since those targets run in a copy of their declared files and write their traces there (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/..."`), which ci.yaml's legs also keep in their `bazel-bep-*` artifacts.
 With no retry each job stays what it has always been: a failed row fails it, the upload runs, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
 A blob leg for any of them would end the argument, and there is none.
 
