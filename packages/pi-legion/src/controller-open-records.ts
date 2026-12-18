@@ -38,12 +38,12 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * issues that held the label then. Each one's events after its `last_seq` at that time (`GET
  * /api/v1/issues/{key}/events?after=`) give each time the label came off since, whether the issue
  * holds it again now or not: an issue event whose labels lack `REQUEST_LABEL` while the issue held
- * it. Each such record's outcome is the last comment or message written while the issue held the
- * label, with its edits and deletes applied, and for the first one with none since the last read,
- * the last one written before that read (`?before=`). A label put on after the last read and taken
- * off before this one is in no list, so no re-read names that record. A task in a labelled issue's
- * plan is the controller's to read in that plan. Each of these reads exists, so the re-read needs
- * no change to Dispatch.
+ * it. Each such record's outcome is the last comment or message written while the label was on and
+ * after the last read, as it stood when the label came off; what was written before the last read
+ * is not read, so a first record with nothing written since says that its outcome was not read. A
+ * label put on after the last read and taken off before this one is in no list, so no re-read
+ * names that record. A task in a labelled issue's plan is the controller's to read in that plan.
+ * Each of these reads exists, so the re-read needs no change to Dispatch.
  *
  * The message is placed the way pi-envoy places people's answers (`withSessionAnswers`): it goes
  * after the request's last message and is recorded in the session (`REREAD_ENTRY`) with that
@@ -112,6 +112,9 @@ export type ClosedRecord =
       readonly closedAt: string;
       /** The issue's last message before its close, none, or why it could not be read. */
       readonly outcome: string | undefined | { readonly failed: string };
+      /** Where it held the label at the last read, why its events since then could not be read,
+       *  where they could not: a record it closed before its close is then unread. */
+      readonly history?: { readonly failed: string };
     }
   | {
       readonly kind: "label";
@@ -120,9 +123,11 @@ export type ClosedRecord =
       /** When the label came off, as the issue event that took it off gives it; undefined for an
        *  issue that no longer holds the label where no event read took it off. */
       readonly at: string | undefined;
-      /** The last comment or message written while the issue held the label (`labelRemovals`),
-       *  none, or why the issue's events could not be read. */
-      readonly outcome: string | undefined | { readonly failed: string };
+      /** The last comment or message written while the issue held the label and after the last
+       *  read, as it stood when the label came off (`labelRemovals`); `OUTCOME_UNREAD` where none
+       *  was and the label went on before the last read; none; or why the issue's events could not
+       *  be read. */
+      readonly outcome: string | undefined | typeof OUTCOME_UNREAD | { readonly failed: string };
     }
   | {
       readonly kind: "ask";
@@ -286,97 +291,73 @@ interface Written {
   body: string;
 }
 
-/** What event `event` does to the comments and messages `written` holds, oldest first: a create
- *  adds one, an edit changes its words and a delete removes it. `edits` keeps the edit or delete of
- *  an entry `written` does not hold, `null` for a delete, for an entry written before the events
- *  read. False where the event is of none of these kinds. */
-function applyWritten(
-  written: Written[],
-  edits: Map<string, string | null>,
-  type: string,
-  payload: Row | undefined
-): boolean {
-  const kind = /^(comment|message)\.(created|edited|deleted)$/.exec(type)?.[2];
-  if (kind === undefined) return false;
-  const id = text(payload?.id);
-  const body = text(payload?.body);
-  const index = written.findIndex((entry) => entry.id === id);
-  if (kind === "created" && body.trim() !== "") written.push({ id, body });
-  else if (kind === "edited" && index >= 0) written[index].body = body;
-  else if (kind === "deleted" && index >= 0) written.splice(index, 1);
-  else if (kind !== "created") edits.set(id, kind === "edited" ? body : null);
-  return true;
+/** Whether `event` is an issue event whose labels lack `REQUEST_LABEL`: undefined for an event
+ *  that carries no labels. */
+function lacksLabel(event: Row): boolean | undefined {
+  const labels = row(event.payload)?.labels;
+  if (!text(event.type).startsWith("issue.") || !Array.isArray(labels)) return undefined;
+  return !labels.includes(REQUEST_LABEL);
 }
 
-/** The last comment or message issue `key` holds from before event `before`, written while it
- *  held the label: its events read newest first, one page, back to the first issue event whose
- *  labels lack `REQUEST_LABEL`, with each later edit or delete in `edits` applied. */
-async function outcomeBefore(
-  client: RecordsClient,
-  key: string,
-  before: number,
-  edits: ReadonlyMap<string, string | null>
-): Promise<string | undefined> {
-  const path = `/api/v1/issues/${encodeURIComponent(key)}/events?before=${before}&limit=${EVENT_PAGE}`;
-  for (const event of rowsOf(await readJSON(client, path), path)) {
-    const type = text(event.type);
-    const payload = row(event.payload);
-    const labels = payload?.labels;
-    if (type.startsWith("issue.") && Array.isArray(labels) && !labels.includes(REQUEST_LABEL)) {
-      return undefined;
-    }
-    if (type !== "comment.created" && type !== "message.created") continue;
-    const id = text(payload?.id);
-    const body = edits.has(id) ? edits.get(id) : text(payload?.body);
-    if (body != null && body.trim() !== "") return body;
-  }
-  return undefined;
-}
+/** A label record whose outcome no read event holds: nothing was posted on the issue between the
+ *  last read and the label's removal, and what was posted before the last read is not read. */
+export const OUTCOME_UNREAD = { unread: true } as const;
 
-/** Each time the label came off issue `key` after event `after`, when the issue held it: its
- *  events read page by page, each issue event whose labels lack `REQUEST_LABEL` while the issue
- *  held it one removal, and an event whose labels hold it again the start of the next record. Its
- *  outcome is the last comment or message written while the issue held the label, as its newest
- *  edit gives it; for the first removal with none after `after`, the last one written before it
- *  (`outcomeBefore`). */
+/** Each time the label came off issue `key` after event `after`, when the issue held the label at
+ *  `after`: its events after `after` read page by page, an issue event whose labels lack
+ *  `REQUEST_LABEL` while the issue held it one removal, and one whose labels hold it again the
+ *  start of the next record. A record's outcome is the last comment or message written while the
+ *  label was on and after `after`, as it stood at the removal; where none was, `OUTCOME_UNREAD` for
+ *  the first record, whose label went on before `after`, and none for a later one. */
 async function labelRemovals(
   client: RecordsClient,
   key: string,
   after: number
-): Promise<{ readonly at: string; readonly outcome: string | undefined }[]> {
-  const removals: { at: string; outcome: string | undefined }[] = [];
-  const edits = new Map<string, string | null>();
+): Promise<
+  { readonly at: string; readonly outcome: string | undefined | typeof OUTCOME_UNREAD }[]
+> {
+  const removals: {
+    readonly at: string;
+    readonly outcome: string | undefined | typeof OUTCOME_UNREAD;
+  }[] = [];
   let written: Written[] = [];
   let held = true;
   for (let from = after; ; ) {
     const path = `/api/v1/issues/${encodeURIComponent(key)}/events?after=${from}&limit=${EVENT_PAGE}`;
     const events = rowsOf(await readJSON(client, path), path);
     for (const event of events) {
-      const type = text(event.type);
       const payload = row(event.payload);
-      if (applyWritten(written, edits, type, payload)) continue;
-      const labels = payload?.labels;
-      if (!type.startsWith("issue.") || !Array.isArray(labels)) continue;
-      const holds = labels.includes(REQUEST_LABEL);
-      if (held && !holds) {
-        removals.push({ at: text(event.created_at), outcome: written.at(-1)?.body });
+      const kind = /^(comment|message)\.(created|edited|deleted)$/.exec(text(event.type))?.[2];
+      if (kind !== undefined) {
+        const id = text(payload?.id);
+        const body = text(payload?.body);
+        const index = written.findIndex((entry) => entry.id === id);
+        if (kind === "created" && held && body.trim() !== "") written.push({ id, body });
+        else if (kind === "edited" && index >= 0) written[index].body = body;
+        else if (kind === "deleted" && index >= 0) written.splice(index, 1);
+        continue;
       }
-      if (held !== holds) written = [];
-      held = holds;
+      const lacks = lacksLabel(event);
+      if (lacks === undefined) continue;
+      if (held && lacks) {
+        const outcome = written.at(-1)?.body;
+        removals.push({
+          at: text(event.created_at),
+          outcome:
+            outcome !== undefined
+              ? summary(outcome)
+              : removals.length === 0
+                ? OUTCOME_UNREAD
+                : undefined,
+        });
+      }
+      // A removal fixes the record's outcome, and a later edit of what it held changes nothing.
+      if (held === lacks) written = [];
+      held = !lacks;
     }
     const last = events.at(-1)?.seq;
-    if (events.length >= EVENT_PAGE && Number.isSafeInteger(last)) {
-      from = last as number;
-      continue;
-    }
-    const first = removals[0];
-    if (first !== undefined && first.outcome === undefined) {
-      first.outcome = await outcomeBefore(client, key, after + 1, edits);
-    }
-    return removals.map(({ at, outcome }) => ({
-      at,
-      outcome: outcome === undefined ? undefined : summary(outcome),
-    }));
+    if (events.length < EVENT_PAGE || !Number.isSafeInteger(last)) return removals;
+    from = last as number;
   }
 }
 
@@ -447,9 +428,9 @@ async function readRecords(
   for (const { key, title, removals } of histories) {
     const unlabelled = !openNow.has(key) && !closedNow.has(key);
     if (failedRead(removals)) {
-      if (unlabelled)
+      if (unlabelled) {
         labelRecords.push({ kind: "label", key, title, at: undefined, outcome: removals });
-      else if (openNow.has(key)) unreadHistory.set(key, removals);
+      } else unreadHistory.set(key, removals);
       continue;
     }
     for (const removal of removals) labelRecords.push({ kind: "label", key, title, ...removal });
@@ -458,7 +439,13 @@ async function readRecords(
     }
   }
   const open: OpenRecord[] = [];
-  const closed: ClosedRecord[] = [...closedIssueRecords, ...labelRecords];
+  const closed: ClosedRecord[] = [
+    ...closedIssueRecords.map((record) => {
+      const history = record.kind === "issue" ? unreadHistory.get(record.key) : undefined;
+      return history === undefined ? record : { ...record, history };
+    }),
+    ...labelRecords,
+  ];
   for (const { record, asks } of opened) {
     const history = unreadHistory.get(record.key);
     const withHistory = history === undefined ? record : { ...record, history };
@@ -539,18 +526,25 @@ function closedLine(record: ClosedRecord): string {
     if (record.at === undefined) {
       return `${taken}, and no event of the issue since the last read shows when. ${read}`;
     }
+    if (record.outcome === OUTCOME_UNREAD) {
+      return `${taken} at ${record.at}. Its outcome was not read: nothing was posted on it between the last read and then. ${read}`;
+    }
     if (record.outcome === undefined) {
-      return `${taken} at ${record.at}. The issue holds no comment or message from after the last read and before then.`;
+      return `${taken} at ${record.at}. The issue holds no comment or message from while the label was on.`;
     }
     return `${taken} at ${record.at}. Outcome: ${record.outcome}`;
   }
   const head = `- dispatch://${record.key} · ${record.title}: closed at ${record.closedAt}.`;
+  const history =
+    record.history === undefined
+      ? ""
+      : ` Its events since the last read could not be read, so a record it closed before then may be missing here: ${record.history.failed}.`;
   if (record.outcome === undefined)
-    return `${head} The issue holds no message from before its close.`;
+    return `${head} The issue holds no message from before its close.${history}`;
   if (failedRead(record.outcome)) {
-    return `${head} Its outcome could not be read: ${record.outcome.failed}. ${read}`;
+    return `${head} Its outcome could not be read: ${record.outcome.failed}.${history} ${read}`;
   }
-  return `${head} Outcome: ${record.outcome}`;
+  return `${head} Outcome: ${record.outcome}${history}`;
 }
 
 /**
