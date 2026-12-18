@@ -10,8 +10,9 @@ body: |-
   push deleting a branch there, whose zero commit is 64 zeros, is read as a deletion. Migrations
   `20261217191408` to `20261217191411` widen the checks of `check_results`, `spec_check_results`,
   `deploys` and `spec_check_run_reads` to 40 or 64 digits, one table each; the one rule is the
-  package `commitid`. The conflict worker, whose clones are SHA-1 repositories, refuses a SHA-256
-  repository's commit at once, naming why, and so does the forward-merge read.
+  package `commitid`. The merge window's conflict worker makes its clone of a repository in the
+  object format its commits are named in, so it answers a SHA-256 repository's questions, and the
+  forward-merge read and the merge bot's acceptance carry send it either length.
 time: 2026-12-17T19:41:03Z
 custom:
   Issue: INFRA-9171

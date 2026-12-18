@@ -5,27 +5,27 @@ import (
 	"testing"
 )
 
-// TestTheWorkerReadsSHA1CommitsAlone: the worker's clones are SHA-1 repositories, which cannot
-// fetch a SHA-256 repository's commit, so it takes a 40-digit commit and refuses a 64-digit one,
-// naming the field and why, before any clone or fetch; any other length and upper case it refuses
-// too. ReadsCommit answers the same, for a caller that takes either form.
-func TestTheWorkerReadsSHA1CommitsAlone(t *testing.T) {
+// TestTheWorkerTakesACommitOfEitherObjectForm: a question names its commits in its repository's
+// object format, 40 hex digits in a SHA-1 repository and 64 in a SHA-256 one, and the worker takes
+// either, reading the clone's format off the first whole commit id it fetches (objectFormatOf);
+// any other length, and upper case, it refuses naming the field.
+func TestTheWorkerTakesACommitOfEitherObjectForm(t *testing.T) {
 	t.Parallel()
-	for sha, want := range map[string]bool{
-		strings.Repeat("ab", 20): true,
-		strings.Repeat("c7", 32): false,
-		strings.Repeat("a", 63):  false,
-		strings.Repeat("AB", 20): false,
+	for sha, format := range map[string]string{
+		strings.Repeat("ab", 20): "sha1",
+		strings.Repeat("c7", 32): "sha256",
+		strings.Repeat("a", 63):  "",
+		strings.Repeat("C7", 32): "",
 	} {
 		got, err := parseCommit("base", sha)
-		if want && (err != nil || got != sha) {
+		if format != "" && (err != nil || got != sha) {
 			t.Errorf("parseCommit(%q) = %q, %v; want it taken", sha, got, err)
 		}
-		if !want && (err == nil || !strings.Contains(err.Error(), "base") || !strings.Contains(err.Error(), "SHA-1")) {
-			t.Errorf("parseCommit(%q) = %q, %v; want a refusal naming base and the SHA-1 clones", sha, got, err)
+		if format == "" && (err == nil || !strings.Contains(err.Error(), "base")) {
+			t.Errorf("parseCommit(%q) = %q, %v; want a refusal naming base", sha, got, err)
 		}
-		if ReadsCommit(sha) != want {
-			t.Errorf("ReadsCommit(%q) = %v, want %v", sha, !want, want)
+		if objectFormatOf(sha) != format {
+			t.Errorf("objectFormatOf(%q) = %q, want %q", sha, objectFormatOf(sha), format)
 		}
 	}
 }

@@ -238,7 +238,7 @@ func TestCommitsErrors(t *testing.T) {
 			args: func(outPath string) []string {
 				return []string{"commits", "--questions", badSHAPath, "--out", outPath}
 			},
-			wantSub: "not a whole SHA-1 commit id",
+			wantSub: "not a whole commit id",
 		},
 	}
 

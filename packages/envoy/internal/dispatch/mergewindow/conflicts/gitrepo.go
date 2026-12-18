@@ -143,6 +143,32 @@ type repository struct {
 	gitStats         map[string]GitCommandStats
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
+	// format is the object format of the repository's commits, sha1 or sha256, as the first whole
+	// commit id a fetch names spells it (objectFormatOf); nil until then. Its clone and every
+	// comparison repository are made in it, since git fetches into no repository of another format.
+	format atomic.Pointer[string]
+}
+
+// objectFormat is the object format the repository's clone and comparisons are made in: the one
+// its fetches named, else sha1.
+func (r *repository) objectFormat() string {
+	if format := r.format.Load(); format != nil {
+		return *format
+	}
+	return "sha1"
+}
+
+// objectFormatOf is the object format a whole commit id is spelled in: sha256 for 64 hex digits,
+// sha1 for 40, and "" for anything else (shaRule).
+func objectFormatOf(sha string) string {
+	switch {
+	case !shaRule.MatchString(sha):
+		return ""
+	case len(sha) == 64:
+		return "sha256"
+	default:
+		return "sha1"
+	}
 }
 
 // remergeVerdict distinguishes a conflict from an edit to a merge whose parents merge cleanly.
@@ -409,6 +435,14 @@ func (r *repository) recordHaveCommit(sha string) {
 func (r *repository) fetchMissing(ctx context.Context, token string, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
+	if r.format.Load() == nil {
+		for _, sha := range shas {
+			if format := objectFormatOf(sha); format != "" {
+				r.format.Store(&format)
+				break
+			}
+		}
+	}
 	if err := r.create(ctx); err != nil {
 		return false, err
 	}
@@ -1417,9 +1451,10 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 	return false, err
 }
 
-// initBare makes the runner's directory an empty bare repository.
+// initBare makes the runner's directory an empty bare repository in its repository's object
+// format (repository.objectFormat).
 func (g *gitRunner) initBare(ctx context.Context) error {
-	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--", g.dir)
+	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+g.repo.objectFormat(), "--", g.dir)
 	return err
 }
 

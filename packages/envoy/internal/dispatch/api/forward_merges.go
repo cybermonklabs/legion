@@ -48,10 +48,6 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "base must name a branch and from and to must each name a commit of "+commitid.Words)
 		return
 	}
-	if !conflicts.ReadsCommit(query.From) || !conflicts.ReadsCommit(query.To) {
-		writeError(w, r, apicode.InvalidQuery, "from and to name a SHA-256 repository's commits, which the conflict worker cannot read: its clones are SHA-1 repositories, so it reads commits of 40 lowercase hex characters alone")
-		return
-	}
 	answer := forwardMergesResponse{From: query.From, To: query.To}
 	// No credential, including one a far side repeats in an error, enters the response.
 	var token string

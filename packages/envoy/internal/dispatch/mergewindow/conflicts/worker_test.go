@@ -147,6 +147,30 @@ func TestWorkerAcceptsManagedUserRepository(t *testing.T) {
 	}
 }
 
+// The worker answers the questions of a repository whose objects GitHub names in SHA-256, whose
+// commits are 64 hex digits, as it answers a SHA-1 repository's: its clone takes the origin's
+// format, a conflicting head is a conflict and a clean one is clean.
+func TestWorkerAnswersARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			o := mergewindowtest.NewOriginFormat(t, format)
+			server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
+			defer server.Close()
+			client := conflicts.NewClient(server.URL, server.Client())
+			r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+				{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, {Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.Answers) != 2 || r.Answers[0].Verdict != "conflict" || r.Answers[1].Verdict != "clean" {
+				t.Fatalf("answers %+v, want a conflict and a clean head", r.Answers)
+			}
+		})
+	}
+}
+
 func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
