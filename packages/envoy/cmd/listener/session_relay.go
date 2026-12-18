@@ -2038,6 +2038,14 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
 	run.lockedAt, run.sentFrame = m.clk().Now(), false
+	// A create of the session's consumer in flight (consumerCreate) is the one create the session
+	// gets: this restart would find no consumer, or create one beside it at a start a restart left
+	// pending. The relay pauses, and the create's landing starts it (sessionDelivery.land).
+	if m.delivery.inFlight(sessionID) != nil {
+		unlock()
+		m.logger.Info("session relay paused: the session's consumer create is in flight; its landing starts the relay", slog.String("session_id", sessionID))
+		return bus.SessionConsumerStart{}, nil, relayEnded
+	}
 	at := m.delivery.mark()
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
