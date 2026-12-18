@@ -2451,6 +2451,11 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	retired.Budgets.Deaths = 0
 	// So does the mark of a task sent again (EndedWork.SentAgain): the task it names is gone.
 	retired.EndedWork.SentAgain = ""
+	// Plant, scratch only: hold the write that retires an implementing task and stops serving a
+	// retro (zz_plant_retro_return_test.go).
+	if PlantRetireDelay > 0 && p.Phase == phase.Implementing && retired.ServingRetroRun != m.stored().ServingRetroRun {
+		time.Sleep(PlantRetireDelay)
+	}
 	err := m.writeClaim(ctx, func(ctx context.Context) error {
 		return m.deps.Store.RetireDelivery(ctx, retired, p.ID)
 	})
@@ -4090,3 +4095,7 @@ func (m *Machine) untellInFlight() bool {
 	}
 	return m.moveTelling(m.claim.Pending.ID, "")
 }
+
+// PlantRetireDelay is a control plant, on a scratch branch only: how long retirePendingWithCompletion
+// holds the claim write that retires an implementing task and stops serving a retro.
+var PlantRetireDelay time.Duration
