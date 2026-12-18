@@ -3,8 +3,8 @@
 -- The typed history of the projects shadow (dispatch://INFRA-7377, R4): one row for each event
 -- that asof's projectsShadow reads, which it reads in place of the events' payloads. Migration
 -- 20261214100105's trigger on events writes the row of each event appended from its commit on, in
--- the event's own transaction, and 20261214100205's fill writes the rows of the events stored
--- before it.
+-- the event's own transaction, and the background fill store.FillHistory writes the rows of the
+-- events stored before it, with its progress row in 20261218191514.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is a column of its own because the shadow
 --       answers it (last_seq) and orders a project's settings by it.

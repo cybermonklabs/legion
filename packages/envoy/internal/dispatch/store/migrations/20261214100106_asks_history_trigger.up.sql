@@ -6,7 +6,7 @@
 -- appends the same events through its own Append, which writes no history row. On events rather
 -- than on asks, because the row is an event's (its id, its seq, its created_at), and a reply in an
 -- ask's thread writes no asks row. The events stored before this migration commits are
--- 20261214100206's fill.
+-- the background fill's (store.FillHistory, its progress row in 20261218191515).
 --
 -- The selection rule, which the fill writes word for word: the when list is the seven ask state
 -- types, which the ask's state and its hand-back read, and the two types that create a comment,

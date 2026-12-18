@@ -4640,6 +4640,16 @@ A process reads the record at its first such listing, again at most once a secon
 The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its function, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
 
+Migrations `20261214100001` to `20261214100012` create the twelve typed histories that reads at a cut take (`internal/dispatch/store/README.md`, the typed histories), `20261214100101` to `20261214100112` the trigger on `events` that writes each history's row in the transaction of each event appended from then on, and `20261218191510` to `20261218191521` each history's progress row, `<entity>_history_fill`, with its `migration_xid`, its `end_id`, the newest `id` of `events`, and `done`, true only where `events` holds no row.
+No migration copies an event: the rows of the events stored before each trigger are written by the history fills, which every process runs in the background from boot (`store.RunHistoryFills`), with no lease, as the fills of `priority_members` and `issue_resolved` run, and the boot waits for none of them.
+They run one at a time, in the order of their migrations.
+Each waits for every write transaction older than its `migration_xid`, then walks `events` by `id` up to `end_id` in ranges of at most 10,000 ids, each one short transaction that takes the fill's progress row `for update skip locked`, writes the range's rows under a 30 s statement timeout and moves the cursor.
+A process that finds the row held rests rather than waits, and no range starts before the row's `rest_until`, which each range sets to its end plus its own time.
+A range whose write fails halves, down to one `id`, which the fill logs at ERROR and records in `passed_id` while it stays owed, and the next fill runs.
+Each fill logs `dispatch: the <entity> history fill began`, `… is filling` every 30 s and `… finished`, and, where it has to, `… is waiting for transactions older than the migration` or `… has nothing to do: every event stored before its trigger has its row`.
+Until a process reads an entity's fill done (`store.RunHistoryGate`, at boot and every 30 s), its reads at a cut keep that entity's payload derivation; the process that records a fill done reads the history at once.
+A rollback to the release before leaves the histories, their triggers and the progress rows in place: that release reads no history, its writes still fire the triggers, and a fill it cut short resumes from its cursor once this release boots again.
+
 Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`, `timestamptz not null default now()`: when the merge window's evaluator began reading each repository.
 The first write that inserts a repository's row stores the pass's watched time, whether it is the pending upsert, `recordMintRetry`, or `beginGiveWayMint`.
 No later write moves `watched_at`; every replica counts a never-read repository's 15 minutes from that first stored time and names it in the give-way's title.

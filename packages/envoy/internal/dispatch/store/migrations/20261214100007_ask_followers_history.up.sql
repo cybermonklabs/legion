@@ -3,8 +3,8 @@
 -- The typed history of the ask_followers shadow (dispatch://INFRA-7377, R4): one row for each
 -- event that asof's askFollowersShadow reads, which it reads in place of the events' payloads.
 -- Migration 20261214100107's trigger on events writes the row of each event appended from its
--- commit on, in the event's own transaction, and 20261214100207's fill writes the rows of the
--- events stored before it.
+-- commit on, in the event's own transaction, and the background fill store.FillHistory writes the
+-- rows of the events stored before it, with its progress row in 20261218191516.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut, which a follow's since is) and type. The shadow orders a
 --       session's follows and unfollows by event_id.

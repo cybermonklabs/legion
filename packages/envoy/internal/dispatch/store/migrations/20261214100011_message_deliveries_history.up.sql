@@ -3,8 +3,9 @@
 -- The typed history of the message_deliveries shadow (dispatch://INFRA-7377, R4): one row for each
 -- receipt (message.delivery) that asof's messageDeliveriesShadow reads, which it reads in place of
 -- the events' payloads. Migration 20261214100111's trigger on events writes the row of each event
--- appended from its commit on, in the event's own transaction, and 20261214100211's fill writes the
--- rows of the events stored before it.
+-- appended from its commit on, in the event's own transaction, and the background fill
+-- store.FillHistory writes the rows of the events stored before it, with its progress row in
+-- 20261218191520.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is the event's own seq, which the
 --       shadow reads: a direct message's receipt is an event of no owner, seq 0.

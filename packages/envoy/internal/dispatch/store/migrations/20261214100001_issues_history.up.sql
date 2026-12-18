@@ -3,7 +3,8 @@
 -- The typed history of the issues shadow: one row for each event of an issue, which asof's
 -- issuesShadow reads in place of the events' payloads. Migration 20261214100101's trigger on
 -- events writes the row of each event appended from its commit on, in the event's own
--- transaction, and 20261214100201's fill writes the rows of the events stored before it.
+-- transaction, and the background fill store.FillHistory writes the rows of the events stored
+-- before it, with its progress row in 20261218191510.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is a column of its own because the shadow
 --       orders an issue's events by it and answers it (last_seq).

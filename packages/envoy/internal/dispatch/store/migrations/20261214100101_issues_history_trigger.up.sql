@@ -4,7 +4,7 @@
 -- event's own transaction. A trigger rather than a write in events.Broker.Append, because the
 -- release before still serves while this one starts, and it appends the same events through its
 -- own Append, which writes no history row. The events stored before this migration commits are
--- 20261214100201's fill.
+-- the background fill's (store.FillHistory, its progress row in 20261218191510).
 --
 -- The selection rule, which the fill writes word for word: the when list is every type of
 -- contracts.DispatchEventTypes, because the shadow's updated_at and last_seq read each event of

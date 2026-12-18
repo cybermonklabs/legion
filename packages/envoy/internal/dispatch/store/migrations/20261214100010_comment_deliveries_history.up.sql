@@ -5,7 +5,8 @@
 -- the receipts that date an attempt (comment.delivery) and the creating events of the replies that
 -- answer one (comment.created, comment.answered). Migration 20261214100110's trigger on events
 -- writes the row of each event appended from its commit on, in the event's own transaction, and
--- 20261214100210's fill writes the rows of the events stored before it.
+-- the background fill store.FillHistory writes the rows of the events stored before it, with its
+-- progress row in 20261218191519.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is the event's own seq, kept beside the
 --       id the shadow orders by.

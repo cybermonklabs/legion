@@ -32,6 +32,14 @@ func (startup *startupState) startStoreLoops() {
 	// 30 s until all are done; until an entity's is, its reads at a cut keep its payload
 	// derivation (store.RunHistoryGate, asof.WithCutDecorator).
 	go store.RunHistoryGate(ctx, database, startup.histories)
+	// The typed histories' fills (migrations 20261218191510 to 20261218191521 hold their progress
+	// rows) write the rows of the events stored before each history's trigger, once, in the
+	// background on the shared pool with no lease, as priority_members' fill does: each range is a
+	// short transaction that takes its fill's progress row with skip locked, so processes booting
+	// together take turns rather than wait, work on one fill at a time in the order of the
+	// migrations, and stop once every row reads done. The boot waits for none of it, and a fill this
+	// process records done reaches the gate above at once (store.RunHistoryFills).
+	go store.RunHistoryFills(ctx, database, startup.histories)
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place

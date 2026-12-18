@@ -171,8 +171,9 @@ A table that a read at a cut reads with no shadow is in `asof.MachineryTables`, 
 The shadows of `issues`, `issue_links`, `issue_external_links`, `issue_components`, `projects`, `asks`, `ask_followers`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts` each read the table of the same name with `_history` after it (`issues_history` and so on).
 A history row stands for one event that the shadow reads: the event's `id` (`event_id`, the table's one unique key), its `seq` (`event_seq`), `created_at` and `type` (`kind`), the owner columns the shadow reads the event by, and the payload's fields that the shadow reads, as typed columns.
 No history table has a foreign key.
-An entity's three migrations end in its place in the list above, `01` for `issues` to `12` for `artifacts`:
-`202612141000<nn>` creates the table and its indexes, `202612141001<nn>` creates the capture function `<table>_history_capture` and a trigger of that name on `events`, and `202612141002<nn>` fills the rows of the events written before the trigger.
+An entity's history migrations end in its place in the list above, `01` for `issues` to `12` for `artifacts`:
+`202612141000<nn>` creates the table and its indexes, and `202612141001<nn>` creates the capture function `<table>_history_capture` and a trigger of that name on `events`.
+`20261218191510` to `20261218191521`, in the same order, create the progress rows of the fills that write the rows of the events stored before each trigger (below).
 The trigger fires `AFTER INSERT … FOR EACH ROW` and is not deferred, so the function writes the row in the transaction that appends the event, from the event as it is inserted, and the row commits or rolls back with the event.
 So the release before, which writes no history itself, has its events recorded too while the release rolls.
 Each function writes its own history table alone and sets no lock timeout.
@@ -215,6 +216,24 @@ A type added later to `contracts.DispatchEventTypes` gets no row in the historie
 The cut statements that other packages send beside the shadows still read `events`, through the indexes below.
 A test that empties `events` and restarts its ids clears every history in the same request or transaction, after its own statement (`storetest.ClearEventHistory`): otherwise the trigger's row for the new event 1 meets the old row's `event_id`.
 A test that deletes some events deletes their history rows in the same transaction (`storetest.DeleteEvents`), and the browser tests' reset (`packages/dispatch/e2e/seed.ts`) empties each history it finds.
+
+**Each history's fill writes the rows of the events stored before its trigger in the background, and the boot waits for none of it.**
+No migration writes a history row (`TestNoMigrationWritesAHistoryTable`), so the time of a deploy does not grow with the event log.
+The migration after an entity's trigger creates its progress table, `<table>_history_fill`, and always inserts its one row: `migration_xid`, the migration's own transaction id; `end_id`, the newest `id` of `events`, 0 for none; `done`, true only where `events` holds no row, so a database migrated on an empty log owes no fill; `cursor`, the last `id` the fill wrote through; `rest_until`, before which no range starts; `passed_at` and `passed_id`, the last event the fill could not write; and `completed_at`.
+Every event with an `id` above `end_id` fired the trigger: an insert into `events` takes `ROW EXCLUSIVE` on it before it draws an `id` (`events/horizon.go`), and the trigger's `create trigger` waited for that lock.
+`store.RunHistoryFills`, which `startStoreLoops` starts beside `RunHistoryGate`, runs the fills in the order of their migrations (`store.HistoryEntities`) until none is owed; `Store.FillHistory` runs one fill the same way.
+A fill first waits until every transaction at or below its `migration_xid` has ended (`pg_snapshot_xmin(pg_current_snapshot())` past it), as the `priority_members` fill waits.
+Then it walks `events` by `id` up to `end_id`, in ranges of at most 10,000 ids, each one short transaction on the shared pool with no lease.
+A range reads every progress row and works on the first owed fill whose row records no pass; only once every owed fill's row records one does it try a passed fill again, the one passed longest ago first, five minutes after its pass.
+It takes that fill's row `for update skip locked`, and a process that finds the row held rests a second and reads the rows again rather than wait, so two processes never work on two fills at once.
+A range does not start before `rest_until`, and each range sets it to its end plus its own time, a failed range too, in a transaction of its own after its rollback, so the fills together take at most half of one connection's time however many processes fill.
+The range's write statement alone runs under a 30 s `statement_timeout`: it writes the row of each event of the range that the trigger's type list and owner predicate select, typed as the trigger types it, and keeps each row the trigger wrote (`on conflict (event_id) do nothing`).
+A range whose write fails halves, on that timeout (SQLSTATE 57014) or any other error, down to one `id`, and a range that runs in under half the timeout doubles the next range's width, up to 10,000; a range whose connection is lost runs again whole.
+A fill that cannot write a range of one `id` logs that `id` at ERROR, records it in `passed_id` with `passed_at`, stays owed, and the next fill runs.
+The range that reaches `end_id` records the fill done in its own transaction, and the process that ran it adds the fill to its gate at once; every other process reads it done within `RunHistoryGate`'s 30 s.
+Until a process reads an entity's fill done, its reads at a cut keep the entity's payload derivation (`store.HistoryGate`).
+Each fill logs `dispatch: the <entity> history fill began`, `… is waiting for transactions older than the migration`, `… is filling` every 30 s and `… finished`, or `… has nothing to do: every event stored before its trigger has its row`; its filling and finished lines carry its cursor, rows, ranges, time and slowest range.
+A statement outside a range's write that fails, as on a database it cannot reach, ends `FillHistory` with its error, and `RunHistoryFills` logs it at ERROR and tries again 30 s later.
 
 **Each purpose pool is declared by the package that uses it.**
 A purpose pool is a pool of its own beside the shared pool, for work that must not wait for the shared pool's connections, or must not hold one of them for long.

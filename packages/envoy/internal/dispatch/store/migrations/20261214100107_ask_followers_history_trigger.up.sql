@@ -7,7 +7,7 @@
 -- than on ask_followers, because the row is an event's (its id, its seq, its created_at), and the
 -- shadow reads no row of ask_followers: the comment route queues a reply's comment.created before
 -- the follower row it writes. The events stored before this migration commits are
--- 20261214100207's fill.
+-- the background fill's (store.FillHistory, its progress row in 20261218191516).
 --
 -- The selection rule, which the fill writes word for word: the when list is ask.opened, whose
 -- author follows the ask, the two types of a follow and an unfollow, and the two types that create

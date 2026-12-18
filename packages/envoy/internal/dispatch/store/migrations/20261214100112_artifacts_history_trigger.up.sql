@@ -6,7 +6,8 @@
 -- appends the same events through its own Append, which writes no history row. On events rather
 -- than on artifacts, because the row is an event's (its id, its seq, its created_at), and most of
 -- the events the shadow reads, a comment on a project document or a retirement, write no artifacts
--- row. The events stored before this migration commits are 20261214100212's fill.
+-- row. The events stored before this migration commits are the background fill's
+-- (store.FillHistory, its progress row in 20261218191521).
 --
 -- The selection rule, which the fill writes word for word: the when list is every type of
 -- contracts.DispatchEventTypes, because the shadow's last_seq reads each event of a project

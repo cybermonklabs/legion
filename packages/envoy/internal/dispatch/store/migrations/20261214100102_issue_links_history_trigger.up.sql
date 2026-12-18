@@ -3,7 +3,8 @@
 -- Writes 20261214100002's issue_links_history row of each whole-issue event, in the event's own
 -- transaction. A trigger rather than a write in events.Broker.Append, because the release before
 -- still serves while this one starts, and it appends the same events through its own Append, which
--- writes no history row. The events stored before this migration commits are 20261214100202's fill.
+-- writes no history row. The events stored before this migration commits are the background
+-- fill's (store.FillHistory, its progress row in 20261218191511).
 --
 -- The selection rule, which the fill writes word for word: the when list is the three whole-issue
 -- types, the one type list the issue_links shadow reads, and the function's guard selects the

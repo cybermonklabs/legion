@@ -3,8 +3,8 @@
 -- The typed history of the artifacts shadow (dispatch://INFRA-7377, R4): one row for each event
 -- that asof's artifactsShadow reads, which it reads in place of the events' payloads. Migration
 -- 20261214100112's trigger on events writes the row of each event appended from its commit on, in
--- the event's own transaction, and 20261214100212's fill writes the rows of the events stored
--- before it.
+-- the event's own transaction, and the background fill store.FillHistory writes the rows of the
+-- events stored before it, with its progress row in 20261218191521.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is a column of its own because the shadow
 --       answers it (last_seq) and orders a document's retirements by it.

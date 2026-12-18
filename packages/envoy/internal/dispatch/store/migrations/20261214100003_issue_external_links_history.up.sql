@@ -3,8 +3,9 @@
 -- The typed history of the issue_external_links shadow: one row for each whole-issue event
 -- (issue.created, issue.updated, issue.closed), which asof's issueExternalLinksShadow reads in
 -- place of the events' payloads. Migration 20261214100103's trigger on events writes the row of
--- each event appended from its commit on, in the event's own transaction, and 20261214100203's fill
--- writes the rows of the events stored before it.
+-- each event appended from its commit on, in the event's own transaction, and the background fill
+-- store.FillHistory writes the rows of the events stored before it, with its progress row in
+-- 20261218191512.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is a column of its own because the shadow
 --       finds an issue's newest whole-issue event by it.

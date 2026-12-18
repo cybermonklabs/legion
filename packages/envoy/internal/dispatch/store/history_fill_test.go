@@ -1,0 +1,722 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// historyFillEvent is an event a history fill's fixture stores before the histories' triggers:
+// its type, whether the project owns it rather than the issue, and its payload.
+type historyFillEvent struct {
+	kind    string
+	project bool
+	payload string
+}
+
+// historySelected is, for each history, an event its fill selects: a type of its trigger's when
+// list, with the owner and the payload member its owner predicate takes.
+var historySelected = map[string]historyFillEvent{
+	"issues":               {kind: "issue.updated", payload: `{"title": "Issue", "status": "open"}`},
+	"issue_links":          {kind: "issue.updated", payload: `{"title": "Issue", "blocked_by": ["HF-2"]}`},
+	"issue_external_links": {kind: "issue.updated", payload: `{"external_links": [{"url": "https://example.com/a", "kind": "doc"}]}`},
+	"issue_components":     {kind: "issue.updated", payload: `{"components": {"mode": "inherit"}}`},
+	"projects":             {kind: "project.updated", project: true, payload: `{"gated_steps": []}`},
+	"asks":                 {kind: "ask.opened", payload: `{"id": "ask-1", "question": "Why?"}`},
+	"ask_followers":        {kind: "ask.follower_added", payload: `{"ask_id": "ask-1", "session_id": "ses_a"}`},
+	"comments":             {kind: "comment.created", payload: `{"id": "00000000-0000-4000-8000-000000000001", "body": "A comment"}`},
+	"messages":             {kind: "message.created", payload: `{"id": "00000000-0000-4000-8000-000000000002", "body": "A message"}`},
+	"comment_deliveries":   {kind: "comment.delivery", payload: `{"comment_id": "00000000-0000-4000-8000-000000000001", "target": "ses_a", "attempt": 1}`},
+	"message_deliveries":   {kind: "message.delivery", payload: `{"message_id": "00000000-0000-4000-8000-000000000002", "attempt": 1}`},
+	"artifacts":            {kind: "artifact.renamed", payload: `{"artifact": {"id": "00000000-0000-4000-8000-000000000003"}, "previous_name": "old.md"}`},
+}
+
+// historyLeftOut is an event the fill of entity leaves out: the project's for a history of the
+// issue's events, and the issue's, naming no project, for the projects history.
+func historyLeftOut(entity string) historyFillEvent {
+	if historySelected[entity].project {
+		return historyFillEvent{kind: "issue.updated", payload: `{"title": "Left out"}`}
+	}
+	return historyFillEvent{kind: "project.updated", project: true, payload: `{"gated_steps": []}`}
+}
+
+// historyFillVersion is the version of the migration that creates entity's progress row.
+func historyFillVersion(t *testing.T, entity string) int {
+	t.Helper()
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		digits, name, _ := strings.Cut(entry.Name(), "_")
+		if name == entity+"_history_fill.up.sql" {
+			version, err := strconv.Atoi(digits)
+			if err != nil {
+				t.Fatalf("%s: %v", entry.Name(), err)
+			}
+			return version
+		}
+	}
+	t.Fatalf("no embedded migration creates the progress row of the %s history fill", entity)
+	return 0
+}
+
+// historyFillFixture is a database as a deployment stands just before this release's progress
+// rows: migrated through the migration before the first of them, holding events stored with every
+// history's trigger off, as the events stored before the triggers are, from id 1 on. It answers
+// the events' ids in the order given; Migrate then applies the progress rows, which record the
+// newest as end_id.
+func historyFillFixture(t *testing.T, events []historyFillEvent) (*Store, []int64) {
+	t.Helper()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, migrationBefore(t, historyFillVersion(t, HistoryEntities[0])))
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	exec := func(what, sql string, arguments ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql, arguments...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	for _, entity := range HistoryEntities {
+		exec("turn the "+entity+" history's trigger off", `alter table public.events disable trigger `+entity+`_history_capture`)
+	}
+	exec("seed the project", `insert into projects (key, name, default_assignee) values ('HF', 'History Fill', 'alice@d.example')`)
+	exec("seed the issue", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('HF-1', 'HF', 1, 'Issue', '{"kind":"user","id":"alice"}', '00000001')`)
+	ids := make([]int64, len(events))
+	var issueSeq, projectSeq int
+	for place, event := range events {
+		issueKey, projectKey, seq := any("HF-1"), any(nil), 0
+		if event.project {
+			issueKey, projectKey = nil, "HF"
+			projectSeq++
+			seq = projectSeq
+		} else {
+			issueSeq++
+			seq = issueSeq
+		}
+		if err := tx.QueryRow(ctx, `
+			insert into events (issue_key, project_key, seq, type, actor, payload, notify)
+			values ($1, $2, $3, $4, '{"kind":"user","id":"alice"}', $5::jsonb, false)
+			returning id`, issueKey, projectKey, seq, event.kind, event.payload).Scan(&ids[place]); err != nil {
+			t.Fatalf("store event %d (%s): %v", place, event.kind, err)
+		}
+	}
+	for _, entity := range HistoryEntities {
+		exec("turn the "+entity+" history's trigger on", `alter table public.events enable trigger `+entity+`_history_capture`)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixture: %v", err)
+	}
+	if len(ids) > 0 && ids[0] != 1 {
+		t.Fatalf("the fixture's first event has id %d, want 1: the ranges the test names count from it", ids[0])
+	}
+	return database, ids
+}
+
+// migrateHistoryFills applies the progress rows over a fixture.
+func migrateHistoryFills(t *testing.T, database *Store) {
+	t.Helper()
+	if err := database.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate through the history fills' progress rows: %v", err)
+	}
+}
+
+// historyFillRecord is a fill's progress row.
+type historyFillRecord struct {
+	cursor, endID int64
+	done          bool
+	passedAt      *time.Time
+	passedID      *int64
+}
+
+func readHistoryFillRecord(t *testing.T, database *Store, entity string) historyFillRecord {
+	t.Helper()
+	var record historyFillRecord
+	if err := database.Pool.QueryRow(context.Background(), `
+		select cursor, end_id, done, passed_at, passed_id from `+historyFillTable(entity)).Scan(
+		&record.cursor, &record.endID, &record.done, &record.passedAt, &record.passedID); err != nil {
+		t.Fatalf("read the %s history fill's progress row: %v", entity, err)
+	}
+	return record
+}
+
+// historyRowsOf is which of ids entity's history holds a row of, in order.
+func historyRowsOf(t *testing.T, database *Store, entity string, ids []int64) []int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(),
+		`select event_id from public.`+entity+`_history where event_id = any($1) order by event_id`, ids)
+	if err != nil {
+		t.Fatalf("read the %s history's rows: %v", entity, err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the %s history's rows: %v", entity, err)
+	}
+	return held
+}
+
+// selectedOf is the ids of the events of events that are selected.
+func selectedOf(events []historyFillEvent, ids []int64, selected historyFillEvent) []int64 {
+	var picked []int64
+	for place, event := range events {
+		if event == selected {
+			picked = append(picked, ids[place])
+		}
+	}
+	return picked
+}
+
+func repeatedHistoryEvent(event historyFillEvent, count int) []historyFillEvent {
+	events := make([]historyFillEvent, count)
+	for place := range events {
+		events[place] = event
+	}
+	return events
+}
+
+// errorLines are the records of records at level ERROR.
+func errorLines(records *logtest.Recorder) []slog.Record {
+	var errs []slog.Record
+	for _, record := range records.Records() {
+		if record.Level >= slog.LevelError {
+			errs = append(errs, record)
+		}
+	}
+	return errs
+}
+
+// historyRanges are the ranges a fill's ranged hook saw, kept for a test to read after the fill
+// or while it runs in another goroutine.
+type historyRanges struct {
+	mu     sync.Mutex
+	ranges []historyRange
+}
+
+func (h *historyRanges) add(r historyRange) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ranges = append(h.ranges, r)
+}
+
+func (h *historyRanges) all() []historyRange {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.ranges)
+}
+
+// TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd runs each history's fill as the server runs it,
+// over events stored before its trigger: the progress row reads done only once every event the
+// fill selects up to end_id has its row, over a fixture whose event at end_id it selects; a fill
+// stopped and started again goes on from its cursor; two processes write each row once, pass over
+// no event when one finds the row held by the other's range under a small statement timeout, and
+// leave as long between two ranges as the first of them ran; a range past a small statement
+// timeout runs again at half its width and the fill finishes; an event the fill cannot write is
+// logged by its id while the fill stays owed and its entity stays out of the gate, and the next
+// fill then runs; the fill waits for the transactions older than its migration; and a range that
+// loses its connection runs again whole.
+func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
+	// does each of its subtests.
+	ctx := context.Background()
+
+	for _, entity := range HistoryEntities {
+		t.Run("done only past its end, "+entity, func(t *testing.T) {
+			selected, leftOut := historySelected[entity], historyLeftOut(entity)
+			events := []historyFillEvent{selected, leftOut, selected, selected, leftOut, selected, leftOut, selected}
+			database, ids := historyFillFixture(t, events)
+			migrateHistoryFills(t, database)
+			want := selectedOf(events, ids, selected)
+			endID := ids[len(ids)-1]
+			if record := readHistoryFillRecord(t, database, entity); record.done || record.endID != endID || record.cursor != 0 {
+				t.Fatalf("after the migrations the %s fill's row reads done=%t end_id=%d cursor=%d, want an owed fill ending at %d from 0",
+					entity, record.done, record.endID, record.cursor, endID)
+			}
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+
+			gate := NewHistoryGate()
+			ranges := 0
+			opts := HistoryFillOptions{Width: 3, ranged: func(r historyRange) {
+				if r.held || r.err != nil {
+					t.Errorf("the %s fill met %+v, want ranges that each write", entity, r)
+					return
+				}
+				ranges++
+				done := readHistoryFillRecord(t, database, entity).done
+				held := historyRowsOf(t, database, entity, want)
+				if done && !slices.Equal(held, want) {
+					t.Errorf("after the range [%d, %d] the %s fill reads done while its history holds the rows of %v of %v",
+						r.from, r.to, entity, held, want)
+				}
+				if done != (r.to >= endID) {
+					t.Errorf("after the range [%d, %d] the %s fill reads done=%t, want done exactly once a range reaches end_id %d",
+						r.from, r.to, entity, done, endID)
+				}
+			}}
+			if err := database.FillHistory(ctx, entity, gate, opts); err != nil {
+				t.Fatalf("fill the %s history: %v", entity, err)
+			}
+			if !readHistoryFillRecord(t, database, entity).done {
+				t.Errorf("the %s fill returned with its row not done", entity)
+			}
+			if held := historyRowsOf(t, database, entity, want); !slices.Equal(held, want) {
+				t.Errorf("the %s history holds the rows of %v, want %v", entity, held, want)
+			}
+			if held := historyRowsOf(t, database, entity, selectedOf(events, ids, leftOut)); len(held) != 0 {
+				t.Errorf("the %s history holds the rows of %v, events its trigger leaves out", entity, held)
+			}
+			if !gate.Done().Of(entity) {
+				t.Errorf("the gate of the process that recorded the %s fill done does not hold it", entity)
+			}
+			if read, err := database.ReadHistoryDone(ctx); err != nil || !read.Of(entity) {
+				t.Errorf("ReadHistoryDone = %b (%v), want it to hold the %s fill", read, err, entity)
+			}
+			if ranges != 3 {
+				t.Errorf("the %s fill ran %d ranges of three ids over eight, want 3", entity, ranges)
+			}
+
+			began := oneLine(t, records, historyFillLine(entity, "began"))
+			if cursor, end, width := loggedAttr(t, began, "cursor").Int64(), loggedAttr(t, began, "end_id").Int64(), loggedAttr(t, began, "width").Int64(); cursor != 0 || end != endID || width != 3 {
+				t.Errorf("the began line reads cursor=%d end_id=%d width=%d, want 0, %d and 3", cursor, end, width, endID)
+			}
+			finished := oneLine(t, records, historyFillLine(entity, "finished"))
+			if cursor, rows, ranges := loggedAttr(t, finished, "cursor").Int64(), loggedAttr(t, finished, "rows").Int64(), loggedAttr(t, finished, "ranges").Int64(); cursor != endID || rows != int64(len(want)) || ranges != 3 {
+				t.Errorf("the finished line reads cursor=%d rows=%d ranges=%d, want %d, %d and 3", cursor, rows, ranges, endID, len(want))
+			}
+			if duration, slowest := loggedAttr(t, finished, "duration").Duration(), loggedAttr(t, finished, "slowest_range").Duration(); duration <= 0 || slowest <= 0 {
+				t.Errorf("the finished line reads duration=%v slowest_range=%v, want both above zero", duration, slowest)
+			}
+			if errs := errorLines(records); len(errs) != 0 {
+				t.Errorf("the %s fill logged %d ERROR lines, first %q", entity, len(errs), errs[0].Message)
+			}
+
+			again := &logtest.Recorder{}
+			restore := logtest.Swap(t, again)
+			defer restore()
+			if err := database.FillHistory(ctx, entity, NewHistoryGate(), HistoryFillOptions{}); err != nil {
+				t.Fatalf("fill the done %s history again: %v", entity, err)
+			}
+			oneLine(t, again, historyFillLine(entity, "has nothing to do: every event stored before its trigger has its row"))
+		})
+	}
+
+	t.Run("a fill stopped and started again goes on from its cursor", func(t *testing.T) {
+		const entity = "issue_links"
+		events := repeatedHistoryEvent(historySelected[entity], 8)
+		database, ids := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		logtest.SetDefault(t, &logtest.Recorder{})
+
+		gate := NewHistoryGate()
+		if err := database.FillHistory(ctx, entity, gate, HistoryFillOptions{Width: 2, RangesForTest: 2}); err != nil {
+			t.Fatalf("fill two ranges: %v", err)
+		}
+		if record := readHistoryFillRecord(t, database, entity); record.done || record.cursor != 4 {
+			t.Fatalf("after two ranges of two the row reads done=%t cursor=%d, want an owed fill at 4", record.done, record.cursor)
+		}
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids[:4]) {
+			t.Fatalf("after two ranges of two the history holds the rows of %v, want %v", held, ids[:4])
+		}
+		if gate.Done().Of(entity) {
+			t.Fatal("the gate holds a fill stopped part way")
+		}
+
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+		seen := &historyRanges{}
+		if err := database.FillHistory(ctx, entity, gate, HistoryFillOptions{Width: 2, ranged: seen.add}); err != nil {
+			t.Fatalf("fill the rest: %v", err)
+		}
+		ranges := seen.all()
+		if len(ranges) == 0 || ranges[0].from != 5 {
+			t.Fatalf("the fill started again ran %+v, want a first range from 5, past its cursor", ranges)
+		}
+		if cursor := loggedAttr(t, oneLine(t, records, historyFillLine(entity, "began")), "cursor").Int64(); cursor != 4 {
+			t.Errorf("the fill started again began at cursor %d, want 4", cursor)
+		}
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids) || !readHistoryFillRecord(t, database, entity).done {
+			t.Errorf("after the fill started again the history holds the rows of %v, want %v, done", held, ids)
+		}
+	})
+
+	t.Run("two processes write each row once and rest rather than wait for each other", func(t *testing.T) {
+		const entity = "issue_links"
+		// A's range stays open until B has looked at the row twice, historyFillHeldRest apart, which
+		// is more than three of these timeouts: a process that waited on the row under the timeout
+		// would have timed out.
+		const timeout = 300 * time.Millisecond
+		events := repeatedHistoryEvent(historySelected[entity], 8)
+		database, ids := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+
+		type processRange struct {
+			process string
+			historyRange
+		}
+		var mu sync.Mutex
+		var seen []processRange
+		record := func(process string) func(historyRange) {
+			return func(r historyRange) {
+				mu.Lock()
+				defer mu.Unlock()
+				seen = append(seen, processRange{process, r})
+			}
+		}
+		aHolds, release := make(chan uint32, 1), make(chan struct{})
+		var holdOnce sync.Once
+		bLooks := make(chan historyRange, 64)
+		optsA := HistoryFillOptions{Width: 2, Timeout: timeout, ranged: record("A"),
+			holding: func(ctx context.Context, tx pgx.Tx, _ string, _, _ int64) {
+				holdOnce.Do(func() {
+					var pid uint32
+					if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+						t.Errorf("read process A's backend: %v", err)
+					}
+					aHolds <- pid
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				})
+			}}
+		optsB := HistoryFillOptions{Width: 2, Timeout: timeout, ranged: func(r historyRange) {
+			record("B")(r)
+			select {
+			case bLooks <- r:
+			default:
+			}
+		}}
+		gateA, gateB := NewHistoryGate(), NewHistoryGate()
+		errA, errB := make(chan error, 1), make(chan error, 1)
+		go func() { errA <- database.FillHistory(ctx, entity, gateA, optsA) }()
+		holder := testwait.Receive(t, "process A to hold its first range open", aHolds)
+		go func() { errB <- database.FillHistory(ctx, entity, gateB, optsB) }()
+		looks, waits := 0, false
+		testwait.Until(t, "process B to look at the row A's range holds twice, or to wait on it", func() (struct{}, bool) {
+			for {
+				select {
+				case r := <-bLooks:
+					if !r.held {
+						t.Errorf("process B's look %d at the row A's range holds met %+v, want the row held and no range run", looks+1, r)
+						return struct{}{}, true
+					}
+					if looks++; looks == 2 {
+						return struct{}{}, true
+					}
+					continue
+				default:
+				}
+				break
+			}
+			var blocked bool
+			err := database.Pool.QueryRow(context.Background(),
+				`select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, holder).Scan(&blocked)
+			waits = err == nil && blocked
+			return struct{}{}, waits
+		})
+		if waits {
+			t.Errorf("process B waits on the progress row process A's range holds, want it to rest rather than wait")
+			testwait.Span(t, 3*timeout, "a process that waits on the row under a statement timeout meets it only while A still holds the row, and shows nothing until its wait ends")
+		}
+		close(release)
+		if err := testwait.Receive(t, "process A's fill", errA); err != nil {
+			t.Fatalf("process A's fill: %v", err)
+		}
+		if err := testwait.Receive(t, "process B's fill", errB); err != nil {
+			t.Fatalf("process B's fill: %v", err)
+		}
+
+		mu.Lock()
+		ranges := slices.Clone(seen)
+		mu.Unlock()
+		var written []processRange
+		var rows int64
+		for _, r := range ranges {
+			switch {
+			case r.err != nil:
+				t.Errorf("process %s's range [%d, %d] failed (%v), want no range failed: no event here fails, and a held row is rested on",
+					r.process, r.from, r.to, r.err)
+			case !r.held:
+				written = append(written, r)
+				rows += r.rows
+			}
+		}
+		slices.SortFunc(written, func(a, b processRange) int { return a.started.Compare(b.started) })
+		next := int64(1)
+		for _, r := range slices.SortedFunc(slices.Values(written), func(a, b processRange) int { return cmp.Compare(a.from, b.from) }) {
+			if r.from != next {
+				t.Errorf("process %s's range [%d, %d] follows the ranges through %d, want each id written by one range", r.process, r.from, r.to, next-1)
+			}
+			next = r.to + 1
+		}
+		if end := ids[len(ids)-1]; next != end+1 {
+			t.Errorf("the ranges end at %d, want %d", next-1, end)
+		}
+		for place := 1; place < len(written); place++ {
+			before, after := written[place-1], written[place]
+			if gap, ran := after.started.Sub(before.ended), before.ended.Sub(before.started); gap < ran {
+				t.Errorf("process %s's range [%d, %d] started %v after process %s's range [%d, %d] ended, which ran %v; want at least as long between them",
+					after.process, after.from, after.to, gap, before.process, before.from, before.to, ran)
+			}
+		}
+		if len(written) > 0 && written[0].ended.Sub(written[0].started) < 3*timeout {
+			t.Errorf("process A's held range ran %v, want at least %v", written[0].ended.Sub(written[0].started), 3*timeout)
+		}
+		if rows != int64(len(ids)) {
+			t.Errorf("the ranges wrote %d rows, want %d, each row once", rows, len(ids))
+		}
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids) {
+			t.Errorf("the history holds the rows of %v, want %v", held, ids)
+		}
+		if record := readHistoryFillRecord(t, database, entity); !record.done || record.passedAt != nil {
+			t.Errorf("the row reads done=%t passed_at=%v, want done with no event passed over", record.done, record.passedAt)
+		}
+		if errs := errorLines(records); len(errs) != 0 {
+			t.Errorf("the fills logged %d ERROR lines, first %q, want none", len(errs), errs[0].Message)
+		}
+		if !gateA.Done().Of(entity) || !gateB.Done().Of(entity) {
+			t.Errorf("the gates hold %b and %b, want both to hold the fill", gateA.Done(), gateB.Done())
+		}
+	})
+
+	t.Run("a range past its statement timeout runs again at half its width and the fill finishes", func(t *testing.T) {
+		const entity = "issue_links"
+		events := repeatedHistoryEvent(historySelected[entity], 4)
+		database, ids := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		// A write of more than two rows outlasts any timeout the test sets; one of two or fewer
+		// takes milliseconds.
+		for _, statement := range []string{
+			`create function public.history_fill_test_slow() returns trigger language plpgsql as $$
+			 begin
+			   if (select count(*) from inserted) > 2 then perform pg_sleep(60); end if;
+			   return null;
+			 end $$`,
+			`create trigger history_fill_test_slow after insert on public.issue_links_history
+			 referencing new table as inserted for each statement execute function public.history_fill_test_slow()`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("slow the wide writes: %v", err)
+			}
+		}
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+		seen := &historyRanges{}
+		if err := database.FillHistory(ctx, entity, NewHistoryGate(), HistoryFillOptions{Width: 4, Timeout: time.Second, ranged: seen.add}); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		ranges := seen.all()
+		var refused *pgconn.PgError
+		if len(ranges) < 2 || ranges[0].from != 1 || ranges[0].to != 4 || !errors.As(ranges[0].err, &refused) || refused.Code != "57014" {
+			t.Fatalf("the fill ran %+v, want a first range [1, 4] past its statement timeout (57014)", ranges)
+		}
+		if ranges[1].from != 1 || ranges[1].to != 2 || ranges[1].err != nil {
+			t.Errorf("after the range [1, 4] timed out the fill ran %+v, want [1, 2], half its width, written", ranges[1])
+		}
+		halved := oneLine(t, records, historyFillLine(entity, "failed a range, which runs again at half its width"))
+		if timedOut, width := loggedAttr(t, halved, "timed_out").Bool(), loggedAttr(t, halved, "width").Int64(); !timedOut || width != 2 {
+			t.Errorf("the halving line reads timed_out=%t width=%d, want true and 2", timedOut, width)
+		}
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids) {
+			t.Errorf("the history holds the rows of %v, want %v", held, ids)
+		}
+		if record := readHistoryFillRecord(t, database, entity); !record.done || record.passedAt != nil {
+			t.Errorf("the row reads done=%t passed_at=%v, want done with no event passed over", record.done, record.passedAt)
+		}
+	})
+
+	// refuseHistoryEvent makes issue_links_history refuse the row of event id, as a payload the
+	// fill cannot write would.
+	refuseHistoryEvent := func(t *testing.T, database *Store, id int64) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(
+			`alter table public.issue_links_history add constraint history_fill_test_refused check (event_id <> %d)`, id)); err != nil {
+			t.Fatalf("refuse event %d: %v", id, err)
+		}
+	}
+
+	t.Run("an event the fill cannot write is logged by its id while the fill stays owed", func(t *testing.T) {
+		const entity = "issue_links"
+		events := repeatedHistoryEvent(historySelected[entity], 6)
+		database, ids := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		refuseHistoryEvent(t, database, 3)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+
+		gate := NewHistoryGate()
+		err := database.FillHistory(ctx, entity, gate, HistoryFillOptions{Width: 4})
+		if err == nil || !strings.Contains(err.Error(), "event 3") {
+			t.Fatalf("the fill answered %v, want the error that it cannot write event 3", err)
+		}
+		passed := oneLine(t, records, historyFillLine(entity, "cannot write an event, so it stays owed and the next fill runs"))
+		if passed.Level != slog.LevelError || loggedAttr(t, passed, "id").Int64() != 3 {
+			t.Errorf("the pass is logged at %v with id %d, want ERROR with 3", passed.Level, loggedAttr(t, passed, "id").Int64())
+		}
+		record := readHistoryFillRecord(t, database, entity)
+		if record.done || record.cursor != 2 || record.passedAt == nil || record.passedID == nil || *record.passedID != 3 {
+			t.Errorf("the row reads done=%t cursor=%d passed_at=%v passed_id=%v, want an owed fill at 2 that passed over 3",
+				record.done, record.cursor, record.passedAt, record.passedID)
+		}
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids[:2]) {
+			t.Errorf("the history holds the rows of %v, want %v, the events before the one it cannot write", held, ids[:2])
+		}
+		if gate.Done().Of(entity) {
+			t.Error("the gate holds a fill that stays owed, so the entity's reads would leave the payload derivation")
+		}
+		if read, err := database.ReadHistoryDone(ctx); err != nil || read.Of(entity) {
+			t.Errorf("ReadHistoryDone = %b (%v), want it to leave the owed fill out", read, err)
+		}
+	})
+
+	t.Run("a fill that passed over an event gives way to the next", func(t *testing.T) {
+		events := repeatedHistoryEvent(historySelected["issue_links"], 6)
+		database, _ := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		refuseHistoryEvent(t, database, 3)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+
+		running, stop := context.WithCancel(ctx)
+		defer stop()
+		gate := NewHistoryGate()
+		stopped := make(chan struct{})
+		go func() {
+			RunHistoryFills(running, database, gate)
+			close(stopped)
+		}()
+		others := AllHistoriesDone &^ (1 << HistoryIndex("issue_links"))
+		testwait.Eventually(t, "every fill but the one that passed over an event to finish", func() bool { return gate.Done() == others })
+		stop()
+		testwait.Receive(t, "RunHistoryFills to return", stopped)
+
+		if record := readHistoryFillRecord(t, database, "issue_links"); record.done || record.passedID == nil || *record.passedID != 3 {
+			t.Errorf("the issue_links row reads done=%t passed_id=%v, want owed, passed over 3", record.done, record.passedID)
+		}
+		place := func(message string) int {
+			t.Helper()
+			index := slices.IndexFunc(records.Records(), func(record slog.Record) bool { return record.Message == message })
+			if index < 0 {
+				t.Fatalf("no line reads %q", message)
+			}
+			return index
+		}
+		issuesFinished := place(historyFillLine("issues", "finished"))
+		linksPassed := place(historyFillLine("issue_links", "cannot write an event, so it stays owed and the next fill runs"))
+		nextBegan := place(historyFillLine("issue_external_links", "began"))
+		if issuesFinished >= linksPassed || linksPassed >= nextBegan {
+			t.Errorf("the lines come issues finished at %d, issue_links passed at %d, issue_external_links began at %d; want the fills in their order, the next after the pass",
+				issuesFinished, linksPassed, nextBegan)
+		}
+	})
+
+	t.Run("the fill waits for the transactions older than its migration", func(t *testing.T) {
+		const entity = "issue_links"
+		events := repeatedHistoryEvent(historySelected[entity], 3)
+		database, ids := historyFillFixture(t, events)
+		older, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatalf("connect the older transaction: %v", err)
+		}
+		defer older.Close(ctx)
+		olderTx, err := older.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the older transaction: %v", err)
+		}
+		defer olderTx.Rollback(ctx)
+		if _, err := olderTx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+			t.Fatalf("give the older transaction an xid: %v", err)
+		}
+		migrateHistoryFills(t, database)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+
+		filled := make(chan error, 1)
+		go func() { filled <- database.FillHistory(ctx, entity, NewHistoryGate(), HistoryFillOptions{}) }()
+		testwait.Eventually(t, "the fill to wait for the older transaction", func() bool {
+			return len(loggedLines(records, historyFillLine(entity, "is waiting for transactions older than the migration"))) > 0
+		})
+		if held := historyRowsOf(t, database, entity, ids); len(held) != 0 {
+			t.Errorf("the history holds the rows of %v while a transaction older than the migration is open, want none", held)
+		}
+		select {
+		case err := <-filled:
+			t.Fatalf("the fill returned (%v) while a transaction older than its migration was open", err)
+		default:
+		}
+		if err := olderTx.Commit(ctx); err != nil {
+			t.Fatalf("commit the older transaction: %v", err)
+		}
+		if err := testwait.Receive(t, "the fill to finish", filled); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids) || !readHistoryFillRecord(t, database, entity).done {
+			t.Errorf("the history holds the rows of %v, want %v, done", held, ids)
+		}
+	})
+
+	t.Run("a range that loses its connection runs again whole", func(t *testing.T) {
+		const entity = "issue_links"
+		events := repeatedHistoryEvent(historySelected[entity], 4)
+		database, ids := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+
+		ended := false
+		seen := &historyRanges{}
+		opts := HistoryFillOptions{Width: 4, ranged: seen.add, holding: func(ctx context.Context, tx pgx.Tx, _ string, _, _ int64) {
+			if ended {
+				return
+			}
+			ended = true
+			var pid uint32
+			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatalf("read the range's backend: %v", err)
+			}
+			if _, err := database.Pool.Exec(context.Background(), `select pg_terminate_backend($1)`, pid); err != nil {
+				t.Fatalf("end the range's backend: %v", err)
+			}
+			testwait.Eventually(t, "the range's backend to end", func() bool {
+				var alive bool
+				err := database.Pool.QueryRow(context.Background(), `select exists (select from pg_stat_activity where pid = $1)`, pid).Scan(&alive)
+				return err == nil && !alive
+			})
+		}}
+		if err := database.FillHistory(ctx, entity, NewHistoryGate(), opts); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		ranges := seen.all()
+		if len(ranges) != 2 || ranges[0].from != 1 || ranges[0].to != 4 || ranges[0].err == nil || !historyConnectionLost(ranges[0].err) ||
+			ranges[1].from != 1 || ranges[1].to != 4 || ranges[1].err != nil {
+			t.Fatalf("the fill ran %+v, want [1, 4] losing its connection, then [1, 4] again, written", ranges)
+		}
+		oneLine(t, records, historyFillLine(entity, "lost its connection in a range, which runs again"))
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids) || !readHistoryFillRecord(t, database, entity).done {
+			t.Errorf("the history holds the rows of %v, want %v, done", held, ids)
+		}
+	})
+}

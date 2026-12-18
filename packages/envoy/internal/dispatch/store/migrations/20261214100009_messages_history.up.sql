@@ -4,7 +4,8 @@
 -- that asof's messagesShadow reads, the message's state events, which it reads in place of the
 -- events' payloads and of post_body_history. Migration 20261214100109's trigger on events writes
 -- the row of each event appended from its commit on, in the event's own transaction, and
--- 20261214100209's fill writes the rows of the events stored before it.
+-- the background fill store.FillHistory writes the rows of the events stored before it, with its
+-- progress row in 20261218191518.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is the event's own seq, kept beside the
 --       id the shadow orders by.

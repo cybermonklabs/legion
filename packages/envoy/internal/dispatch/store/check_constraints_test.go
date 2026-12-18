@@ -377,6 +377,20 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_outcome_check":                               onlySQL("the outcome sweeper's SQL derives and writes the outcomes, not a Go enum"),
 	"write_suggestions.write_suggestions_role_check":                                  onlySQL("the check admits related, decision and other_project; persistSuggestions writes related and other_project as literals. decision remains for rows from releases before 20261111212235_write_suggestions_other_project"),
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
+
+	// The history fills' progress rows (store.FillHistory), one table for each history.
+	"issues_history_fill.issues_history_fill_singleton_check":                             singleton,
+	"issue_links_history_fill.issue_links_history_fill_singleton_check":                   singleton,
+	"issue_external_links_history_fill.issue_external_links_history_fill_singleton_check": singleton,
+	"issue_components_history_fill.issue_components_history_fill_singleton_check":         singleton,
+	"projects_history_fill.projects_history_fill_singleton_check":                         singleton,
+	"asks_history_fill.asks_history_fill_singleton_check":                                 singleton,
+	"ask_followers_history_fill.ask_followers_history_fill_singleton_check":               singleton,
+	"comments_history_fill.comments_history_fill_singleton_check":                         singleton,
+	"messages_history_fill.messages_history_fill_singleton_check":                         singleton,
+	"comment_deliveries_history_fill.comment_deliveries_history_fill_singleton_check":     singleton,
+	"message_deliveries_history_fill.message_deliveries_history_fill_singleton_check":     singleton,
+	"artifacts_history_fill.artifacts_history_fill_singleton_check":                       singleton,
 }
 
 var (

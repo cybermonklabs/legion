@@ -3,8 +3,8 @@
 -- The typed history of the asks shadow (dispatch://INFRA-7377, R4): one row for each event that
 -- asof's asksShadow reads, which it reads in place of the events' payloads. Migration
 -- 20261214100106's trigger on events writes the row of each event appended from its commit on, in
--- the event's own transaction, and 20261214100206's fill writes the rows of the events stored
--- before it.
+-- the event's own transaction, and the background fill store.FillHistory writes the rows of the
+-- events stored before it, with its progress row in 20261218191515.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. The shadow orders an ask's events by event_id.
 --   item_id  the id the payload names (payload->>'id'), by which the shadow reads each event: the

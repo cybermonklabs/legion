@@ -1,7 +1,10 @@
 package store
 
 import (
+	"cmp"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -16,8 +19,8 @@ const issueSessionsTable = 20261204124950
 // pgmigrate.TouchedTables reads it from the text. Each trigger's migration touches the table it is
 // created on alone (the function's own write is its body, which runs on later writes and not in
 // the migration). Each progress row's migration names nothing but its own table, because its fill
-// reads its source outside every migration. A history's table and its fill touch the history
-// alone: the fill reads events inside its migration, and a read takes ACCESS SHARE.
+// reads its source outside every migration: a typed history's progress row reads the newest id of
+// events, and a read takes ACCESS SHARE. A history's table touches the history alone.
 func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 	t.Parallel()
 	for _, migration := range []struct {
@@ -57,18 +60,18 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 		{"20261214100110, the comment deliveries history function and trigger", "20261214100110_comment_deliveries_history_trigger.up.sql", []string{"events"}},
 		{"20261214100111, the message deliveries history function and trigger", "20261214100111_message_deliveries_history_trigger.up.sql", []string{"events"}},
 		{"20261214100112, the artifacts history function and trigger", "20261214100112_artifacts_history_trigger.up.sql", []string{"events"}},
-		{"20261214100201, the issues history fill", "20261214100201_issues_history_fill.up.sql", []string{"issues_history"}},
-		{"20261214100202, the issue_links history fill", "20261214100202_issue_links_history_fill.up.sql", []string{"issue_links_history"}},
-		{"20261214100203, the issue_external_links history fill", "20261214100203_issue_external_links_history_fill.up.sql", []string{"issue_external_links_history"}},
-		{"20261214100204, the issue_components history fill", "20261214100204_issue_components_history_fill.up.sql", []string{"issue_components_history"}},
-		{"20261214100205, the projects history fill", "20261214100205_projects_history_fill.up.sql", []string{"projects_history"}},
-		{"20261214100206, the asks history fill", "20261214100206_asks_history_fill.up.sql", []string{"asks_history"}},
-		{"20261214100207, the ask_followers history fill", "20261214100207_ask_followers_history_fill.up.sql", []string{"ask_followers_history"}},
-		{"20261214100208, the comments history fill", "20261214100208_comments_history_fill.up.sql", []string{"comments_history"}},
-		{"20261214100209, the messages history fill", "20261214100209_messages_history_fill.up.sql", []string{"messages_history"}},
-		{"20261214100210, the comment deliveries history fill", "20261214100210_comment_deliveries_history_fill.up.sql", []string{"comment_deliveries_history"}},
-		{"20261214100211, the message deliveries history fill", "20261214100211_message_deliveries_history_fill.up.sql", []string{"message_deliveries_history"}},
-		{"20261214100212, the artifacts history fill", "20261214100212_artifacts_history_fill.up.sql", []string{"artifacts_history"}},
+		{"20261218191510, the issues history fill's progress row", "20261218191510_issues_history_fill.up.sql", []string{"issues_history_fill"}},
+		{"20261218191511, the issue_links history fill's progress row", "20261218191511_issue_links_history_fill.up.sql", []string{"issue_links_history_fill"}},
+		{"20261218191512, the issue_external_links history fill's progress row", "20261218191512_issue_external_links_history_fill.up.sql", []string{"issue_external_links_history_fill"}},
+		{"20261218191513, the issue_components history fill's progress row", "20261218191513_issue_components_history_fill.up.sql", []string{"issue_components_history_fill"}},
+		{"20261218191514, the projects history fill's progress row", "20261218191514_projects_history_fill.up.sql", []string{"projects_history_fill"}},
+		{"20261218191515, the asks history fill's progress row", "20261218191515_asks_history_fill.up.sql", []string{"asks_history_fill"}},
+		{"20261218191516, the ask_followers history fill's progress row", "20261218191516_ask_followers_history_fill.up.sql", []string{"ask_followers_history_fill"}},
+		{"20261218191517, the comments history fill's progress row", "20261218191517_comments_history_fill.up.sql", []string{"comments_history_fill"}},
+		{"20261218191518, the messages history fill's progress row", "20261218191518_messages_history_fill.up.sql", []string{"messages_history_fill"}},
+		{"20261218191519, the comment deliveries history fill's progress row", "20261218191519_comment_deliveries_history_fill.up.sql", []string{"comment_deliveries_history_fill"}},
+		{"20261218191520, the message deliveries history fill's progress row", "20261218191520_message_deliveries_history_fill.up.sql", []string{"message_deliveries_history_fill"}},
+		{"20261218191521, the artifacts history fill's progress row", "20261218191521_artifacts_history_fill.up.sql", []string{"artifacts_history_fill"}},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			sql, err := migrationFiles.ReadFile("migrations/" + migration.files)
@@ -79,5 +82,44 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 				t.Fatalf("%s touches %v, want %v", migration.files, touched, migration.want)
 			}
 		})
+	}
+}
+
+// historyCreated finds the *_history table a create table statement names, read as pgmigratetest
+// reads the tables a migration set creates.
+var historyCreated = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*_history)\b`)
+
+// A history's rows come from its trigger and from its fill, which runs in the background and never
+// in a migration, so no deploy waits on a copy of the event log. So no migration but the one that
+// creates a *_history table names it among the tables it touches (pgmigrate.TouchedTables), as an
+// insert into it would. TouchedTables reads no function body and no do block, so a copy written in
+// one is the reviewer's to find.
+func TestNoMigrationWritesAHistoryTable(t *testing.T) {
+	t.Parallel()
+	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	creators := map[string]string{}
+	for _, migration := range migrations {
+		for _, match := range historyCreated.FindAllStringSubmatch(pgmigrate.WithoutComments(migration.SQL), -1) {
+			creators[strings.ToLower(match[1])] = migration.Name
+		}
+	}
+	for _, entity := range HistoryEntities {
+		if _, created := creators[entity+"_history"]; !created {
+			t.Errorf("no migration creates %s_history, so this test reads none of its writers", entity)
+		}
+	}
+	for _, migration := range migrations {
+		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
+			if !strings.HasSuffix(table, "_history") {
+				continue
+			}
+			if creator := creators[table]; creator != migration.Name {
+				t.Errorf("%s touches %s, which %s creates: a history's rows come from its trigger and its background fill, never from a migration",
+					migration.Name, table, cmp.Or(creator, "no migration"))
+			}
+		}
 	}
 }

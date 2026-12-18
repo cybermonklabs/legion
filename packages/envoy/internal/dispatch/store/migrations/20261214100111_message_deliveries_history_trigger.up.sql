@@ -4,7 +4,8 @@
 -- shadow reads, in the event's own transaction (dispatch://INFRA-7377, R4). A trigger rather than a
 -- write in events.Broker.Append, because the release before still serves while this one starts,
 -- and it appends the same events through its own Append, which writes no history row. The events
--- stored before this migration commits are 20261214100211's fill.
+-- stored before this migration commits are the background fill's (store.FillHistory, its progress
+-- row in 20261218191520).
 --
 -- The selection rule, which the fill writes word for word: the when list is message.delivery, and
 -- the function's guard keeps the receipts the shadow reads: an issue message's, its issue's event,
