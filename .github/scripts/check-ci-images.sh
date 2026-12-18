@@ -419,9 +419,6 @@ RUNNER_REGISTRY = "ghcr.io:443/cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "image-publish.yaml's ci-images job"
-# The build of a `built:` row runs in .github/workflows/ci-image-build.yaml, which image-publish.yaml
-# calls on a push to main and on a dispatch of a branch: a pull request that changes a recipe
-# dispatches image-publish.yaml to get the digest its row pins.
 PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 # The workflow that publishes a row of the second kind, and the Dockerfiles it builds with the
 # label each build writes the hash of its whole build recipe into, are ci_images.py's
