@@ -596,13 +596,14 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	if len(collected.Journal) != len(fixture.Journal) || len(collected.Landed) != 1 || collected.Landed[0].Staging != fixture.Stagings[0].ID || collected.Landed[0].Commit != landedC {
 		t.Fatalf("collected journal %+v and landings %+v; want the %d rows once each and one landing of staging %s at %s", collected.Journal, collected.Landed, len(fixture.Journal), fixture.Stagings[0].ID, landedC)
 	}
-	// Every commit but the root and the direct push past the window's end is in the two weeks or the
-	// day before them.
+	// The walk reads every commit from the newest committed before the window's end down to its
+	// boundary, #89's commit, which merged the day before the week before: neither the root below it
+	// nor the direct push past the window's end.
 	if collected.MainHistory == nil || collected.MainHistory.Ref != "origin/main" || len(collected.MainHistory.Commits) != len(history)-2 || collected.MainHistory.ReadError != "" {
 		t.Fatalf("recorded main history %+v; want origin/main's %d squash commits", collected.MainHistory, len(history)-2)
 	}
-	if !collected.MainHistory.Bottom.Equal(history[0].at) {
-		t.Fatalf("recorded main history's bottom %v; want the root commit's %v", collected.MainHistory.Bottom, history[0].at)
+	if last := collected.MainHistory.Commits[len(collected.MainHistory.Commits)-1]; goalGitSubjectNumbers(t, repo)[last.SHA] != 89 {
+		t.Fatalf("recorded main history ends at %+v; want the boundary, #89's commit", last)
 	}
 	// Each of those commits is read once through GET /repos/{repo}/commits/{sha}/pulls, and carries
 	// the pull request whose merge commit it is.

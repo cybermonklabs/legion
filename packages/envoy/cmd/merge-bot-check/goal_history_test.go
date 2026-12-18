@@ -39,12 +39,13 @@ func goalPushAt(sha string, at time.Time) goalCommit {
 // each commit cross-checks it: it must name exactly one merged pull request, whose merge commit is
 // that commit. No merged pull request, a direct push, several, one whose merge commit is another
 // commit or that carries no merge_commit_sha, an answer not read, or a read that failed is UNKNOWN
-// for the count, which is then not judged. The walk reaches a day before the week before's start,
-// since a merge could come hours after its commit; a direct push of that day counts for neither
+// for the count, which is then not judged. The walk ends at its boundary, the first commit whose
+// pull request merged before the week before's start, so a merge counts however long before it its
+// commit was made, and a direct push committed before the week before's start counts for neither
 // week. Each merge into main must be listed by one of GitHub's merged searches, so an empty
 // week-before search over a week whose history has merges is UNKNOWN, never a floor of 0, while a
 // genuinely empty week, its history empty too, keeps R10's floor of 0. History not read, not
-// readable, whose tip is older than the window's end or whose walk stops short is UNKNOWN.
+// readable, whose tip is older than the window's end or with no boundary is UNKNOWN.
 func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 	t.Parallel()
 	const h = time.Hour
@@ -85,6 +86,13 @@ func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 			r.MergedBefore = []int{92}
 			return with(r, goalMergeAt(92, goalAt(-7*24*h-3*h), goalAt(-7*24*h+2*h)))
 		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #92"}},
+		// Final10048's P2-b: the merge queue committed groups up to 43 hours before main reached
+		// them. The walk ends by merged_at, so a week-before merge committed 33 hours earlier counts.
+		{"a week-before merge committed 33 hours before it merged", func() *goalRecord {
+			r := merged().record()
+			r.MergedBefore = []int{93}
+			return with(r, goalMergeAt(93, goalAt(-7*24*h-32*h), goalAt(-7*24*h+h)))
+		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #93", "UNKNOWN: commit"}},
 		{"a window merge the search lists whose facts are missing", func() *goalRecord {
 			r := merged().record()
 			r.Merged = append(r.Merged, 7)
@@ -144,17 +152,23 @@ func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 			b.r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(6 * 24 * h), Commits: []goalCommit{goalCommitAt(1, goalAt(2*h))}}
 			return b.record()
 		}, []string{"UNKNOWN: main's first-parent history at origin/main ends at 2026-12-15T05:00:00Z, before the window's end 2026-12-16T05:00:00Z: fetch it first"}, nil},
-		{"a history that stops short, as a shallow clone does, over an empty week-before search", func() *goalRecord {
+		{"a history that stops short of the boundary, as a shallow clone does, over an empty week-before search", func() *goalRecord {
 			r := newGoalBuild().record()
 			r.MergedBefore = []int{}
-			r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Bottom: goalAt(-7*24*h - 23*h), Commits: []goalCommit{}}
+			r.MainHistory = &goalHistory{Ref: "origin/main", Tip: goalAt(8 * 24 * h), Commits: []goalCommit{goalCommitAt(94, goalAt(-7*24*h+h))}}
 			return r
-		}, []string{"UNKNOWN: main's first-parent history at origin/main stops at a commit of 2026-12-01T06:00:00Z, not a day before the week before's start 2026-12-02T05:00:00Z: the checkout is shallow or the ref is a range; fetch the whole history"}, nil},
-		{"a history recorded with no bottom", func() *goalRecord {
+		}, []string{"UNKNOWN: main's first-parent history at origin/main holds no commit whose pull request merged before the week before's start 2026-12-02T05:00:00Z: the checkout is shallow, the ref is a range, or GitHub's commits/pulls answers were not read; fetch the whole history"}, nil},
+		{"a boundary whose answer was not read", func() *goalRecord {
 			r := newGoalBuild().record()
-			r.MainHistory.Bottom = time.Time{}
+			last := &r.MainHistory.Commits[len(r.MainHistory.Commits)-1]
+			last.Pulls, last.PullsRead = nil, false
 			return r
-		}, []string{"UNKNOWN: main's first-parent history at origin/main stops at a commit of 0001-01-01T00:00:00Z"}, nil},
+		}, []string{"UNKNOWN: main's first-parent history at origin/main holds no commit whose pull request merged before the week before's start"}, nil},
+		{"a merge older than the boundary is never read", func() *goalRecord {
+			r := merged().record()
+			r.MainHistory.Commits = append(r.MainHistory.Commits, goalCommit{SHA: strings.Repeat("a", 40), CommittedAt: goalAt(-40 * 24 * h), PullsError: "not read below the boundary"})
+			return r
+		}, []string{"0 in the week before, 1 in the window"}, []string{"UNKNOWN: commit", "UNKNOWN: main's first-parent"}},
 		{"a history recorded with no commit list", func() *goalRecord {
 			r := newGoalBuild().record()
 			r.MainHistory.Commits = nil
@@ -233,11 +247,11 @@ func goalGitSubjectNumbers(t *testing.T, dir string) map[string]int {
 	return numbers
 }
 
-// goalMainHistory reads the first-parent history of the ref, newest first, keeping the commits
-// committed from the week before's start to the window's end, out of committer-date order as the
-// queue writes it, each with the pull request its subject ends with, and the tip's committer date;
-// a commit only a merge's second parent reaches is not main's. A ref git cannot read, or one that
-// would read as an option, is a read error naming it.
+// goalMainHistory reads the first-parent history of the ref, newest first, keeping every commit
+// committed before the window's end, out of committer-date order as the queue writes it, each with
+// the pull request its subject ends with, and the tip's committer date; a commit only a merge's
+// second parent reaches is not main's. A ref git cannot read, or one that would read as an option,
+// is a read error naming it.
 func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	t.Parallel()
 	from, end := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
@@ -259,12 +273,9 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	goalGit(t, dir, goalGitDate(from.Add(6*time.Hour)), "merge", "-q", "--no-ff", "-m", "merge the side branch (#78)", "side")
 	goalGit(t, dir, goalGitDate(end.Add(time.Hour)), "commit", "-q", "--allow-empty", "-m", "after the window (#6)")
 	goalGit(t, dir, nil, "update-ref", "refs/remotes/origin/main", "HEAD")
-	h := goalMainHistory(t.Context(), dir, "origin/main", from.Add(-goalWeek), end)
+	h := goalMainHistory(t.Context(), dir, "origin/main", end)
 	if h == nil || h.ReadError != "" || !h.Tip.Equal(end.Add(time.Hour)) || h.Ref != "origin/main" {
 		t.Fatalf("history %+v; want origin/main read, its tip at %v", h, end.Add(time.Hour))
-	}
-	if !h.Bottom.Equal(from.Add(-8 * 24 * time.Hour)) {
-		t.Errorf("history's bottom %v; want the root commit's %v", h.Bottom, from.Add(-8*24*time.Hour))
 	}
 	var got []string
 	for _, c := range h.Commits {
@@ -273,12 +284,12 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%d@%s", c.Number, c.CommittedAt.UTC().Format(time.RFC3339)))
 	}
-	want := []string{"78@2026-12-10T06:00:00Z", "5@2026-12-10T04:00:00Z", "3@2026-12-10T02:00:00Z", "4@2026-12-10T03:00:00Z", "0@2026-12-10T01:00:00Z", "2@2026-12-09T00:00:00Z"}
+	want := []string{"78@2026-12-10T06:00:00Z", "5@2026-12-10T04:00:00Z", "3@2026-12-10T02:00:00Z", "4@2026-12-10T03:00:00Z", "0@2026-12-10T01:00:00Z", "2@2026-12-09T00:00:00Z", "1@2026-12-02T00:00:00Z"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("commits %v; want %v", got, want)
 	}
 	for _, ref := range []string{"origin/nothing", "--output=" + filepath.Join(dir, "written")} {
-		h := goalMainHistory(t.Context(), dir, ref, from.Add(-goalWeek), end)
+		h := goalMainHistory(t.Context(), dir, ref, end)
 		if h == nil || h.ReadError == "" || h.Commits != nil || !strings.Contains(h.ReadError, ref) {
 			t.Errorf("ref %q read %+v; want a read error naming it and no commits", ref, h)
 		}
@@ -286,19 +297,23 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "written")); !os.IsNotExist(err) {
 		t.Errorf("a ref read as git's --output option: %v", err)
 	}
-	// A shallow clone's walk stops at its boundary with exit 0: its bottom is the boundary, after the
-	// week before's start, and the check is UNKNOWN rather than a history that judges nothing.
+	// A shallow clone's walk stops with exit 0 above the boundary: with every answer read, no commit's
+	// pull request merged before the week before's start, and the check is UNKNOWN rather than a
+	// history that judges nothing.
 	shallow := filepath.Join(t.TempDir(), "shallow")
 	goalGit(t, filepath.Dir(shallow), nil, "clone", "-q", "--depth", "2", "file://"+dir, shallow)
-	sh := goalMainHistory(t.Context(), shallow, "origin/main", from.Add(-goalWeek), end)
-	if sh == nil || sh.ReadError != "" || !sh.Bottom.After(from.Add(-goalWeek)) {
-		t.Fatalf("shallow history %+v; want a bottom after the week before's start %v", sh, from.Add(-goalWeek))
+	sh := goalMainHistory(t.Context(), shallow, "origin/main", end)
+	if sh == nil || sh.ReadError != "" || len(sh.Commits) == 0 {
+		t.Fatalf("shallow history %+v; want commits read", sh)
+	}
+	for i, c := range sh.Commits {
+		sh.Commits[i] = goalMergeCommit(c.Number, goalMainBranch, c.SHA, c.CommittedAt)
 	}
 	r := newGoalBuild().record()
 	r.From, r.Days, r.MergedBefore, r.MainHistory = from, 2, []int{}, sh
 	var out result
 	goalCheckHistory(r, &out)
-	if !slices.ContainsFunc(out.unknown, func(u string) bool { return strings.Contains(u, "the checkout is shallow or the ref is a range") }) {
+	if !slices.ContainsFunc(out.unknown, func(u string) bool { return strings.Contains(u, "the checkout is shallow, the ref is a range") }) {
 		t.Errorf("a shallow history read %+v; want UNKNOWN naming the short walk", out)
 	}
 }

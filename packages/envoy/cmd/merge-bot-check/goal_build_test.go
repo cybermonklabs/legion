@@ -153,8 +153,8 @@ func (b *goalBuild) staging(id string, start, end time.Time, members ...int) *go
 // the merge commit of each pull request merged into main: each of the week before's search, merged
 // a minute apart from the week before's start, and each merged in the window whose base is main or
 // whose stack's trunk is main, committed when it merged; each with GitHub's commits/pulls answer
-// read, that pull request with its merge commit, newest first as git log gives it, with its tip an
-// hour past the window's end.
+// read, that pull request with its merge commit, newest first as git log gives it, down to the
+// walk's boundary (goalBoundaryCommit), with its tip an hour past the window's end.
 func (b *goalBuild) record() *goalRecord {
 	r := b.r
 	r.FirstGroupAt = time.Time{}
@@ -164,7 +164,7 @@ func (b *goalBuild) record() *goalRecord {
 		}
 	}
 	r.Merged = []int{}
-	history := &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Bottom: r.From.Add(-30 * 24 * time.Hour), Commits: []goalCommit{}}
+	history := &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Commits: []goalCommit{goalBoundaryCommit(r.From)}}
 	for i, number := range r.MergedBefore {
 		history.Commits = append(history.Commits, goalMergeCommit(number, "main", fmt.Sprintf("%040d", number), r.From.Add(-goalWeek+time.Duration(i+1)*time.Minute)))
 	}
@@ -190,6 +190,13 @@ func (b *goalBuild) record() *goalRecord {
 func goalMergeCommit(number int, base, sha string, at time.Time) goalCommit {
 	return goalCommit{SHA: sha, CommittedAt: at, Number: number,
 		Pulls: []goalCommitPull{{Number: number, MergedAt: at, Base: base, MergeCommitSHA: sha}}, PullsRead: true}
+}
+
+// goalBoundaryCommit is the walk's boundary of a built history: #9999's merge commit, committed and
+// merged into main 30 days before from, before the week before's start; it is the oldest commit, so
+// it ends the history.
+func goalBoundaryCommit(from time.Time) goalCommit {
+	return goalMergeCommit(9999, "main", fmt.Sprintf("%040d", 9999), from.Add(-30*24*time.Hour))
 }
 
 // goalReport is checkGoal's report of r as goal prints it: each summary line, then each failure
@@ -298,8 +305,8 @@ func goalTopStarvedRecord() *goalRecord {
 		})
 	}
 	// main's first-parent history holds the merge commit of each merge both searches list, each with
-	// GitHub's commits/pulls answer read, newest first.
-	r.MainHistory = &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Bottom: r.From.Add(-30 * 24 * time.Hour), Commits: []goalCommit{}}
+	// GitHub's commits/pulls answer read, newest first, down to the walk's boundary.
+	r.MainHistory = &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Commits: []goalCommit{goalBoundaryCommit(r.From)}}
 	for i, n := range r.MergedBefore {
 		r.MainHistory.Commits = append(r.MainHistory.Commits, goalMergeCommit(n, "main", fmt.Sprintf("%040d", n), r.From.Add(-goalWeek+time.Duration(i+1)*time.Minute)))
 	}

@@ -81,6 +81,12 @@ func TestGoalFromFile(t *testing.T) {
 		// admin-merge.json with #5 merged by sjawhar-agent[bot], an App, not a person: with no
 		// receipt it cannot leave the failed-test rule as a person's merge does.
 		{"merge-by-another-app", 3, "#5 merged into main at 2026-12-09T07:30:00Z as commit admin-c by sjawhar-agent[bot], an account of type Bot, and no receipt of the merge bot holds it"},
+		// Final10048's D2 plants: below-floor.json with #90-#94, merged in the week before,
+		// committed 33 hours (and, the control, 23 hours) before their merge, as the merge queue's
+		// commits of 2026-12-04 to 12-06 were on cybermonklabs/legion (43 hours at most). Each still
+		// counts in the week before, so the floor holds and the week fails.
+		{"below-floor-queue-gap-33h", 1, "merges a day 0.43 fall below the floor: 0.57"},
+		{"below-floor-queue-gap-23h", 1, "merges a day 0.43 fall below the floor: 0.57"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

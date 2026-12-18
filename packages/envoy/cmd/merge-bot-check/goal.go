@@ -154,8 +154,9 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 
 // collectGoal reads what goal's rules need for the window of o.days days from o.from, the cutover's
 // time: main's first-parent history at --main-ref, read with git in the checkout it runs in at no
-// GitHub cost (goalMainHistory), from a day before the week before's start, and for each of its
-// commits GitHub's GET /repos/{repo}/commits/{sha}/pulls answer, one core call each; GitHub's merged
+// GitHub cost (goalMainHistory), and down it, newest first, GitHub's GET
+// /repos/{repo}/commits/{sha}/pulls answer for each commit, one core call each, to the boundary, the
+// first whose pull request merged before the week before's start (goalBoundary); GitHub's merged
 // pull requests of the window and of the week before, whatever their base; the bot's recorded
 // groups, stagings and merge journal from the day before the window through its end, and back to
 // the day before the earliest creation among the pull requests merged in the window or ready in
@@ -176,7 +177,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	r.From, r.Days = from.UTC(), o.days
 	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
 	end := r.end()
-	r.MainHistory = goalMainHistory(ctx, "", o.mainRef, r.From.Add(-goalWeek-24*time.Hour), end)
+	r.MainHistory = goalMainHistory(ctx, "", o.mainRef, end)
 	c.budget = &goalBudget{remaining: -1}
 	if o.githubTokenCommand != "" {
 		c.tokenCommand = o.githubTokenCommand
@@ -184,8 +185,15 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			return err
 		}
 	}
+	// The walk ends at the boundary, or with none at a commit committed goalWalkFloor before the week
+	// before's start; the commits below it are not recorded.
+	floor := r.From.Add(-goalWeek - goalWalkFloor)
 	for i := range r.MainHistory.Commits {
 		commit := &r.MainHistory.Commits[i]
+		if commit.CommittedAt.Before(floor) {
+			r.MainHistory.Commits = r.MainHistory.Commits[:i]
+			break
+		}
 		pulls, err := c.commitPulls(ctx, o.repo, commit.SHA)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -195,6 +203,10 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			continue
 		}
 		commit.Pulls, commit.PullsRead = pulls, true
+		if pull, _ := commit.merge(); pull != nil && pull.MergedAt.Before(r.From.Add(-goalWeek-goalBoundarySlack)) {
+			r.MainHistory.Commits = r.MainHistory.Commits[:i+1]
+			break
+		}
 	}
 	merged, err := c.mergedPullRequests(ctx, o.repo, r.From, end)
 	if err != nil {

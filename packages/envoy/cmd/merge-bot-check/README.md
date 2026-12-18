@@ -115,8 +115,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   log --first-parent` at `--main-ref` (`origin/main` by default) in the checkout it runs in; fetch
   the ref first. A pull request merged into `main` when its merge commit (`merge_commit_sha`) is a
   first-parent commit, whatever its base, so a native stack's upper layer, based on the layer
-  below, counts; it counts in the week its `merged_at` falls in. The walk reaches a day before the
-  week before's start, since on cybermonklabs/legion a merge came up to 9 hours after its commit.
+  below, counts; it counts in the week its `merged_at` falls in. The walk goes down from the newest
+  commit committed before the window's end to its boundary: the first commit whose pull request
+  merged before the week before's start (with a minute's slack). It ends by `merged_at`, not by
+  committer date, because on cybermonklabs/legion the merge queue committed groups up to 43 hours
+  before `main` reached them (2026-12-04 to 12-06).
   For each first-parent commit goal reads `GET /repos/{repo}/commits/{sha}/pulls`, one core call
   each, under REST API version 2022-11-28, whose pull requests carry `merge_commit_sha`: the answer
   must name exactly one merged pull request, whose merge commit is that commit. No merged pull
@@ -124,7 +127,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   commit is another commit or that carries no `merge_commit_sha`, or a read that failed gives
   UNKNOWN naming the commit, and the floor is not judged; the waits and the backlog, which do not
   read the count, are judged still, and the run exits 3. History that cannot be read (no such ref,
-  git fails), whose tip is older than the window's end, or whose walk stops short, as a shallow
+  git fails), whose tip is older than the window's end, or with no boundary, as a shallow
   clone's does, gives UNKNOWN. goal records the history with each answer, so `--from-file` replays
   them.
   Merged pull requests also come from one GitHub search per day, `is:merged`, whatever their base;

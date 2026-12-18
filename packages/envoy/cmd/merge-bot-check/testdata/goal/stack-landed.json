@@ -40,8 +40,16 @@
       "merge_commit_sha": "landed-c"
     }
   ],
-  "merged": [1, 2, 3],
-  "merged_before": [90, 91, 92],
+  "merged": [
+    1,
+    2,
+    3
+  ],
+  "merged_before": [
+    90,
+    91,
+    92
+  ],
   "main_history": {
     "ref": "origin/main",
     "tip_committed_at": "2026-12-16T06:00:00Z",
@@ -129,9 +137,22 @@
           }
         ],
         "pulls_read": true
+      },
+      {
+        "sha": "0000000000000000000000000000000000009999",
+        "committed_at": "2026-11-09T05:00:00Z",
+        "number": 9999,
+        "pulls": [
+          {
+            "number": 9999,
+            "merged_at": "2026-11-09T05:00:00Z",
+            "base": "main",
+            "merge_commit_sha": "0000000000000000000000000000000000009999"
+          }
+        ],
+        "pulls_read": true
       }
-    ],
-    "bottom_committed_at": "2026-11-01T00:00:00Z"
+    ]
   },
   "groups": [
     {

@@ -226,13 +226,13 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window with no merge_commit_sha in its GitHub facts"}, nil},
 		{"a merge into main whose merge commit main's history lacks", func() *goalRecord {
 			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
-			r.MainHistory.Commits = []goalCommit{}
+			r.MainHistory.Commits = []goalCommit{goalBoundaryCommit(r.From)}
 			return r
 		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window into main by its GitHub facts, and its merge commit merged-1 is not on main's first-parent history at origin/main"}, nil},
 		{"a merge whose base was not read and whose merge commit main's history lacks", func() *goalRecord {
 			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
 			r.PullRequests[0].Base = ""
-			r.MainHistory.Commits = []goalCommit{}
+			r.MainHistory.Commits = []goalCommit{goalBoundaryCommit(r.From)}
 			return r
 		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window, its base was not read, and its merge commit merged-1 is not on main's first-parent history at origin/main"}, nil},
 		// CheckerStack's decision (b): a first-parent commit belongs to the one merged pull request
