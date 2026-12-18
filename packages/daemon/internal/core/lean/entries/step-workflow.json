@@ -6213,6 +6213,31 @@
       "test": "TestLean_Witnesses_MainGateRoute_go_table"
     },
     {
+      "name": "Workflow.Witnesses.RerunUnmerged.rerun_returns_input",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_rerun_returns_input"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.rerun_ends_unmerged",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_rerun_ends_unmerged"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.control_no_rerun",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_control_no_rerun"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.control_rerun_passes",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_control_rerun_passes"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.control_no_merge",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_control_no_merge"
+    },
+    {
       "name": "Workflow.Faults.MainGateStalls.rule",
       "module": "Cores.Workflow.Faults.MainGateStalls",
       "test": "TestLean_Faults_MainGateStalls_rule"

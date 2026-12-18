@@ -2856,6 +2856,33 @@ func TestLean_Witnesses_MainGateRoute_go_table(t *testing.T) {
 	witnessesMainGateRoute.Check(t, "Workflow.Witnesses.MainGateRoute.go_table")
 }
 
+var witnessesRerunUnmerged = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RerunUnmerged",
+	"Workflow.Witnesses.RerunUnmerged.rerun_returns_input",
+	"Workflow.Witnesses.RerunUnmerged.rerun_ends_unmerged",
+	"Workflow.Witnesses.RerunUnmerged.control_no_rerun",
+	"Workflow.Witnesses.RerunUnmerged.control_rerun_passes",
+	"Workflow.Witnesses.RerunUnmerged.control_no_merge")
+
+func TestLean_Witnesses_RerunUnmerged_rerun_returns_input(t *testing.T) {
+	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.rerun_returns_input")
+}
+
+func TestLean_Witnesses_RerunUnmerged_rerun_ends_unmerged(t *testing.T) {
+	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.rerun_ends_unmerged")
+}
+
+func TestLean_Witnesses_RerunUnmerged_control_no_rerun(t *testing.T) {
+	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.control_no_rerun")
+}
+
+func TestLean_Witnesses_RerunUnmerged_control_rerun_passes(t *testing.T) {
+	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.control_rerun_passes")
+}
+
+func TestLean_Witnesses_RerunUnmerged_control_no_merge(t *testing.T) {
+	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.control_no_merge")
+}
+
 var faultsMainGateStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MainGateStalls",
 	"Workflow.Faults.MainGateStalls.rule",
 	"Workflow.Faults.MainGateStalls.stuck_is_main_gate",
