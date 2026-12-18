@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -25,7 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // eventStoreCases is where the event store's cases are, from this package's directory.
@@ -65,8 +68,9 @@ func eventStoreCaseDirs(t *testing.T) []string {
 }
 
 // listenerRoutes are the routes of a case's publishes the listener serves: POST
-// /v1/messages/publish, which the daemon publishes its outbox through, and GitHub's webhook.
-var listenerRoutes = []string{"listener-publish", "github-webhook"}
+// /v1/messages/publish, which the daemon publishes its outbox through, GitHub's webhook, and the
+// webhook's CI lane, which stores each workflow_job delivery on ENVOY_CI_EVENTS.
+var listenerRoutes = []string{"listener-publish", "github-webhook", "github-workflow-job"}
 
 // c-one-record through the listener's own routes: each case under the event store's testdata whose
 // every publish takes a listener route goes, by the shared harness (telemetrytest.Case.DeliverTwice),
@@ -84,18 +88,27 @@ var listenerRoutes = []string{"listener-publish", "github-webhook"}
 // events keyed on the envelope's event_id count twice the owner rows, and on their content fewer;
 // the same body under an idempotency_key, sent twice, is a duplicate the second time and stores
 // nothing; and a topic no stream subject captures is refused 400.
+//
+// The CI lane (ENVOY_CI_LANE on): the listener starts on the CI stream the store made from the
+// topology table's row and uses it as it finds it, the row's three copies the one way it differs;
+// ci-job's deliveries go through the signed webhook, held on clickhouse-ci the first way, each
+// stored under GitHub's delivery GUID, a delivery past the hub's max payload as the route's
+// marker; and the second way, GitHub's redelivery within the stream's 2-minute duplicate window
+// is a duplicate that stores nothing, and one after it is stored anew.
 func TestOneRecordThroughTheListener(t *testing.T) {
 	t.Parallel()
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
 	store.GrantReaders(t)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), store.NATSURL, "event-store-route-"+id.New(), githubWebhookEnv...)
+	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on")
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), store.NATSURL, "event-store-route-"+id.New(), env...)
 	listener.waitHealthy(t)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
 		}
 	})
+	requireCIStreamAsFound(t, listener)
 	route := &listenerSender{listener: listener}
 
 	counts := map[string]telemetrytest.CaseCounts{}
@@ -116,6 +129,7 @@ func TestOneRecordThroughTheListener(t *testing.T) {
 
 	route.requireDaemonRoute(t, store)
 	route.requireGitHubRedelivery(t)
+	route.requireCILane(t)
 	state := counts["daemon-state"]["legion_state_events"]
 	t.Logf("daemon-state through the listener: events.legion_state_events: %d owner ids, %d keyed on the envelope's event_id, %d on the content", state.Owners, state.Envelope, state.Content)
 	if state.Owners == 0 || state.Envelope != 2*state.Owners {
@@ -144,15 +158,20 @@ type listenerSender struct {
 	sends    []routedSend
 }
 
-// routedSend is one send through the listener: the case file, the route's answer and what the
-// stream stored, and the envelopes the stream holds for it. stateRows is, for a daemon state
-// message, the rows events.legion_state_events held for its project, read with FINAL, before the
-// send: the harness has settled the publish before it.
+// routedSend is one send through the listener: the case file, when it was sent, the route's
+// answer and what the stream stored, and the envelopes the stream holds for it with the message
+// id each is stored under. ciResult is the CI lane's own answer for a workflow_job delivery
+// (stored, duplicate or marker). stateRows is, for a daemon state message, the rows
+// events.legion_state_events held for its project, read with FINAL, before the send: the harness
+// has settled the publish before it.
 type routedSend struct {
 	path      string
+	at        time.Time
 	duplicate bool
+	ciResult  string
 	stored    int
 	envelopes []contracts.Envelope
+	msgIDs    []string
 	stamped   *contracts.EnvelopeSender
 	stateRows int
 }
@@ -174,7 +193,7 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 			subjects = append(subjects, message.Subject)
 		}
 	}
-	record := routedSend{path: filepath.Join(filepath.Base(filepath.Dir(publish.Path)), filepath.Base(publish.Path)), stateRows: -1}
+	record := routedSend{path: filepath.Join(filepath.Base(filepath.Dir(publish.Path)), filepath.Base(publish.Path)), at: time.Now(), stateRows: -1}
 	if project := stateProject(publish); project != "" {
 		record.stateRows = storeCount(t, s, "SELECT count() FROM events.legion_state_events FINAL WHERE project = "+clickHouseString(project))
 	}
@@ -184,6 +203,9 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 		record.duplicate, record.stamped = l.publish(t, publish)
 	case "github-webhook":
 		record.duplicate = l.deliver(t, publish, len(subjects))
+	case "github-workflow-job":
+		record.ciResult = l.deliverWorkflowJob(t, publish)
+		record.duplicate = record.ciResult == "duplicate"
 	default:
 		t.Fatalf("%s: the listener serves no route %s", publish.Path, publish.Route)
 	}
@@ -191,7 +213,7 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 	var sent telemetrytest.Sent
 	for _, subject := range subjects {
 		sent.Stored += int(after[subject] - before[subject])
-		held, err := s.JS.GetLastMsg(bus.Stream, subject)
+		held, err := s.JS.GetLastMsg(streamOf(subject), subject)
 		if err != nil {
 			t.Fatalf("%s: read back the last message on %s: %v", record.path, subject, err)
 		}
@@ -201,6 +223,7 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 		}
 		sent.Messages = append(sent.Messages, telemetrytest.Message{Subject: subject, Data: held.Data})
 		record.envelopes = append(record.envelopes, envelope)
+		record.msgIDs = append(record.msgIDs, held.Header.Get(natsgo.MsgIdHdr))
 	}
 	sent.Duplicate, record.stored = record.duplicate, sent.Stored
 	if record.duplicate != (sent.Stored == 0) {
@@ -317,21 +340,7 @@ func (l *listenerSender) deliver(t testing.TB, publish telemetrytest.Publish, to
 	if err := json.Compact(&body, publish.Body); err != nil {
 		t.Fatalf("%s: the body: %v", publish.Path, err)
 	}
-	mac := hmac.New(sha256.New, []byte(githubWebhookSecret(t)))
-	mac.Write(body.Bytes())
-	ctx, cancel := callContext(t)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(l.listener.port)+"/webhook/github", bytes.NewReader(body.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("X-GitHub-Delivery", publish.Delivery)
-	request.Header.Set("X-GitHub-Event", event)
-	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	mark := len(l.listener.Output.String())
-	if status, answer := doRequest(t, request); status != http.StatusOK {
-		t.Fatalf("%s: the %s delivery %s answered %d %q, want 200", publish.Path, event, publish.Delivery, status, answer)
-	}
+	mark := l.postGitHub(t, publish.Path, event, publish.Delivery, body.Bytes())
 	results := testwait.Until(t, fmt.Sprintf("the listener to log a github published line for each of the %d topics of delivery %s", topics, publish.Delivery), func() ([]string, bool) {
 		var results []string
 		for line := range strings.SplitSeq(l.listener.Output.String()[mark:], "\n") {
@@ -353,6 +362,58 @@ func (l *listenerSender) deliver(t testing.TB, publish telemetrytest.Publish, to
 	return duplicates == len(results)
 }
 
+// postGitHub posts body to the listener's GitHub route as GitHub sends the delivery of event,
+// signed with the route's secret, requires its 200, and answers how much of the listener's output
+// came before it, from where the route's lines of it are read.
+func (l *listenerSender) postGitHub(t testing.TB, path, event, delivery string, body []byte) int {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(githubWebhookSecret(t)))
+	mac.Write(body)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(l.listener.port)+"/webhook/github", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-GitHub-Delivery", delivery)
+	request.Header.Set("X-GitHub-Event", event)
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	mark := len(l.listener.Output.String())
+	if status, answer := doRequest(t, request); status != http.StatusOK {
+		t.Fatalf("%s: the %s delivery %s answered %d %q, want 200", path, event, delivery, status, answer)
+	}
+	return mark
+}
+
+// ciLaneLine is the line the webhook route's CI lane writes for a workflow_job delivery it took
+// (internal/webhook's publishCILane): its result, stored, duplicate or marker, the delivery, the
+// subject and the stream sequence.
+var ciLaneLine = regexp.MustCompile(`github ci lane (\w+) delivery=\\?"([^"\\]*)\\?" subject=(\S+) sequence=(\d+)`)
+
+// deliverWorkflowJob posts a github-workflow-job publish to the listener's GitHub route as GitHub
+// sends it, its body as sent (telemetrytest.Publish.WorkflowJobBody), signed, and answers the CI
+// lane's result for the delivery, read from its line. The route answers "ok" alone.
+func (l *listenerSender) deliverWorkflowJob(t testing.TB, publish telemetrytest.Publish) string {
+	t.Helper()
+	body, err := publish.WorkflowJobBody()
+	if err != nil {
+		t.Fatalf("%s: %v", publish.Path, err)
+	}
+	mark := l.postGitHub(t, publish.Path, contracts.GithubWorkflowJob, publish.Delivery, body)
+	result := testwait.Until(t, "the listener's CI lane to log its line for delivery "+publish.Delivery, func() (string, bool) {
+		for line := range strings.SplitSeq(l.listener.Output.String()[mark:], "\n") {
+			if match := ciLaneLine.FindStringSubmatch(line); match != nil && match[2] == publish.Delivery {
+				return match[1], true
+			}
+		}
+		return "", false
+	})
+	if result == "marker" && publish.Marker == "" || result == "stored" && publish.Marker != "" {
+		t.Errorf("%s: the CI lane %s the delivery of %d bytes, and the case says marker %q", publish.Path, result, len(body), publish.Marker)
+	}
+	return result
+}
+
 // githubWebhookSecret is the secret githubWebhookEnv gives the listener's GitHub route.
 func githubWebhookSecret(t testing.TB) string {
 	t.Helper()
@@ -365,14 +426,23 @@ func githubWebhookSecret(t testing.TB) string {
 	return ""
 }
 
-// streamCountOn is how many messages the notification stream holds on each of subjects.
+// streamOf is the stream that captures subject: the CI stream for the CI lane's subjects, the
+// notification stream for every other.
+func streamOf(subject string) string {
+	if bus.SubjectContains(topology.CIEventsSubjects, subject) {
+		return topology.CIEventsStream
+	}
+	return bus.Stream
+}
+
+// streamCountOn is how many messages the stream that captures each of subjects holds on it.
 func streamCountOn(t testing.TB, js natsgo.JetStreamContext, subjects []string) map[string]uint64 {
 	t.Helper()
 	stored := map[string]uint64{}
 	for _, subject := range subjects {
-		info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		info, err := js.StreamInfo(streamOf(subject), &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 		if err != nil {
-			t.Fatalf("read %s's messages on %s: %v", bus.Stream, subject, err)
+			t.Fatalf("read %s's messages on %s: %v", streamOf(subject), subject, err)
 		}
 		stored[subject] = info.State.Subjects[subject]
 	}
@@ -462,6 +532,91 @@ func (l *listenerSender) requireGitHubRedelivery(t *testing.T) {
 	}
 	if !slices.Equal(eventIDs(first.envelopes), eventIDs(redelivery.envelopes)) {
 		t.Errorf("github-delivery: the stream holds event ids %v after the redelivery, want the first send's %v", eventIDs(redelivery.envelopes), eventIDs(first.envelopes))
+	}
+}
+
+// requireCIStreamAsFound holds the listener's start with ENVOY_CI_LANE on to the CI stream the
+// store made from the topology table's row (testnatsstream.ProvisionCI): the listener logs that
+// its CI lane stores each workflow_job delivery on ENVOY_CI_EVENTS, and the one way it logs the
+// stream differing from its row is the row's three copies, which a single test server holds as
+// one. A stream made from another copy of the row, with another byte limit or duplicate window,
+// shows here as a second difference.
+func requireCIStreamAsFound(t *testing.T, listener *listenerProcess) {
+	t.Helper()
+	on := webhook.CILaneEnvVar + "=on: each workflow_job delivery is stored on " + topology.CIEventsStream
+	testwait.Until(t, "the listener to log that its CI lane stores on "+topology.CIEventsStream, func() (bool, bool) {
+		return true, strings.Contains(listener.Output.String(), on)
+	})
+	var differences []string
+	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
+		if strings.Contains(line, "the listener uses it as the hub holds it") {
+			differences = append(differences, strings.TrimSpace(line))
+		}
+	}
+	t.Logf("the listener logged %q; the ways the CI stream it found differs from its topology row:\n%s", on, strings.Join(differences, "\n"))
+	if len(differences) == 0 {
+		t.Errorf("the listener logged no way the CI stream differs from its row, though the store's single server holds one copy of the row's three: its check of the stream was not read")
+	}
+	for _, line := range differences {
+		if !strings.Contains(line, "stream "+topology.CIEventsStream+": num_replicas is") {
+			t.Errorf("the CI stream the store made differs from the topology row in more than its copies: %s", line)
+		}
+	}
+}
+
+// requireCILane holds the webhook route's CI lane to its stream's duplicate rule, for each of
+// ci-job's deliveries: the first send is stored on ENVOY_CI_EVENTS under GitHub's delivery GUID as
+// its message id, a delivery past the hub's max payload as the route's marker; GitHub's
+// redelivery under the same GUID within the stream's duplicate window (the topology row's 2
+// minutes) is a duplicate that stores nothing, with the first send's envelope still the one held,
+// and one after the window is stored anew. A second send within a few seconds of the window's end
+// is logged and not held to either.
+func (l *listenerSender) requireCILane(t *testing.T) {
+	t.Helper()
+	var window time.Duration
+	for _, store := range topology.Declared() {
+		if store.Name() == topology.CIEventsStream {
+			window = store.Config().Duplicates
+		}
+	}
+	if window == 0 {
+		t.Fatalf("the topology table declares no duplicate window of %s", topology.CIEventsStream)
+	}
+	const edge = 5 * time.Second
+	loaded, err := telemetrytest.LoadCase(filepath.Join(eventStoreCases, "ci-job"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, publish := range loaded.Publishes {
+		path := filepath.Join("ci-job", filepath.Base(publish.Path))
+		sends := l.sendsOf(path)
+		if len(sends) != 2 {
+			t.Errorf("%s: the delivery went through the listener's CI lane %d times, want twice", path, len(sends))
+			continue
+		}
+		first, again := sends[0], sends[1]
+		wantFirst := "stored"
+		if publish.Marker != "" {
+			wantFirst = "marker"
+		}
+		if first.ciResult != wantFirst || first.stored != 1 || len(first.msgIDs) != 1 || first.msgIDs[0] != publish.Delivery {
+			t.Errorf("%s: the first send was %s, stored %d, under message ids %v; want %s, 1, under the delivery's GUID %s", path, first.ciResult, first.stored, first.msgIDs, wantFirst, publish.Delivery)
+			continue
+		}
+		elapsed := again.at.Sub(first.at)
+		t.Logf("%s: the first send was %s on %s under message id %s; GitHub's redelivery %s later, against the stream's %s duplicate window, was %s and stored %d, the stream holding event id %v", path, first.ciResult, topology.CIEventsStream, first.msgIDs[0], elapsed.Round(time.Millisecond), window, again.ciResult, again.stored, eventIDs(again.envelopes))
+		switch {
+		case elapsed < window-edge:
+			if again.ciResult != "duplicate" || again.stored != 0 || !slices.Equal(eventIDs(again.envelopes), eventIDs(first.envelopes)) {
+				t.Errorf("%s: GitHub's redelivery %s after the first send, within the %s window, was %s and stored %d, the stream holding %v; want a duplicate storing nothing and the first send's %v", path, elapsed, window, again.ciResult, again.stored, eventIDs(again.envelopes), eventIDs(first.envelopes))
+			}
+		case elapsed > window+edge:
+			if again.ciResult == "duplicate" || again.stored != 1 {
+				t.Errorf("%s: GitHub's redelivery %s after the first send, past the %s window, was %s and stored %d; want it stored anew", path, elapsed, window, again.ciResult, again.stored)
+			}
+		default:
+			t.Logf("%s: GitHub's redelivery came within %s of the window's end, so the stream may answer it either way", path, edge)
+		}
 	}
 }
 
