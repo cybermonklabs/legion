@@ -12,17 +12,21 @@ step. Coverage (`attesterCovered`, `taskAttested`) is as it was: a task is done 
 it a current pass (R7). For an input on main, R7 closes the loop: a failure whose named tasks are all on main is refused
 and the step passes ("the failure is main's"), so the rerun ends in a pass of that input.
 
-The copy reads the rule as one predicate, `ownEvidenceStale`, in the two rejoins of the settle's pass (`settlePass`),
-which the settle repeats until a pass changes nothing (`settleAttestations`, LEGION 2026-12-18 01:41Z).
+The copy reads the rule as one predicate, `ownEvidenceStale`, in the two rejoins of the settle's pass (`settlePass`)
+and in the rerun of the done attesters (`rerunDone`, LEGION 08:34Z), which runs first in each pass (15:08Z (b)) under
+guard (a); the settle repeats the pass until a pass changes nothing (`settleAttestations`, LEGION 01:41Z).
 
 - `ownEvidenceStale_iff`: the predicate is the rule's words (`HoldsStaleEvidence`).
-- `pass_rejoins_stale`: one pass rejoins an attester that implements nothing, whose own work is not on main, whose
-  join is ready, that passed or waits for its attestation where its work stands, and that holds stale own evidence for
-  an input it reads, its join asked.
-- `settle_rejoins_stale` (i): the whole settle asks the join of every such attester of its input.
-  `settle_leaves_no_stale` (i): the settle's result holds no such attester: every attester it leaves passed, or
-  waiting for its attestation where its work stands, with its join ready, holds no stale own evidence. It reads the
-  settle's fixpoint (`SettleFixpoint.settle_fixpoint`), so it is stronger than a statement of one pass.
+- `pass_rejoins_stale`: one `settlePass` rejoins an attester that implements nothing, whose own work is not on main,
+  whose join is ready, that passed or waits for its attestation where its work stands, and that holds stale own evidence
+  for an input it reads, its join asked. `rerun_rejoins_done`: one rerun rejoins each done attester it takes.
+- `settle_rejoins_stale` (i): the whole settle asks the join of every such attester of its input whose join is ready on
+  the state the first pass's rerun leaves, and of every done one the rerun takes. `settle_waits_on_rerun_need` is the
+  case the readiness leaves out: ready on the input but not after the rerun, where a need of the attester is a done
+  tester the same pass reruns; the settle leaves that need running and waiting for its join and the attester waiting on
+  it. Together they are the earlier statement (readiness on the input) on its domain plus LEGION's (b).
+- `settle_leaves_no_stale` (i): the settle's result holds no passed or waiting such attester with stale evidence (it
+  reads `SettleFixpoint.settle_fixpoint_parts`); `settle_leaves_no_stale_done`: nor a done one, under guard (a).
 - `stale_once` (ii), the half that is about the predicate: a current pass of an input at its current passed head is no
   stale row, and stays none while that row and that head stand. The route shows the other half on the copy: the
   rerun's pass is a current pass, and no second rerun follows (`Faults/StaleEvidenceStalls.lean`, `route_open` and
@@ -33,7 +37,7 @@ namespace Workflow
 
 namespace StaleEvidence
 
-open SettleAttest SettleFrame DoneOnly SettleRepeat SettleFixpoint
+open SettleAttest SettleFrame DoneOnly SettleRepeat SettleFixpoint RejoinMono SettleWaits
 
 /-! ## The rule's words -/
 
@@ -68,16 +72,14 @@ theorem ownEvidenceStale_iff (s : State) (t : Task) : ownEvidenceStale s t = tru
 /-! ## (i) -/
 
 /-- One pass of the settle rejoins every attester that implements nothing, whose own work is not on main, whose join is
-ready, that passed, is done (LEGION 2026-12-18 08:34Z), or waits for its attestation where its work stands
-(`WaitsSettled`), and that holds stale own evidence for an input it reads (`HoldsStaleEvidence`), at its first attesting
-place, its join asked (`AsksJoin`). -/
+ready, that passed or waits for its attestation where its work stands (`WaitsSettled`), and that holds stale own
+evidence for an input it reads (`HoldsStaleEvidence`), at its first attesting place, its join asked (`AsksJoin`). -/
 theorem pass_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
     ∃ m, (settlePass st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
       JoinReady st.s (st.s.tasks.getD j default) →
-      ((st.s.tasks.getD j default).state = TaskPassed ∨ (st.s.tasks.getD j default).state = TaskDone ∨
-        WaitsSettled st.s (st.s.tasks.getD j default)) →
+      ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default)) →
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       (settlePass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
@@ -88,22 +90,33 @@ theorem pass_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
   have hA := hR j hj
   unfold AttestRule at hA
   refine hA.2.1 ?_ hok
-  rcases hs with hp | hd | hw
-  · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨Or.inl hp, hst'⟩, Or.inl hp⟩
-  · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨Or.inr hd, hst'⟩, Or.inr (Or.inr ⟨hd, hst'⟩)⟩
+  rcases hs with hp | hw
+  · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨hp, hst'⟩, Or.inl hp⟩
   · exact Or.inr ⟨hi, hmn, hw, Or.inr (Or.inr hst')⟩
 
-/-- A rejoined task is neither passed, nor done, nor waiting for its attestation where its work stands. -/
+/-- The rerun of the done attesters rejoins every done attester `rerunsDone` takes (LEGION 2026-12-18 08:34Z, under
+guard (a) of 15:08Z), at its first attesting place, its join asked. -/
+theorem rerun_rejoins_done (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hlin : st.s.lingers = false) :
+    ∃ m, (rerunDone st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
+      rerunsDone st.s (st.s.tasks.getD j default) = true →
+      (rerunDone st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
+        AsksJoin (st.s.tasks.getD j default) m := by
+  obtain ⟨ht, -, m, hm, hask⟩ := RerunDone.rerunDone_tasks st hN (by simp [ha, hlin])
+  refine ⟨m, hm, fun j hj hr => ⟨?_, hask _ (SettleStill.getD_mem hj) hr⟩⟩
+  rw [ht, List.getD_eq_getElem?_getD, List.getElem?_map, List.getD_eq_getElem?_getD]
+  simp only [List.getElem?_eq_getElem hj, Option.map_some, Option.getD_some]
+  have hj' : st.s.tasks.getD j default = st.s.tasks[j] := by simp [List.getD_eq_getElem?_getD, hj]
+  rw [hj'] at hr
+  simp [RerunDone.rerunOf, hr]
+
+/-- A rejoined task is neither passed nor waiting for its attestation where its work stands. -/
 theorem rejoined_not_settled {s : State} {T : Task} (h : T = Rejoined T)
-    (hs : T.state = TaskPassed ∨ T.state = TaskDone ∨ WaitsSettled s T) : False := by
-  rcases hs with hp | hd | hw
+    (hs : T.state = TaskPassed ∨ WaitsSettled s T) : False := by
+  rcases hs with hp | hw
   · have h2 := congrArg Task.state h
     simp only [Rejoined] at h2
     rw [hp] at h2
-    exact absurd h2 (by decide)
-  · have h2 := congrArg Task.state h
-    simp only [Rejoined] at h2
-    rw [hd] at h2
     exact absurd h2 (by decide)
   · have h2 := congrArg Task.wait h
     simp only [Rejoined] at h2
@@ -115,57 +128,306 @@ theorem passes_effects : ∀ (k : Nat) (x : Stepping), (x.s.tasks.map (·.id)).N
     ∃ m, (passes k x).effects = x.effects ++ m
   | 0, x, _ => ⟨[], by simp [passes]⟩
   | k + 1, x, h => by
-    obtain ⟨-, -, -, hid, m1, hm1, -⟩ := pass_moves_frame x h
-    have h' : ((settlePass x).s.tasks.map (·.id)).Nodup := by rw [hid]; exact h
-    obtain ⟨m2, hm2⟩ := passes_effects k (settlePass x) h'
+    obtain ⟨-, -, hid, m1, hm1, -⟩ := settled_passDone x h
+    have h' : ((settlePassDone x).s.tasks.map (·.id)).Nodup := by rw [hid]; exact h
+    obtain ⟨m2, hm2⟩ := passes_effects k (settlePassDone x) h'
     refine ⟨m1 ++ m2, ?_⟩
-    show (passes k (settlePass x)).effects = _
+    show (passes k (settlePassDone x)).effects = _
     rw [hm2, hm1, List.append_assoc]
 
-/-- **(i)** The whole settle of the attestations asks the join of every attester of its input that implements nothing,
-whose own work is not on main, whose join is ready, that passed, is done, or waits for its attestation where its work
-stands, and that holds stale own evidence for an input it reads: its attesting step runs again. -/
-theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) :
-    ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
-      implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
-      JoinReady st.s (st.s.tasks.getD j default) →
-      ((st.s.tasks.getD j default).state = TaskPassed ∨ (st.s.tasks.getD j default).state = TaskDone ∨
-        WaitsSettled st.s (st.s.tasks.getD j default)) →
-      HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
-      (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
-      AsksJoin (st.s.tasks.getD j default) m := by
-  obtain ⟨m1, hm1, hR⟩ := pass_rejoins_stale st hN ha hlin
+/-- The rows a rejoin reads are the rerun's input's. -/
+theorem rerun_rows (st : Stepping) : (rerunDone st).s.rows = st.s.rows :=
+  rerunDone_inv (fun x => x.s.rows = st.s.rows) (fun x n hx => (rows_rejoin x n).trans hx) st rfl
+
+/-- The join a pass of the settle asks of a task of its input it rejoins: the settle's effects hold it. -/
+theorem settle_asks_of_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (T : Task) (j : Nat)
+    (hT : st.s.tasks.getD j default = T)
+    (hp : (settlePassDone st).s.tasks.getD j default ≠ T)
+    (hm : ∃ m, (settlePassDone st).effects = st.effects ++ m ∧ AsksJoin T m) :
+    ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ AsksJoin T m := by
   obtain ⟨k, -, hS, -, hfix⟩ := settle_repeats st hN
+  obtain ⟨m1, hm1, ha1⟩ := hm
   cases k with
   | zero =>
-    refine ⟨[], by rw [hS]; simp [passes], fun j hj hi hmn hjr hs hst hok => ?_⟩
-    have h1 := (hR j hj hi hmn hjr hs hst hok).1
-    have hfix' : settlePass st = st := hfix
-    rw [hfix'] at h1
-    exact (rejoined_not_settled h1 hs).elim
+    exfalso
+    have hfix' : settlePassDone st = st := hfix
+    rw [hfix', hT] at hp
+    exact hp rfl
   | succ k =>
-    obtain ⟨-, -, -, hid, -, -, -⟩ := pass_moves_frame st hN
-    have h' : ((settlePass st).s.tasks.map (·.id)).Nodup := by rw [hid]; exact hN
-    obtain ⟨m2, hm2⟩ := passes_effects k (settlePass st) h'
-    refine ⟨m1 ++ m2, ?_, fun j hj hi hmn hjr hs hst hok => ?_⟩
+    obtain ⟨m2, hm2⟩ := passes_effects k (settlePassDone st) (RerunDone.passDone_ids st hN)
+    refine ⟨m1 ++ m2, ?_, ?_⟩
     · rw [hS]
-      show (passes k (settlePass st)).effects = _
+      show (passes k (settlePassDone st)).effects = _
       rw [hm2, hm1, List.append_assoc]
-    · obtain ⟨f, hf, hf'⟩ := (hR j hj hi hmn hjr hs hst hok).2
+    · obtain ⟨f, hf, hf'⟩ := ha1
       exact ⟨f, List.mem_append_left _ hf, hf'⟩
 
+/-- **(i)** The whole settle of the attestations asks the join of every attester of its input that implements nothing,
+whose own work is not on main, that holds stale own evidence for an input it reads, and whose first attesting place is
+on its line, where either
+- it passed or waits for its attestation where its work stands, and its join is ready on the state the first pass's
+  rerun leaves (the pass's `settlePass` reads that state, LEGION 2026-12-18 15:08Z (b)); or
+- it is done, its join is ready, its issue is in the workflow and no task of it verifies (the rerun of the done
+  attesters, LEGION 08:34Z and 15:08Z (a)).
+Where the join of a passed or waiting attester was ready on the settle's input but is not after the rerun,
+`settle_waits_on_rerun_need` states what the settle does instead. -/
+theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hlin : st.s.lingers = false) :
+    ∀ j, j < st.s.tasks.length →
+      implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
+      HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
+      (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
+      ((JoinReady (rerunDone st).s (st.s.tasks.getD j default) ∧
+          ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default))) ∨
+        ((st.s.tasks.getD j default).state = TaskDone ∧ JoinReady st.s (st.s.tasks.getD j default) ∧
+          st.s.outOfWorkflow = false ∧ ∀ u ∈ st.s.tasks, u.state ≠ TaskVerifying)) →
+      ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m := by
+  intro j hj hi hmn hst hok hcase
+  have hst' := (ownEvidenceStale_iff _ _).mpr hst
+  have hR := RerunDone.rerunDone_rej st hN
+  have hNr : ((rerunDone st).s.tasks.map (·.id)).Nodup := by rw [RerunDone.rerunDone_ids]; exact hN
+  have har : (rerunDone st).s.attests = true := (RerunDone.rerunDone_attests st).trans ha
+  have hlr : (rerunDone st).s.lingers = false := (RerunDone.rerunDone_lingers st).trans hlin
+  have hjr : j < (rerunDone st).s.tasks.length := by rw [length_of_ids (RerunDone.rerunDone_ids st)]; exact hj
+  rcases hcase with ⟨hjr', hs⟩ | ⟨hd, hjrd, ho, hv⟩
+  · -- the rerun keeps it (it is not done); the pass from the rerun's output rejoins it
+    have hkeep : (rerunDone st).s.tasks.getD j default = st.s.tasks.getD j default := by
+      rcases RerunDone.rerunDone_task st hN j with h | ⟨hr, -, -⟩
+      · exact h
+      · exfalso
+        have := ((RerunDone.rerunsDone_iff _ _).mp hr).1
+        rcases hs with hp | hw
+        · rw [hp] at this; exact absurd this (by decide)
+        · rw [hw.1] at this; exact absurd this (by decide)
+    obtain ⟨m2, hm2, hP⟩ := pass_rejoins_stale (rerunDone st) hNr har hlr
+    have hs' : (st.s.tasks.getD j default).state = TaskPassed ∨
+        WaitsSettled (rerunDone st).s (st.s.tasks.getD j default) := by
+      rcases hs with hp | hw
+      · exact Or.inl hp
+      · refine Or.inr ⟨hw.1, hw.2.1, hjr', hw.2.2.2.1, ?_⟩
+        have := hw.2.2.2.2
+        unfold WorkStandsDoc stepRow at this ⊢
+        rw [rerun_rows]
+        exact this
+    have hst'' : HoldsStaleEvidence (rerunDone st).s (st.s.tasks.getD j default) :=
+      (ownEvidenceStale_iff _ _).mp (by rw [ownEvidenceStale_rej hR]; exact hst')
+    have hP' := hP j hjr (by rw [hkeep]; exact hi) (by rw [hkeep]; exact hmn) (by rw [hkeep]; exact hjr')
+      (by rw [hkeep]; exact hs') (by rw [hkeep]; exact hst'') (by rw [hkeep]; exact hok)
+    rw [hkeep] at hP'
+    obtain ⟨m1, hm1⟩ := rerun_grows st
+    refine settle_asks_of_pass st hN _ j rfl ?_ ⟨m1 ++ m2, ?_, ?_⟩
+    · show (settlePass (rerunDone st)).s.tasks.getD j default ≠ _
+      rw [hP'.1]
+      intro h
+      exact rejoined_not_settled h.symm (hs.imp id fun hw => hw)
+    · show (settlePass (rerunDone st)).effects = _
+      rw [hm2, hm1, List.append_assoc]
+    · obtain ⟨f, hf, hf'⟩ := hP'.2
+      exact ⟨f, List.mem_append_right _ hf, hf'⟩
+  · -- the rerun takes it
+    have hr : rerunsDone st.s (st.s.tasks.getD j default) = true :=
+      (RerunDone.rerunsDone_iff _ _).mpr ⟨hd, hi, hmn, hjrd, hok, hst', ho, by
+        cases h : st.s.tasks.any (fun u => u.state == TaskVerifying)
+        · rfl
+        · obtain ⟨u, hu, hvu⟩ := List.any_eq_true.mp h
+          simp only [beq_iff_eq] at hvu
+          exact absurd hvu (hv u hu)⟩
+    obtain ⟨m1, hm1, hD⟩ := rerun_rejoins_done st hN ha hlin
+    obtain ⟨hrj, hask⟩ := hD j hj hr
+    obtain ⟨m2, hm2⟩ := ext_pass (rerunDone st) hNr
+    refine settle_asks_of_pass st hN _ j rfl ?_ ⟨m1 ++ m2, ?_, ?_⟩
+    · show (settlePass (rerunDone st)).s.tasks.getD j default ≠ _
+      have hj2 := joins_pass (rerunDone st) hNr j (by rw [hrj]; rfl) (by rw [hrj]; rfl)
+      rw [hj2, hrj]
+      intro h
+      have := congrArg Task.state h
+      simp only [Rejoined] at this
+      rw [hd] at this
+      exact absurd this (by decide)
+    · show (settlePass (rerunDone st)).effects = _
+      rw [hm2, hm1, List.append_assoc]
+    · obtain ⟨f, hf, hf'⟩ := hask
+      exact ⟨f, List.mem_append_left _ hf, hf'⟩
+
+/-! ## The case the rerun excludes: a need of the attester reruns -/
+
+theorem joinInputs_congr {a b : List Task} (h : RejoinLe a b) (t : Task)
+    (hids : ∀ id ∈ t.needs ++ implementationInputs a t, taskOf b id = taskOf a id) : joinInputs b t = joinInputs a t := by
+  unfold joinInputs
+  rw [implementationInputs_rej h t]
+  dsimp only
+  congr 2
+  apply forIn_congr_mem
+  intro id hid r
+  rw [hids id hid]
+
+/-- The walk of `implementationInputs` finds only tasks that implement. -/
+theorem visitInputs_found (tasks : List Task) : ∀ (fuel : Nat) (id : String) (acc : List String × List String),
+    (∀ x ∈ acc.2, implements (taskOf tasks x).1 = true) →
+    ∀ x ∈ (visitInputs tasks fuel id acc).2, implements (taskOf tasks x).1 = true
+  | 0, _, _, h => h
+  | fuel + 1, id, (seen, found), h => by
+    have key : ∀ (l : List String) (acc : List String × List String),
+        (∀ x ∈ acc.2, implements (taskOf tasks x).1 = true) →
+        ∀ x ∈ (l.foldl (fun acc need => visitInputs tasks fuel need acc) acc).2,
+          implements (taskOf tasks x).1 = true := by
+      intro l
+      induction l with
+      | nil => intro acc h; exact h
+      | cons a l ih => intro acc h; exact ih _ (visitInputs_found tasks fuel a acc h)
+    unfold visitInputs
+    split
+    · exact h
+    · generalize hT : taskOf tasks id = p
+      obtain ⟨u, ok⟩ := p
+      dsimp only
+      split
+      · exact h
+      · split
+        · rename_i hu
+          intro x hx
+          rw [List.mem_append, List.mem_singleton] at hx
+          rcases hx with hx | rfl
+          · exact h x hx
+          · rw [hT]; exact hu
+        · exact key _ _ h
+
+/-- An implementation input of a task implements. -/
+theorem mem_implementationInputs_implements {tasks : List Task} {t : Task} {id : String}
+    (h : id ∈ implementationInputs tasks t) : implements (taskOf tasks id).1 = true := by
+  unfold implementationInputs at h
+  simp only [Id.run_pure, Id.run_bind] at h
+  generalize hA : (forIn (m := Id) t.needs (([] : List String), ([] : List String)) fun need s =>
+    pure (ForInStep.yield (visitInputs tasks (needsFuel tasks t) need s))).run = acc at h
+  have hacc : ∀ x ∈ acc.2, implements (taskOf tasks x).1 = true := by
+    rw [← hA]
+    refine forIn_invariant _ _ _ (fun (a : List String × List String) => ∀ x ∈ a.2,
+      implements (taskOf tasks x).1 = true) (fun x hx => by simp at hx) ?_
+    intro need a ha
+    exact visitInputs_found tasks _ need a ha
+  have key : ∀ (l : List Task) (init : List String), (∀ x ∈ init, x ∈ acc.2) →
+      ∀ x ∈ (forIn (m := Id) l init fun u s =>
+        if acc.2.contains u.id = true then pure (ForInStep.yield (s ++ [u.id])) else pure (ForInStep.yield s)).run,
+        x ∈ acc.2 := by
+    intro l init hi
+    refine forIn_invariant _ _ _ (fun (l : List String) => ∀ x ∈ l, x ∈ acc.2) hi ?_
+    intro u l hl
+    split
+    · rename_i hc
+      intro x hx
+      change x ∈ l ++ [u.id] at hx
+      rw [List.mem_append, List.mem_singleton] at hx
+      rcases hx with hx | rfl
+      · exact hl x hx
+      · simpa using hc
+    · exact hl
+  exact hacc id (key tasks [] (fun x hx => by simp at hx) id h)
+
+/-- **The companion of `settle_rejoins_stale`**: the case it leaves out. An attester of the settle's input that
+implements nothing, is not on main, passed or waits for its attestation, holds stale own evidence, and whose join is
+ready on the input but not after the first pass's rerun: some need of it is a done tester that the same pass reruns
+(LEGION 2026-12-18 15:08Z (b)), and the settle's result holds that need running and waiting for its join (a next move);
+the attester's join is not ready there, so the settle leaves it waiting on that need. Once the need passes again and the
+attester's join is ready after the rerun, `settle_rejoins_stale` asks its join while its evidence is stale. With
+`settle_rejoins_stale` this is the old statement on its old domain plus LEGION's (b); `Faults/RerunNeed.lean` runs the
+case. -/
+theorem settle_waits_on_rerun_need (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hlin : st.s.lingers = false) (j : Nat) (_hj : j < st.s.tasks.length)
+    (_hs : (st.s.tasks.getD j default).state = TaskPassed ∨
+      (st.s.tasks.getD j default).state = TaskRunning ∧ (st.s.tasks.getD j default).wait = WaitAttestation)
+    (hr : JoinReady st.s (st.s.tasks.getD j default))
+    (hnr : ¬ JoinReady (rerunDone st).s (st.s.tasks.getD j default)) :
+    ∃ n, n < st.s.tasks.length ∧
+      (st.s.tasks.getD n default).id ∈ (st.s.tasks.getD j default).needs ++
+        implementationInputs st.s.tasks (st.s.tasks.getD j default) ∧
+      rerunsDone st.s (st.s.tasks.getD n default) = true ∧
+      (settleAttestations st).s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) ∧
+      (Rejoined (st.s.tasks.getD n default)).state = TaskRunning ∧
+      (Rejoined (st.s.tasks.getD n default)).wait = WaitJoin ∧
+      ¬ JoinReady (settleAttestations st).s (st.s.tasks.getD j default) := by
+  have hR := RerunDone.rerunDone_rej st hN
+  have hNr : ((rerunDone st).s.tasks.map (·.id)).Nodup := by rw [RerunDone.rerunDone_ids]; exact hN
+  -- some task of the attester's join was rerun
+  have hex : ∃ n, n < st.s.tasks.length ∧
+      (st.s.tasks.getD n default).id ∈ (st.s.tasks.getD j default).needs ++
+        implementationInputs st.s.tasks (st.s.tasks.getD j default) ∧
+      rerunsDone st.s (st.s.tasks.getD n default) = true := by
+    refine Classical.byContradiction fun hno => hnr ?_
+    unfold JoinReady at hr ⊢
+    rw [joinInputs_congr hR.tasks _ fun id hid => ?_]
+    · exact hr
+    · unfold taskOf
+      rw [taskIndex_ids (RerunDone.rerunDone_ids st) id]
+      generalize hti : taskIndex st.s.tasks id = p
+      obtain ⟨i, ok⟩ := p
+      cases ok
+      · rfl
+      · dsimp only
+        have hok' : (taskIndex st.s.tasks id).2 = true := by rw [hti]
+        have hb := SettleFrame.taskIndex_bound hok'
+        have hf := SettleFrame.taskIndex_found hok'
+        rw [hti] at hb hf
+        dsimp only at hb hf
+        rcases RerunDone.rerunDone_task st hN i with h | ⟨hri, -, -⟩
+        · rw [h]
+        · exact (hno ⟨i, hb, by rw [hf]; exact hid, hri⟩).elim
+  obtain ⟨n, hn, hid, hrn⟩ := hex
+  have hrj : (rerunDone st).s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) :=
+    ((rerun_rejoins_done st hN ha hlin).choose_spec.2 n hn hrn).1
+  have hp1 : (settlePassDone st).s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) := by
+    show (settlePass (rerunDone st)).s.tasks.getD n default = _
+    rw [joins_pass (rerunDone st) hNr n (by rw [hrj]; rfl) (by rw [hrj]; rfl), hrj]
+  have hset : (settleAttestations st).s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) := by
+    obtain ⟨k, -, hS, -, hfix⟩ := settle_repeats st hN
+    cases k with
+    | zero =>
+      exfalso
+      have hfix' : settlePassDone st = st := hfix
+      rw [hfix'] at hp1
+      have hd := ((RerunDone.rerunsDone_iff _ _).mp hrn).1
+      have := congrArg Task.state hp1
+      simp only [Rejoined] at this
+      rw [hd] at this
+      exact absurd this (by decide)
+    | succ k =>
+      rw [hS]
+      show (passes k (settlePassDone st)).s.tasks.getD n default = _
+      rw [RerunDone.joins_passes k (settlePassDone st) (RerunDone.passDone_ids st hN) n (by rw [hp1]; rfl)
+        (by rw [hp1]; rfl), hp1]
+  refine ⟨n, hn, hid, hrn, hset, rfl, rfl, fun hready => ?_⟩
+  -- the need is in the attester's join, and the settle's result holds it rerun, so the join is not ready there
+  have hNs : ((settleAttestations st).s.tasks.map (·.id)).Nodup := by
+    rw [(settled_settle st hN).2.2.1]; exact hN
+  have hns : n < (settleAttestations st).s.tasks.length := by
+    rw [length_of_ids (settled_settle st hN).2.2.1]; exact hn
+  have hidS : ((settleAttestations st).s.tasks.getD n default).id = (st.s.tasks.getD n default).id :=
+    getD_id (settled_settle st hN).2.2.1 n
+  have hpassed := joinInputs_passed _ _ hready ((st.s.tasks.getD n default).id) ?_
+  · unfold taskOf at hpassed
+    rw [← hidS, taskIndex_nodup hNs hns] at hpassed
+    simp only [↓reduceIte] at hpassed
+    rw [hset, rejoined_stepsPassed] at hpassed
+    exact Bool.noConfusion hpassed
+  · rcases List.mem_append.mp hid with h | h
+    · exact List.mem_append_left _ h
+    · exfalso
+      have := mem_implementationInputs_implements h
+      have hi := ((RerunDone.rerunsDone_iff _ _).mp hrn).2.1
+      unfold taskOf at this
+      rw [taskIndex_nodup hN hn] at this
+      simp only [↓reduceIte] at this
+      rw [hi] at this
+      exact Bool.noConfusion this
+
 /-- **(i)** After the settle of the attestations no attester that implements nothing, whose own work is not on main,
-whose join is ready, and that passed, is done, or waits for its attestation where its work stands holds stale own
-evidence for an input it reads: the settle's result is a fixpoint of its pass (`settle_fixpoint`), and the pass would
-rejoin it. -/
+whose join is ready, and that passed or waits for its attestation where its work stands holds stale own evidence for
+an input it reads: the settle's result is a fixpoint of its pass (`settle_fixpoint_parts`), and the pass would rejoin it. -/
 theorem settle_leaves_no_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) (j : Nat) (hj : j < (settleAttestations st).s.tasks.length)
     (hi : implements ((settleAttestations st).s.tasks.getD j default) = false)
     (hmn : onMain ((settleAttestations st).s.tasks.getD j default) = false)
     (hjr : JoinReady (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default))
     (hs : ((settleAttestations st).s.tasks.getD j default).state = TaskPassed ∨
-      ((settleAttestations st).s.tasks.getD j default).state = TaskDone ∨
       WaitsSettled (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default))
     (hok : (stepAt ((settleAttestations st).s.tasks.getD j default)
       (firstAttesting ((settleAttestations st).s.tasks.getD j default))).2 = true) :
@@ -176,8 +438,42 @@ theorem settle_leaves_no_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).No
   rw [← hS] at hgA
   obtain ⟨_, -, hR⟩ := pass_rejoins_stale (settleAttestations st) hNA (hgA.1.trans ha) (hgA.2.trans hlin)
   have h1 := (hR j hj hi hmn hjr hs hst hok).1
-  rw [settle_fixpoint st hN] at h1
+  rw [(settle_fixpoint_parts st hN).2] at h1
   exact rejoined_not_settled h1 hs
+
+/-- **(i), done attesters**: after the settle no done attester that implements nothing, is not on main, whose join is
+ready and whose first attesting place is on its line holds stale own evidence while its issue is in the workflow and no
+task of it verifies: the settle's result is a fixpoint of the rerun (`settle_fixpoint_parts`), which would take it. -/
+theorem settle_leaves_no_stale_done (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hlin : st.s.lingers = false) (j : Nat) (hj : j < (settleAttestations st).s.tasks.length)
+    (hd : ((settleAttestations st).s.tasks.getD j default).state = TaskDone)
+    (hi : implements ((settleAttestations st).s.tasks.getD j default) = false)
+    (hmn : onMain ((settleAttestations st).s.tasks.getD j default) = false)
+    (hjr : JoinReady (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default))
+    (hok : (stepAt ((settleAttestations st).s.tasks.getD j default)
+      (firstAttesting ((settleAttestations st).s.tasks.getD j default))).2 = true)
+    (ho : (settleAttestations st).s.outOfWorkflow = false)
+    (hv : ∀ u ∈ (settleAttestations st).s.tasks, u.state ≠ TaskVerifying) :
+    ¬ HoldsStaleEvidence (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default) := fun hst => by
+  have hNs : ((settleAttestations st).s.tasks.map (·.id)).Nodup := by
+    rw [(settled_settle st hN).2.2.1]; exact hN
+  obtain ⟨k, -, hS, -, -⟩ := settle_repeats st hN
+  have hgA := passes_attests k st
+  rw [← hS] at hgA
+  have hr : rerunsDone (settleAttestations st).s ((settleAttestations st).s.tasks.getD j default) = true :=
+    (RerunDone.rerunsDone_iff _ _).mpr ⟨hd, hi, hmn, hjr, hok, (ownEvidenceStale_iff _ _).mpr hst, ho, by
+      cases h : (settleAttestations st).s.tasks.any (fun u => u.state == TaskVerifying)
+      · rfl
+      · obtain ⟨u, hu, hvu⟩ := List.any_eq_true.mp h
+        simp only [beq_iff_eq] at hvu
+        exact absurd hvu (hv u hu)⟩
+  obtain ⟨_, -, hD⟩ := rerun_rejoins_done (settleAttestations st) hNs (hgA.1.trans ha) (hgA.2.trans hlin)
+  have h := (hD j hj hr).1
+  rw [(settle_fixpoint_parts st hN).1] at h
+  have := congrArg Task.state h
+  simp only [Rejoined] at this
+  rw [hd] at this
+  exact absurd this (by decide)
 
 /-! ## (ii), the half about the predicate -/
 
@@ -194,6 +490,56 @@ theorem stale_once {s : State} {t : Task} {p : Int64} {id : String} (h : Current
   rw [he, hp, h1, h2, h3]
   simp
 
+/-! ## (b): the gate a pass reads never opens on a tester the same pass reruns -/
+
+theorem ids_ne {l : List Task} (hN : (l.map (·.id)).Nodup) {j k : Nat} (hj : j < l.length) (hk : k < l.length)
+    (hjk : j ≠ k) : (l.getD k default).id ≠ (l.getD j default).id := fun h => by
+  have h1 := taskIndex_nodup hN hj
+  have h2 := taskIndex_nodup hN hk
+  rw [h] at h2
+  rw [h1] at h2
+  exact hjk (congrArg Prod.fst h2)
+
+theorem inputDone_rejoined (t : Task) : inputDone (Rejoined t) = false := by
+  have h1 : (TaskRunning == TaskVerifying) = false := by decide
+  have h2 : (TaskRunning == TaskDone) = false := by decide
+  have h3 : (TaskRunning == TaskPassed) = false := by decide
+  simp [inputDone, isDone, standsOnMain, stepsPassed, Rejoined, h1, h2, h3]
+
+/-- **LEGION's (b), 2026-12-18 15:08Z.** In a pass of the settle, the gate of a merge (`GateOpensAt`, read on the stepping
+the pass's loop holds when it reaches the merge) never opens while another task is one the pass's rerun takes: the rerun
+runs first (`settlePassDone`), the task it takes runs and waits for its join through the pass (`joins_settleAt`), and the
+gate needs every other task done or standing on main. -/
+theorem gate_shut_on_rerun (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hlin : st.s.lingers = false) (j k : Nat) (hj : j < st.s.tasks.length) (hk : k < st.s.tasks.length)
+    (hjk : j ≠ k) (hr : rerunsDone st.s (st.s.tasks.getD k default) = true) :
+    ¬ GateOpensAt (settleAt (rerunDone st) j) j := by
+  have hNr : ((rerunDone st).s.tasks.map (·.id)).Nodup := by rw [RerunDone.rerunDone_ids]; exact hN
+  obtain ⟨_, -, hD⟩ := rerun_rejoins_done st hN ha hlin
+  have hRk := (hD k hk hr).1
+  have hidsF : (finishAttested (rerunDone st)).s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
+    (whole_finishAttested _).1.2.2.1.trans (RerunDone.rerunDone_ids st)
+  have hlenF : (finishAttested (rerunDone st)).s.tasks.length = st.s.tasks.length := length_of_ids hidsF
+  obtain ⟨hInv, hJ⟩ := RerunDone.joins_settleAt (rerunDone st) hNr j (by omega)
+  have hk1 : (settleAt (rerunDone st) j).s.tasks.getD k default = Rejoined (st.s.tasks.getD k default) := by
+    rw [hJ k (by rw [hRk]; rfl) (by rw [hRk]; rfl), hRk]
+  have hk2 : (finishAttested (settleAt (rerunDone st) j)).s.tasks.getD k default =
+      Rejoined (st.s.tasks.getD k default) := by
+    rw [← hk1]
+    exact ((whole_finishAttested _).2 k).of_ne (by rw [hk1]; exact running_ne_passed')
+  have hidsA : (finishAttested (settleAt (rerunDone st) j)).s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
+    (whole_finishAttested _).1.2.2.1.trans (hInv.1.2.2.1.trans (RerunDone.rerunDone_ids st))
+  have hlenA := length_of_ids hidsA
+  have hNA : ((finishAttested (settleAt (rerunDone st) j)).s.tasks.map (·.id)).Nodup := by rw [hidsA]; exact hN
+  intro hopen
+  have hall := hopen.1
+  have := hall _ (SettleStill.getD_mem (by rw [hlenA]; exact hk)) (ids_ne hNA (by rw [hlenA]; exact hj)
+    (by rw [hlenA]; exact hk) hjk)
+  rw [hk2, inputDone_rejoined] at this
+  exact Bool.noConfusion this
+
+/-- info: 'Workflow.StaleEvidence.gate_shut_on_rerun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gate_shut_on_rerun
 /-- info: 'Workflow.StaleEvidence.ownEvidenceStale_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ownEvidenceStale_iff
 /-- info: 'Workflow.StaleEvidence.pass_rejoins_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -204,6 +550,16 @@ theorem stale_once {s : State} {t : Task} {p : Int64} {id : String} (h : Current
 #guard_msgs in #print axioms settle_leaves_no_stale
 /-- info: 'Workflow.StaleEvidence.stale_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stale_once
+/-- info: 'Workflow.StaleEvidence.rerun_rejoins_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerun_rejoins_done
+/--
+info: 'Workflow.StaleEvidence.settle_waits_on_rerun_need' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms settle_waits_on_rerun_need
+/--
+info: 'Workflow.StaleEvidence.settle_leaves_no_stale_done' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms settle_leaves_no_stale_done
 
 end StaleEvidence
 

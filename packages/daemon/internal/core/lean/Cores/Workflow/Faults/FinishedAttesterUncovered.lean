@@ -18,10 +18,11 @@ The route to it, read from the code by ProgressProof: `b` finishes once `a` is d
 `a`'s finish waited for `b`'s cover of `a` at `h1` that only `b`'s step, run again, writes: no next move.
 
 `widenedSettlePass` is the settle's pass of LEGION's 07:39Z rule without done attesters (`Step.lean` at
-`infra-6532/stale-evidence` 03ee2f3c, on the settle fixpoint). The rule, `RejoinsStale` (`StaleEvidenceStalls.lean`, now
-reading done attesters), holds of the copy (`StaleEvidenceStalls.rejoin_rule`) and fails for the widened settle at
-`testerFinished` (`refutes`). `controls`: there the copy rejoins `b`, its join asked, where the widened settle leaves
-every task as it was (`facts`); with `b`'s evidence a pass of `a` at `h1` the copy rejoins nothing, and `a` is done.
+`infra-6532/stale-evidence` 03ee2f3c), repeated as `settleRounds` repeats the copy's pass: the settle without the
+rerun of the done attesters. The rule, `RejoinsStale` (`StaleEvidenceStalls.lean`, reading done attesters under guard (a)
+of 15:08Z), holds of the copy (`StaleEvidenceStalls.rejoin_rule`) and fails for the widened settle at `testerFinished`
+(`refutes`). `controls`: there the copy rejoins `b`, its join asked, where the widened settle leaves every task as it was
+(`facts`); with `b`'s evidence a pass of `a` at `h1` the copy rejoins nothing, and `a` is done.
 -/
 
 namespace Workflow.Faults.FinishedAttesterUncovered
@@ -112,7 +113,8 @@ theorem facts :
       ownEvidenceStale testerFinished (testerFinished.tasks.getD 1 default) = true ∧
       (stepAt (testerFinished.tasks.getD 1 default) (firstAttesting (testerFinished.tasks.getD 1 default))).2 = true ∧
       (widenedSettleAttestations (at300 testerFinished)).s.tasks = testerFinished.tasks ∧
-      (widenedSettleAttestations (at300 testerFinished)).effects = [] := by
+      (widenedSettleAttestations (at300 testerFinished)).effects = [] ∧
+      testerFinished.outOfWorkflow = false ∧ (∀ u ∈ testerFinished.tasks, u.state ≠ TaskVerifying) := by
   decide +kernel
 
 /-- The controls: at `testerFinished` the copy rejoins `b`, its join asked, where the widened settle leaves every task as
@@ -132,12 +134,12 @@ theorem controls :
 rule. -/
 theorem refutes : ¬ RejoinsStale widenedSettleAttestations := by
   intro h
-  obtain ⟨hN, ha, hl, hi, hm, hj, hd, hs, hok, -, he⟩ := facts
-  obtain ⟨m, hm', hR⟩ := h (at300 testerFinished) hN ha hl
+  obtain ⟨hN, ha, hl, hi, hm, hj, hd, hs, hok, -, he, ho, hv⟩ := facts
+  obtain ⟨m, hm', f, hf, -⟩ := h (at300 testerFinished) hN ha hl 1 (by decide) hi hm
+    ((ownEvidenceStale_iff _ _).mp hs) hok (Or.inr ⟨hd, hj, ho, hv⟩)
   have hm0 : m = [] := by
     rw [he] at hm'
     simpa [at300] using hm'.symm
-  obtain ⟨f, hf, -⟩ := hR 1 (by decide) hi hm hj (Or.inr (Or.inl hd)) ((ownEvidenceStale_iff _ _).mp hs) hok
   rw [hm0] at hf
   cases hf
 

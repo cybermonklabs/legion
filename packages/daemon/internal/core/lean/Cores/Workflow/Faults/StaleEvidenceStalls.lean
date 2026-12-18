@@ -81,20 +81,22 @@ def oldRounds : Nat → Stepping → Stepping
 
 def oldSettleAttestations (st : Stepping) : Stepping := oldRounds (st.s.tasks.length + 1) st
 
-/-- The rule over a settle of the attestations `p`: the settle asks the join of every attester of its input that
-implements nothing, whose own work is not on main, whose join is ready, that passed, is done (LEGION 2026-12-18
-08:34Z), or waits for its attestation where its work stands, and that holds stale own evidence for an input it reads,
-on main or not. -/
+/-- The rule over a settle of the attestations `p` (`StaleEvidence.settle_rejoins_stale`): the settle asks the join of
+every attester of its input that implements nothing, whose own work is not on main, that holds stale own evidence for
+an input it reads, and whose first attesting place is on its line, where either it passed or waits for its attestation
+where its work stands and its join is ready on the state the rerun of the done attesters leaves (LEGION 15:08Z (b)), or
+it is done, its join is ready, and its issue is in the workflow with no task verifying (LEGION 08:34Z, 15:08Z (a)). -/
 def RejoinsStale (p : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
-    ∃ m, (p st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
+    ∀ j, j < st.s.tasks.length →
       implements (st.s.tasks.getD j default) = false → onMain (st.s.tasks.getD j default) = false →
-      JoinReady st.s (st.s.tasks.getD j default) →
-      ((st.s.tasks.getD j default).state = TaskPassed ∨ (st.s.tasks.getD j default).state = TaskDone ∨
-        WaitsSettled st.s (st.s.tasks.getD j default)) →
       HoldsStaleEvidence st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
-      AsksJoin (st.s.tasks.getD j default) m
+      ((JoinReady (rerunDone st).s (st.s.tasks.getD j default) ∧
+          ((st.s.tasks.getD j default).state = TaskPassed ∨ WaitsSettled st.s (st.s.tasks.getD j default))) ∨
+        ((st.s.tasks.getD j default).state = TaskDone ∧ JoinReady st.s (st.s.tasks.getD j default) ∧
+          st.s.outOfWorkflow = false ∧ ∀ u ∈ st.s.tasks, u.state ≠ TaskVerifying)) →
+      ∃ m, (p st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m
 
 /-- The copy keeps it. -/
 theorem rejoin_rule : RejoinsStale settleAttestations := fun st hN ha hl => settle_rejoins_stale st hN ha hl
@@ -388,7 +390,9 @@ theorem facts :
       ownEvidenceStale finished (finished.tasks.getD 1 default) = true ∧
       (stepAt (finished.tasks.getD 1 default) (firstAttesting (finished.tasks.getD 1 default))).2 = true ∧
       (oldSettleAttestations (at300 finished)).s.tasks = finished.tasks ∧
-      (oldSettleAttestations (at300 finished)).effects = [] := by
+      (oldSettleAttestations (at300 finished)).effects = [] ∧
+    JoinReady (rerunDone (at300 waiting)).s (waiting.tasks.getD 1 default) ∧
+      JoinReady (rerunDone (at300 finished)).s (finished.tasks.getD 1 default) := by
   decide +kernel
 
 /-- The controls: at both forms the copy rejoins `c`, its join asked, where the old settle leaves every task as it was
@@ -410,12 +414,12 @@ theorem controls :
 /-- The old settle asks no join at all where `c` waits with the fail of `a` at `a1`, `a` open: it breaks the rule. -/
 theorem refutes_open : ¬ RejoinsStale oldSettleAttestations := by
   intro h
-  obtain ⟨hN, ha, hl, hi, hm, hj, hw, hs, hok, -, he, -⟩ := facts
-  obtain ⟨m, hm', hR⟩ := h (at300 waiting) hN ha hl
+  obtain ⟨hN, ha, hl, hi, hm, -, hw, hs, hok, -, he, -, -, -, -, -, -, -, -, -, -, -, hjr, -⟩ := facts
+  obtain ⟨m, hm', f, hf, -⟩ := h (at300 waiting) hN ha hl 1 (by decide) hi hm ((ownEvidenceStale_iff _ _).mp hs) hok
+    (Or.inl ⟨hjr, Or.inr hw⟩)
   have hm0 : m = [] := by
     rw [he] at hm'
     simpa [at300] using hm'.symm
-  obtain ⟨f, hf, -⟩ := hR 1 (by decide) hi hm hj (Or.inr (Or.inr hw)) ((ownEvidenceStale_iff _ _).mp hs) hok
   rw [hm0] at hf
   cases hf
 
@@ -423,12 +427,12 @@ theorem refutes_open : ¬ RejoinsStale oldSettleAttestations := by
 rule. -/
 theorem refutes_finished : ¬ RejoinsStale oldSettleAttestations := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hN, ha, hl, hi, hm, hj, hw, hs, hok, -, he⟩ := facts
-  obtain ⟨m, hm', hR⟩ := h (at300 finished) hN ha hl
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hN, ha, hl, hi, hm, -, hw, hs, hok, -, he, -, hjr⟩ := facts
+  obtain ⟨m, hm', f, hf, -⟩ := h (at300 finished) hN ha hl 1 (by decide) hi hm ((ownEvidenceStale_iff _ _).mp hs) hok
+    (Or.inl ⟨hjr, Or.inr hw⟩)
   have hm0 : m = [] := by
     rw [he] at hm'
     simpa [at300] using hm'.symm
-  obtain ⟨f, hf, -⟩ := hR 1 (by decide) hi hm hj (Or.inr (Or.inr hw)) ((ownEvidenceStale_iff _ _).mp hs) hok
   rw [hm0] at hf
   cases hf
 

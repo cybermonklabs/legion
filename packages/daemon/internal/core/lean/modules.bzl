@@ -521,6 +521,8 @@ MODULES = {
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.RefusalReceipt",
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
+        "Cores.Workflow.Faults.RerunGuard",
+        "Cores.Workflow.Faults.RerunLater",
         "Cores.Workflow.Faults.RerunWithdrawsOwe",
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.RestartMoots",
@@ -567,6 +569,7 @@ MODULES = {
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
+        "Cores.Workflow.RerunDone",
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Rows.EnterExact",
         "Cores.Workflow.Rows.OpenSpec",
@@ -578,6 +581,7 @@ MODULES = {
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.StaleEvidenceRules",
+        "Cores.Workflow.StaleInputOnMain",
         "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentRelease",
@@ -680,6 +684,9 @@ MODULES = {
     ],
     "Cores.Workflow.EntryZeroRuns": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.EvidenceSorted": [
+        "Cores.Workflow.CoverSpec",
     ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
@@ -843,6 +850,12 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReleaseKeepsOwed": [
         "Cores.Workflow.C5Settle",
+    ],
+    "Cores.Workflow.Faults.RerunGuard": [
+        "Cores.Workflow.Faults.FinishedAttesterUncovered",
+    ],
+    "Cores.Workflow.Faults.RerunLater": [
+        "Cores.Workflow.Faults.RerunGuard",
     ],
     "Cores.Workflow.Faults.RerunWithdrawsOwe": [
         "Cores.Workflow.SettleRerun",
@@ -1030,6 +1043,11 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettleFixpoint",
     ],
+    "Cores.Workflow.RerunDone": [
+        "Cores.Workflow.SettleKeeps",
+        "Cores.Workflow.SettleStill",
+        "Cores.Workflow.SettleWaits",
+    ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
@@ -1096,6 +1114,7 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.SettleFixpoint": [
+        "Cores.Workflow.RerunDone",
         "Cores.Workflow.SettleKeeps",
         "Cores.Workflow.SettleStill",
         "Cores.Workflow.SettleWaits",
@@ -1126,9 +1145,17 @@ MODULES = {
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.EnterFields",
     ],
+    "Cores.Workflow.StaleEvidenceOnce": [
+        "Cores.Workflow.EvidenceSorted",
+        "Cores.Workflow.StaleEvidenceRules",
+    ],
     "Cores.Workflow.StaleEvidenceRules": [
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SettleFixpoint",
+    ],
+    "Cores.Workflow.StaleInputOnMain": [
+        "Cores.Workflow.DoneOnly",
+        "Cores.Workflow.StaleEvidenceRules",
     ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",

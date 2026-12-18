@@ -2765,12 +2765,49 @@ theorem SettleOK.pass {st : Stepping} (h : SettleOK s e st) : SettleOK s e (sett
     simp [List.getD_eq_getElem?_getD, hjl]
   exact hw hg'.1 hg'.2 T hmem hs hwa
 
-/-- The settle, its pass repeated until a pass changes nothing, keeps `Ok`: each pass does. -/
+/-- The rerun of the done attesters keeps `SettleOK`: it rejoins only done tasks, so each task it leaves running and
+waiting for its attestation is its input's. -/
+theorem SettleOK.rerun {st : Stepping} (h : SettleOK s e st) : SettleOK s e (rerunDone st) := by
+  intro hd
+  obtain ⟨hN, hw⟩ := h hd
+  by_cases hg : st.s.attests = false ∨ st.s.lingers = true
+  · rw [SettleRepeat.rerunDone_idle st hg]
+    exact ⟨hN, hw⟩
+  have hg' : st.s.attests = true ∧ st.s.lingers = false := by
+    cases ha : st.s.attests <;> cases hl : st.s.lingers <;> simp_all
+  have hids := (SettleFrame.settled_rerun st).2.2.1
+  refine ⟨by rw [hids]; exact hN, fun _ _ T hT hs hwa => ?_⟩
+  obtain ⟨j, hj, hjT⟩ := List.getElem_of_mem hT
+  have hget : (rerunDone st).s.tasks.getD j default = T := by
+    simp [List.getD_eq_getElem?_getD, hj, hjT]
+  have hsame := SettleWaits.waits_rerun st j (by rw [hget]; exact hs) (by rw [hget]; exact hwa)
+  rw [hget] at hsame
+  have hjl : j < st.s.tasks.length := by
+    rw [← SettleFrame.length_of_ids hids]; exact hj
+  have hmem : T ∈ st.s.tasks := by
+    rw [hsame]
+    simp [List.getD_eq_getElem?_getD, hjl]
+  exact hw hg'.1 hg'.2 T hmem hs hwa
+
+/-- The rerun of the done attesters keeps `Ok`: each rejoin does. -/
+theorem Ok.rerun {st : Stepping} (h : Ok s e A st)
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) : Ok s e A (rerunDone st) := by
+  by_cases hg : st.s.attests = false ∨ st.s.lingers = true
+  · rw [SettleRepeat.rerunDone_idle st hg]
+    exact h
+  have hg' : st.s.attests = true ∧ st.s.lingers = false := by
+    cases ha : st.s.attests <;> cases hl : st.s.lingers <;> simp_all
+  have hsa : s.attests = true := h.settings.1.symm.trans hg'.1
+  have hsl : s.lingers = false := h.settings.2.symm.trans hg'.2
+  exact SettleRepeat.rerunDone_inv (Ok s e A) (fun _ _ hx => hx.rejoinAttester hev hsa hsl) st h
+
+/-- The settle, its pass repeated until a pass changes nothing, keeps `Ok`: each pass, the rerun then `settlePass`,
+does. -/
 theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
     Ok s e A (settleAttestations st) :=
   (SettleRepeat.settle_inv (fun x => Ok s e A x ∧ SettleOK s e x)
-    (fun x hx => ⟨Ok.settlePass hx.1 hx.2 hev, SettleOK.pass hx.2⟩) st ⟨h, hset⟩).1
+    (fun x hx => ⟨Ok.settlePass (hx.1.rerun hev) hx.2.rerun hev, SettleOK.pass hx.2.rerun⟩) st ⟨h, hset⟩).1
 
 /-! ## The reports and their outputs -/
 

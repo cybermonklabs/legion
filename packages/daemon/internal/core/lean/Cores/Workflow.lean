@@ -144,6 +144,10 @@ import Cores.Workflow.Faults.FinishOwed
 import Cores.Workflow.Faults.StaleJoinUnrejoined
 import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
+import Cores.Workflow.RerunDone
+import Cores.Workflow.Faults.RerunGuard
+import Cores.Workflow.Faults.RerunLater
+import Cores.Workflow.StaleInputOnMain
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

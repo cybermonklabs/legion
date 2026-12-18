@@ -758,7 +758,8 @@ theorem KeepsStarts.settlePass {a x : Stepping} (h : KeepsStarts a x) : KeepsSta
 pass does. -/
 theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
     KeepsStarts a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsStarts a) (fun _ hx => KeepsStarts.settlePass hx) x h
+  SettleRepeat.settle_inv2 (KeepsStarts a) (fun _ _ hx => KeepsStarts.rejoinAttester hx)
+    (fun _ hx => KeepsStarts.settlePass hx) x h
 
 theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]

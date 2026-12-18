@@ -125,7 +125,8 @@ theorem pass_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait 
 stays. -/
 theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
     (settleAttestations st).s.mergerOwed = st.s.mergerOwed :=
-  (SettleRepeat.settle_inv (fun x => x.s.mergerOwed = st.s.mergerOwed ∧ ∀ u ∈ x.s.tasks, u.wait ≠ WaitAttestation)
+  (SettleRepeat.settle_inv2 (fun x => x.s.mergerOwed = st.s.mergerOwed ∧ ∀ u ∈ x.s.tasks, u.wait ≠ WaitAttestation)
+    (fun x _ hx => ⟨(rejoinAttester_mergerOwed _ _).trans hx.1, rejoinAttester_no_wait _ _ hx.2⟩)
     (fun x hx => ⟨(pass_keeps_mergerOwed x hx.2).1.trans hx.1, (pass_keeps_mergerOwed x hx.2).2⟩) st ⟨rfl, h⟩).1
 
 /-- `broken`'s answer meets no `StaysAttest`: every stepping the clause admits keeps `s1`'s MergerOwed and has no task

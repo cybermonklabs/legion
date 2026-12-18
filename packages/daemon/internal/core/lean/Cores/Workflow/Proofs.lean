@@ -5273,10 +5273,14 @@ theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
       | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
 
+/-- The rerun of the done attesters only appends effects. -/
+theorem rerun_grows (st : Stepping) : Grows st (rerunDone st) :=
+  SettleRepeat.rerunDone_inv (Grows st) (fun _ _ hy => hy.trans (keeps_rejoinAttester 0 _ _).grows) st (Grows.refl st)
+
 /-- The settle of the attestations only appends effects. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl (fun _ _ _ => Grows.trans)
-    (fun x _ => pass_grows x) st trivial
+    (fun x _ => (rerun_grows x).trans (pass_grows (rerunDone x))) st trivial
 
 /-- One pass of the settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle")
 keeps a task waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
@@ -5300,11 +5304,14 @@ done, unless it emits: a pass that emitted nothing kept it so, and the next pass
 theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
     SoFar i st (settleAttestations st) := by
   refine SettleRepeat.settle_inv (SoFar i st) (fun x hx => ?_) st ⟨[], by simp, Or.inr hK⟩
-  obtain ⟨m1, e1, h1⟩ := hx
+  have hx' : SoFar i st (rerunDone x) :=
+    SettleRepeat.rerunDone_inv (SoFar i st) (fun _ _ hy => hy.step (keeps_rejoinAttester i _ _)) x hx
+  show SoFar i st (settlePass (rerunDone x))
+  obtain ⟨m1, e1, h1⟩ := hx'
   rcases h1 with h1 | h1
-  · obtain ⟨m2, e2⟩ := pass_grows x
+  · obtain ⟨m2, e2⟩ := pass_grows (rerunDone x)
     exact ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], Or.inl (by simp [h1])⟩
-  · obtain ⟨m2, e2, h2⟩ := pass_soFar i x h1
+  · obtain ⟨m2, e2, h2⟩ := pass_soFar i (rerunDone x) h1
     refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
     rcases h2 with h2 | h2
     · exact Or.inl (by simp [h2])
@@ -6031,7 +6038,7 @@ theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
   repeat' al_step
 
 theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
-  SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass hx) st h
+  SettleRepeat.settle_inv2 (Al L) (fun _ _ hx => Al.rejoinAttester hx) (fun _ hx => Al.settlePass hx) st h
 
 /-! ## Every report's effects numbered from the allocator on -/
 
