@@ -2636,9 +2636,9 @@ const OWN_LAYOUT = {
 
 // Where the segments with their names are wider than the bar, the bar draws each segment's count
 // alone: each still named by its status, to a reader and in its tooltip, and the names in a legend
-// under the bar, in the bar's order, each beside a swatch of its status's colour: wrapped whole on
-// the legend's two lines below `md`, where a phone shows no tooltip, and on one line from `md` up.
-// A project's bar and a bar in a layout of the table's own are one design.
+// under the bar, in the bar's order, each beside a swatch of its status's colour: wrapped whole
+// below `md`, where a phone shows no tooltip, and on one line from `md` up. A project's bar and a
+// bar in a layout of the table's own are one design.
 for (const [what, layout] of [
   ["a project's bar", undefined],
   ["a bar in a layout of the table's own", OWN_LAYOUT],
@@ -2661,7 +2661,7 @@ for (const [what, layout] of [
         ["1", "In progress 1", "In progress: 1"],
       ])
     );
-    const legend = bar.nextElementSibling;
+    const legend = legendNames(bar);
     expect(legend?.tagName).toBe("UL");
     expect([...(legend?.children ?? [])].map((item) => item.textContent)).toEqual([
       "Todo",
@@ -2679,8 +2679,8 @@ for (const [what, layout] of [
     }
   });
 
-  // Where the names fit, each segment draws its name and its count, and the legend's line under
-  // the bar stands empty: the strip keeps it, so it is one height whichever the bar draws.
+  // Where the names fit, each segment draws its name and its count, and the legend's lines under
+  // the bar stand empty: the strip keeps them, so it is one height whichever the bar draws.
   test(`${what} its names fit draws each name beside its count, over an empty legend line`, async () => {
     sizeStatusBar(200, 150);
     table(TWO_STATUSES, "", undefined, { layout });
@@ -2692,26 +2692,67 @@ for (const [what, layout] of [
           .map((segment) => segment.textContent)
       ).toEqual(["Todo 1", "In progress 1"])
     );
-    const legend = bar.nextElementSibling;
+    const legend = legendNames(bar);
     expect(legend?.tagName).toBe("UL");
     expect(legend?.children).toHaveLength(0);
   });
 }
 
+/** The names the legend under `bar` draws: the last of the legend's two lists, over its copy of
+ *  every status's name. */
+const legendNames = (bar: HTMLElement) => bar.nextElementSibling?.lastElementChild;
+
 /** The classes of the status strip's lines that set where each stands and how tall it is - its
- *  height, its margins and its line height - in the strip's order. The hidden copy of the
- *  segments the bar is measured against takes no height and is not a line. */
+ *  height, its margins, its overflow and its line height - in the strip's order. The hidden copy
+ *  of the segments the bar is measured against takes no height and is not a line. */
 const stripLines = () =>
   [...screen.getByTestId(STRIP_TEST_ID).children]
     .filter((line) => !line.classList.contains("invisible"))
     .map((line) =>
-      [...line.classList].filter((name) => /^(?:[\w-]+:)*(?:h|mt|mb|leading)-/.test(name)).sort()
+      [...line.classList]
+        .filter((name) => /^(?:[\w-]+:)*(?:h|mt|mb|leading|overflow)-/.test(name))
+        .sort()
     );
+
+/** What sets the legend's height in the strip: its copy of every status's name, never drawn,
+ *  standing in the one cell its grid holds beside what the legend draws, each name of the copy,
+ *  and the text the copy adds to the page, none: its names are generated text. */
+const legendReserve = () => {
+  const legend = screen.getByTestId(STRIP_TEST_ID).lastElementChild;
+  const copy = legend?.firstElementChild;
+  return {
+    cells: [...(legend?.children ?? [])].map((part) =>
+      [...part.classList].filter((name) => /^(?:col|row)-start-/.test(name)).sort()
+    ),
+    copy: [copy?.tagName, copy?.getAttribute("aria-hidden"), copy?.classList.contains("invisible")],
+    grid: [...(legend?.classList ?? [])].filter((name) => /^grid/.test(name)).sort(),
+    names: [...(copy?.children ?? [])].map((item) =>
+      item.lastElementChild?.getAttribute("data-legend-name")
+    ),
+    text: copy?.textContent,
+  };
+};
+
+/** Every status's name, in the order the bar and the legend draw them. */
+const EVERY_STATUS_NAME = [
+  "Triage",
+  "Icebox",
+  "Backlog",
+  "Todo",
+  "In progress",
+  "Testing",
+  "Needs review",
+  "Retro",
+  "Done",
+];
 
 // While the rest of a paged listing's issues loads, the strip draws its box and its three lines
 // at the heights they keep once every issue is in, so the rows under it do not move when the
 // counts land: the Counts line says how many issues are in, the bar's line is its empty track,
-// and the legend's lines say what waits. No line of either wraps but the legend's names below `md`.
+// and the legend's lines say what waits. The legend sets no height and hides no overflow: its
+// height is that of its copy of every status's name, which both strips hold in the cell under
+// what they draw, so a phone narrow enough to need a third line for the names draws it in both.
+// No line of either wraps but the legend's names below `md`.
 test("the status strip keeps each of its lines' heights while the rest of the issues loads", async () => {
   const advances = [{ id: "ship-it", inherited: false }];
   const rows = Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 1}`, { advances }));
@@ -2729,8 +2770,19 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     expect(waiting).toEqual([
       ["h-7", "leading-7", "mb-2"],
       ["h-11", "md:h-7", "touch-floor:h-11"],
-      ["h-8", "leading-4", "md:h-4", "mt-2"],
+      ["leading-4", "mt-2"],
     ]);
+    const reserve = {
+      cells: [
+        ["col-start-1", "row-start-1"],
+        ["col-start-1", "row-start-1"],
+      ],
+      copy: ["UL", "true", true],
+      grid: ["grid", "grid-cols-1"],
+      names: EVERY_STATUS_NAME,
+      text: "",
+    };
+    expect(legendReserve()).toEqual(reserve);
     expect(counts.className).toContain("truncate");
     expect(screen.getByText("Filters and sorts wait for every issue.").className).toContain(
       "truncate"
@@ -2738,8 +2790,9 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     await act(async () => later.resolve());
     const bar = await screen.findByRole("group", { name: "Issues by status" });
     expect(stripLines()).toEqual(waiting);
+    expect(legendReserve()).toEqual(reserve);
     expect(bar.className).not.toContain("flex-wrap");
-    expect(bar.nextElementSibling?.className.split(" ")).toEqual(
+    expect(legendNames(bar)?.className.split(" ")).toEqual(
       expect.arrayContaining(["flex-wrap", "md:flex-nowrap"])
     );
     expect(screen.getByTestId(STRIP_TEST_ID).firstElementChild?.className).toContain("truncate");
