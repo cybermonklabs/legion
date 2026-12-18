@@ -100,9 +100,14 @@ At 6 minutes, golangci-lint's base side failed 30 of the 113 reports that the 15
 The tools still run one after another under the report's 14 minutes: the longest row times 1.15, 13m24s, fits, but a change that selects both golangci-lint and tsc can now reach the report's deadline in tsc, which then fails tsc and each selected tool after it, each a FAILED row.
 Of the 40 reports in that sample that selected both, 8 had golangci-lint stop at 6 minutes and tsc then complete: those are the reports where the report's deadline can now end tsc instead.
 
-When the job waited longer than 5 minutes for its runner (the report's `--busy-limit`), or the report cannot read when the job started, the report runs none of its whole-tree tools (golangci-lint, tsc, dependency-cruiser and knip).
-Each of them that the change selects is a FAILED row that names why, for example "could not run: the job waited 7m12s for a runner, above the 5m limit" or "could not run: the job's start is unknown, so the time its limit leaves is too", so the conclusion is failure.
-Such a row used to read "skipped" and the conclusion stayed success, so a change whose linters never ran read as clean: 3 of the 113 reports above skipped golangci-lint after their job waited 5m13s to 6m42s, and so did #9736's reports at aca4c178 and cac9d330 (runs 49668399160 and 49698531027, waits 5m26s and 5m51s).
+When the report cannot read when the job started, from the job's record or its Runner.Worker process, nothing keeps it inside the job's limit, so it runs none of its whole-tree tools (golangci-lint, tsc, dependency-cruiser and knip).
+Each of them that the change selects is a FAILED row that names why, "could not run: the job's start is unknown, so the time its limit leaves is too", so the conclusion is failure.
+Such a row used to read "skipped" and the conclusion stayed success, so a change whose linters never ran read as clean (#9835).
+
+How long the job waited for its runner sheds no tool. The report used to skip its whole-tree tools when that wait passed 5 minutes (`--busy-limit`), and since #9835 each skipped tool failed the report: #10129's report at `a2b322a8` failed "tsc: could not run: the job waited 7m14s for a runner, above the 5m limit" (run 50122985791), on a change it never ran tsc on.
+That wait says how full the shared runner pool was when the job was queued, not anything about the change, and the job's own limit counts from its start (`--job-timeout`, from the record's `started_at`), so a long wait does not shorten the time the tools have.
+The report therefore runs every selected tool whatever the wait, inside the job's limit and its own 14-minute deadline, and its conclusion is the change's (INFRA-7852).
+The cost is the relief the skip gave the pool: while the pool is full, a `pr-title` job now holds its `ubuntu-24.04-arm` runner for up to the report's 14 minutes more. The skip fired on 3 of the 113 reports #9835 sampled.
 
 Within one report, the TypeScript adapter reuses successful Plan-time `tsc --showConfig` discovery when Run reads the same prepared side root, compiler path and program.
 Run queries configurations missing from that side's discovery; a plan that discovers no configurations leaves Run to query them all.
@@ -115,4 +120,4 @@ Provenance identifies the run, attempt and pull-request head, distinct from the 
 After CI finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
 A fork gets the job summary but no published check.
 No CI job needs `checks: write` for this follow-up.
-The report gives `GH_TOKEN` only to its queue read and removes it before starting tools, git or Docker.
+The report gives `GH_TOKEN` only to its read of the job's record and removes it before starting tools, git or Docker.
