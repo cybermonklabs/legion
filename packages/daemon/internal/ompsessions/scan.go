@@ -3,6 +3,7 @@ package ompsessions
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -189,6 +190,88 @@ func parseTitleSlot(line []byte) (title, source string, ok bool) {
 		}
 	}
 	return title, source, true
+}
+
+type Titled struct {
+	Path string
+	Description
+}
+
+// Titles lists every session the table holds with its title and header: the title from the row's
+// title column, where Oh My Pi keeps a title it sets under SQL storage, or, when that is NULL (a
+// row Import wrote), from the title slot or header of the content's head; the header from the
+// content's head, read as Read reads a session, the row's content and then its parts in offset
+// order, since Oh My Pi's own full write leaves the row's content empty and keeps the whole
+// session in its parts (Replace). Titles does not read role claims. Describe over the session's
+// whole content reads them. A database without the session tables returns no sessions.
+func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
+	var titled []Titled
+	err := inTransaction(ctx, conn, true, func(p pinned) error {
+		titled = nil // A retried try starts over (inTransaction).
+		// start_offset counts bytes, so parts at or past headBytes cannot contribute to the head.
+		// SQL substr counts characters for text. The buffer below keeps only the first headBytes
+		// bytes across the row and its parts.
+		rows, err := p.query(ctx,
+			"SELECT path, title, title_source, head FROM ("+
+				"SELECT path, title, title_source, 0 AS kind, 0::bigint AS start_offset, substr(content, 1, $1) AS head FROM public.omp_session_files "+
+				"UNION ALL "+
+				"SELECT p.path, f.title, f.title_source, 1, p.start_offset, substr(p.content, 1, $1) "+
+				"FROM public.omp_session_files_parts p JOIN public.omp_session_files f ON f.path = p.path WHERE p.start_offset < $1"+
+				") pieces ORDER BY path, kind, start_offset", headBytes)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var head bytes.Buffer
+		var path string
+		var title, source *string
+		started := false
+		finishRow := func() error {
+			if !started {
+				return nil
+			}
+			var d Description
+			if err := describe(&d, contentLines(head.Bytes()), true); err != nil {
+				return err
+			}
+			if title != nil {
+				d.Title, d.TitleSource = *title, ""
+				if source != nil {
+					d.TitleSource = *source
+				}
+			}
+			titled = append(titled, Titled{Path: path, Description: d})
+			return nil
+		}
+		for rows.Next() {
+			var rowPath, piece string
+			var rowTitle, rowSource *string
+			if err := rows.Scan(&rowPath, &rowTitle, &rowSource, &piece); err != nil {
+				return err
+			}
+			if !started || rowPath != path {
+				if err := finishRow(); err != nil {
+					return err
+				}
+				head.Reset()
+				path, title, source, started = rowPath, rowTitle, rowSource, true
+			}
+			if remaining := headBytes - head.Len(); remaining > 0 {
+				head.WriteString(piece[:min(len(piece), remaining)])
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return finishRow()
+	})
+	if tableMissing(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	return titled, nil
 }
 
 // headerID is the session id the session header at the start of head names, by the rule Oh My

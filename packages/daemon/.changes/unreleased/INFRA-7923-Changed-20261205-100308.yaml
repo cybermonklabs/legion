@@ -17,7 +17,6 @@ body: |-
     session. A database with no id table is read by name, as before, with the same header check.
     `Import`, `Append` and `Replace` write, in their own transaction, the id row and the blob
     references Oh My Pi's store writes for the content, where the database holds those tables.
-    `ompsessions.Titles` is removed: nothing outside its tests called it.
 time: 2026-12-05T10:03:08Z
 custom:
     Issue: INFRA-7923
