@@ -233,6 +233,7 @@ go_test(
         "paragraph_line_verdicts_test.go",
         "parse_nul_test.go",
         "parse_test.go",
+        "parts_headline_test.go",
         "plain_tree_test.go",
         "pointers_test.go",
         "position_test.go",

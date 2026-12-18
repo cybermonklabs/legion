@@ -23,6 +23,28 @@ func snippetOf(t *testing.T, body displaymodel.SearchResponse, kind, id string) 
 	return ""
 }
 
+// A hit whose text holds an angled path, `<org/repo>`, which the substitution turns into a tag,
+// keeps the snippet the first headline gives: the split text's parser reads a tag where the
+// stored text reads none, so the second headline stands for no range of the stored text
+// (pmdoc.PartsHeadline). The message is found by the meaning list alone, as the rows above are.
+//
+// Negative control, seen failing: without the tag check in PartsHeadline, the snippet writes the
+// angled path's bytes over with the view's spaces, `Clone   and read …`.
+func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"search": queryVector()}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	issue := createInteractionIssue(t, handler, "SNAG", "Snippet angles", "")
+	message := searchIssueMessage(t, handler, issue.Key, "alice", "Clone <org/repo> and read search.go now.")
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
+	processAllPending(t, database, embedder)
+	body := searchResponse(t, handler, url.Values{"q": {"search"}}.Encode())
+	// The snippet escapes the angles, as it does for any raw HTML of a body.
+	if got, want := snippetOf(t, body, "message", message), "Clone &lt;org/repo&gt; and read search.go now."; got != want {
+		t.Errorf("the message's snippet is %q; want %q", got, want)
+	}
+}
+
 // A hit whose query word Postgres's parser keeps inside a longer token, a host, a file path or a
 // URL, has that word marked in its snippet: ts_headline marks no part of such a token, so where
 // its headline marks nothing, the snippet is cut again from the same text with each `.`, `:` or
@@ -62,10 +84,11 @@ func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 // a sanity check of the snippet itself, since its text holds no `.`, `:` or `/` between two
 // letters or digits and the SQL cuts no second headline for it, whatever the gates do.
 //
-// Negative controls, each seen failing: a second headline cut whatever the first marked, in SQL,
-// marks `slub` in the joined comment's snippet; the Go gate taken out, so that a second headline
-// that marks nothing is set back in place of the first, leaves the joined comment's snippet
-// without its `keeper` mark.
+// Negative control, seen failing: a second headline cut whatever the first marked, in SQL, marks
+// `slub` in the joined comment's snippet. The Go gate beside it (`strings.Contains(headlineParts,
+// start)`, search.go) has no control: the SQL cuts no second headline for a row whose first marks
+// something, so the gate only saves the work of setting back a second headline that marks
+// nothing, and taking it out changes no answer these rows read.
 func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 	t.Parallel()
 	embedder := &wordEmbedder{word: "keeper"}
