@@ -21,6 +21,11 @@ const (
 	windowAppSlug    = "legion-implementer"
 )
 
+// windowStandInPendingReads is the most reads of a pending merge request a run may make. A run
+// polling every millisecond within the test's 50 ms bound makes about 50; one that ignores the
+// bound reaches this within a second or two.
+const windowStandInPendingReads = 1000
+
 // windowToken is an installation token as the stand-in honours it: its App and whether it holds
 // checks write.
 type windowToken struct {
@@ -88,7 +93,9 @@ type windowStandIn struct {
 	failMergeOf int
 	// failChecksRead answers the run's own reads of merge-bot's check runs (filter=all) with 502.
 	failChecksRead bool
-	// asyncPending leaves a merge-async call pending at every read.
+	// asyncPending leaves a merge-async call pending at every read. A run that reads it more than
+	// windowStandInPendingReads times has ignored its bound: the stand-in fails the test and answers
+	// 502, so the run ends.
 	asyncPending bool
 	// redirectAgentWrites answers each write of the agent's token alone with GitHub's 307 to legion.
 	redirectAgentWrites bool
@@ -328,6 +335,11 @@ func (s *windowStandIn) handler() http.HandlerFunc {
 				return
 			}
 			async.reads++
+			if s.asyncPending && async.reads > windowStandInPendingReads {
+				s.t.Errorf("the run read merge request %s %d times, past its bound on merge-async", path, async.reads)
+				refuse(http.StatusBadGateway, "Server Error")
+				return
+			}
 			if async.status == "pending" && async.reads > 1 && !s.asyncPending {
 				s.resolve(async, token)
 			}

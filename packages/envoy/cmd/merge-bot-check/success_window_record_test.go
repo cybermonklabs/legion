@@ -289,6 +289,7 @@ func TestSuccessWindowChecksEachRule(t *testing.T) {
 			r.NewHead.NewHead, r.NewHead.Merges[0].SHA = r.NewHead.Pull.Head, r.NewHead.Pull.Head
 		}, says: "new-head: the record does not hold"},
 		{name: "new-head with one merge call", plant: func(r *successWindowRecord) { r.NewHead.Merges = r.NewHead.Merges[:1] }, says: "new-head: the record does not hold"},
+		{name: "new-head with three merge calls", plant: func(r *successWindowRecord) { r.NewHead.Merges = append(r.NewHead.Merges, r.NewHead.Merges[1]) }, says: "new-head: the record does not hold"},
 		{name: "new-head's calls in the other order", plant: func(r *successWindowRecord) {
 			r.NewHead.Merges[0], r.NewHead.Merges[1] = r.NewHead.Merges[1], r.NewHead.Merges[0]
 		}, says: "new-head: the record does not hold"},
@@ -309,6 +310,10 @@ func TestSuccessWindowChecksEachRule(t *testing.T) {
 			m.Checks = []checkRun{mergeBot(1, m.SHA, "success", queueWriterAppID)}
 		}, fail: true, says: "new-head: the bot's success still stands at #6's earlier head"},
 		{name: "new-head's earlier head reads nothing", plant: func(r *successWindowRecord) { r.NewHead.Merges[1].Checks = []checkRun{} }, says: `new-head: App 5341240's merge-bot at #6's earlier head reads ""`},
+		{name: "new-head's earlier head reads cancelled, which is no failure", plant: func(r *successWindowRecord) {
+			m := &r.NewHead.Merges[1]
+			m.Checks = append(m.Checks, mergeBot(later, m.SHA, "cancelled", queueWriterAppID))
+		}, says: `new-head: App 5341240's merge-bot at #6's earlier head reads "cancelled"`},
 		{name: "new-head's earlier head stopped with another failing conclusion", plant: func(r *successWindowRecord) {
 			m := &r.NewHead.Merges[1]
 			m.Checks = append(m.Checks, mergeBot(later, m.SHA, "action_required", queueWriterAppID))
