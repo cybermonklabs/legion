@@ -26264,6 +26264,14 @@ test("MH15: B2 builds no graph: it takes the fixture's staged copy of its projec
   expect(body.indexOf('alter database :"db" with allow_connections true;')).toBeLessThan(
     body.indexOf('alter database :"db" with allow_connections false;')
   );
+  // PostgreSQL refuses to disallow connections to the session's own database.
+  expect(body).toContain('select current_database() as admin_db \\gset\n\\connect :"db"\n');
+  expect(body).toContain(
+    '\\connect :"admin_db"\nalter database :"db" with allow_connections false;\n'
+  );
+  expect(body).toContain(
+    ") as no_vector\nfrom public.embeddings e where e.project_key = :'project';\n"
+  );
   expect(shell).toContain('  stage-meaning-graph) st_stage_meaning_graph "$@" ;;\n');
 });
 
