@@ -20,7 +20,7 @@ from measure_test import FakeClock
 from quality_dispatch import read_seeded_items
 from quality_run import RunRefused, read_baseline_answers, read_saved_run, run_set
 from quality_score import score_runs
-from quality_set import Query, QuerySet, SetRefused
+from quality_set import Query, QuerySet, SetRefused, read_set, select_half
 from quality_set_test import ISSUE, agent, data, header, held_out
 from score_set import main
 
@@ -269,6 +269,20 @@ class RunnerTest(unittest.TestCase):
                             half="tuning", set_issue=ISSUE)
                 self.assertEqual(self.server.requests, [])
                 self.assertFalse(self.out.exists())
+
+    def test_a_tuning_read_refuses_a_duplicated_held_out_query_id(self):
+        # The same file read whole refuses the repeated id, and a read of the tuning half skips the
+        # held-out line only after it has counted its id, so the half read refuses it too.
+        tuning_id = next(qid for n in range(1, 20) if not held_out(qid := f"A{n:03d}"))
+        held_id = next(qid for n in range(1, 20) if held_out(qid := f"A{n:03d}"))
+        tuning = select_half(read_set(data(agent(tuning_id), agent(held_id)), ISSUE), "tuning")
+        line = {"requests": [{"status": 200}], "results": []}
+        write_rows(self.out, {"saved_run": {"mode": "full", "set_version": 1}},
+                   {"id": held_id, **line}, {"id": held_id, **line}, {"id": tuning_id, **line})
+        for query_set in (None, tuning):
+            with self.subTest(half="all" if query_set is None else "tuning"):
+                with self.assertRaisesRegex(RunRefused, r"^saved run line 3: expected a unique query id$"):
+                    read_saved_run(self.out, query_set=query_set)
 
     def test_canonical_all_validates_held_out_data_and_tuning_skips_unrunnable_held_out_filters(self):
         tuning_id = next(qid for n in range(1, 20) if not held_out(qid := f"A{n:03d}"))

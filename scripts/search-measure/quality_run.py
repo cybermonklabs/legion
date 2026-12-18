@@ -72,13 +72,13 @@ def read_saved_run(path, *, query_set=None) -> SavedRun:
         qid = line.get("id")
         if not isinstance(qid, str) or not qid or qid in seen:
             raise RunRefused(f"saved run line {number}: expected a unique query id")
+        seen.add(qid)
         if query_set is not None and not query_set.keeps_query(qid):
             continue
         requests, results = line.get("requests"), line.get("results")
         if (not isinstance(requests, list) or not 1 <= len(requests) <= 2
                 or any(not isinstance(row, dict) or 'status' not in row for row in requests)):
             raise RunRefused(f"saved run query {qid}: expected one or two requests with statuses")
-        seen.add(qid)
         last = requests[-1]
         status = last["status"]
         if not _valid_last_status(status):
