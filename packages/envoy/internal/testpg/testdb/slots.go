@@ -353,12 +353,10 @@ func slotsOverride() (int, error) {
 
 // serverSlots reads the slot count of server and its system identifier, which names its slot
 // directory, in one statement on one connection to its postgres database, closed before any wait.
-// The count is max_connections less superuser_reserved_connections, reserved_connections and
-// OtherClients, over SlotConnections, and at least 1: 52 for CI's max_connections 1055, a job's
-// Postgres service's and a Bazel target's alike, and 52 for a pod's legion-testpg at 1047, each
-// with Postgres's default reserve of 3. reserved_connections is PostgreSQL 16's; current_setting's
-// missing_ok answers null for it on a server before 16, which reserves none. pg_control_system()
-// needs no superuser. The connect is bounded as a TestMain's are (WithConnectEnd with
+// The count is slotCount of the server's max_connections, superuser_reserved_connections and
+// reserved_connections. reserved_connections is PostgreSQL 16's; current_setting's missing_ok
+// answers null for it on a server before 16, which reserves none. pg_control_system() needs no
+// superuser. The connect is bounded as a TestMain's are (WithConnectEnd with
 // testwait.MainGiveUpAt), and the read by the same end.
 func serverSlots(server url.URL) (int, string, error) {
 	end, bounded := testwait.MainGiveUpAt()
@@ -384,7 +382,18 @@ func serverSlots(server url.URL) (int, string, error) {
 	if err := conn.QueryRow(ctx, read).Scan(&connections, &superuser, &reserved, &id); err != nil {
 		return 0, "", fmt.Errorf("testdb: read the connection settings and system identifier of %s: %w", server.Host, err)
 	}
-	return max(1, (connections-superuser-reserved-OtherClients)/SlotConnections), id, nil
+	return slotCount(connections, superuser, reserved), id, nil
+}
+
+// slotCount is the slot count of a server whose settings are maxConnections,
+// superuserReserved and reserved: maxConnections less superuserReserved, reserved and
+// OtherClients, over SlotConnections, and at least 1. With Postgres's default superuser reserve of
+// 3 and no reserved_connections, a CI job's Postgres service and a Bazel target's own server
+// (bazel/postgres/pg_server.sh) at max_connections 1055 have 52 slots, a pod's legion-testpg
+// (packages/daemon/docker/legion-testpg) at 1047 has 52, and //bazel/postgres:server_pg_stat at
+// 200, which api_pg_stat_test reads through DISPATCH_TEST_DATABASE_URL_FROM, has 9.
+func slotCount(maxConnections, superuserReserved, reserved int) int {
+	return max(1, (maxConnections-superuserReserved-reserved-OtherClients)/SlotConnections)
 }
 
 // need is what one binary asks of a server's budget: its tests at work at once, the Dispatch

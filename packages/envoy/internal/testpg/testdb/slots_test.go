@@ -441,8 +441,36 @@ func TestAWaitThatReachesItsBoundEndsWithAnErrorNamingTheHolders(t *testing.T) {
 	}
 }
 
-// TakeSlots reads the slot count from the server's max_connections less its reserved connections
-// and OtherClients, over SlotConnections, and names the slot directory by the server's
+// slotCount leaves the superuser reserve, reserved_connections and OtherClients out of
+// max_connections and gives a slot for each whole SlotConnections of the rest, and at least 1. The
+// rows are the servers the tests run on and the boundaries of each term: at 63 the slots are 2,
+// and they would be 3 without OtherClients or without the superuser reserve; 64 and 65 sit either
+// side of a slot; 50 with 10 reserved_connections is 1, and would be 2 without them; and 10 is 1,
+// the least count.
+func TestTheSlotCountLeavesTheReservesAndOtherClientsOut(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                                        string
+		maxConnections, superuserReserved, reserved int
+		want                                        int
+	}{
+		{"a CI job's Postgres service, and a Bazel target's own server", 1055, 3, 0, 52},
+		{"legion-testpg", 1047, 3, 0, 52},
+		{"//bazel/postgres:server_pg_stat", 200, 3, 0, 9},
+		{"two slots, three without OtherClients or the superuser reserve", 63, 3, 0, 2},
+		{"the most connections that give two slots", 64, 3, 0, 2},
+		{"the fewest connections that give three slots", 65, 3, 0, 3},
+		{"reserved_connections counted", 50, 3, 10, 1},
+		{"a server below one slot", 10, 3, 0, 1},
+	} {
+		if got := slotCount(row.maxConnections, row.superuserReserved, row.reserved); got != row.want {
+			t.Errorf("%s: slotCount(%d, %d, %d) = %d, want %d", row.name, row.maxConnections, row.superuserReserved, row.reserved, got, row.want)
+		}
+	}
+}
+
+// TakeSlots reads the slot count from the server's max_connections, superuser reserve and
+// reserved_connections (slotCount), and names the slot directory by the server's
 // system_identifier under SlotsDirEnv, or os.TempDir()/dispatch-test-slots when unset or empty.
 // A held child's locked files show the chosen directory.
 // Where SlotsDirEnv names a directory, the child's TMPDIR directory holds no file.
@@ -483,7 +511,7 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 		}
 		return n
 	}
-	count := max(1, (setting("max_connections")-setting("superuser_reserved_connections")-setting("reserved_connections")-OtherClients)/SlotConnections)
+	count := slotCount(setting("max_connections"), setting("superuser_reserved_connections"), setting("reserved_connections"))
 	var id string
 	if err := conn.QueryRow(ctx, "select system_identifier::text from pg_control_system()").Scan(&id); err != nil {
 		t.Fatal(err)
