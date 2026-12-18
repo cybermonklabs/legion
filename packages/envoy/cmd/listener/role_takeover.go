@@ -484,8 +484,8 @@ func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // since each begins with a read of the previous holder's consumer floor (takeoverStart), which
 // such a user may not make. So it leaves every pass to the listeners whose users may.
 func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]bus.StoredTakeoverRecord, error) {
-	if !cfg.holdsConsumerGrant(ctx) {
-		return nil, nil
+	if holds, err := cfg.holdsConsumerGrant(ctx); err != nil || !holds {
+		return nil, err
 	}
 	return cfg.client.TakeoverRecords(ctx, role)
 }

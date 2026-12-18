@@ -318,6 +318,22 @@ check "the first-rollout cleanup exits 0" "$(is "$status" 0)"
 check "the first-rollout cleanup deletes its own older and other-ref entries alone (601, 602)" \
   "$(is "$deleted" "601 602")"
 
+echo "case: build mode: a rank-first cleanup deletes its own older and other-ref entries alone"
+rank_first_keep="dispatch-rank-first-build-Linux-X64-$HASH_NEW-$NEW"
+caches_rank_first=$(cat <<JSON
+[
+  {"id": 1000, "key": "$rank_first_keep", "ref": "refs/heads/main"},
+  {"id": 1001, "key": "dispatch-rank-first-build-Linux-X64-$HASH_OLD-$OLD", "ref": "refs/heads/main"},
+  {"id": 1002, "key": "$rank_first_keep", "ref": "refs/pull/1/merge"},
+  {"id": 1003, "key": "$FIRST_ROLLOUT_KEEP", "ref": "refs/heads/main"}
+]
+JSON
+)
+KEEP=$rank_first_keep REF=refs/heads/main run_superseded "$caches_rank_first" "" build
+check "exits 0" "$(is "$status" 0)"
+check "does not refuse its shape" "$(is "$(contains "$out" 'does not have the shape')" false)"
+check "deletes its own older and other-ref entries alone (1001, 1002)" "$(is "$deleted" "1001 1002")"
+
 echo "case: build mode: the fixed rollback entry survives a newer previous release's cleanup"
 rollback_keep="dispatch-previous-build-Linux-X64-$HASH_NEW-$OLD"
 caches_rollback=$(cat <<JSON

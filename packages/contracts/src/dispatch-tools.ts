@@ -85,7 +85,7 @@ const ISSUE_REFERENCE =
   "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue.";
 
 const BOARD_NEIGHBOUR_REFUSAL =
-  "The server refuses a key that does not exist, one in another project, this issue itself, an empty value, and a pair the board does not hold in that order.";
+  "The server refuses a key that does not exist, one of a project you may not see (in the same words), this issue itself, an empty value, and a pair the board does not hold in that order; a move between two neighbours of one rank while a process of an earlier release of Dispatch serves answers 409 RANK_CONTENDED, and so does any move whose place changed three times while it ran; you can retry either.";
 
 const OWNER_REFERENCE =
   "Exactly one of issue and project is required. An issue is a native KEY or external owner/repo#n reference; a project is a project key such as CORE and addresses an unlinked project document named by artifact.";
@@ -1588,7 +1588,7 @@ export const dispatchToolSpecs = [
       "delivers it, a run, a document), set its " +
       "route, set or clear its parent (--clear-parent clears it), replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, set or clear its due date, or move " +
-      "it on its project's board. expected_sequence, the issue's last_seq as your own read of it " +
+      "it in the one board order across every project. expected_sequence, the issue's last_seq as your own read of it " +
       "gave it, makes Dispatch refuse the write with 409 ISSUE_CHANGED when the issue has had an " +
       "event since that read. A sequence already stale when the call arrives changes nothing; with " +
       "include_children, unlink_children or include_parent, the status change route checks it " +
@@ -1637,9 +1637,9 @@ export const dispatchToolSpecs = [
       "while the issue is unassigned. Passing null clears the issue's assignee; it does not " +
       "change asks with an explicit recipient. " +
       "Set the assignee when a person said who owns the work, as you " +
-      "file the issue or hand it over. before and after move the issue on " +
-      "its project's board: before puts it above that issue, after below, and both together " +
-      "land it between them. A project's board order is one agent's to keep; in a Legion " +
+      "file the issue or hand it over. before and after move the issue in " +
+      "the one board order across every project: before puts it above that issue, after below, and both together " +
+      "land it between them, each an issue of any project you may see. The board order is one agent's to keep; in a Legion " +
       "deployment that is the controller. Never reassign an issue a person holds to get a " +
       "faster answer: who holds it is their call. At least one " +
       `field besides issue is required. ${ISSUE_REFERENCE}`,
@@ -1776,13 +1776,13 @@ export const dispatchToolSpecs = [
       before: z
         .string()
         .describe(
-          `Move the issue above this issue on its project's board: an issue key in the same project. With after, the issue lands between the two. ${BOARD_NEIGHBOUR_REFUSAL}`
+          `Move the issue directly above this issue in the one board order across every project: a key of an issue of any project you may see. With after, the issue lands between the two; alone, directly above it. Each project's board shows its own issues in that order. ${BOARD_NEIGHBOUR_REFUSAL}`
         )
         .optional(),
       after: z
         .string()
         .describe(
-          `Move the issue below this issue on its project's board: an issue key in the same project. With before, the issue lands between the two. ${BOARD_NEIGHBOUR_REFUSAL}`
+          `Move the issue directly below this issue in the one board order across every project: a key of an issue of any project you may see. With before, the issue lands between the two; alone, directly below it. Each project's board shows its own issues in that order. ${BOARD_NEIGHBOUR_REFUSAL}`
         )
         .optional(),
     }),
@@ -3713,7 +3713,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_issues",
     example: { project: "PROJ", limit: 250, offset: 250 },
     description:
-      "List a project's issues for a roadmap or backlog pass: every issue in one project, each carrying " +
+      "List a project's issues for a roadmap or backlog pass, or, with no project, every project's issues in the one board order (rank, then creation time, then key), each line naming its project. Each issue carries " +
       "its status, priority, parent, labels, open-ask count, progress (its spec's task-list items and " +
       "its direct children, each done of total, as `tasks 3/7 · children 2/5`, each only when it has " +
       "any), and route with whether it reaches anyone (a row's text names a route only when no live " +
@@ -3742,7 +3742,12 @@ export const dispatchToolSpecs = [
       "move issues out of what it filtered on. json prints the listing as one JSON object, for a " +
       "program such as jq to read.",
     arguments: (z) => ({
-      project: z.string().describe("Project key to list issues from."),
+      project: z
+        .string()
+        .describe(
+          "Project key to list issues from. Without it the list holds every project's issues in the one board order across projects, a page at a time with limit and offset, so you can read an issue's neighbours of any project before you move it between them with dispatch issue-update."
+        )
+        .optional(),
       status: z.enum(ISSUE_STATUSES).describe("Optional lifecycle status filter.").optional(),
       parent: z.string().describe("Optional parent issue key filter.").optional(),
       label: z.string().describe("Optional label filter.").optional(),
