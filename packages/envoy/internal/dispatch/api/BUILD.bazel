@@ -1235,6 +1235,7 @@ go_test(
         "decision_node_test.go",
         "decisions_test.go",
         "decode_v2_test.go",
+        "define_burst_test.go",
         "definition_side_question_order_test.go",
         "deleted_document_reads_test.go",
         "deleted_document_routes_test.go",
