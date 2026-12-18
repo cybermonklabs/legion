@@ -112,7 +112,7 @@ GROUPS = [
         "TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery",
         "TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction",
         "TestALateReportOfASpentCatchUpNamesWhatItsRowReleased",
-        "TestALateTurnOfAFirstPromptLeavesTheOpeningABusyResendRenderedOwed",
+        "TestALateTurnOfAFirstPromptLeavesTheOpeningItsResendRenderedOwed",
         "TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet",
         "TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod",
         "TestALaunchDuringTheBootRoundsEndKeepsThePod",

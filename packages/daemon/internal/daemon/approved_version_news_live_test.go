@@ -24,8 +24,9 @@
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is versionNewsGitHub, which the daemon
 // is booted with: each repository with default branch main, as the package's repositoriesGitHub
-// answers it, the pull request of each member seeded in testing or reviewing at its head on a
-// base tip of its own, which a reviewer's launch reads, and every other request answered 404.
+// answers it, the ref of main, which each launch of a role reads before its repository role
+// file, the pull request of each member seeded in testing or reviewing at its head on a base tip
+// of its own, which a reviewer's launch reads, and every other request answered 404.
 // Envoy's listener is the package's noticeListener, the two
 // Apps' tokens are workflowTokenRecorder's placeholders, and no agent runs: each claim is launched
 // by the package's fake runtime, which provisions each workspace in its own pod. A merged pull
@@ -368,12 +369,12 @@ type versionNewsPull struct {
 
 // versionNewsGitHub is GitHub's REST API as a daemon of the proof reads it, part one's and part
 // two's: each repository with default branch main, as the package's repositoriesGitHub answers
-// it, and each pull request of pulls, by its number, open at its head on its issue's base tip
-// (versionNewsBase), mergeable and clean, from which a reviewer's launch reads its base
-// (readReviewBase); and the commit main stands at (/git/ref/heads/main), which each launch reads
-// before its repository's role file (repositoryRoles.fetch). Every other request is answered 404,
-// as repositoriesGitHub answers it: the read of the role file at that commit among them, which is
-// no role file.
+// it; the ref of main, at versionNewsCommit("main"), which each launch of a built-in role reads
+// before its repository role file (repositoryRole), and which fails the launch when it is
+// answered 404; and each pull request of pulls, by its number, open at its head on its issue's
+// base tip (versionNewsBase), mergeable and clean, from which a reviewer's launch reads its base
+// (readReviewBase). Every other request is answered 404, as repositoriesGitHub answers it: the
+// read of the role file at that commit among them, which is no role file.
 func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {

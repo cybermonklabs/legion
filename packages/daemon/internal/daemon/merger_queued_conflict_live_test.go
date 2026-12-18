@@ -20,7 +20,7 @@
 // cases of c-queued-live. Before the seed the run builds the scenario's repository, a bare origin
 // under the run's own temporary directory and the merger's workspace on it (buildQueuedRepo), in
 // the directory the daemon names for the issue on the run's repository, the one directory the
-// `legion` tool takes as the issue's working copy (localRuntime.canonicalWorkspaces),
+// `legion` tool takes as the issue's working copy (localRuntime.workDir, tmux.WorkspaceDir),
 // and writes Dispatch's records of the task's steps, each passed, and of its retro, passed, so
 // `dispatch steps` shows the merger what its step 1 reads (queuedSeedSteps). The merger's task is
 // the one the daemon's move from retro into merging writes (queuedTask), and it names nothing of
@@ -29,9 +29,10 @@
 // The run's daemon mints each App's lease from queuedTokens, whose identity is that App's bot at
 // its noreply address, so its launch gives the merger's pane the implement App's bot to commit as
 // and the table of role identities `legion jj`'s push step reads, as it does from a real App's
-// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it stays the harness's
-// versionNewsGitHub, which answers the launch's read of the repository's role file with no file,
-// and the daemon's own notices go to the package's noticeListener.
+// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it is versionNewsGitHub,
+// which sessionsRun.boot boots the daemon with and which answers the launch's read of the
+// repository's role file with no file, and the daemon's own notices go to the package's
+// noticeListener.
 //
 // The run records each push command the merger's pane runs, whatever git or jj answered it. The
 // pane alone is told GIT_TRACE2_EVENT, a directory of the run's own, so each git it starts, a git
@@ -325,8 +326,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.rt.canonicalWorkspaces(r.repo)
-	workspace := r.rt.workDir(member.key)
+	workspace := r.rt.workDir(r.repo, member.key)
 	run := r.queuedRunner()
 	f := buildQueuedRepo(t, run, t.TempDir(), workspace, scenario, owner, name, claim.IssueBranch(member.key), int(number)+100)
 	member.head, member.number = f.head, f.number
