@@ -680,14 +680,18 @@ def literal(node):
 def file_calls(tree):
     """(name, directory) of each bun_test call of a parsed BUILD or .bzl file, each a literal
     string, None for a directory the call does not give, or UNREAD, and the literal names the file
-    gives its calls of other functions (a harness_test's)."""
+    gives its calls of other functions (a harness_test's). A bun_test call is a call of bun_test, or
+    of a name a load call of the file binds to bun_test (load(":defs.bzl", alias = "bun_test"))."""
+    bun = {"bun_test"} | {keyword.arg for node in ast.walk(tree)
+                          if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "load"
+                          for keyword in node.keywords if keyword.arg and literal(keyword.value) == "bun_test"}
     calls, others = [], set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
         name = literal(keywords["name"]) if "name" in keywords else UNREAD
-        if isinstance(node.func, ast.Name) and node.func.id == "bun_test":
+        if isinstance(node.func, ast.Name) and node.func.id in bun:
             calls.append((name, literal(keywords["directory"]) if "directory" in keywords else None))
         elif isinstance(name, str):
             others.add(name)

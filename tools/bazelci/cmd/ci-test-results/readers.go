@@ -57,7 +57,7 @@ var bunRecord []byte
 // commit, so a command built from a commit runs that commit's reader;
 // TestBunReaderCopiesAreTheTreesScripts fails CI when a copy or its hash differs from its script.
 var bunPins = []readerPin{
-	{Profile: "kept-bun-v1", Version: "same-tree", Filename: "bun_test_reports.py", SHA256: "71d1f438395d98e709bd220839a0470e23f787d816683d0d6cefe7f43109202d", Source: ".github/scripts/bun_test_reports.py"},
+	{Profile: "kept-bun-v1", Version: "same-tree", Filename: "bun_test_reports.py", SHA256: "1b5b6a0797d8d7f1f0440830cf96bdfa6e4af8d328e3750f0f2f85fb6d1cd183", Source: ".github/scripts/bun_test_reports.py"},
 	{Profile: "kept-bun-v1", Version: "same-tree", Filename: "bun_test_record.py", SHA256: "2e00ade4cf4c525e081d4e1baa9b29b5f21849c7c5c334420c6686c17f6b11bf", Source: ".github/scripts/bun_test_record.py"},
 }
 
