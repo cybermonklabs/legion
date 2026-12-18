@@ -115,6 +115,9 @@ type Read = Required<Pick<SizingFigure, "time" | "encoding" | "scope" | "limits"
 const SIZING_TABLE = "dispatch://LINUX-3826/comment/4b751560-872d-4ed1-bd5c-33191808fe3a";
 /** The sizing of the kinds the table gave no figure, and of the largest documents' sections. */
 const KIND_SIZING = "dispatch://LINUX-3826/comment/9c498caa-41c6-4526-bbf5-b79a9ee6c597";
+/** The search of the request log's whole window for the lists, ask thread and issue thread that
+ *  earlier reads sized from part of it. */
+const WINDOW_SIZING = "dispatch://LINUX-3826/comment/2850948e-8ef0-4c96-8670-3224c2d6e141";
 
 /** The figure `value` in `unit`, labelled `label`, as `read` gave it. */
 function from(read: Read, unit: SizingUnit, label: SizingLabel, value: number): SizingFigure {
@@ -222,39 +225,41 @@ const DECISION_DOCUMENTS: Read = {
   source: { ...SPECS.source, request: "GET /api/v1/issues/{key}/artifacts/{slug}/text" },
 };
 const BROWSER_FORM = "gzip with display trees (Dispatch-Trees: 1), as a browser reads it";
-const LOG_QUOTA =
-  "the request log's reads stopped at the project's logging quota, so a larger one they missed is not ruled out";
+const BROWSER_FORM_DECODED =
+  "display trees (Dispatch-Trees: 1), read uncompressed: the bytes a browser's gzip read decodes to";
+const WINDOW = "2026-11-18T05:48Z, the oldest line the request log holds, to 2026-12-18T05:58Z";
 const ISSUE_LIST: Read = {
   encoding: BROWSER_FORM,
-  limits: `That issue's browser read in the request log was 5,074,880 B on 2026-12-06T21:11:37Z, and the list has grown since; ${LOG_QUOTA}.`,
-  scope:
-    "one issue's whole comment list, unpaged, read once: the issue whose browser read of its comment list was the largest the request log showed",
+  limits:
+    "The log counts wire bytes alone. The largest read of the route by any caller, 21,934,524 B, is an identity form, not this unit.",
+  record: WINDOW_SIZING,
+  scope: `the request log's browser reads of the route at 1,000,000 B or more, ${WINDOW}`,
   source: {
     credential: "own",
     ended: "complete",
-    read: "Dispatch read",
-    request: "GET /api/v1/issues/{key}/comments",
+    read: "request log",
+    request: "bytes of browser reads of GET /api/v1/issues/{key}/comments",
   },
-  time: "2026-12-13T07:32Z",
+  time: "2026-12-10T21:52:21.343Z",
 };
-const PLANNER_ISSUE_LISTS: Read = {
-  encoding: BROWSER_FORM,
-  limits: `The request log's newest 5,000 browser reads only; ${LOG_QUOTA}.`,
-  scope:
-    "the whole comment lists of the two issues with the largest browser reads among the request log's newest 5,000: the larger count of the two, and the longest thread of either",
+const ISSUE_LISTS: Read = {
+  encoding: BROWSER_FORM_DECODED,
+  limits:
+    "Only the 19 issues the request log ranks highest by reads of 1,000,000 B or more were read: a larger count on an issue ranked lower was not read.",
+  record: WINDOW_SIZING,
+  scope: `the whole comment lists of the 19 issues the request log's reads of the route at 1,000,000 B or more rank highest, by any caller's and by browser bytes, ${WINDOW}: the largest of each unit, and the longest thread of any`,
   source: {
     credential: "own",
     ended: "complete",
     read: "Dispatch read",
     request: "GET /api/v1/issues/{key}/comments",
   },
-  time: "2026-12-13, before 07:02Z",
+  time: "2026-12-18T06:00:06Z to 06:00:12Z",
 };
 const DOCUMENT_LIST: Read = {
   record: "dispatch://LINUX-3826/comment/e4e61d6f-2b93-47cd-a007-6077862bfa47",
   encoding: BROWSER_FORM,
-  limits:
-    "That sample's read of the list was 128,873 B, by the dispatch CLI in another projection, and is not a figure; no browser read of a document's comments reached 1,000,000 B on the log days covered, and the log's wider coverage is partial.",
+  limits: `No browser read of a document's comments in the request log's whole window passed 18,616 B (${WINDOW}), and a whole-list read with gzip cannot be made now: the session's proxy answers uncompressed. So the larger lists the whole window found have no wire figure.`,
   scope:
     "one project document's whole comment list, unpaged, read once: the document whose comment list was the largest read in the request-log sample of 2026-12-12 22:16:50Z to 24:00Z",
   source: {
@@ -265,10 +270,23 @@ const DOCUMENT_LIST: Read = {
   },
   time: "2026-12-13T07:51:27Z",
 };
+const DOCUMENT_LISTS: Read = {
+  encoding: BROWSER_FORM_DECODED,
+  limits:
+    "Only the 17 documents the request log ranks highest by reads of 10,000 B or more were read: a larger count on a document ranked lower was not read.",
+  record: WINDOW_SIZING,
+  scope: `the whole comment lists of the 17 project documents the request log's reads of the route at 10,000 B or more rank highest, by any caller's and by browser bytes, ${WINDOW}: the largest of each unit`,
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/artifacts/{id}/comments",
+  },
+  time: "2026-12-18T05:53:54Z to 05:53:57Z",
+};
 const MESSAGE_LIST: Read = {
   encoding: BROWSER_FORM,
-  limits:
-    "The largest browser read of a message list in the request log was 292,153 B; this list was read whole in browser form.",
+  limits: `The largest browser read of a message list in the request log's whole window was 331,537 B (${WINDOW}); this list was read whole in browser form.`,
   scope: "one issue's whole message list, unpaged, read once",
   source: {
     credential: "own",
@@ -277,6 +295,20 @@ const MESSAGE_LIST: Read = {
     request: "GET /api/v1/issues/{key}/messages",
   },
   time: "2026-12-13, before 07:37Z",
+};
+const MESSAGE_LISTS: Read = {
+  encoding: BROWSER_FORM_DECODED,
+  limits:
+    "Only the 17 issues the request log ranks highest by reads of 100,000 B or more were read: a larger count on an issue ranked lower was not read. Every message of the longest list is a root.",
+  record: WINDOW_SIZING,
+  scope: `the whole message lists of the 17 issues the request log's reads of the route at 100,000 B or more rank highest, by any caller's and by browser bytes, ${WINDOW}: the largest of each unit`,
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "Dispatch read",
+    request: "GET /api/v1/issues/{key}/messages",
+  },
+  time: "2026-12-18T05:54:00Z to 05:54:03Z",
 };
 const MESSAGE_PLAIN: Read = {
   encoding: "identity, no display trees: the form callers other than the web app read",
@@ -289,19 +321,6 @@ const MESSAGE_PLAIN: Read = {
     request: "bytes of GET /api/v1/issues/{key}/messages",
   },
   time: "logged before 2026-12-13, when the request log was read",
-};
-const MESSAGE_COUNT: Read = {
-  encoding: "not recorded; a count does not change with the body's encoding",
-  limits: "All 1,022 messages are roots.",
-  scope:
-    "the whole message list of the issue a curl read in the request log of 2026-11-25 named, counted as it stood when read",
-  source: {
-    credential: "own",
-    ended: "complete",
-    read: "Dispatch read",
-    request: "GET /api/v1/issues/{key}/messages",
-  },
-  time: "2026-12-13, before 07:37Z",
 };
 const AGENT_WIRE: Read = {
   encoding: BROWSER_FORM,
@@ -363,18 +382,32 @@ const AGENT_LIST: Read = {
   time: "2026-12-13, before 07:02Z",
 };
 const ASK_THREAD: Read = {
-  encoding: BROWSER_FORM,
+  encoding: BROWSER_FORM_DECODED,
   limits:
-    "The request log was read to its newest 13,000 browser reads, its oldest time not recorded; a larger ask thread earlier is not ruled out.",
-  scope:
-    "one ask's whole thread, read once: the ask whose browser read was the largest among the request log's newest 13,000 browser reads",
+    "Only the 37 asks whose answers the request log holds at 100,000 B or more were read: a longer thread on an ask answered under that was not read. The thread is still growing: a read eight minutes earlier held 390 replies.",
+  record: WINDOW_SIZING,
+  scope: `one ask's whole thread, read once: the ask with the most replies among the 37 asks whose answers the request log holds at 100,000 B or more, ${WINDOW}`,
   source: {
     credential: "own",
     ended: "complete",
     read: "Dispatch read",
     request: "GET /api/v1/asks/{id}",
   },
-  time: "2026-12-13, before 07:02Z",
+  time: "2026-12-18T06:02:11Z",
+};
+const ASK_WIRE: Read = {
+  encoding: BROWSER_FORM,
+  limits:
+    "The log counts wire bytes alone. The largest read of the route by any caller, 632,051 B, is an identity form, not this unit.",
+  record: WINDOW_SIZING,
+  scope: `the request log's browser reads of the route at 100,000 B or more, ${WINDOW}`,
+  source: {
+    credential: "own",
+    ended: "complete",
+    read: "request log",
+    request: "bytes of browser reads of GET /api/v1/asks/{id}",
+  },
+  time: "2026-12-18T05:05:14.869Z",
 };
 
 /**
@@ -405,37 +438,37 @@ const SIZING = {
       wire: from(AGENT_WIRE, "wire", "measured", 291_381),
     },
     ask: {
-      decoded: from(ASK_THREAD, "decoded", "measured", 1_626_528),
-      items: from(ASK_THREAD, "items", "measured", 335),
-      wire: from(ASK_THREAD, "wire", "measured", 284_686),
+      decoded: from(ASK_THREAD, "decoded", "measured", 1_737_570),
+      items: from(ASK_THREAD, "items", "measured", 391),
+      wire: from(ASK_WIRE, "wire", "measured", 297_814),
     },
     documentComments: {
-      decoded: from(DOCUMENT_LIST, "decoded", "measured", 1_118_449),
-      items: from(DOCUMENT_LIST, "items", "measured", 231),
-      roots: from(DOCUMENT_LIST, "roots", "measured", 77),
+      decoded: from(DOCUMENT_LISTS, "decoded", "measured", 1_257_619),
+      items: from(DOCUMENT_LISTS, "items", "measured", 282),
+      roots: from(DOCUMENT_LISTS, "roots", "measured", 110),
       wire: from(DOCUMENT_LIST, "wire", "measured", 183_297),
     },
     issueComments: {
-      decoded: from(ISSUE_LIST, "decoded", "measured", 46_619_145),
-      items: from(PLANNER_ISSUE_LISTS, "items", "measured", 2_593),
-      roots: from(PLANNER_ISSUE_LISTS, "roots", "measured", 902),
-      wire: from(ISSUE_LIST, "wire", "measured", 9_233_450),
+      decoded: from(ISSUE_LISTS, "decoded", "measured", 46_712_158),
+      items: from(ISSUE_LISTS, "items", "measured", 3_936),
+      roots: from(ISSUE_LISTS, "roots", "measured", 1_445),
+      wire: from(ISSUE_LIST, "wire", "measured", 13_579_200),
     },
     messages: {
       decoded: from(MESSAGE_LIST, "decoded", "measured", 3_189_897),
-      items: from(MESSAGE_COUNT, "items", "measured", 1_022),
+      items: from(MESSAGE_LISTS, "items", "measured", 1_023),
       plain: from(MESSAGE_PLAIN, "plain", "measured", 1_473_161),
-      roots: from(MESSAGE_COUNT, "roots", "measured", 1_022),
+      roots: from(MESSAGE_LISTS, "roots", "measured", 1_023),
       wire: from(MESSAGE_LIST, "wire", "measured", 633_116),
     },
   },
   threads: {
     agent: from(LONGEST_CONVERSATION, "replies", "measured", 91),
-    "answered-ask": from(ASK_THREAD, "replies", "measured", 335),
+    "answered-ask": from(ASK_THREAD, "replies", "measured", 391),
     approval: from(ANSWERED_ASKS, "replies", "measured", 47),
     decision: from(ANSWERED_ASKS, "replies", "measured", 299),
     "decision-reply": from(ANSWERED_ASKS, "replies", "measured", 299),
-    "issue-comment": from(PLANNER_ISSUE_LISTS, "replies", "measured", 84),
+    "issue-comment": from(ISSUE_LISTS, "replies", "measured", 957),
     "issue-message": from(MESSAGE_THREADS, "replies", "measured", 857),
     "open-ask": from(OPEN_ASKS, "replies", "measured", 11),
     "retired-decision": unknownFrom(
