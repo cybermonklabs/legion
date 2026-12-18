@@ -53,6 +53,7 @@ func (startup *startupState) reserveLeases() {
 	leases.referenceExcerpt = reserve("reference excerpts")
 	leases.documentCompaction = reserve("document compaction")
 	leases.editNotices = reserve("edit notices")
+	leases.hnswFreeze = reserve("HNSW freeze")
 	leases.blockIndex = reserve("block index")
 	// The reference forms drain's, a caller of its own beside the block index's: the two passes
 	// run on their own goroutines under their own leases, so each can hold a connection while the

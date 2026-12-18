@@ -43,7 +43,7 @@ import (
 // names on, so the scores of two kinds compare. No list scans searchBM25Index: each kind's ordered
 // candidate scan reads its partial index, and the title list reads searchBM25NameIndex only by the
 // Boolean scan of the few names that hold every word (searchBM25EveryWordNames).
-// searchBM25CountIndex is the GIN index the count reads (searchBM25Totals), and
+// searchBM25CountIndex is the GIN index the capped count reads (searchBM25CountSQL), and
 // searchBM25NewestIndex the btree index read by the body list of conditions alone
 // (searchBM25NewestSQL). store.searchIndexes holds the statements; store.BuildSearchIndexes builds
 // them after the migrations, before serving or in the background.
@@ -81,18 +81,20 @@ const searchTotalCap = contracts.SearchTotalCap
 // (words, searchEngine.ranked), the conditions an item must meet (must, searchEngine.conditions),
 // q's three filters and the date window's end (status, author, since, until; until is 0 where the
 // statement names no end), the acting credential (seen), and its viewer. A statement of the
-// present also binds the read's answer after them (top): four arrays in the read's order.
+// present also binds the read's answer after them (top): four arrays in the read's order; and
+// after those the capped count's answer (count), which a statement that counts inside itself, read
+// around the count's missing index, does not bind (searchBM25Totals).
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top int
+	words, must, status, author, since, until, seen, viewer, top, count int
 }
 
 // searchBM25ParamsFor is the numbering of a statement whose opener binds its own four from base
 // (searchQOpenerIn: own_keys at base, then status, author and updated_since, and updated_to fifth
 // under searchUntil), the acting credential at seen, and the viewer immediately after it.
-// The two snippet-origin parameters follow (searchOriginLateral), then the words, conditions
-// and read's four arrays (searchBM25StatementArguments).
+// The two snippet-origin parameters follow (searchOriginLateral), then the words, conditions,
+// read's four arrays and the count's answer (searchBM25StatementArguments).
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
-	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6}
+	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, count: seen + 10}
 	if window == searchUntil {
 		p.until = base + 4
 	}
@@ -100,7 +102,8 @@ func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
 }
 
 // searchBM25ReadParams numbers the read's parameters: words, project, conditions, filters,
-// optional window end, credential, viewer, and optionally the name query.
+// optional window end, credential, viewer, and optionally the name query. The capped count's
+// statement numbers its own as the read does, with no name query (searchBM25CountSQL).
 func searchBM25ReadParams(window searchWindow) searchBM25Params {
 	p := searchBM25Params{words: 1, must: 3, status: 4, author: 5, since: 6, seen: 7}
 	if window == searchUntil {
@@ -350,7 +353,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 }
 
 // searchBM25Label is the test of a row's own project label each scan of the read, and the capped
-// count (searchBM25Totals), makes before its owner probes (searchBM25OwnerFilter): the projects the
+// count (searchBM25Counted), makes before its owner probes (searchBM25OwnerFilter): the projects the
 // scope names, or every row where the one-project form names none. A row of another project costs
 // that scan no probe, and, for one project, only one comparison: it is written `(...) is true`
 // because Postgres takes a bare `project_key = 'X'` as an equivalence class and adds it back after
@@ -684,16 +687,15 @@ fused as (
 const searchIssueAboveItsDocument = 1e-9
 
 // searchBM25Totals is the totals CTE of a search of the present (displaymodel.SearchResponse.Total):
-// the items whose search_items row matches the words and passes searchBM25Filters, counted to
+// the items whose search_items row the capped count keeps (searchBM25Counted), counted to
 // searchTotalCap and capped past it, plus each fused hit with no row that matches the words and
-// meets the query's conditions (meets). The count's predicate tests the row's own project label
-// first (searchBM25Label), before the words and the filters. The GIN index answers the words, in
-// every project, so a row of another project that holds a word still reaches the count, and costs
-// it one comparison rather than the owner probes and the visibility test (searchCountWorkMem keeps
-// the bitmap it reads exact). While the
-// GIN index the count reads is missing (missing holds searchBM25CountIndex, as while it builds
-// after a deploy), the count tests the same predicate, the label first, on the fused hits alone,
-// by key, rather than scan search_items for every match.
+// meets the query's conditions (meets). The count is a statement of its own (searchBM25CountSQL),
+// which countBM25 runs in the same transaction before this statement and which says why, and this
+// statement binds its answer (p.count). While the GIN index the count reads is missing
+// (missing holds searchBM25CountIndex, as while it builds after a deploy), no count statement runs
+// and the statement counts inside itself instead: the same predicate, the label first, tested on
+// the fused hits alone, by key, rather than scan search_items for every match, which reads no
+// bitmap.
 // A keyword hit passed those filters in the read, and a named-key hit passed the same tests in its
 // arm's narrowing (searchRowFilters), access test and visibility test. A meaning hit of any kind but
 // an issue can meet `meets` and fail the filters: for such a kind the filters' date window tests
@@ -702,22 +704,17 @@ const searchIssueAboveItsDocument = 1e-9
 // document_search created_at), while the kind's meaning arm tests the live column, so with a date
 // window such a hit written since the worker wrote its row can fall in neither part, and the total,
 // in either form of the count, leaves it out. Only an issue's window reads the live row in both.
-// The filters also name the statement's project parameter, which no arm the read feeds names
-// (searchBM25Legs), so a statement of a kind with no named-key arm still binds every parameter it
-// is sent.
+// The statement's project parameter is named by q (searchQOpenerIn), since no arm the read feeds
+// names it (searchBM25Legs), and the count that named it is a statement of its own: a statement of
+// a kind with no named-key arm still binds every parameter it is sent.
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
-	words, must := searchParam(p.words), searchParam(p.must)
-	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
-          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
-	meets := matches + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
-	filtered := searchBM25Label(projects) + ` and ` + matches + searchBM25Filters(projects, kinds, p)
-	count := `(select count(*) from (select 1 from search_items s
-   where ` + filtered + `
-   limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
+	count := searchParam(p.count) + `::bigint`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused f
-    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + filtered + `))`
+    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
 	}
+	must := searchParam(p.must)
+	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	unmatched := `(select count(*) from fused f
     where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
 	return `counted as (select ` + count + ` as matched),
@@ -727,6 +724,77 @@ totals as (
          (select matched from counted) > ` + strconv.Itoa(searchTotalCap) + ` as capped
 ),
 `
+}
+
+// searchBM25Matches tests a search_items row s against the words a search of the present ranks by
+// (p.words), or, for a query whose words hold no lexeme, against the conditions it writes (p.must).
+func searchBM25Matches(p searchBM25Params) string {
+	words, must := searchParam(p.words), searchParam(p.must)
+	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
+          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
+}
+
+// searchBM25Counted keeps the search_items rows s the capped count counts: the row's own project
+// label first (searchBM25Label), then the words (searchBM25Matches), then searchBM25Filters. The GIN
+// index answers the words, in every project, so a row of another project that holds a word still
+// reaches the count, and costs it one comparison rather than the owner probes and the visibility
+// test.
+func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+	return searchBM25Label(projects) + ` and ` + searchBM25Matches(p) + searchBM25Filters(projects, kinds, p)
+}
+
+// searchBM25CountSQL is the capped count of a search of the present, a statement of its own: the
+// search_items rows searchBM25Counted keeps, counted to one past searchTotalCap, so its answer says
+// whether the count stopped at the cap (searchBM25Totals). The statement texts number its
+// parameters as the read numbers its own (searchBM25ReadParams, searchStatements.build), and
+// countBM25 runs it, bound to the read's values (searchBM25CountArguments).
+func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+	return `select count(*) from (select 1 from search_items s
+   where ` + searchBM25Counted(projects, kinds, p) + `
+   limit ` + strconv.Itoa(searchTotalCap+1) + `) matched`
+}
+
+// countBM25 runs the capped count of a search of the present (searchBM25CountSQL) in tx, after the
+// search's bm25 read (readBM25), and answers read with the count's answer on it (matched), which
+// the page statement binds (searchBM25StatementArguments). The count is a statement of its own so
+// that it alone reads at a work_mem of its own: for a search that names a project or several, it
+// runs between searchCountWorkMem and searchCountWorkMemReset, so its bitmap of the GIN index stays
+// exact and nothing after it in the transaction runs at that size. A search of every project
+// counts at the server's default. The three go in one batch, one round trip.
+//
+// The count runs under what the read left of the search's bound, and countBM25 then sets what the
+// count left of it (read.deadline) for the page statement, so the read, the count and the page
+// statement together run within the one bound. That setting waits on the count's own time, so it
+// cannot go in the batch, and costs one round trip more. The count reads the snapshot the read and
+// the page statement read (beginSearchScan).
+//
+// While the count's GIN index is missing the page statement counts inside itself
+// (searchBM25Totals): countBM25 runs nothing and answers read as it came.
+func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read) (searchBM25Read, error) {
+	_, statement := parameters.statements().bm25For(parameters)
+	if statement == "" {
+		return read, nil
+	}
+	scan := parameters.countScan()
+	batch := &pgx.Batch{}
+	for _, setting := range scan {
+		store.QueueExec(batch, "set the capped count's settings", setting)
+	}
+	var matched int64
+	batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&matched)
+	})
+	if len(scan) > 0 {
+		store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return searchBM25Read{}, err
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
+		return searchBM25Read{}, err
+	}
+	read.matched = &matched
+	return read, nil
 }
 
 // searchBM25QueryBody is a keyword statement of the present after its q: keyword_top, the bm25
@@ -897,30 +965,49 @@ func searchBM25AnyWord(text string) string {
 // searchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the
 // read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, and the
 // query's reading (readSearchEngine), whose ranked words and conditions the statement binds too.
+// deadline is when the search's bound ends, the read's start and the bound (readBM25), and matched
+// is the capped count's answer (countBM25), which the statement binds after the arrays; it is nil
+// where no count statement ran.
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
 	engine            searchEngine
+	deadline          time.Time
+	matched           *int64
 }
 
-// searchBM25ReadArguments binds the read's arguments: words and filters, then the credential,
-// viewer, and, when names is true, the name query. Name words use store.SearchNameWords so
-// SRCH-1042, node.js and words split by an em space are normalized alike on both sides.
-// pgx's simple protocol writes the words into the SQL text, making the query constant for
-// pg_textsearch's ranked scan, and rejects an unused argument, so the name is bound only when the
-// read uses it. Its quoting requires standard_conforming_strings on. It writes []byte as a bytea
-// literal, so the credential and viewer JSON are passed as strings.
-func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
-	arguments := []any{pgx.QueryExecModeSimpleProtocol, engine.ranked, parameters.projectArgument(),
-		engine.conditions, parameters.status, parameters.author, parameters.since}
+// searchBM25CountArguments binds the capped count's arguments (searchBM25CountSQL), which the count
+// numbers as the read numbers its own (searchBM25ReadParams): the words, the project, the
+// conditions, q's three filters, the date window's end where the search names one, the credential
+// and the viewer.
+func searchBM25CountArguments(parameters searchParameters, engine searchEngine) []any {
+	return append(searchBM25FilterArguments(parameters, engine), refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
+}
+
+// searchBM25FilterArguments are the arguments the read and the count bind before the credential and
+// the viewer: the ranked words, the project, the conditions, the status, the author and the window.
+func searchBM25FilterArguments(parameters searchParameters, engine searchEngine) []any {
+	arguments := []any{engine.ranked, parameters.projectArgument(), engine.conditions, parameters.status, parameters.author, parameters.since}
 	if parameters.until != nil {
 		arguments = append(arguments, parameters.until)
 	}
+	return arguments
+}
+
+// searchBM25ReadArguments binds the read's arguments: the count's (searchBM25CountArguments), and,
+// when names is true, the name query. Name words use store.SearchNameWords so SRCH-1042, node.js
+// and words split by an em space are normalized alike on both sides.
+// pgx's simple protocol writes the words into the SQL text, making the query constant for
+// pg_textsearch's ranked scan, and rejects an unused argument, so the name is bound only when the
+// read uses it. Its quoting requires standard_conforming_strings on. It writes []byte as a bytea
+// literal, so the credential and the viewer JSON are passed as strings.
+func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
 	credential := refs.VisibilityArg(parameters.who)
 	if encoded, ok := credential.([]byte); ok {
 		credential = string(encoded)
 	}
-	arguments = append(arguments, credential, string(access.VisibilityArgument(parameters.viewer)))
+	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
+		credential, string(access.VisibilityArgument(parameters.viewer)))
 	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}
@@ -930,26 +1017,20 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 // readBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so
 // both read one snapshot's search_items. tx bounds each statement to bound (searchScanSettings), and
 // once the read has answered, readBM25 bounds the rest of tx to what the read left of it, so the
-// read and the statement after it together run within the one bound a search has, as a single
-// statement did. A read that used all of it leaves the statement 1 ms (store.StatementTimeout),
-// which Postgres ends as it ends any statement past its bound (searchStatementEnded). The caller
-// applies searchBM25ReadPlanSettings when it opens the transaction. The reset and remaining
-// timeout go together in one message afterward, even when no built index answers any list and the
-// read runs no query (TestEmptyBM25ReadRestoresPlanSettings). A nil engine occurs when a test calls
-// a runner or readBM25 directly; production reads it in searchAnswer or runSearch before opening
-// this transaction.
+// read and the statements after it together run within the one bound a search has, as a single
+// statement did: the capped count (countBM25) runs under it, and bounds the page statement to what
+// it leaves of the bound itself, which ends at the answer's deadline. A read that used all of it
+// leaves the next statement 1 ms (store.StatementTimeout), which Postgres ends as it ends any
+// statement past its bound (searchStatementEnded). The caller applies searchBM25ReadPlanSettings
+// when it opens the transaction. The reset and remaining timeout go together in one message
+// afterward, even when no built index answers any list and the read runs no query
+// (TestEmptyBM25ReadRestoresPlanSettings). A nil engine occurs when a test calls a runner or
+// readBM25 directly; production reads it in searchAnswer or runSearch before opening this
+// transaction.
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	started := time.Now()
 	statements := parameters.statements()
-	statement := statements.bm25Read
-	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
-	case several && until:
-		statement = statements.bm25ReadSeveralUntil
-	case several:
-		statement = statements.bm25ReadSeveral
-	case until:
-		statement = statements.bm25ReadUntil
-	}
+	statement, _ := statements.bm25For(parameters)
 	var engine searchEngine
 	if parameters.engine != nil {
 		engine = *parameters.engine
@@ -973,6 +1054,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
 		return searchBM25Read{}, err
 	}
+	read.deadline = started.Add(bound)
 	return read, nil
 }
 
@@ -1030,15 +1112,20 @@ var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string
 }()
 
 // searchBM25StatementArguments is a statement of the present's whole argument list: its own
-// arguments, then the ranked words and the conditions the capped count reads (the read's
-// searchEngine), then the bm25 read's answer as four arrays (searchBM25ParamsFor). A read that
-// found nothing binds four empty arrays.
+// arguments, then the ranked words and the conditions its totals read (the read's searchEngine),
+// then the bm25 read's answer as four arrays, and then the capped count's answer where a count
+// statement gave one (countBM25; searchBM25ParamsFor). A read that found nothing binds four empty
+// arrays.
 func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 	lists, kinds, ids, written := read.lists, read.kinds, read.ids, read.written
 	if lists == nil {
 		lists, kinds, ids, written = []string{}, []string{}, []string{}, []time.Time{}
 	}
-	return append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written)
+	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written)
+	if read.matched != nil {
+		arguments = append(arguments, *read.matched)
+	}
+	return arguments
 }
 
 // searchItemsNotFilledRefusal is the refusal of a search of the present asked while the fill of

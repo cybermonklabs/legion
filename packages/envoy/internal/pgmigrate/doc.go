@@ -20,11 +20,13 @@
 //   - A replaces line or non-transactional marker breaks the rules below, or the marked
 //     statement is neither an admitted concurrent index build nor an admitted concurrent drop.
 //
-// [LoadBuilt] omits only the parse of each marked statement with libpg_query's WebAssembly.
-// The stores' tests run [Load] on the embedded sets. At boot [ExecNonTransactional] parses a
-// pending marked statement before running it, so a bad statement can fail at its turn after
-// earlier pending Dispatch migrations have applied. When a marked broker migration is pending,
-// the broker parses the set with [Load] before applying any migration.
+// [LoadBuilt] omits only the parse of each marked statement with libpg_query's WebAssembly,
+// which costs about 1.7 s of CPU and 220 MiB of heap to compile in a process, ten times that
+// time under -race. The stores' tests run [Load] on the embedded sets. At boot
+// [ExecNonTransactional] reads a pending marked statement with this package's own scanner of
+// Postgres's SQL (scanConcurrentIndex) when its turn comes, so a bad statement can fail at its
+// turn after earlier pending Dispatch migrations have applied. When a marked broker migration is
+// pending, the broker parses the set with [Load] before applying any migration.
 //
 // Both stores embed with all:, which includes names starting with an underscore or a dot.
 // An embedded editor swap file therefore fails the load until it is removed and the binary is
@@ -96,8 +98,9 @@
 // Roll production back only to a release that ran against it. Dispatch's auto-deployer returns
 // to the previous image only if no version changed (deploy/scripts/autodeploy.sh, roll_back_or_stop).
 //
-// For an intentional rename or edit that changes no schema, put the line the refusal names at
-// the start of a line of its own, outside every literal and below the marker if present:
+// For an intentional rename or edit that changes no statement (a comment, or the space between
+// tokens), put the line the refusal names at the start of a line of its own, outside every literal
+// and below the marker if present:
 //
 //	-- replaces: <version>_<name>.up.sql sha256:<hex>
 //
@@ -106,7 +109,9 @@
 // line inside a string literal, a dollar-quoted body or a continued string is refused, as is a
 // malformed replaces comment, with the migration and line number. Keep existing lines in order
 // and append the identity of the file before the edit. The first line stays the first shipped
-// identity; the chain must also name every previously applied text.
+// identity; the chain must also name every previously applied text. In Dispatch's store, the
+// pre-merge check below refuses an edit of a landed migration that changes a statement, whatever
+// its replaces lines: a change of behaviour there is a new migration.
 //
 // # Checking edits before merge
 //
@@ -118,11 +123,28 @@
 // applied the edited text. The built command exits 2 if it could not check; go run reports that
 // as exit 1.
 //
-// .github/scripts/edited-migrations-base.sh uses the checked-out commit's first parent for a
-// pull-request run, and the merge base with main for a merge-group run.
-// For a main-bypass-check.yaml dispatch, ci.yaml's migration-base is the commit main pointed at
-// before the push, which may contain several commits. A dispatch on main without that input
-// fails; one on another branch without it uses the merge base with main.
+// Dispatch's store is held to the statement rule there ([StatementRule]): a head file that
+// changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted
+// identifier and a dollar-quoted body each one token), or one of its -- pgmigrate: directive
+// lines, the whole line byte for byte with each carriage return in it, or the line it stands on,
+// is refused whatever replaces lines it holds. The refusal names the file, the line, and the token
+// or directive line that differs, with the base's where it has one, asks for a new migration and
+// offers no replaces line. So a marker line that changes from a line feed to CRLF is refused,
+// although the runner reads both as marked: it reads line 1 up to its line feed less one carriage
+// return (nonTransactionalHeader), so a second carriage return, or another byte after one on that
+// line, makes it read the file as unmarked. The broker's store keeps the replaces rule alone
+// ([ReplacesRule]), so an edit there passes with its replaces lines. Edits of Dispatch migrations
+// that changed a statement and took replaces lines, such as
+// 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
+//
+// .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
+// parent of the commit the run tests. In the merge queue it is the merge base of the group's head
+// with main, not the head of the entry ahead, so the comparison covers every entry included
+// between that base and the group's head. On the bypass check's run at main's tip
+// (main-bypass-check.yaml, whose push can carry several commits) it is the commit main pointed at
+// before that push, passed as ci.yaml's migration-base input. A dispatch on main that names no base
+// fails the check; on a dispatch of another branch that names none, the base is the branch's merge
+// base with main.
 //
 // CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
@@ -158,6 +180,15 @@
 // or one DROP INDEX CONCURRENTLY IF EXISTS of one index with RESTRICT, the default.
 // A UNIQUE build, a CASCADE drop, a drop of multiple objects or of anything but an index,
 // missing flags, multiple statements and every other command are refused.
+// At a migration's turn [ExecNonTransactional] refuses an empty file or a file with multiple
+// statements before it runs SQL, and its scanner requires the build head CREATE INDEX
+// CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>, whose index name and table it takes, or one
+// DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], which runs as written. Postgres
+// refuses the rest of what [Load] refuses when it runs the statement, after a build's leftover
+// check below. TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds that reading to
+// libpg_query's on every marked migration of the set, and
+// TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
+// libpg_query's reading refuses that it lists.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
 // statement and separate version insert, then closes it. Both admitted statements are idempotent,

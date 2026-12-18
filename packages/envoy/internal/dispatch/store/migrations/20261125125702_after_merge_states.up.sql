@@ -1,5 +1,6 @@
--- 20261125125702_after_merge_states.up.sql
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c
+-- replaces: 20261125125702_after_merge_states.up.sql sha256:052b910f1dff9f71554aa536e9f8096eca5b2992d9267b2cbce70f30b43217ef
+-- 20261125125702_after_merge_states.up.sql
 --
 -- What the results read needs to say whether a result's commit holds the merge of the work, which
 -- of two merges is the newer, and which deploy a check that reads a live system counts results of.
@@ -61,21 +62,20 @@
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:6e78f523961a05c2fe511492b86b92ea3962b57cd0aa850fe61400e8475b1b98
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:7cf515106ed0e3cb453ea36567684e492b7fa7eb09c340f1917e792a3148809a
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:e9ed171d6b68900b0e0aef098749311f430f376d6096b4fee94938420123fb95
+-- replaces: 20261125125702_after_merge_states.up.sql sha256:df78c69a04ee06f164d892ad23bb4677ae62c3149d1495a31f878391acbc041d
 --
--- The way back is an image rollback alone. By hand, with no process of this release serving, the
--- block below, which is 20261125125702_after_merge_states.down.sql, also takes the schema back: it
--- loses every stored hold, deploy, merge commit, merge time and mark, and its last statement makes
--- the next boot of this release apply this migration again, which then reads each hold from GitHub
--- again, refreshes each merge it must order, and holds no deploy until the next one is recorded.
+-- The way back is an image rollback alone. By hand, with no process of this release serving,
+-- 20261125125702_after_merge_states.down.sql also takes the schema back: it loses every stored
+-- hold, deploy, merge commit, merge time and mark, and it deletes this migration's version row, so
+-- the next boot of this release applies this migration again, which then reads each hold from
+-- GitHub again, refreshes each merge it must order, and holds no deploy until the next one is
+-- recorded. Run that file as it is: it is one statement, so its drops and its delete are one
+-- transaction however it is run, and a failure of any part leaves the schema and the version row.
 --
--- drop index check_results_live;
--- alter table check_results drop column check_program, drop column check_subject;
--- drop table deploys;
--- drop table commit_holds;
--- drop index pull_request_heads_merged_head_ref;
--- alter table pull_request_heads drop column merged_at, drop column merge_commit_sha;
--- alter table delivery_runs drop column run_attempt;
--- delete from schema_migrations where version = 20261125125702;
+-- The first text of this version, which the first replaces line names, differs in its comment
+-- alone: it copied the down file's drops and delete as separate statements, which psql with
+-- autocommit commits one by one. A database that recorded it keeps its row of this version, which
+-- that replaces line accepts.
 --
 -- `pull_request_heads.merge_commit_sha` has default `''`, and `merged_at` is nullable. An open row
 -- stores neither: GitHub's open-pull-request `merge_commit_sha` is a test merge. Stored merges sort

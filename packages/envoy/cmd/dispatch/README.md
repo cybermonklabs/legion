@@ -21,181 +21,137 @@ For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/READM
 Add a new guide as a page in `docs/site/src/content/docs/dispatch/server/` and link it below.
 In a change that adds a setting, a route, a mounted path or a migration, `dispatch-readme-guard` refuses a README edit, so link the new page in a change of its own.
 
-- [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
-
-- [Closing stale pull requests](../../../../docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md)
-
-- [Merge window](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md)
-
-- [CI reconcile](../../../../docs/site/src/content/docs/dispatch/server/ci-reconcile.md)
-
-- [Moving uploaded files to the bucket](../../../../docs/site/src/content/docs/dispatch/server/moving-uploaded-files.md)
-
-- [Identity](../../../../docs/site/src/content/docs/dispatch/server/identity.md)
-
-- [Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)
-
-- [A large test database](../../../../docs/site/src/content/docs/dispatch/server/large-test-database.md)
-
-- [Running locally](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md)
-
-- [The live socket behind a proxy](../../../../docs/site/src/content/docs/dispatch/server/live-socket-behind-a-proxy.md)
-
-- [Checking a deploy](../../../../docs/site/src/content/docs/dispatch/server/checking-a-deploy.md)
-
-- [Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md)
-
-- [Background loops](../../../../docs/site/src/content/docs/dispatch/server/background-loops.md)
-
-- [Dispatch store and migrations](../../internal/dispatch/store/README.md)
-
-- [Shared migration runner](../../internal/pgmigrate/doc.go) (`go doc ./internal/pgmigrate` from `packages/envoy`)
-
-- [Node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)
-
 - [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md)
-
-- [Stored-order check](../../../../docs/site/src/content/docs/dispatch/server/stored-order-check.md)
-
-- [Reference graph](../../../../docs/site/src/content/docs/dispatch/server/reference-graph.md)
-
-- [Search](../../../../docs/site/src/content/docs/dispatch/server/search.md)
-
-- [Answering a question](../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md)
-
-- [Identifier warnings](../../../../docs/site/src/content/docs/dispatch/server/identifier-warnings.md)
-
-- [Keyed writes](../../../../docs/site/src/content/docs/dispatch/server/keyed-writes.md)
-
-- [Access log](../../../../docs/site/src/content/docs/dispatch/server/access-log.md)
-
-- [Handler error lines](../../../../docs/site/src/content/docs/dispatch/server/access-log.md#handler-error-lines)
-
-- [Reads at a past time](../../../../docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md)
-
-- [Dispatch topics](../../../../docs/site/src/content/docs/dispatch/server/topics.md)
-
-- [Document edit operations](../../../../docs/site/src/content/docs/dispatch/server/document-edit-operations.md)
-
-- [Element weights](../../../../docs/site/src/content/docs/dispatch/server/element-weights.md)
 
 - [API errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
 - [Backfills](../../../../docs/site/src/content/docs/dispatch/server/backfills.md)
 
-- [Giving a project to another owner](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md)
+- [Dispatch store and migrations](../../internal/dispatch/store/README.md)
 
-- [Merge-group cancel](../../../../docs/site/src/content/docs/dispatch/server/merge-group-cancel.md)
-
-- [Rewrite and Define](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md)
-
-- [Adding a lens kind](../../../../docs/site/src/content/docs/dispatch/server/adding-a-lens-kind.md)
-
-- [Converting a pre-mortem](../../../../docs/site/src/content/docs/dispatch/server/converting-a-pre-mortem.md)
+- [Shared migration runner](../../internal/pgmigrate/doc.go) (`go doc ./internal/pgmigrate` from `packages/envoy`)
 
 ## Sections that moved
 
-Each heading below keeps the anchor of a section this README held, so an old link to that section still lands here, and its link points at the section's new home.
+Each heading below is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
 
-### Input errors
+## [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
 
-[Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+## [Closing stale pull requests](../../../../docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md)
 
-### Document errors
+## [Merge window](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md)
 
-[Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+### [The `merge-window` check run](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-merge-window-check-run)
 
-### Comment errors
+### [The one removal of a queue's tail](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-one-removal-of-a-queues-tail)
 
-[Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+## [Merge-group cancel](../../../../docs/site/src/content/docs/dispatch/server/merge-group-cancel.md)
 
-### The `merge-window` check run
+## [CI reconcile](../../../../docs/site/src/content/docs/dispatch/server/ci-reconcile.md)
 
-[The `merge-window` check run](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-merge-window-check-run)
+## [Moving uploaded files to the bucket](../../../../docs/site/src/content/docs/dispatch/server/moving-uploaded-files.md)
 
-### Profiling
+## [Identity](../../../../docs/site/src/content/docs/dispatch/server/identity.md)
 
-[Profiling](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md#profiling)
+## [Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)
 
-### Database migrations
+## [A large test database](../../../../docs/site/src/content/docs/dispatch/server/large-test-database.md)
 
-[Database migrations](../../internal/pgmigrate/doc.go): the runner's rules are `pgmigrate`'s documentation, and each migration's note is in its own header under [`store/migrations`](../../internal/dispatch/store/migrations).
+### [Expert press corpus](../../../../docs/site/src/content/docs/dispatch/server/large-test-database.md#expert-press-corpus)
 
-### Running more than one process
+## [Running locally](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md)
 
-[Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process)
+### [Profiling](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md#profiling)
 
-### Two builds at once
+## [The live socket behind a proxy](../../../../docs/site/src/content/docs/dispatch/server/live-socket-behind-a-proxy.md)
 
-[Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)
+## [Checking a deploy](../../../../docs/site/src/content/docs/dispatch/server/checking-a-deploy.md)
 
-### The Legion state intake
+## [Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process)
 
-[The Legion state intake](../../internal/dispatch/legion/intake.go) (`legion.Intake`)
+### [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)
 
-### The node and tuple store census
+## [Background loops](../../../../docs/site/src/content/docs/dispatch/server/background-loops.md)
 
-[The node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)
+### [The Legion state intake](../../internal/dispatch/legion/intake.go)
 
-### Backfilling the node and tuple store
+The intake is `legion.Intake`.
 
-[Backfilling the node and tuple store](../../../../docs/site/src/content/docs/dispatch/server/backfills.md#backfilling-the-node-and-tuple-store)
+## [Database migrations](../../internal/pgmigrate/doc.go)
 
-### The type migrations of the block schema
+The runner's rules are `pgmigrate`'s documentation, and each migration's note is in its own header under [`store/migrations`](../../internal/dispatch/store/migrations).
 
-[The type migrations of the block schema](../../internal/dispatch/store/migrations/20261109051232_graph_supertags.up.sql) (each later type migration's header names its own change)
+### [Giving a project to another owner](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md)
 
-### The view over the store
+### Pre-deploy census
 
-[The view over the store](../../internal/dispatch/store/migrations/20261109215947_graph_edges_tuples.up.sql)
+Dispatch no longer has a pre-deploy migration census, so this section's text was removed; [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails) says what checks a migration now.
 
-### Merge-group cancel
+### [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails)
 
-[Merge-group cancel](../../../../docs/site/src/content/docs/dispatch/server/merge-group-cancel.md)
+### [The node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)
 
-### Rewrite and Define
+### [Backfilling the node and tuple store](../../../../docs/site/src/content/docs/dispatch/server/backfills.md#backfilling-the-node-and-tuple-store)
 
-[Rewrite and Define](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md)
+### [Adding a lens kind](../../../../docs/site/src/content/docs/dispatch/server/adding-a-lens-kind.md)
 
-### Adding a lens kind
+### [Converting a pre-mortem](../../../../docs/site/src/content/docs/dispatch/server/converting-a-pre-mortem.md)
 
-[Adding a lens kind](../../../../docs/site/src/content/docs/dispatch/server/adding-a-lens-kind.md)
+### [The type migrations of the block schema](../../internal/dispatch/store/migrations/20261109051232_graph_supertags.up.sql)
 
-### Converting a pre-mortem
+Each later type migration's header names its own change.
 
-[Converting a pre-mortem](../../../../docs/site/src/content/docs/dispatch/server/converting-a-pre-mortem.md)
+### [The view over the store](../../internal/dispatch/store/migrations/20261109215947_graph_edges_tuples.up.sql)
 
-### The one removal of a queue's tail
+## [Stored-order check](../../../../docs/site/src/content/docs/dispatch/server/stored-order-check.md)
 
-[The one removal of a queue's tail](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-one-removal-of-a-queues-tail)
+## [Reference graph](../../../../docs/site/src/content/docs/dispatch/server/reference-graph.md)
 
-### Expert press corpus
+## [Search](../../../../docs/site/src/content/docs/dispatch/server/search.md)
 
-[Expert press corpus](../../../../docs/site/src/content/docs/dispatch/server/large-test-database.md#expert-press-corpus)
+## [Answering a question](../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md)
 
-### One pacer per deployment
+## [Rewrite and Define](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md)
 
-[One pacer per deployment](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#one-pacer-per-deployment)
+### [Define completion and recovery](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#define-completion-and-recovery)
 
-### The stand-in model
+### [One pacer per deployment](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#one-pacer-per-deployment)
 
-[The stand-in model](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#the-stand-in-model)
+### [The stand-in model](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#the-stand-in-model)
 
-### The test models
+### [The test models](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#the-test-models)
 
-[The test models](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#the-test-models)
+## [Identifier warnings](../../../../docs/site/src/content/docs/dispatch/server/identifier-warnings.md)
 
-### Identifier warnings
+## [Keyed writes](../../../../docs/site/src/content/docs/dispatch/server/keyed-writes.md)
 
-[Identifier warnings](../../../../docs/site/src/content/docs/dispatch/server/identifier-warnings.md)
+## [Access log](../../../../docs/site/src/content/docs/dispatch/server/access-log.md)
 
-### Reads at a past time
+## [Handler error lines](../../../../docs/site/src/content/docs/dispatch/server/access-log.md#handler-error-lines)
 
-[Reads at a past time](../../../../docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md)
+## [Reads at a past time](../../../../docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md)
 
-### Handler error lines
+## [Dispatch topics](../../../../docs/site/src/content/docs/dispatch/server/topics.md)
 
-[Handler error lines](../../../../docs/site/src/content/docs/dispatch/server/access-log.md#handler-error-lines)
+## [Document edit operations](../../../../docs/site/src/content/docs/dispatch/server/document-edit-operations.md)
+
+## [Element weights](../../../../docs/site/src/content/docs/dispatch/server/element-weights.md)
+
+## [Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
+
+Every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+
+## [Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
+
+Every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+
+### [A block of a document whose block index is owed](../../internal/dispatch/api/apicode/codes.go)
+
+The doc comment of `BlockIndexOwed` holds these answers.
+
+## [Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
+
+Every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
 
 ## Build and run
 

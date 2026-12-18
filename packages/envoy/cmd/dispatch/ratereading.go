@@ -79,6 +79,7 @@ type rateReading struct {
 	appSlug       string
 	repositories  map[int64]repositoryName
 	installations map[int64]readingHeld
+	listed        int
 	suspended     map[int64]struct{}
 }
 
@@ -246,6 +247,7 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 	// Installations no longer live or listed leave the reading and its reset schedule.
 	r.repositories = listed
 	r.installations = known
+	r.listed = line.Installations
 	return r.untriedResets()
 }
 
@@ -265,7 +267,7 @@ func (r *rateReading) refusedList(line githubrate.Reading, refusal string) {
 		return
 	}
 	at := r.clock.Now()
-	line.Installations = len(r.installations)
+	line.Installations = r.listed
 	for _, id := range slices.Sorted(maps.Keys(r.installations)) {
 		held := r.installations[id]
 		reading := line
@@ -351,12 +353,12 @@ func (r *rateReading) app(ctx context.Context, installations []githubapp.Install
 
 // read reads installation's two counters with a token of its own, REST core as core reads it and
 // GraphQL from GET /rate_limit, then this process's own calls on each and the GraphQL points they
-// cost, which it puts on reading, read last so the reading's own calls are among them. A counter
-// whose reset passed before that snapshot is an error rather than an old reading paired with the
-// new hour's own calls. Every read is sent past the shared ledger's hold on the installation
-// (githubapp.Client.ReadPastHold): the installation the ledger holds is one that spent its budget,
-// and its reading is the one that says so. A secondary limit GitHub answered the installation's
-// token with is the one hold the reading obeys (held).
+// measured and bounded, which it puts on reading, read last so the reading's own calls are among
+// them. A counter whose reset passed before that snapshot is an error rather than an old reading
+// paired with the new hour's own calls. Every read is sent past the shared ledger's hold on the
+// installation (githubapp.Client.ReadPastHold): the installation the ledger holds is one that spent
+// its budget, and its reading is the one that says so. A secondary limit GitHub answered the
+// installation's token with is the one hold the reading obeys (held).
 func (r *rateReading) read(ctx context.Context, installation int64, reading *githubrate.Reading) (core, graphql githubrate.Bucket, err error) {
 	if err := r.held(installation); err != nil {
 		return core, graphql, err
@@ -386,7 +388,7 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	accepted, conflict = r.client.RateBucket(installation, githubrate.GraphQL, graphql)
 	githubrate.WriteConflict(r.log, reading, githubrate.GraphQL, &graphql, conflict)
 	graphql = accepted
-	core.Own, graphql.Own, reading.GraphQLPoints = r.client.OwnCalls(installation)
+	core.Own, graphql.Own, reading.GraphQLPoints, reading.GraphQLPointsBound = r.client.OwnCalls(installation)
 	if at := r.clock.Now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
 		return core, graphql, errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
 	}
