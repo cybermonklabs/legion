@@ -314,7 +314,7 @@ On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request
 On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.
 A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing; GitHub posts a job its `if:` skipped under the literal text of its `name:` expression, so a run of another label's event than `merge-window:held`, which skips every job, posts no check named `ci-ok` or `pr-title`.
 On a pull request `ci-ok` posts under the name the gate gives it: a run that tested nothing posts a plain `ci-ok` only to fail it, and its own name otherwise, such as `ci-ok (not tested: needs an approving review at this head)` ([the gate](#the-pull-request-gate)).
-The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict; on the merge bot's dispatch it runs as `private-names (dispatch)`, on the first attempt alone.
+The private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request), and the aggregate verdict judges its job wherever it ran; on the merge bot's dispatch it runs as `private-names (dispatch)`, on the first attempt alone.
 
 ## Reading a scheduled run's coverage
 
@@ -344,7 +344,8 @@ It runs on every route that starts every job, and on no dispatch that names a jo
 A re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group the queue already dropped.
 On a pull request the gate names it ([the pull-request gate](#the-pull-request-gate)), and it starts only while the run is not cancelled (`!cancelled()`), so a run that a newer head or a hold cancelled posts no `ci-ok`: a job that `always()` starts after the cancel reads `cancelled()` false in its steps, so no step of it could fail such a run. Every other route does the same, except a merge group, which keeps `always()` (below).
 
-The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate; it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
+The `ci-ok` job needs every other ci.yaml job.
+That includes `private-names`, since main's ruleset requires `ci-ok` and not the scan's own check run, and `daily-report`, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
 The job itself runs under `!cancelled()`, after a failed or skipped job but on no cancelled run, except on a merge group, where it runs under `always()`.
 Main's queue builds one entry at a time and waits up to 180 minutes for `ci-ok`, so a merge group cancelled by hand must still post `ci-ok`'s failure, within minutes; nothing waits behind a merge-group run in its group, so this costs one short job.

@@ -6,8 +6,9 @@
 # reaches none of its failed targets, so the group did not cause the failure (INFRA-6469 R14). The
 # legs stay failed, so the run still counts as failed. Only a merge group lands on that pass: the
 # merge bot still splits a staging group whose run concluded failure (dispatchFailed in
-# mergebot/staging.go). A merge-bot staging dispatch also requires private-names, since the bot
-# reads ci-ok alone.
+# mergebot/staging.go). private-names is judged as every other job, wherever it ran, since main's
+# ruleset requires ci-ok and not the scan's own check run; a merge-bot staging dispatch also requires
+# that it ran and succeeded, since the bot reads ci-ok alone.
 #
 # On a pull request the gate's decision comes first (gate.py, dispatch://INFRA-7964/spec#b-r-ci-gate).
 # A run that tested nothing never passes a plain ci-ok. It posts one only to fail it, where the gate
@@ -54,7 +55,7 @@ staging=false
 if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${MERGE_BOT_STAGING:-}" = true ]; then staging=true; fi
 admitted='[]'
 if [ "${UNTOUCHED:-}" = pass ]; then admitted='["test-arm64", "test-x86_64", "test-browser"]'; fi
-failed=$(jq -r --argjson admitted "$admitted" '.targets.result as $targets | to_entries[] | select(.key != "private-names")
+failed=$(jq -r --argjson admitted "$admitted" '.targets.result as $targets | to_entries[]
   | select(.value.result != "success" and (.value.result != "skipped" or $targets != "success"))
   | select((.value.result == "failure" and (.key as $job | $admitted | index($job) != null)) | not)
   | .key' <<< "$NEEDS")

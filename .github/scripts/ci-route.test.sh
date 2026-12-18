@@ -1128,8 +1128,8 @@ class Shape(unittest.TestCase):
                              {"leg": f"${{{{ fromJSON(needs.targets.outputs.legs)['{job}'] }}}}"}, job)
 
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
-        # private-names is needed too: the merge bot reads ci-ok alone, so its staging dispatch's
-        # verdict requires the public scan (rule 13); every other run's verdict reads none of it.
+        # private-names is needed too: the verdict judges it wherever it ran, and the merge bot reads
+        # ci-ok alone, so its staging dispatch's verdict requires the public scan (rule 13).
         document = load(CI_TEXT)
         self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
         self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
@@ -1484,23 +1484,45 @@ class Verdict(unittest.TestCase):
                 jobs = self.WARNING_JOBS if name == self.WARNING else TEST_JOBS
                 self.assertEqual({key for key, go in ran.items() if go}, {(job, name) for job in jobs})
 
-    def test_a_staging_dispatch_requires_private_names_and_no_other_run_reads_it(self):
+    def test_a_failed_private_names_fails_the_verdict_wherever_it_ran(self):
+        # main's ruleset requires ci-ok, not the scan's own check run, so ci-ok fails wherever the scan
+        # ran and failed: on a merge group's first attempt, on the scheduled run and on the bot's dispatch.
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"private-names": "success"}
-        self.assertEqual(self.verdict(every, event="workflow_dispatch", staging="true").returncode, 0)
-        for result in ("failure", "skipped", "cancelled"):
-            with self.subTest(result=result):
-                ran = self.verdict({**every, "private-names": result}, event="workflow_dispatch", staging="true")
+        ran_on = (("merge_group", ""), ("schedule", ""), ("workflow_dispatch", "true"))
+        for event, staging in ran_on:
+            self.assertEqual(self.verdict(every, event=event, staging=staging).returncode, 0, event)
+            for result in ("failure", "cancelled"):
+                with self.subTest(event=event, result=result):
+                    ran = self.verdict({**every, "private-names": result}, event=event, staging=staging)
+                    self.assertEqual(ran.returncode, 1)
+                    self.assertIn("::error::ci-ok fails: private-names did not succeed", ran.stdout)
+        # A pull request's run, where the scan skipped by its own condition, still passes.
+        self.assertEqual(self.verdict({**every, "private-names": "skipped"}, event="pull_request").returncode, 0)
+        # The control: a copy that leaves private-names out of the jobs it judges passes each run
+        # whose scan failed but a staging dispatch's.
+        broken = self.broken("'.targets.result as $targets | to_entries[]\n",
+                             "'.targets.result as $targets | to_entries[] | select(.key != \"private-names\")\n")
+        for event, staging in ran_on[:2]:
+            self.assertEqual(self.verdict({**every, "private-names": "failure"}, broken, event=event,
+                                          staging=staging).returncode, 0, event)
+
+    def test_a_staging_dispatch_requires_private_names_to_run_and_no_other_run_does(self):
+        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        for scan in ("skipped", None):
+            with self.subTest(scan=scan):
+                results = every if scan is None else {**every, "private-names": scan}
+                ran = self.verdict(results, event="workflow_dispatch", staging="true")
                 self.assertEqual(ran.returncode, 1)
-                self.assertIn(f"private-names ended {result}; a merge-bot staging dispatch requires its public scan",
-                              ran.stdout)
-                # Off the staging dispatch the verdict reads none of it, whatever it ended.
+                self.assertIn(f"private-names ended {scan or 'absent'}; a merge-bot staging dispatch requires its "
+                              f"public scan", ran.stdout)
+                # Off the staging dispatch a scan its own condition skipped fails nothing.
                 for event, staging in (("merge_group", ""), ("pull_request", ""), ("workflow_dispatch", "false"),
                                        ("schedule", "")):
-                    self.assertEqual(self.verdict({**every, "private-names": result}, event=event,
-                                                  staging=staging).returncode, 0, (event, staging))
-        # The control: a copy whose step drops the staging rule passes a staging run whose scan failed.
+                    self.assertEqual(self.verdict(results, event=event, staging=staging).returncode, 0,
+                                     (event, staging))
+        # The control: a copy whose step drops the staging rule passes a staging run whose scan skipped.
         broken = self.broken('[ "$staging" = false ] ||', "true ||")
-        self.assertEqual(self.verdict({**every, "private-names": "failure"}, broken, event="workflow_dispatch",
+        self.assertEqual(self.verdict({**every, "private-names": "skipped"}, broken, event="workflow_dispatch",
                                       staging="true").returncode, 0)
 
     def test_every_job_passed_or_skipped_by_its_own_condition(self):

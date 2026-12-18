@@ -261,7 +261,8 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
     VERDICT_JOB does not need it, its own check run being the required check, except in a ci.yaml
     whose dispatch declares merge-bot-staging: the merge bot reads ci-ok alone, so on its staging
     dispatch the verdict must need the check's job and fail unless it succeeded (ci.yaml's verdict
-    step judges it there and nowhere else). A ci.yaml without ROUTER_JOB is held to none of this."""
+    step also judges it on every other run where it ran). A ci.yaml without ROUTER_JOB is held to
+    none of this."""
     jobs = document.get("jobs") or {}
     if not isinstance(jobs, dict) or ROUTER_JOB not in jobs:
         return
