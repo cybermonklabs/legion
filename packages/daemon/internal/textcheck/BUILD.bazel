@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "textcheck_test",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 121.3 s
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",
@@ -59,12 +60,12 @@ go_test(
 # entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
 # that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
 # workspace's go.work, go.work.sum and tools module files, since go.work names every module.
-# packages.Load type-checks the whole of ./cmd/legion, past 300 s on 2 busy CPUs and up to 84.4 s
-# on CI's 4-CPU runners in its runs of 2026-12-16 to 17, which moderate holds twice.
+# packages.Load type-checks the whole of ./cmd/legion, past 300 s on 2 busy CPUs and up to 240.5 s
+# in CI's executed passing runs of 2026-12-13 to 17, so it takes long.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 240.5 s
     of = "textcheck_test",
     args = [
         "-test.run",
@@ -91,7 +92,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "textcheck_repository_walk_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 268.4 s
     of = "textcheck_test",
     args = [
         "-test.run",

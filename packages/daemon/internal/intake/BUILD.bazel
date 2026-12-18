@@ -80,7 +80,7 @@ _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "intake_test",
-    timeout = "moderate",
+    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 513.4 s
     srcs = [
         "ackprogress_test.go",
         "approval_readers_test.go",

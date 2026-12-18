@@ -155,7 +155,7 @@ COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
 
 go_test(
     name = "record_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 369.4 s
     srcs = [
         "accepted_ancestor_chain_test.go",
         "admission_rank_test.go",

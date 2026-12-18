@@ -12,11 +12,10 @@ alias(
     }),
 )
 
-# The timed admission cases take more than five minutes in a slow run, and up to 159.5 s in CI's
-# runs of 2026-12-16 to 17, so the test takes long.
+# The timed admission cases take more than five minutes in a slow run, so the test takes long.
 go_test(
     name = "realhub_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 163.5 s
     srcs = [
         "commands_test.go",
         "fixture_test.go",

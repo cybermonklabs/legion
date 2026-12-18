@@ -23,7 +23,7 @@ go_binary(
 
 go_test(
     name = "dispatch-route-adopt_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 49.9 s
     srcs = ["adopt_test.go"],
     data = glob(["testdata/**"]),
     deadline = 900,  # keep

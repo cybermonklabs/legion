@@ -148,7 +148,7 @@ go_library(
 
 go_test(
     name = "pmdoc_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 167.8 s
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
@@ -372,7 +372,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 309.9 s
     of = "pmdoc_test",
     args = [
         "-test.run",

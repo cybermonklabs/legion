@@ -59,7 +59,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 178.4 s
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",

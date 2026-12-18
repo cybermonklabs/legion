@@ -978,7 +978,7 @@ exports_files(
 # keep
 step_test(
     name = "merge_window_image",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 155.3 s
     command = [
         "bash",
         "packages/envoy/merge-window-image.sh",
@@ -1035,7 +1035,7 @@ harness_test(
 # keep
 step_test(
     name = "smoke_image",
-    timeout = "eternal",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 351.1 s
     command = [
         "docker",
         "buildx",
@@ -1125,7 +1125,7 @@ harness_test(
 # keep
 with_tools_test(
     name = "go_vet_modellive_agentloop",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 224.3 s
     args = [
         "--in",
         "packages/envoy",
@@ -1147,7 +1147,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_moto_cipher",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 212.9 s
     args = [
         "--in",
         "packages/envoy",
@@ -1172,7 +1172,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_kubernetes",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 404.8 s
     args = [
         "--in",
         "packages/envoy",
@@ -1198,7 +1198,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_google",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 400.7 s
     args = [
         "--in",
         "packages/envoy",
@@ -1224,7 +1224,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_github",
-    timeout = "eternal",  # CI's longest passing run, 2026-12-16 to 17: 594.0 s
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 379.2 s
     args = [
         "--in",
         "packages/envoy",
@@ -1264,7 +1264,7 @@ with_tools_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    timeout = "long",
+    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 1030.1 s
     deadline = 1800,
     tags = [
         "exclusive",
@@ -1292,7 +1292,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "go_vet_linux",
-    timeout = "eternal",  # CI's longest passing run, 2026-12-16 to 17: 545.0 s
+    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 733.4 s
     args = [
         "--in",
         "packages/envoy",
@@ -1327,6 +1327,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "gofmt",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 51.9 s
     args = ["packages/envoy"],
     tags = ["x86_64"],
     test = ":gofmt_command",
@@ -1344,7 +1345,7 @@ with_tools_test(
 # keep
 step_test(
     name = "pack_envoy_binaries",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 201.4 s
     command = [
         "bash",
         "scripts/pack-envoy-binaries.sh",
@@ -1398,7 +1399,7 @@ step_test(
 # keep
 step_test(
     name = "squawk_migrations",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 45.3 s
     command = [
         "bash",
         "packages/envoy/scripts/squawk-migrations-check.sh",

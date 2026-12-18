@@ -144,7 +144,7 @@ go_binary(
 
 go_test(
     name = "loadtest_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 96.9 s
     srcs = [
         "accept_test.go",
         "api_test.go",
@@ -322,7 +322,7 @@ filegroup(
 # keep
 harness_test(
     name = "run_step_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 39.2 s
     src = "run-step.test.sh",
     data = [
         "restart-step.sh",
@@ -344,7 +344,7 @@ harness_test(
 # keep
 tool_harness_test(
     name = "cluster_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 226.2 s
     src = "cluster/cluster.test.sh",
     data = glob(
         ["cluster/**"],
@@ -369,7 +369,7 @@ tool_harness_test(
 # keep
 harness_test(
     name = "vm_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 135.6 s
     src = "vm/vm.test.sh",
     data = glob(
         ["vm/**"],

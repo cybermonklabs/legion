@@ -71,7 +71,7 @@ bun_script_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 91.3 s
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -124,7 +124,7 @@ _ALONE = [
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
 bun_test(
     name = "bun_test",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 408.8 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _ALONE,
@@ -163,7 +163,7 @@ bun_test(
 # runs outside it. None of the five reads LEGION_E2E.
 bun_test(
     name = "bun_test_alone",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 279.7 s
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA,
@@ -190,7 +190,7 @@ bun_test(
 # refuse the store's hard links, the runner copies the store.
 bun_test(
     name = "bun_test_build_inputs",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 98.8 s
     srcs = ["tests/build-inputs.test.ts"],
     bun_args = ["tests/build-inputs.test.ts"],
     data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
@@ -231,7 +231,7 @@ bun_script_test(
 # in the one claim directory under /tmp.
 bun_test(
     name = "bun_test_stall",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 86.7 s
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
     deadline = 900,

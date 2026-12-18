@@ -6,11 +6,11 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # biome.json; tests/check-copies.test.ts copies biome.json and .gitignore into the trees it checks;
 # tests/patched-dependencies.test.ts reads the root manifest and bun.lock (//:bun_install_inputs,
 # which every target with the install holds); tests/entries.test.ts draws the dashboard's
-# display-tree fixture. One process runs all 101 files: about 160 s on 24 cores here, and up to
-# 390.8 s on a test-arm64 leg in CI's runs of 2026-12-16 to 17, so it takes long.
+# display-tree fixture. One process runs all 101 files: about 160 s on 24 cores here, so it takes
+# the timeout its line gives.
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 444.0 s
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -33,7 +33,7 @@ bun_test(
 # tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 55.6 s
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",

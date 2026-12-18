@@ -39,7 +39,7 @@ go_binary(
 
 go_test(
     name = "pgmigrate_test",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 242.2 s
     srcs = [
         "context_cut_test.go",
         "edits_test.go",

@@ -31,7 +31,7 @@ go_library(
 
 go_test(
     name = "files_test",
-    timeout = "moderate",
+    timeout = "short",  # longest executed passing run in CI 2026-12-13 to 17: 28.2 s
     srcs = [
         "backfill_test.go",
         "bucket_name_length_test.go",

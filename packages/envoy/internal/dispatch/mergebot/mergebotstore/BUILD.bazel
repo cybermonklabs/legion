@@ -40,7 +40,7 @@ go_library(
 
 go_test(
     name = "mergebotstore_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 41.1 s
     srcs = [
         "acceptance_gap_regression_test.go",
         "group_at_test.go",

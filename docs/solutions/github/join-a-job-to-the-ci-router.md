@@ -71,7 +71,7 @@ CI by being a Bazel test target, and by nothing else.
    (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`).
 7. Its timeout. A test whose call gives no `timeout` (and no `size`) runs under `short`, 60 s,
    and fails by name as a Bazel TIMEOUT past it (`bazel/timeouts.bzl`). A test that needs more
-   gives the shortest category that holds about twice its longest run, with a comment on that
+   gives the shortest category that holds twice its longest executed passing run, with a comment on that
    line that says why: `timeout = "moderate",  # <why>`. On a pull request the `targets` job
    fails a test whose timeout rose without such a comment
    ([test timeouts](../../../.github/ci-notes/ci-job-targets.md#test-timeouts)).

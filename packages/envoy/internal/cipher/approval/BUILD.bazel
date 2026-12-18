@@ -37,7 +37,7 @@ go_library(
 
 go_test(
     name = "approval_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 74.5 s
     srcs = [
         "approval_test.go",
         "export_test.go",

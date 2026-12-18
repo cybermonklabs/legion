@@ -35,7 +35,7 @@ go_test(
 # keep
 step_test(
     name = "formal_model_fixture",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 40.6 s
     command = [
         "bash",
         "tests/models/matrix-leg.sh",

@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "dispatchread_test",
+    timeout = "moderate",  # no executed passing run in CI 2026-12-13 to 17: main's timeout kept
     srcs = ["dispatchread_test.go"],
     deps = [
         ":dispatchread",

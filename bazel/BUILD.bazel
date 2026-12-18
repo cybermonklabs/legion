@@ -83,7 +83,7 @@ harness_test(
 # holds the inputs through a filegroup and a rule's output passes.
 harness_test(
     name = "test_inventory_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 35.7 s
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",

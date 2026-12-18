@@ -16,7 +16,7 @@ go_library(
 
 go_test(
     name = "dashboard_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 53.6 s
     srcs = [
         "dashboard_test.go",
         "log_restore_test.go",

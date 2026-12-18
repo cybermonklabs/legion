@@ -107,7 +107,7 @@ harness_test(
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(
     name = "callout_check_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 41.5 s
     src = "callout-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -129,7 +129,7 @@ harness_test(
 # find the real npm and node on PATH, as --real-npm does.
 harness_test(
     name = "daemon_release_gate_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 215.9 s
     src = "daemon-release-gate.test.sh",
     data = [":files"],
     deadline = 900,
@@ -152,7 +152,7 @@ harness_test(
 # network).
 harness_test(
     name = "dev_broker_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 47.4 s
     src = "dev-broker.test.sh",
     data = [":files"],
     deadline = 900,
@@ -164,7 +164,7 @@ harness_test(
 # PostgreSQL 18, which DEV_POSTGRES_SERVER names, so the tree is an input of its key.
 harness_test(
     name = "dev_postgres_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 43.5 s
     src = "dev-postgres.test.sh",
     data = [
         ":files",
@@ -233,7 +233,7 @@ harness_test(
 # the hub's authorization callout golden of infra/core.
 harness_test(
     name = "legacy_subjects_gate_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 118.3 s
     src = "legacy-subjects-gate.test.sh",
     data = [
         ":files",
@@ -259,6 +259,7 @@ harness_test(
 # 127.0.0.1 and 127.0.0.2).
 harness_test(
     name = "listener_deploy_probe_test",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 35.2 s
     src = "listener-deploy-probe.test.sh",
     data = [":files"],
     deadline = 900,
@@ -269,7 +270,7 @@ harness_test(
 # agent-secrets, bun and psql).
 harness_test(
     name = "project_secrets_check_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 61.0 s
     src = "project-secrets-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -363,9 +364,9 @@ harness_test(
 # the checkout, as the sibling forced_order_*_test targets run it.
 harness_test(
     name = "forced_order_test",
-    # 27.1 s in CI's runs of 2026-12-16 to 17, with a warm Go cache; 33 s on an empty one
-    # (.github/ci-notes/forced-order.md), which short's 60 s would not hold twice.
-    timeout = "moderate",
+    # 33 s on an empty Go cache (.github/ci-notes/forced-order.md), which short's 60 s would not
+    # hold twice.
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 32.4 s
     src = "forced-order.test.sh",
     checkout = True,
     data = [
@@ -399,7 +400,7 @@ go_srcs(
 # acceptance evidence on success or failure.
 step_test(
     name = "e2e_local",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 132.3 s
     command = [
         "bash",
         "packages/envoy/scripts/e2e-local-bazel.sh",
@@ -431,7 +432,7 @@ step_test(
 # keep
 harness_test(
     name = "e2e_refill",
-    timeout = "eternal",
+    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 658.5 s
     src = "e2e-refill.sh",
     args = [
         "--binaries",
@@ -620,7 +621,7 @@ exports_files(
 # keep
 harness_test(
     name = "forced_order_daemon_test",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 175.5 s
     src = "forced-order.sh",
     args = [
         "-C",
@@ -646,7 +647,7 @@ harness_test(
 # keep
 harness_test(
     name = "forced_order_linked_test",
-    timeout = "eternal",  # CI's longest passing run, 2026-12-16 to 17: 516.5 s
+    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 602.8 s
     src = "forced-order.sh",
     args = [
         "-C",
@@ -688,7 +689,7 @@ harness_test(
 # keep
 harness_test(
     name = "forced_order_v2_10_29_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 320.1 s
     src = "forced-order.sh",
     args = [
         "-C",
@@ -747,7 +748,7 @@ go_srcs(
 # keep
 harness_test(
     name = "callout_check_stack_test",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 210.9 s
     src = "callout-check.sh",
     checkout = True,
     data = [
@@ -798,7 +799,7 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 # main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters_typecheck",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 39.6 s
     before = GEN_API,
     command = [
         "bun",
@@ -824,7 +825,7 @@ bun_script_test(
 # 900-second deadline.
 bun_script_test(
     name = "count_filters",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 207.1 s
     before = GEN_API,
     command = [
         "bun",
@@ -914,8 +915,8 @@ sh_binary(
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
-        # previous ran up to 203.5 s in CI's runs of 2026-12-16 to 17; first-rollout builds the same
-        # way from an older commit.
+        # previous ran up to 348.7 s and first-rollout up to 213.0 s in CI's executed passing runs
+        # of 2026-12-13 to 17, so both take long.
         timeout = "long",
         command = [
             "packages/envoy/scripts/dispatch-build-prepare.sh",

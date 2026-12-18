@@ -26,7 +26,7 @@ go_library(
 
 go_test(
     name = "memoryguard_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 51.2 s
     srcs = [
         "aftergiveup_test.go",
         "agent_test.go",

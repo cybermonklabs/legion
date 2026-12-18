@@ -23,7 +23,7 @@ go_library(
 
 go_test(
     name = "asof_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 97.0 s
     srcs = [
         "absent_fields_test.go",
         "bind_test.go",

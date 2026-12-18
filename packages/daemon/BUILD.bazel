@@ -51,7 +51,7 @@ rig_binaries(
 # keep
 step_test(
     name = "worker_image",
-    timeout = "eternal",
+    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 925.1 s
     command = [
         "bash",
         "packages/daemon/worker-image.sh",
@@ -164,7 +164,7 @@ harness_test(
 # keep
 bun_script_test(
     name = "codegraph_text_test",
-    timeout = "long",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 115.7 s
     command = [
         "bash",
         "docker/omp-plugins/codegraph-text-test.sh",
@@ -197,7 +197,7 @@ bun_script_test(
 # keep
 step_test(
     name = "go_vet_e2e",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 254.7 s
     command = [
         "go",
         "vet",
@@ -225,7 +225,7 @@ step_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    timeout = "long",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 251.8 s
     data = ["//packages/envoy:tree"],
     deadline = 1800,
     tags = ["exclusive"],

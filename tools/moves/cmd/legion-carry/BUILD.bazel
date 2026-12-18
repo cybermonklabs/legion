@@ -30,7 +30,7 @@ go_binary(
 
 go_test(
     name = "legion-carry_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 52.7 s
     srcs = [
         "jj_immutable_test.go",
         "main_test.go",

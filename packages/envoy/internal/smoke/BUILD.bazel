@@ -3,7 +3,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_test(
     name = "smoke_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 116.6 s
     srcs = [
         "listener_test.go",
         "rdsbundle_test.go",

@@ -43,7 +43,7 @@ go_library(
 
 go_test(
     name = "githubapp_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 47.9 s
     srcs = [
         "artifact_test.go",
         "branch_test.go",

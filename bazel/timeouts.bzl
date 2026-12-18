@@ -1,8 +1,9 @@
 """The Bazel timeout of each test the repository's test macros declare.
 
-A test that no tag manual takes out of CI runs under the timeout its BUILD call gives, set from its
-longest passing attempt in CI's runs: the shortest of Bazel's categories whose seconds hold about
-twice it. A test whose call gives neither a timeout nor a size runs under short (60 s), not Bazel's
+A test that no tag manual takes out of CI runs under the timeout its BUILD call gives: the shortest
+of Bazel's categories whose seconds hold twice its longest executed passing attempt in CI's runs,
+and, for a test those runs did not execute, the timeout it had before. A test whose call gives
+neither a timeout nor a size runs under short (60 s), not Bazel's
 moderate, so a new test that runs longer fails by name as Bazel's TIMEOUT. A deadline (deadline.sh,
 bazel/sh/defs.bzl) never raises the timeout: deadline.sh runs the test under the lesser of its
 deadline and its timeout's seconds, so the deadline's TERM, and a Go test's alarm that comes from
@@ -10,7 +11,7 @@ it, never come after Bazel's own. Its deadline:<seconds> tag names the declared 
 go_test_part inherits.
 
 A change that raises a test's timeout, or gives a new test more than short, writes why on the line
-that sets it; .github/scripts/ci-targets/timeout-raises.py fails a pull request that does not.
+that sets it; .github/scripts/ci-targets/timeout_raises.py fails a pull request that does not.
 
 A manual test (a wrapper's inner, a rig's binary, a canary a step runs by its label) keeps the
 timeout it gives, raised to cover its deadline: what runs it bounds it.

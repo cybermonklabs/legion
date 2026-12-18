@@ -13,6 +13,7 @@ def browser_targets():
     # alone.
     harness_test(
         name = "dispatch_browser_run_reads_test",
+        timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 47.0 s
         src = "dispatch-browser-run-reads.test.sh",
         data = [
             "dispatch-browser-run-reads.sh",
@@ -61,7 +62,6 @@ def browser_targets():
     # workflow.
     harness_test(
         name = "dispatch_browser_reading_rows_test",
-        timeout = "moderate",
         src = "dispatch-browser-reading-rows.test.sh",
         data = [
             "dispatch-browser-reading-leg-exits.sh",

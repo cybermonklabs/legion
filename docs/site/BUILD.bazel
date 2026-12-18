@@ -7,7 +7,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # are a target of their own, :build below.
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 37.3 s
     data = glob(
         ["**"],
         exclude = [
@@ -41,7 +41,7 @@ bun_script_test(
 # @playwright/test, which the screenshots launch on the host (the leg's docs_chromium fact).
 step_test(
     name = "build",
-    timeout = "eternal",
+    timeout = "eternal",  # longest executed passing run in CI 2026-12-13 to 17: 610.6 s
     command = [
         "bash",
         "-c",

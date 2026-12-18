@@ -32,7 +32,7 @@ _LANE_DATA = glob(["**"]) + [
 # src/jj-attribution.test.ts).
 bun_test(
     name = "bun_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 46.9 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = ["src/jj-attribution.test.ts"],
@@ -46,7 +46,8 @@ bun_test(
 # Job test-arm64: the test script's second command (`bun run test:jj`: src/jj-attribution.test.ts
 # alone, at --timeout 520000, which the package's `"//"` note sizes). It runs the host's jj (on
 # PATH), refusing on GitHub Actions without one. That guard and the target's timeout, short as it
-# ran up to 11.7 s in CI's runs of 2026-12-16 to 17, both bound a hung row; the shorter ends it.
+# ran up to 11.1 s in CI's executed passing runs of 2026-12-13 to 17, both bound a hung row; the
+# shorter ends it.
 bun_test(
     name = "bun_test_jj_attribution",
     srcs = ["src/jj-attribution.test.ts"],
@@ -58,7 +59,7 @@ bun_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",
+    timeout = "moderate",  # longest executed passing run in CI 2026-12-13 to 17: 75.8 s
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/envoy-client:test_support",

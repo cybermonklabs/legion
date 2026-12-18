@@ -22,7 +22,7 @@ go_library(
 
 go_test(
     name = "asks_test",
-    timeout = "moderate",
+    timeout = "short",  # longest executed passing run in CI 2026-12-13 to 17: 23.0 s
     srcs = [
         "follow_caused_test.go",
         "follower_row_mark_test.go",

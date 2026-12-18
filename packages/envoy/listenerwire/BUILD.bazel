@@ -15,7 +15,7 @@ go_library(
 
 go_test(
     name = "listenerwire_test",
-    timeout = "moderate",
+    timeout = "long",  # longest executed passing run in CI 2026-12-13 to 17: 179.7 s
     srcs = [
         "clients_test.go",
         "deps_test.go",
