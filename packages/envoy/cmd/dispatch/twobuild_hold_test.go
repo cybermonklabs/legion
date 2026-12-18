@@ -41,10 +41,11 @@ const twoBuildsErin = "erin@example.com"
 //     this tree answers her token 200.
 func TestTwoBuildsHoldAcrossARoll(t *testing.T) {
 	t.Parallel()
+	build := openPreviousBuild(t)
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s is unset: the test starts both builds against Postgres", storetest.DatabaseURLEnv)
 	}
-	builds := newTwoBuilds(t)
+	builds := newTwoBuildsOf(t, build)
 	google := newProcessGoogle(t)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, previousBuildSignInEnv(google))
@@ -77,13 +78,16 @@ func TestTwoBuildsHoldAcrossARoll(t *testing.T) {
 		if answer := processBearerGet(t, current, token, "/api/v1/whoami"); answer.status != http.StatusOK {
 			t.Fatalf("ada's personal token at the %s after the %s signed her in: %s, want 200: her sign-in ends the hold", builds.currentName(), builds.previousName(), answer)
 		}
-		refreshes := google.Refreshes()
+		keepPassOff(t, pool, rigAda)
 		setConfirmationAge(t, pool, rigAda, 2*time.Hour)
 		if answer := processBearerGet(t, current, token, "/api/v1/whoami"); answer.status != http.StatusOK {
 			t.Errorf("ada's personal token at the %s once the confirmation of that sign-in is two hours old: %s, want 200: Standing refreshes with Google, which confirms her, and her row records no hold", builds.currentName(), answer)
 		}
-		testwait.Eventually(t, "the current build's Standing to ask Google to refresh ada's sign-in", func() bool {
-			return google.Refreshes() > refreshes
+		// A 200 alone can be the 24-hour rule's answer after Standing's 2 s wait, so the refresh's
+		// own result is read from the row.
+		testwait.Eventually(t, "ada's row to record the confirmation of the current build's refresh, and no hold", func() bool {
+			row := readTwoBuildsPerson(t, pool, rigAda)
+			return row.Confirmed && !row.Held
 		})
 	})
 
@@ -105,6 +109,7 @@ func TestTwoBuildsHoldAcrossARoll(t *testing.T) {
 		cookie := previousBuildSignIn(t, previous, google, twoBuildsErin)
 		token := processMintPersonalToken(t, previous, cookie)
 		google.RefuseRefreshOf(twoBuildsErin)
+		keepPassOff(t, pool, twoBuildsErin)
 		setConfirmationAge(t, pool, twoBuildsErin, 2*time.Hour)
 		if body, status := whoami(t, previous, cookie); status != http.StatusUnauthorized {
 			t.Fatalf("erin's cookie at the %s once Google refused her refresh: %d %s, want 401: the hourly check ends her sign-in", builds.previousName(), status, body)
@@ -155,16 +160,31 @@ type twoBuildsPerson struct {
 	// Held is a recorded hold: held_since later than signed_in_at.
 	Held      bool
 	HeldSince *time.Time
+	// Confirmed is a confirmation less than a minute old.
+	Confirmed bool
 }
 
 func readTwoBuildsPerson(t *testing.T, pool *store.Pool, email string) twoBuildsPerson {
 	t.Helper()
 	var person twoBuildsPerson
 	if err := pool.QueryRow(testwait.Context(t), `
-		select coalesce(sub, ''), refresh_token is not null, coalesce(held_since > signed_in_at, false), held_since
+		select coalesce(sub, ''), refresh_token is not null, coalesce(held_since > signed_in_at, false), held_since,
+		       coalesce(now() - confirmed_at < interval '1 minute', false)
 		from people where email = $1
-	`, email).Scan(&person.Subject, &person.TokenStored, &person.Held, &person.HeldSince); err != nil {
+	`, email).Scan(&person.Subject, &person.TokenStored, &person.Held, &person.HeldSince, &person.Confirmed); err != nil {
 		t.Fatalf("read the people row of %s: %v", email, err)
 	}
 	return person
+}
+
+// keepPassOff dates email's last membership pass attempt now. This tree's membership pass claims
+// only a row whose later of confirmed_at and confirm_tried_at is an hour old
+// (store.PgPeopleStore.ClaimOverdueConfirmation), so it leaves the row alone for an hour once its
+// confirmation is dated back, and the test's own request is the one that confirms or ends the
+// person. Neither build's hold reads the column.
+func keepPassOff(t *testing.T, pool *store.Pool, email string) {
+	t.Helper()
+	if _, err := pool.Exec(testwait.Context(t), `update people set confirm_tried_at = now() where email = $1`, email); err != nil {
+		t.Fatalf("date %s's last membership pass attempt now: %v", email, err)
+	}
 }
