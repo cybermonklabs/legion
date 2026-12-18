@@ -105,8 +105,7 @@ runs:
         docker pull "$image"
 YAML
   # A Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
-  # and the check fails on a reach file that is gone; the row itself is the business of the
-  # cases that call browser_row below.
+  # and the check fails on a reach file that is gone.
   cat > "$root/.github/docker/browser.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the browser host image

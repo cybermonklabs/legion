@@ -92,6 +92,8 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 // A later unrelated schema raise must defer unactivated issue writers, in stored nodes as well as
 // the file: this build's raise to 18, whose migration 20261211221433 moves issue's creatable_since
 // to 19. Install reads those real nodes, and actual document writes must keep refusing it.
+//
+//nolint:paralleltest // it installs the schema read from a real store.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")

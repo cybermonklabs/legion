@@ -148,7 +148,7 @@ bun_test(
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
-        # Workflow files and scripts the lane's tests read as text.
+        # Files the lane's tests read as text.
         "//:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
         # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
@@ -1459,7 +1459,7 @@ exports_files(
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# that check's package mode (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["e2e/visual-run.sh"],

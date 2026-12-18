@@ -63,6 +63,8 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 // issue.pull_request_attribution_changed to both issues and unparks the pull request's owed link
 // read (unparkLinkedRead). The write of the head row's issue to the pull request's delivery row
 // (followHeadIssue) is the last statement before the COMMIT, which ends the window.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	tracer := storetest.NewXidTracer()

@@ -28,6 +28,8 @@ import (
 // branch of those repositories inside the same window under its own caller kind. So the test
 // holds the reading's own count, rate_reading: at least the listing and workflows read, and on
 // acme at most the bot-user read beside them, whichever loop minted first.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, in the boot's countingTokens). The boot puts the process's REST client on its counter's transport; the next test of the binary starts from the default.
 func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing.T) {
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	// Each core counter resets an hour ahead: a boot on a loaded machine that outlasted a nearer

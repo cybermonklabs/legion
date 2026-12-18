@@ -48,8 +48,8 @@ def workflow_checks_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the workflow file check's rules 12 to 14 and 18, ci_workflow_rules.py's,
-    # over fixtures of its own, through the real check-workflow-files.sh.
+    # Job test-arm64: the workflow file check's rule for the private-names job, over fixtures of
+    # its own, through the real check-workflow-files.sh.
     harness_test(
         name = "ci_workflow_rules_test",
         src = "ci-workflow-rules.test.sh",

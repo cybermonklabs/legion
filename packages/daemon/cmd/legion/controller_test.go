@@ -730,6 +730,8 @@ func modeOf(t *testing.T, path string) os.FileMode {
 // operator token as a bearer, which every state read presents (contract entry 20261130025255), then the
 // one call that mints it, POST /legion/v1/controller/secret with the same bearer and the contract
 // the probe held the plugin to as the body, then the github-credential fetch.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
@@ -1139,6 +1141,8 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 // bundle names works example-org/deploy too and the review App is installed on example-org, so
 // the controller's gh holds both directories and its prompt names both. It names no repository:
 // the repositories of its work are the project's, which move as its issues do.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("acme", "example-org")
@@ -1283,6 +1287,8 @@ func TestControllerStartRefusesAnUnusableRepositoriesBlock(t *testing.T) {
 // example-org/deploy gives the controller's gh example-org's directory still. A prompt built from
 // the state's repositories said the App was installed on no owner while the gh directory held that
 // token. The repositories are named in the state and never in the addressing.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("example-org")
@@ -1306,6 +1312,8 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 
 // An empty `live` (no workflow reached, or no record live) also launches. This daemon has no
 // GitHub App, so the controller is told the reach of no owner, as the issue pods' addressing is.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), repositories: []string{}})
 	c := newControllerStart(t, d, controllerOptions{})
@@ -1421,6 +1429,8 @@ func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
 // A wrong operator token is refused at the first request it reaches, the state read that comes
 // before the mint: a 403 that names the URL and the credential the state read takes, since every
 // state read presents one (contract entry 20261130025255). Nothing is minted, written or launched.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{tokenContents: "not-the-operator-token\n"})

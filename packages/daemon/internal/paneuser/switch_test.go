@@ -60,9 +60,10 @@ func holdsItsOutput(life, holderFile string) string {
 // long it takes, how long anything it started holds its output open, and how long a line of that
 // output is are all the pane user's to choose, and none of them may hold the daemon or grow its
 // memory.
-//
-//nolint:paralleltest // it gives the self-test op a bound that ends after the test binary's deadline (paneusertest.Bound), so a Host that holds its caller until that bound fails a row when testwait gives up, rather than answering at the bound as a Host that let go would.
 func TestHostStopsAtItsContext(t *testing.T) {
+	// Not parallel: it gives the self-test op a bound that ends after the test binary's deadline
+	// (paneusertest.Bound), so a Host that holds its caller until that bound fails a row when
+	// testwait gives up, rather than answering at the bound as a Host that let go would.
 	span := 24 * time.Hour
 	if deadline, ok := t.Deadline(); ok {
 		span = time.Until(deadline) + time.Hour

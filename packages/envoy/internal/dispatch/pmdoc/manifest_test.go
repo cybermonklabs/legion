@@ -1125,6 +1125,8 @@ func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.
 
 // Skills and docs are created by this release, not a later writer. A build of the preceding
 // manifest cannot read or write either.
+//
+//nolint:paralleltest // it installs the process-wide manifest at version 15.
 func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 	for _, row := range []struct {
 		name, value string

@@ -1,5 +1,4 @@
-"""The Dispatch browser lane's scripts: its run reads, identity, preparation, blobs, rows, samples
-and shard records.
+"""The Dispatch browser lane's scripts: its run reads, identity, preparation and samples.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls browser_targets()."""
 
@@ -7,10 +6,8 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 def browser_targets():
     """Declares the targets."""
-    # Job test-arm64: the browser lane's run reads. Its negative control traces the read with strace
-    # (ptrace), its stand-in gh kills the script's wrapper, its own grandparent, through
-    # /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel runs it
-    # alone.
+    # Job test-arm64: the browser lane's run reads. strace traces the immediate-answer control:
+    # no-sandbox, so ptrace can observe it.
     harness_test(
         name = "dispatch_browser_run_reads_test",
         src = "dispatch-browser-run-reads.test.sh",
@@ -21,10 +18,7 @@ def browser_targets():
             "testdata/gh-read/api-404.stderr",
             "testdata/gh-read/pages-json-404-slurp.stderr",
         ],
-        tags = [
-            "exclusive",
-            "no-sandbox",
-        ],
+        tags = ["no-sandbox"],
     )
 
     # Run metadata reaches an executed browser target without changing its action key.

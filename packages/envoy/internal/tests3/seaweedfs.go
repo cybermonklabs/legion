@@ -339,7 +339,7 @@ func (s server) script(t testing.TB, name, text string) string {
 	return path
 }
 
-// runServerScript runs one step for any route. The container keeps runScriptWithin's Exec and
+// runServerScript runs one step for any route. The container keeps runScript's Exec and
 // output handling; a runfiles server runs sh beside it, with its own weed first on PATH.
 func runServerScript(ctx context.Context, t testing.TB, s server, path, step string) (int, string) {
 	t.Helper()
@@ -421,19 +421,10 @@ func startServer(ctx context.Context, t testing.TB) (testcontainers.Container, s
 }
 
 // runScript runs step of one-collection.sh inside c, for collection and serverLog, and answers
-// its exit code and its output; a step that has not ended within scriptDeadline fails t.
+// its exit code and its output; a step that could not run or has not ended within scriptDeadline
+// fails t, naming the step.
 func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, step string) (int, string) {
 	t.Helper()
-	code, output, err := runScriptWithin(ctx, c, step)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return code, output
-}
-
-// runScriptWithin is runScript answering an error naming the step when it could not run or had not
-// ended within scriptDeadline.
-func runScriptWithin(ctx context.Context, c testcontainers.Container, step string) (int, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, scriptDeadline)
 	defer cancel()
 	type result struct {
@@ -459,14 +450,15 @@ func runScriptWithin(ctx context.Context, c testcontainers.Container, step strin
 	case r := <-done:
 		switch {
 		case r.err == nil:
-			return r.code, string(r.output), nil
+			return r.code, string(r.output)
 		case ctx.Err() == nil:
-			return 0, "", fmt.Errorf("run one-collection.sh %s in the S3-compatible server's container: %w", step, r.err)
+			t.Fatalf("run one-collection.sh %s in the S3-compatible server's container: %v", step, r.err)
 		}
 	case <-ctx.Done():
 	}
 	// The deadline passed, with the run still going or with its read ended by ctx.
-	return 0, "", fmt.Errorf("one-collection.sh %s did not end within %s", step, scriptDeadline)
+	t.Fatalf("one-collection.sh %s did not end within %s", step, scriptDeadline)
+	return 0, ""
 }
 
 // call sends one anonymous request with body and answers the status and the body of the answer;

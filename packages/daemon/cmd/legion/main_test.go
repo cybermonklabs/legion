@@ -1312,6 +1312,8 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 // `legion config check` prints each project's `default_steps` beside its `production_check`, in
 // key order: the steps the file names, and today's serial line up to the owner's acceptance for
 // the project that names none, each list as the file would write it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	legionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, tester]\n")
@@ -1512,6 +1514,8 @@ func TestStartRefusesItsMovedCheckConfigFlag(t *testing.T) {
 
 // Every broken variant is refused naming its key, and the command exits non-zero — including a
 // key only boot read before (the Dispatch bearer's file, internal/daemon/bootreads.go readBoot).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 	legionState(t)
 	for _, variant := range []struct{ extra, drop, says string }{

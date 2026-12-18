@@ -104,41 +104,30 @@ var excludedPackages = map[string]string{
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 
-// boundaryGuard is the transaction-boundary guard over the module at dir.
-type boundaryGuard struct {
-	dir string
-	// expected lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
-	// run in dir, kept to the module's own import paths. It is read first, and on its own.
-	expected func() ([]string, error)
-}
-
-// newBoundaryGuard is the guard over dir, with the go list above and packages.Load.
-func newBoundaryGuard(dir string) *boundaryGuard {
-	return &boundaryGuard{
-		dir: dir,
-		expected: func() ([]string, error) {
-			list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
-			list.Dir = dir
-			out, err := list.Output()
-			if err != nil {
-				return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
-			}
-			var own []string
-			for _, path := range strings.Fields(string(out)) {
-				if strings.HasPrefix(path, modulePath+"/") {
-					own = append(own, path)
-				}
-			}
-			return own, nil
-		},
+// linkedPackages lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
+// run in dir, kept to the module's own import paths.
+func linkedPackages(dir string) ([]string, error) {
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
+	list.Dir = dir
+	out, err := list.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
 	}
+	var own []string
+	for _, path := range strings.Fields(string(out)) {
+		if strings.HasPrefix(path, modulePath+"/") {
+			own = append(own, path)
+		}
+	}
+	return own, nil
 }
 
-// run reads expected, then loads exactly those patterns and compares the two. It returns the
-// guard's result lines, or an error that starts with UNKNOWN when expected is empty or the load
-// falls short of it. It returns that error before it walks any call.
-func (g *boundaryGuard) run() ([]string, error) {
-	expected, err := g.expected()
+// boundaryLines is the transaction-boundary guard over the module at dir. It reads
+// linkedPackages first, and on its own, then loads exactly those patterns and compares the two. It
+// returns the guard's result lines, or an error that starts with UNKNOWN when that list is empty
+// or the load falls short of it. It returns that error before it walks any call.
+func boundaryLines(dir string) ([]string, error) {
+	expected, err := linkedPackages(dir)
 	if err != nil {
 		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
@@ -147,7 +136,7 @@ func (g *boundaryGuard) run() ([]string, error) {
 	}
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:  g.dir,
+		Dir:  dir,
 	}
 	loaded, err := packages.Load(cfg, expected...)
 	errored := 0
@@ -186,7 +175,7 @@ func (g *boundaryGuard) run() ([]string, error) {
 			continue
 		}
 		for _, file := range pkg.Syntax {
-			path := relativePath(g.dir, pkg.Fset.Position(file.Pos()).Filename)
+			path := relativePath(dir, pkg.Fset.Position(file.Pos()).Filename)
 			for _, decl := range file.Decls {
 				function := declName(decl)
 				direct := directCallNames(decl)
@@ -685,7 +674,7 @@ func moduleDir(t *testing.T) string {
 }
 
 func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
-	lines, err := newBoundaryGuard(moduleDir(t)).run()
+	lines, err := boundaryLines(moduleDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

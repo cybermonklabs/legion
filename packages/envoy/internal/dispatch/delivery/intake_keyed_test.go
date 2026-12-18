@@ -237,6 +237,8 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 // checks, which marks the issues holding the pull request whatever the window. (A window
 // repository's review and merge group are decoded:
 // TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
+//
+//nolint:paralleltest // the row replaces the package variable decodeEnvelope, which every intake in the process decodes with, so another test's intake would count in decodes.
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)

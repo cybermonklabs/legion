@@ -30,8 +30,8 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the harness pool ci.yaml's pr-title job queues its quality report through, and
-    # its line stamper.
+    # Job test-arm64: the harness pool, which ci.yaml's pr-title job queues its quality report
+    # through, starts each harness with SIGINT and SIGQUIT at their defaults.
     harness_test(
         name = "harness_pool_test",
         src = "harness-pool.test.sh",

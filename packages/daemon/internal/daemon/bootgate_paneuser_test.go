@@ -197,6 +197,8 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 // that end as the gate's one warning, naming the gate op and the bound, and serves. The row reads
 // the gate as the boot runs it: the daemon it boots runs the gate prepare built, once, before it
 // serves.
+//
+//nolint:paralleltest // it shortens the stop a helper is given and the launch's spare (paneusertest.Bound, launchProbeSpare), which are variables of the whole test binary. The gate op keeps its own hour, which the row does not reach: the one attempt's bound ends the act.
 func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	paneusertest.Bound(t, paneuser.OpGate, time.Hour)
 	spare := launchProbeSpare
@@ -476,6 +478,8 @@ func (s runOnlySwitch) Host(ctx context.Context, op string, request any, answer 
 // gate's own run, its read of Oh My Pi's `--help`, goes to a helper that runs it
 // (theHelpersWork), so the gate passes and the boot waits out the run op's bound once, for the
 // model-fallback read.
+//
+//nolint:paralleltest // it shortens the boot's budget (bootTimeout) and the run op's bound (paneusertest.Bound), variables of the whole test binary.
 func TestABootServesWhereItsModelFallbackReadAsThePaneUserNeverAnswers(t *testing.T) {
 	budget := bootTimeout
 	t.Cleanup(func() { bootTimeout = budget })

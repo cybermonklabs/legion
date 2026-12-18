@@ -154,6 +154,7 @@ func requestWaiting(trace, caller string) bool {
 	return strings.Contains(trace, caller) && strings.Contains(trace, "(*Conn).requestWithContext(")
 }
 
+//nolint:paralleltest // the connected flag must be set within 1 s on the wall clock while the payload read is held. Dial without the bus callbacks, so only the event below can set the flag.
 func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())

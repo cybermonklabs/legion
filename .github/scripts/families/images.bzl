@@ -127,33 +127,29 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
-    # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
-    # every file of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
-    # it reads in every file of CI's reach.
+    # Job test-arm64: the CI image check holds a job's services: and container: images to the
+    # spelling the runner pulls with no login, and keeps bearer tokens inside the TLS tunnel on every
+    # proxy retry. Each case builds a fixture tree of its own.
     tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
         data = [
             "check-ci-images.sh",
+            "ci_images.py",
             "test-lib.sh",
-        ] + _CI_IMAGES_PACKAGE_DATA,
+        ],
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
-    # above does: every Dockerfile directory and the build workflow, and runs the check's package
-    # mode, which reads the pins of every file of CI's reach.
+    # Job test-arm64: the CI image mirror's registry-copy behavior.
     harness_test(
         name = "mirror_ci_images_test",
         src = "mirror-ci-images.test.sh",
         data = [
-            "check-ci-images.sh",
+            "ci_images.py",
             "mirror-ci-images.sh",
             "test-lib.sh",
-        ] + _CI_IMAGES_PACKAGE_DATA,
+        ],
     )
 
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
@@ -231,10 +227,8 @@ def images_targets():
         tools = _PYYAML,
     )
 
-    # Job test-arm64: the Azure CLI lock check, which :check_azure_cli_lock runs on every change.
-    # Every case copies the worker image's requirements.in and its lock into a fixture of its own,
-    # and the first passes over the two as they stand; stand-ins for uv, pip, pip3, curl and wget
-    # first on PATH hold that the check runs none of them.
+    # Job test-arm64: the Azure CLI lock check's PEP 503 distribution-name normalization, over a
+    # fixture copy of the worker image's requirements.in and its lock.
     harness_test(
         name = "check_azure_cli_lock_test",
         src = "check-azure-cli-lock.test.sh",

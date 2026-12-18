@@ -488,6 +488,8 @@ func TestXidWindowEditNoticeSweep(t *testing.T) {
 // transaction of its own that writes nothing, counts them with none open, and then writes every
 // count and its stamp in one statement of a second transaction, after the owner locks, which then
 // reads whether drift remains and commits: that statement, the read and the commit are the window.
+//
+//nolint:paralleltest // it measures with the xid window rig (XidTracer.Measure), which sets the whole process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel (requireMeasuredAlone).
 func TestXidWindowReconcileTaskProgress(t *testing.T) {
 	service, database, tracer := xidService(t)
 	spec, _ := storetest.XidSpec("DOC", 1)

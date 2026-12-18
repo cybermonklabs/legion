@@ -827,6 +827,8 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 // a raw delete of that consumer, which forcedorder's RemoveFromOutside confirms the cluster has
 // applied) creates it again at the start the session's own position proves. The removed consumer's
 // held write must not reach the new one.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds writes at that hook's hold points (HoldWrites).
 func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEveryRequestedMessage(t *testing.T) {
 	forEachTopology(t, func(t *testing.T, topo forcedTopology) {
 		r := newForcedRig(t, topo)

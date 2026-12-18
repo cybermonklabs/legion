@@ -81,7 +81,7 @@ go_test_part(
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
-# PoolImage constant), for that check's package mode and its tests (//.github/scripts,
+# PoolImage constant), for that check's package mode (//.github/scripts,
 # families/images.bzl).
 # keep
 exports_files(

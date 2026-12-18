@@ -291,6 +291,8 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 // the shared handle: createConsumer's beside Lag's GetMsg, and DispatchTarget's beside the other
 // goroutine's and Lag's. CI runs this package under -race, as
 // //packages/daemon/internal/intake:intake_test (race = "on") in a test-x86_64 leg of ci.yaml.
+//
+//nolint:paralleltest // each Lag it reads has to answer within consumerOldestBound, 1 s, and consumerLagBound, 2 s, wall-clock bounds the load of tests beside it can cross.
 func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)

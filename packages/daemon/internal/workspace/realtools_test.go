@@ -130,6 +130,8 @@ const slowCleanFilter = "sleep 300; cat"
 // git left on its SIGTERM, and not on a SIGKILL, is read from the git's own wait status: git's
 // lockfile handler removes its lock and raises the signal again, so a git its SIGTERM ended ends
 // signaled SIGTERM, and one a SIGKILL ended ends signaled SIGKILL.
+//
+//nolint:paralleltest // it sets exitedHook, a package variable every runner's command calls.
 func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	git := realTool(t, "git")
 	root := t.TempDir()

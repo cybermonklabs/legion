@@ -289,6 +289,8 @@ func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
 // syncAfter answered it is the stop's own. Close waits for the worker, so the lines are logged
 // and the mark written once Close has returned. It fails where importPushes logs the failure line
 // of an import the stop cut short, or leaves the source covered by its last sync.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	fake, importer, database, before := movedSource(t)
 	holdPushIntake(t, database, false)
