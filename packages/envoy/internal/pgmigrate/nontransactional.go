@@ -400,10 +400,11 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 			validity = "a VALID"
 		}
 		return fmt.Errorf("migration %s: index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, validity, target, qualified)
-	// CONTROL M3, never merged: an INVALID index of the migration's name on its table read as
-	// built, so the build's IF NOT EXISTS skips over it (relkind is "i" here, so this is every
-	// index on the target).
-	case valid || relkind == "i":
+	// CONTROL M3, never merged: an INVALID index of a unique build's name on its table read as
+	// built, so the build's IF NOT EXISTS skips over it. Scoped to unique builds: read for every
+	// build, it held the store package's search index tests until the binary's deadline, so the
+	// package never reached M2's test.
+	case valid || index.Unique:
 		// The index this migration builds, already built: the build skips it.
 		return nil
 	}
