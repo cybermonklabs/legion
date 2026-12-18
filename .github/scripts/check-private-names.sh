@@ -60,7 +60,7 @@
 #      so on). A full case folding that turns one character into two (a sharp s into "ss") is not
 #      applied. The allowed hosts of rule 3 are exceptions to that rule alone, never to a term.
 #
-# One matching engine reads everything: GNU grep, in the run's locale. The repository's contents
+# One matching engine reads everything: GNU grep, in the run's locale (tester scratch, step 7). The repository's contents
 # and a named path's are read by the same grep over the same file list, a file's path by grep -z,
 # and the masking below by grep too, each with the same patterns, so a spelling one of them finds,
 # all of them find, and every hit they find is masked the same way.
