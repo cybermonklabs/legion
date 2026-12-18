@@ -957,6 +957,9 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 // through following(), which every scheduled deadline reaches (armExpiryLocked), the expiry
 // timers and the reaper - hold that lock. Production assigns the field once at open; a test is
 // the only writer there is.
+//
+// The bucket can already hold records the caller wrote, and a scan the idle timer ended releases
+// readiness too (kvwatch.Watcher.WaitReady), so it waits for the rebuilt watcher's completed read.
 func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -971,7 +974,7 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	r.watcher = rebuilt
 	r.mu.Unlock()
 	rebuilt.Start()
-	cacheReady(t, r)
+	waitFollowing(t, r)
 }
 
 // interleavingSessionWriteKeyValue runs afterFirstWrite once the first write through it (Put, Create

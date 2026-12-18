@@ -301,8 +301,9 @@ func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second open: %v", err)
 	}
-	cacheReady(t, reg2)
-	// Immediately after readiness, the pre-populated entry must be visible.
+	// A scan the idle timer ended releases readiness too (kvwatch.Watcher.WaitReady), so the row
+	// waits for a read that completed before it reads what the bucket already held.
+	waitFollowing(t, reg2)
 	entries, err := reg2.List()
 	if err != nil {
 		t.Fatalf("List: %v", err)
