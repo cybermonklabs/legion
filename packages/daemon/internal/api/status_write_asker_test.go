@@ -131,7 +131,7 @@ func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
 		cause  string
 	}{
 		{name: "ISSUE_CHANGED", refuse: func(statuses *statusRecorder) { statuses.moved(statusChild, "backlog") },
-			status: http.StatusConflict, code: "ISSUE_CHANGED", cause: setStatusRoute.changed(reading)},
+			status: http.StatusConflict, code: "ISSUE_CHANGED", cause: issueChangedSince(reading)},
 		{name: "NOT_FOUND", refuse: func(statuses *statusRecorder) {
 			statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
 		}, status: http.StatusBadGateway, code: "NOT_FOUND", cause: "Dispatch refused the status write of " + statusChild + " to todo: issue not found"},

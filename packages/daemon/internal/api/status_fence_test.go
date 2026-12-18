@@ -246,15 +246,14 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name     string
-		route    statusWriteRoute
 		grant    credential.Grant
 		asker    claim.Role
 		sequence int64
 		want     statusCall
 	}{
-		{name: "set_status's write at sequence 0", route: setStatusRoute, grant: credential.Grant{Controller: true, Session: controllerSession}, asker: claim.RoleController,
+		{name: "set_status's write at sequence 0", grant: credential.Grant{Controller: true, Session: controllerSession}, asker: claim.RoleController,
 			want: statusCall{route: "set_status", issue: statusChild, status: "backlog", caller: "controller session " + controllerSession}},
-		{name: "set_status's write at sequence -2", route: setStatusRoute, grant: credential.Grant{Operator: true}, asker: record.RequesterPerson,
+		{name: "set_status's write at sequence -2", grant: credential.Grant{Operator: true}, asker: record.RequesterPerson,
 			sequence: -2, want: statusCall{route: "set_status", issue: statusChild, status: "todo", caller: operatorCaller, sequence: -2}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -263,7 +262,7 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 			shown := statuses.issues[row.want.issue]
 			answer := httptest.NewRecorder()
 			reading := dispatch.Issue{Key: row.want.issue, Status: shown.Status, LastSeq: row.sequence}
-			if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/", nil), row.route, callerOf(row.grant), reading, row.want.status, row.asker, ""); ok {
+			if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/", nil), callerOf(row.grant), reading, row.want.status, row.asker, ""); ok {
 				t.Fatalf("the writer took the write at sequence %d, want it refused", row.sequence)
 			}
 			unfenced(t, h, statuses, answer, row.want, shown)
