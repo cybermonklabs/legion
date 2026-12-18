@@ -100,9 +100,10 @@ theorem moveOn_plain_role {l : Limits} {s : State} {x : Notice} {r : Role} (hk :
     else (none, [.outage x.id]) := by
   simp only [moveOn, hk, ht]
 
-/-- A notice's first publish to the controller asks Envoy for the whole keep. -/
+/-- A notice's first publish to the controller asks Envoy for the whole keep, floored to the grain
+(the whole keep itself where the keep is a whole number of grains). -/
 theorem sendTo_toController (l : Limits) (s : State) (x : Notice) :
-    sendTo l s (toController s x) = [.escalate x.id (x.attempts + 1) l.keep] := by
+    sendTo l s (toController s x) = [.escalate x.id (x.attempts + 1) (l.floor l.keep)] := by
   unfold sendTo; rw [toController_target]
   simp [keepLeft, toController]
 
@@ -118,7 +119,7 @@ theorem moveOn_cases (l : Limits) (s : State) (x : Notice) :
     (x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = false ∧
       moveOn l s x = (none, [.outage x.id])) ∨
     (x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = true ∧
-      moveOn l s x = (some (toController s x), [.escalate x.id (x.attempts + 1) l.keep] ++
+      moveOn l s x = (some (toController s x), [.escalate x.id (x.attempts + 1) (l.floor l.keep)] ++
         (if s.controller.startable then [.start x.id .controller] else []))) := by
   cases hk : x.kind with
   | upgrade => exact Or.inl ⟨rfl, moveOn_upgrade hk⟩
@@ -145,7 +146,7 @@ theorem moveOn_none {l : Limits} {s : State} {x : Notice} (h : (moveOn l s x).1 
 
 theorem moveOn_some {l : Limits} {s : State} {x y : Notice} (h : (moveOn l s x).1 = some y) :
     y = toController s x ∧ x.kind = .plain ∧ x.target ≠ .controller ∧ s.controller.takes = true ∧
-      (moveOn l s x).2 = [.escalate x.id (x.attempts + 1) l.keep] ++
+      (moveOn l s x).2 = [.escalate x.id (x.attempts + 1) (l.floor l.keep)] ++
         (if s.controller.startable then [.start x.id .controller] else []) := by
   rcases moveOn_cases l s x with ⟨hk, he⟩ | ⟨hk, -, he⟩ | ⟨hk, -, -, he⟩ |
       ⟨hk, ht, hc, he⟩ <;> rw [he] at h <;> simp at h

@@ -186,7 +186,7 @@ theorem countP_escalates_moveOn (l : Limits) (σ : State) (x : Notice) (n : Id) 
   · simp [Effect.escalates]
   · simp [Effect.escalates]
   · simp [Effect.escalates]
-  · have h1 := countP_escalates_one x.id n (x.attempts + 1) l.keep
+  · have h1 := countP_escalates_one x.id n (x.attempts + 1) (l.floor l.keep)
     split <;> simp only [List.countP_append, List.countP_cons, List.countP_nil, Effect.escalates] at h1 ⊢ <;>
       simp at h1 ⊢ <;> omega
 

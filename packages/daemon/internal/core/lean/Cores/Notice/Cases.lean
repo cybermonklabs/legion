@@ -3,19 +3,20 @@ import Cores.Notice.Spec
 /-!
 # The notice core's cases: what the step does with each holder, result and keep
 
-Each example runs the step from the empty state under a keep of 10 ms and an Envoy expiry lag of
-5 ms (`l`), so the bound at each target is 15 ms, and is checked by `decide`, so the Go core's table
-test can copy the events and the expected effects from here. Role 1 is the recipient. `up` is a
-running, eligible holder; `ctlUp` tells the core the controller runs. The planted faults
-(`Cores/Notice/Faults`) take their witnesses from these states, and `Cores/Notice/ExpiryRows` holds
-the cases of Envoy's dead letter and of its take receipt.
+Each example runs the step from the empty state under a keep of 10 ms, an Envoy expiry lag of 5 ms
+and a grain of 1 ms (`l`), so the bound at each target is 15 ms and flooring to the grain changes
+nothing, and is checked by `decide`, so the Go core's table test can copy the events and the
+expected effects from here. Role 1 is the recipient. `up` is a running, eligible holder; `ctlUp`
+tells the core the controller runs. The planted faults (`Cores/Notice/Faults`) take their witnesses
+from these states, and `Cores/Notice/ExpiryRows` holds the cases of Envoy's dead letter, of its take
+receipt and of the grain, under the deployed limits.
 -/
 
 namespace Notice.Cases
 
 open Notice
 
-def l : Limits := ⟨10, 5⟩
+def l : Limits := ⟨10, 5, 1⟩
 
 def up : Holder := ⟨.running, true⟩
 def startable : Holder := ⟨.startable, true⟩
@@ -123,13 +124,13 @@ example : lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain
     lastEffects [ctlUp, role1 up, .raise 1 r1 .plain 0, .raise 2 r1 .plain 1, .result 1 1 .held 1,
       .result 2 1 .held 2, .tick 15, .tick 16] = [.escalate 2 2 10] := by decide
 
-/-- A keep of 0 and a lag of 0: each publish waits for its answer, and each answer moves the notice
-on: to the controller, then into the outage item. -/
-example : (step ⟨0, 0⟩ (runOf step ⟨0, 0⟩ State.init [ctlUp, role1 up]) (.raise 1 r1 .plain 0)).2 =
-      [.deliver 1 1 1 0] ∧
-    (step ⟨0, 0⟩ (runOf step ⟨0, 0⟩ State.init [ctlUp, role1 up, .raise 1 r1 .plain 0])
+/-- A keep of 0, a lag of 0 and a grain of 1: each publish waits for its answer, and each answer
+moves the notice on: to the controller, then into the outage item. -/
+example : (step ⟨0, 0, 1⟩ (runOf step ⟨0, 0, 1⟩ State.init [ctlUp, role1 up])
+      (.raise 1 r1 .plain 0)).2 = [.deliver 1 1 1 0] ∧
+    (step ⟨0, 0, 1⟩ (runOf step ⟨0, 0, 1⟩ State.init [ctlUp, role1 up, .raise 1 r1 .plain 0])
       (.result 1 1 .held 0)).2 = [.escalate 1 2 0] ∧
-    (step ⟨0, 0⟩ (runOf step ⟨0, 0⟩ State.init [ctlUp, role1 up, .raise 1 r1 .plain 0,
+    (step ⟨0, 0, 1⟩ (runOf step ⟨0, 0, 1⟩ State.init [ctlUp, role1 up, .raise 1 r1 .plain 0,
       .result 1 1 .held 0]) (.result 1 2 .held 0)).2 = [.outage 1] := by decide
 
 /-! ## Envoy's answers -/

@@ -1,14 +1,17 @@
 import Cores.Notice.RunProofs
 
 /-!
-# `kept_within_bound`: no copy Envoy keeps outlives the notice's bound at its target
+# `kept_within_bound` and `keep_in_grains`: the keep each publish asks Envoy for
 
 A publish, to a role or to the controller, comes only from `sendTo`: the publish at a raise, the
 republish after a failed answer, and the move on from a role (`moveOn`'s `toController`). Each asks
-for `keepLeft`, the time left from the notice's first publish at that target (`sent + keep - now`),
-and each happens while that time is left: the raise's publish and the move on have `sent = now`,
-and the republish is guarded by `hasKeepLeft`. So the clock plus the keep asked for is the first
-publish at the target plus Envoy's keep.
+for `keepLeft`, the time left from the notice's first publish at that target (`sent + keep - now`)
+floored to Envoy's grain, and each happens while that time is left (`GoodKeep`): the raise's
+publish and the move on have `sent = now`, and the republish is guarded by `hasKeepLeft`, at least
+one grain left. So the clock plus the keep asked for is at most the first publish at the target
+plus Envoy's keep, flooring only shortening it (`kept_within_bound`); and under limits whose keep
+is a whole number of grains, each keep asked for is a whole number of grains, at least one
+(`keep_in_grains`), which Envoy can take.
 
 Over a run, the notice holds its first publish's time at each target: at its recipient from the
 raise, and at the controller from its first publish there (`role_keep_le`, `ctl_keep_le`). So under
@@ -19,12 +22,42 @@ which the exactly-one proofs use at both stages.
 
 namespace Notice
 
-/-- The clock plus the keep asked for is the first publish plus Envoy's keep, while that keep has
-not run out. -/
-theorem keepLeft_add (l : Limits) (σ : State) (y : Notice) (h : σ.now ≤ y.sent + l.keep) :
-    σ.now + keepLeft l σ y = y.sent + l.keep := by
-  unfold keepLeft
-  exact Nat.add_sub_cancel' h
+/-- Flooring to the grain only shortens. -/
+theorem floor_le (l : Limits) (t : Time) : l.floor t ≤ t := Nat.div_mul_le_self t l.grain
+
+/-- What each publish asks Envoy for, at a clock `now`: the keep left from `y`'s first publish at its
+target, floored to the grain, asked while that keep has not run out, and either at that first
+publish or with at least one grain left. -/
+def GoodKeep (l : Limits) (now : Time) (y : Notice) (kf : Time) : Prop :=
+  kf = l.floor (y.sent + l.keep - now) ∧ now ≤ y.sent + l.keep ∧
+    (y.sent = now ∨ now + l.grain ≤ y.sent + l.keep)
+
+/-- The clock plus the keep asked for is at most the first publish plus Envoy's keep. -/
+theorem goodKeep_le {l : Limits} {now : Time} {y : Notice} {kf : Time} (h : GoodKeep l now y kf) :
+    now + kf ≤ y.sent + l.keep := by
+  obtain ⟨rfl, hle, -⟩ := h
+  calc now + l.floor (y.sent + l.keep - now) ≤ now + (y.sent + l.keep - now) :=
+        Nat.add_le_add_left (floor_le l _) _
+    _ = y.sent + l.keep := Nat.add_sub_cancel' hle
+
+/-- Under limits whose keep is a whole number of grains, the keep asked for is a whole number of
+grains, at least one. -/
+theorem goodKeep_grain {l : Limits} {now : Time} {y : Notice} {kf : Time} (hg : l.Grained)
+    (h : GoodKeep l now y kf) : kf % l.grain = 0 ∧ l.grain ≤ kf := by
+  obtain ⟨hpos, hgk, hmod⟩ := hg
+  obtain ⟨rfl, -, hs | hgl⟩ := h
+  · refine ⟨by unfold Limits.floor; simp, ?_⟩
+    rw [hs, Nat.add_sub_cancel_left]
+    unfold Limits.floor
+    rw [Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero hmod)]
+    exact hgk
+  · refine ⟨by unfold Limits.floor; simp, ?_⟩
+    have hx : l.grain ≤ y.sent + l.keep - now :=
+      Nat.le_sub_of_add_le (by rw [Nat.add_comm]; exact hgl)
+    have h1 : 1 ≤ (y.sent + l.keep - now) / l.grain := Nat.div_pos hx hpos
+    have := Nat.mul_le_mul_right l.grain h1
+    rw [Nat.one_mul] at this
+    exact this
 
 theorem keepAsked_id {f : Effect} {n : Id} {t : Target} {kf : Time}
     (h : f.keepAsked n t = some kf) : f.id = n ∧ ∀ t', f ≠ .start n t' := by
@@ -59,11 +92,10 @@ theorem keepAsked_startFor {σ : State} {y : Notice} {f : Effect} {n : Id} {t : 
   subst hf; simp [Effect.keepAsked] at h
 
 /-- A publish in a move on's effects: the notice goes to the controller now, asking for the whole
-keep. -/
+keep, floored to the grain. -/
 theorem keepAsked_moveOn {l : Limits} {σ : State} {x : Notice} {f : Effect} {n : Id} {t : Target}
     {kf : Time} (hf : f ∈ (moveOn l σ x).2) (h : f.keepAsked n t = some kf) :
-    ∃ y, (moveOn l σ x).1 = some y ∧ y.target = t ∧ y.awaiting = true ∧
-      σ.now + kf ≤ y.sent + l.keep := by
+    ∃ y, (moveOn l σ x).1 = some y ∧ y.target = t ∧ y.awaiting = true ∧ GoodKeep l σ.now y kf := by
   rcases moveOn_cases l σ x with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ | ⟨-, -, -, he⟩ <;>
     rw [he] at hf ⊢
   · simp at hf; rcases hf with rfl | rfl <;> simp [Effect.keepAsked] at h
@@ -74,41 +106,45 @@ theorem keepAsked_moveOn {l : Limits} {σ : State} {x : Notice} {f : Effect} {n 
       simp only [Effect.keepAsked] at h
       split at h
       · rename_i hc; cases h
-        exact ⟨_, rfl, by rw [toController_target]; exact hc.2.symm, rfl, by simp [toController]⟩
+        refine ⟨_, rfl, by rw [toController_target]; exact hc.2.symm, rfl, ?_, ?_, Or.inl rfl⟩
+        · simp [toController]
+        · exact Nat.le_add_right _ _
       · cases h
     · split at hf <;> simp at hf
       subst hf; simp [Effect.keepAsked] at h
 
-/-- A publish in a publish's effects, while the keep at its target has time left: the notice stays
-at that target under its keep, and the keep asked for ends by its first publish there plus the
-keep. -/
+/-- A publish in a publish's effects, at the notice's first publish at its target or with at least
+one grain of keep left: the notice stays at that target under its keep, and asks for what is left,
+floored to the grain. -/
 theorem keepAsked_publish {l : Limits} {σ : State} {x : Notice} {f : Effect} {n : Id} {t : Target}
-    {kf : Time} (hle : σ.now ≤ x.sent + l.keep) (hf : f ∈ (publish l σ x).2)
-    (h : f.keepAsked n t = some kf) :
-    ∃ y, (publish l σ x).1 = some y ∧ y.target = t ∧ y.awaiting = true ∧
-      σ.now + kf ≤ y.sent + l.keep := by
+    {kf : Time} (hs : x.sent = σ.now ∨ σ.now + l.grain ≤ x.sent + l.keep)
+    (hf : f ∈ (publish l σ x).2) (h : f.keepAsked n t = some kf) :
+    ∃ y, (publish l σ x).1 = some y ∧ y.target = t ∧ y.awaiting = true ∧ GoodKeep l σ.now y kf := by
   cases hc : canSend σ x
   · rw [publish_of_not hc] at hf ⊢; exact keepAsked_moveOn hf h
   · rw [publish_of_canSend hc] at hf ⊢
     rcases List.mem_append.mp hf with hf | hf
     · obtain ⟨ht, rfl⟩ := keepAsked_sendTo hf h
-      exact ⟨bump x, rfl, ht, rfl, Nat.le_of_eq (keepLeft_add l σ (bump x) hle)⟩
+      have hle : σ.now ≤ x.sent + l.keep := by
+        rcases hs with hs | hs
+        · rw [hs]; exact Nat.le_add_right _ _
+        · exact Nat.le_trans (Nat.le_add_right _ _) hs
+      exact ⟨bump x, rfl, ht, rfl, rfl, hle, hs⟩
     · exact (keepAsked_startFor hf h).elim
 
 theorem keepAsked_settle {l : Limits} {σ : State} {z : Notice} {f : Effect} {n : Id} {t : Target}
     {kf : Time} (hf : f ∈ (settle l σ z).2) (h : f.keepAsked n t = some kf) :
-    ∃ y, (settle l σ z).1 = some y ∧ y.target = t ∧ y.awaiting = true ∧
-      σ.now + kf ≤ y.sent + l.keep := by
+    ∃ y, (settle l σ z).1 = some y ∧ y.target = t ∧ y.awaiting = true ∧ GoodKeep l σ.now y kf := by
   cases hm : mustMove l σ z
   · rw [settle_of_stay hm] at hf; simp at hf
   · rw [settle_of_move hm] at hf ⊢; exact keepAsked_moveOn hf h
 
-/-- A publish in the event's own change: a republish after a failed answer, guarded by the keep
-left, or a move on. -/
+/-- A publish in the event's own change: a republish after a failed answer, guarded by at least one
+grain of keep left, or a move on. -/
 theorem keepAsked_evolve {l : Limits} {s : State} {e : Event} {x : Notice} {f : Effect} {n : Id}
     {t : Target} {kf : Time} (hf : f ∈ (evolve l s e x).2) (h : f.keepAsked n t = some kf) :
     ∃ y, (evolve l s e x).1 = some y ∧ y.target = t ∧ y.awaiting = true ∧
-      (clocked s e).now + kf ≤ y.sent + l.keep := by
+      GoodKeep l (clocked s e).now y kf := by
   rcases evolve_cases l s e x with he | ⟨o, tm, -, he⟩ | ⟨tm, -, -, he⟩ | ⟨t', tm, -, he⟩ <;>
     rw [he] at hf ⊢
   · simp at hf
@@ -122,19 +158,20 @@ theorem keepAsked_evolve {l : Limits} {s : State} {e : Event} {x : Notice} {f : 
       · exact keepAsked_moveOn hf h
       · rcases List.mem_append.mp hf with hf | hf
         · obtain ⟨ht, rfl⟩ := keepAsked_sendTo hf h
-          have hlt : (clocked s e).now < x.sent + l.keep := by simpa [hasKeepLeft] using hkl
-          exact ⟨bump x, rfl, ht, rfl,
-            Nat.le_of_eq (keepLeft_add l (clocked s e) (bump x) (Nat.le_of_lt hlt))⟩
+          have hgl : (clocked s e).now + l.grain ≤ x.sent + l.keep := by
+            simpa [hasKeepLeft] using hkl
+          exact ⟨bump x, rfl, ht, rfl, rfl, Nat.le_trans (Nat.le_add_right _ _) hgl, Or.inr hgl⟩
         · exact (keepAsked_startFor hf h).elim
       · simp at hf
   · exact keepAsked_moveOn hf h
   · simp at hf
 
-/-- Clause 1 of `kept_within_bound`: per step, at both targets. -/
-theorem step_kept_within (l : Limits) (s : State) (e : Event) (n : Id) (t : Target) (f : Effect)
+/-- Each publish a step emits, to either target, asks for the keep left from the held notice's
+first publish there, floored to the grain (`GoodKeep`), at the step's clock. -/
+theorem step_keep_good (l : Limits) (s : State) (e : Event) (n : Id) (t : Target) (f : Effect)
     (kf : Time) (hu : Unique s) (hg : f ∈ (step l s e).2) (hk : f.keepAsked n t = some kf) :
     ∃ y, find n (step l s e).1.notices = some y ∧ y.target = t ∧
-      max s.now e.time + kf ≤ y.sent + l.keep := by
+      GoodKeep l (max s.now e.time) y kf := by
   obtain ⟨hgn, hgs⟩ := keepAsked_id hk
   have hmn := mid_now l s e
   cases hx : find n s.notices with
@@ -154,7 +191,7 @@ theorem step_kept_within (l : Limits) (s : State) (e : Event) (n : Id) (t : Targ
     · obtain ⟨t', k, tm, rfl⟩ := hre
       obtain ⟨hf, -, -, -⟩ := step_new (l := l) (t := t') (k := k) (tm := tm) hu hx
       rcases named_new (l := l) hu hx hg hgn with hp | ⟨z, hz, hst⟩
-      · obtain ⟨y, hy, ht, ha, hb⟩ := keepAsked_publish (Nat.le_add_right _ _) hp hk
+      · obtain ⟨y, hy, ht, ha, hb⟩ := keepAsked_publish (Or.inl rfl) hp hk
         have hstay : settle l (mid l s (.raise n t' k tm)).1 y = (some y, []) :=
           settle_of_stay (by simp [mustMove, ha])
         exact ⟨y, by rw [hf, hy]; simp [hstay], ht, hb⟩
@@ -163,6 +200,14 @@ theorem step_kept_within (l : Limits) (s : State) (e : Event) (n : Id) (t : Targ
         rw [← hmn]; exact hb
     · have habs := step_absent (l := l) hx (fun t k tm h => hre ⟨t, k, tm, h⟩)
       exact absurd hgn (habs.2 _ hg)
+
+/-- Clause 1 of `kept_within_bound`: per step, at both targets. -/
+theorem step_kept_within (l : Limits) (s : State) (e : Event) (n : Id) (t : Target) (f : Effect)
+    (kf : Time) (hu : Unique s) (hg : f ∈ (step l s e).2) (hk : f.keepAsked n t = some kf) :
+    ∃ y, find n (step l s e).1.notices = some y ∧ y.target = t ∧
+      max s.now e.time + kf ≤ y.sent + l.keep := by
+  obtain ⟨y, hy, ht, hgood⟩ := step_keep_good l s e n t f kf hu hg hk
+  exact ⟨y, hy, ht, goodKeep_le hgood⟩
 
 /-- `kept_within_bound`. -/
 theorem keptWithinBound : KeptWithinBound step := by
@@ -176,6 +221,19 @@ theorem keptWithinBound : KeptWithinBound step := by
   have hsl := step_sentLe l (stateAt step l evs k) ek (stateAt_sentLe l evs k) y (find_some hy).1
   rw [step_now, clock_eq hm hek] at hsl
   exact hsl
+
+/-- `keep_in_grains`. -/
+theorem keepInGrains : KeepInGrains step := by
+  refine ⟨fun l s e n t f kf hgr hu hg hk => ?_, fun l evs k n t f kf hgr hg hk => ?_⟩
+  · obtain ⟨y, -, -, hgood⟩ := step_keep_good l s e n t f kf hu hg hk
+    exact goodKeep_grain hgr hgood
+  · cases hek : evs[k]? with
+    | none => simp [effectsAt, hek] at hg
+    | some ek =>
+      rw [effectsAt_of hek] at hg
+      obtain ⟨y, -, -, hgood⟩ := step_keep_good l (stateAt step l evs k) ek n t f kf
+        (stateAt_unique l evs k) hg hk
+      exact goodKeep_grain hgr hgood
 
 /-! ## The first publish at each target, over a run -/
 

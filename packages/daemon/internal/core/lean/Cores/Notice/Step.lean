@@ -57,15 +57,18 @@ def canSend (s : State) (x : Notice) : Bool :=
   (holderOf s x.target).takes && !(x.kind == .upgrade && x.target == .controller)
 
 /-- The time Envoy is asked to keep `x`'s next publish at its current target: the time left of the
-keep from `x`'s first publish there, its `sent` plus `Limits.keep` less the clock. The first
+keep from `x`'s first publish there, its `sent` plus `Limits.keep` less the clock, floored to
+Envoy's grain (`Limits.floor`; Envoy takes whole minutes only, `bus.ParseKeepFor`). The first
 publish at a target asks for the whole keep, since `sent` is that publish's time, and each later
 publish asks for what is left, so Envoy's copy ends by `sent + keep` however often the core
-publishes again (ProtocolModels' Quint model, #10368). -/
-def keepLeft (l : Limits) (s : State) (x : Notice) : Time := x.sent + l.keep - s.now
+publishes again (ProtocolModels' Quint model, #10368); flooring only shortens it. -/
+def keepLeft (l : Limits) (s : State) (x : Notice) : Time := l.floor (x.sent + l.keep - s.now)
 
-/-- Is there keep left at `x`'s current target? The core publishes `x` again only while there is
-(`onResult`'s `failed`). -/
-def hasKeepLeft (l : Limits) (s : State) (x : Notice) : Bool := decide (s.now < x.sent + l.keep)
+/-- Is at least one grain of keep left at `x`'s current target? The core publishes `x` again only
+while there is (`onResult`'s `failed`); with less left, the notice waits at its target for its bound
+or its dead letter, as with none left, since Envoy cannot take a keep below one grain. -/
+def hasKeepLeft (l : Limits) (s : State) (x : Notice) : Bool :=
+  decide (s.now + l.grain ≤ x.sent + l.keep)
 
 /-- The publish of `x`'s current attempt to its current target, with the keep Envoy is asked for:
 at either target, the time left of the keep from `x`'s first publish there. -/

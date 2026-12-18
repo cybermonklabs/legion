@@ -31,8 +31,11 @@ moves, `Ends` is how a notice may leave the core.
   copy ends the notice, so no bound sends it on afterwards.
 - `NoMoveWhileAwaiting` (#10368): a notice whose current publish has no answer stays put.
 - `KeptWithinBound` (#10368's fault `core-bound-from-sent`, LEGION's fix of 2026-12-18): no copy
-  Envoy keeps for a notice outlives that notice's bound at the target, because each delivery asks
-  for the keep left of the first publish there.
+  Envoy keeps for a notice outlives that notice's bound at the target, because each publish asks
+  for the keep left of the first publish there, floored to Envoy's grain.
+- `KeepInGrains` (Envoy takes `keep_for` only in whole minutes, from one minute up): under limits
+  whose keep is a whole number of grains, each keep a publish asks for is a whole number of grains,
+  at least one.
 -/
 
 namespace Notice
@@ -559,7 +562,10 @@ plus the lag, which is the notice's bound at that target (`Limits.bound`). Befor
 publish asked for the whole keep again, so a copy of a late republish outlived the bound, and the
 next stage could get the notice while the target could still take it
 (`Faults.K1FullKeepRepublish`, at both stages). Restated from deliveries alone: the statement now
-covers the controller's publishes too, and its instance at a role is the earlier statement. -/
+covers the controller's publishes too, and its instance at a role is the earlier statement. With
+the grain (NoticeCore's port to Envoy's whole minutes, 2026-12-18) its form is unchanged: each keep
+asked for is the keep left floored to the grain, which only shortens Envoy's copy, so the bound
+still holds for every grain, 0 included. -/
 def KeptWithinBound (step : StepFn) : Prop :=
   (∀ l s e n t f kf, Unique s → f ∈ (step l s e).2 → f.keepAsked n t = some kf →
     ∃ y, find n (step l s e).1.notices = some y ∧ y.target = t ∧
@@ -568,6 +574,25 @@ def KeptWithinBound (step : StepFn) : Prop :=
     evs[k]? = some ek →
     ∃ y, heldAt step l evs (k + 1) n = some y ∧ y.target = t ∧
       y.sent ≤ ek.time ∧ ek.time + kf ≤ y.sent + l.keep)
+
+/-- `keep_in_grains` (Envoy's `ParseKeepFor`, `packages/envoy/internal/bus/kept_expiry.go:69-81` on
+`origin/main` `6ad3bb3e`: a keep in whole minutes from one minute up, and none other; NoticeCore's
+port of LEGION's keep-left rule in Envoy's units, 2026-12-18). Under limits whose keep is a whole
+number of grains and at least one (`Limits.Grained`), each keep a publish asks Envoy for, to a role
+or to the controller, is a whole number of grains and at least one, so Envoy can take it: the first
+publish at a target asks for the whole keep, and a republish goes only while at least one grain is
+left and asks for what is left floored to the grain.
+
+1. Per step, from a state with one notice of each id.
+2. Over every run, at every event.
+
+A publish that asks for less than one grain, or for a part of one, is one Envoy refuses or cannot
+key (`Faults.G1SubGrainKeep`). -/
+def KeepInGrains (step : StepFn) : Prop :=
+  (∀ l s e n t f kf, l.Grained → Unique s → f ∈ (step l s e).2 → f.keepAsked n t = some kf →
+    kf % l.grain = 0 ∧ l.grain ≤ kf) ∧
+  (∀ l evs k n t f kf, l.Grained → f ∈ effectsAt step l evs k → f.keepAsked n t = some kf →
+    kf % l.grain = 0 ∧ l.grain ≤ kf)
 
 /-- Envoy's contract for the copy of notice `n` it keeps for target `t`, published from event `i` on,
 from time `tb`, whose end the daemon sees at time `d` (`packages/envoy/cmd/listener` on #10289's
