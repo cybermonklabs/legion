@@ -3061,6 +3061,10 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			keywordCtx, cancel := context.WithDeadline(keywordRead, deadline)
 			cancelKeyword = cancel
 			go func() {
+				// SCRATCH PLANT (INFRA-6469), not part of the fix.
+				if s.beforeHedgedKeywordRead != nil {
+					s.beforeHedgedKeywordRead()
+				}
 				response, err := s.runKeywordSearch(withSearchTrace(keywordCtx, nil), parameters, bound)
 				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err)}
 			}()

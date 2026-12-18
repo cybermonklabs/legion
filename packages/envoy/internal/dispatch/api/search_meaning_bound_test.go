@@ -2167,6 +2167,83 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 	}
 }
 
+// SCRATCH CONTROL (INFRA-6469), not part of the fix: the control row of
+// TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead with
+// main's first search (the hedge on) and with this head's (the hedge off), on a 2 s hedge, under a
+// plant: the first search's meaning answer is held 2.5 s, past the hedge, as a loaded runner made
+// it run past the hedge in #10274's merge-group run 50303898259, and the first keyword read a hedge
+// starts waits until the measured search's holds are in place (server.beforeHedgedKeywordRead).
+func TestControlHedgedCancelRowUnderASlowFirstSearch(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	for _, row := range []struct {
+		name  string
+		fixed bool
+	}{
+		{"main's first search, the hedge on", false},
+		{"this head's first search, the hedge off", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newHedgeWorld(t, 2*time.Second)
+			w.served.keepLosingKeywordRead = true
+			meaning, keyword := hedgeStatements()
+			slow := w.trace.holdRollbackAfter(t, meaning)
+			go func() {
+				<-slow.reached()
+				time.Sleep(2500 * time.Millisecond)
+				slow.release()
+			}()
+			gate := make(chan struct{})
+			var first atomic.Bool
+			w.served.beforeHedgedKeywordRead = func() {
+				if first.CompareAndSwap(false, true) {
+					<-gate
+				}
+			}
+			hedgeAfter := w.served.deps.SearchHedgeAfter
+			if row.fixed {
+				w.served.deps.SearchHedgeAfter = 0
+			}
+			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
+			requireSearchAnswered(t, healthy, "", w.issue)
+			w.served.deps.SearchHedgeAfter = hedgeAfter
+			endSearchStatementsAt(t, w.served, time.Hour)
+			logged := captureLog(t)
+
+			answerHeld := w.trace.holdRollbackAfter(t, meaning)
+			startHeld := w.trace.holdStart(t, keyword)
+			mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
+			close(gate)
+			answered := w.search(t.Context())
+			testwait.Receive(t, "the meaning statement's transaction to end, its answer held from the search", answerHeld.reached())
+			testwait.Receive(t, "a keyword statement to reach the start hold", startHeld.reached())
+			releaseKeyword := holdKeywordStatements(t, w.database)
+			startHeld.release()
+			pid, early := statementWaitsOrSearchAnswers(t, w.database, w.trace, mark, keyword, answered)
+			if early != nil {
+				t.Fatalf("the search answered %d %s before its meaning answer was let go", early.Code, early.Body.String())
+			}
+			answerHeld.release()
+			answer := testwait.Receive(t, "the search to answer", answered)
+			requireSearchAnswered(t, answer, "", w.issue)
+			fallback := searchFallbackOn(t, logged, before)
+			switch {
+			case !row.fixed && fallback == "":
+				t.Logf("control: main's first search fails as in CI: the request line names search_fallback=%q, want %q", fallback, searchFallbackKeywordCancelled)
+			case !row.fixed:
+				t.Errorf("control: main's first search under the plant named search_fallback=%q, want CI's \"\"", fallback)
+			case fallback != searchFallbackKeywordCancelled:
+				t.Errorf("the request line names search_fallback=%q, want %q", fallback, searchFallbackKeywordCancelled)
+			default:
+				t.Logf("control: this head's first search passes under the plant: search_fallback=%q", fallback)
+			}
+			if state, waiting := searchBackendState(t, w.database, pid); state != "active" || !waiting {
+				t.Errorf("the keyword statement's backend %d is %s (waiting on a lock: %t) once the search answered, want it still waiting", pid, state, waiting)
+			}
+			releaseKeyword()
+		})
+	}
+}
+
 // keywordStatementHeldPastTheFallback is how long
 // TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff holds the
 // keyword statement once Postgres shows it waiting: 2 s, past the 1 s the fallback after the

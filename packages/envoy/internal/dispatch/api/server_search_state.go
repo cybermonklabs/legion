@@ -85,6 +85,9 @@ type serverSearchState struct {
 	// in pg_stat_activity
 	// (TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead).
 	keepLosingKeywordRead bool
+	// beforeHedgedKeywordRead is a SCRATCH PLANT (INFRA-6469), not part of the fix: it runs in the
+	// goroutine of a keyword read the hedge started, before the read.
+	beforeHedgedKeywordRead func()
 	// duplicateBound overrides the bound the near-copy gate's read runs under; zero, which every
 	// server the deployment builds leaves it, means duplicateGateTimeout. Only a test sets it: a
 	// case that reads the gate's verdict gives it a bound of its own (testServerOptions'
