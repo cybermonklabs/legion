@@ -179,54 +179,59 @@ On every exit the command dequeues its own entries still queued, including after
 partial enqueue; it does not dequeue unrelated entries. It retains the scratch refs and pull
 requests as evidence and does not alter a repository's rulesets.
 
-## Measure a stack on a scratch merge queue
+## Measure a stack merged with no queue
 
-`github-stack` writes too. It needs a scratch repository set up as for `github-groups`: the same
-queue settings, `pr-title` and `merge-bot` required, and an installation token of App 5341240.
+`github-stack` writes too. It measures the route the merge bot uses to land a GitHub stack with no
+merge queue. It needs a scratch repository whose `main` rules require `merge-bot` from App 5341240
+and no other check, require linear history and hold no merge queue, and an installation token of
+App 5341240.
 
 ```sh
 go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --record stack.json
-go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --last-group-differs --record different.json
-go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --no-wait --record no-wait.json
-go run ./cmd/merge-bot-check github-stack --from-file no-wait.json --no-wait
+go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --top-layer-only --record top-only.json
+go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --main-moves --record main-moves.json
+go run ./cmd/merge-bot-check github-stack --from-file main-moves.json --layers 3 --main-moves
 ```
 
 The command refuses `cybermonklabs/legion`. Before it reads anything else, it reads the repository
 and refuses it unless GitHub answers it under the `--repo` name: GitHub answers a renamed
-repository's old name with the repository it names now, and sends writes there too. It opens a
-GitHub stack of `--layers` one-file pull requests on `main` (3 through 49) and one plain pull
-request, and reads each layer's stack object back before any entry: a layer without one gives
-UNKNOWN. It posts `merge-bot` success at each head with the token that enters the queue, and waits
-for the other required checks as `github-groups` does. It reads the queue, then enters the stack
-with one call, `PUT /repos/<repo>/pulls/<top layer>/merge-async` with `merge_action` `merge_queue`
-and `sha` at the top layer's head. It enters the plain pull request with `enqueuePullRequest` only
-after a queue read shows every layer queued in stack order, within 5 minutes of the call's answer.
-It posts `merge-bot` failure on every merge group but the group of all entries, which gets success
-only at the tested tree. It records the call's answer and result, every queue read, each merge
-group, the queue timeline, the merge times, and `main`'s commit after each merge with its parents
-and tree. It passes when all of them merge after the last merge group passed, the layers as squash
-commits on `main` in stack order and then the plain pull request, with `main`'s tree after the
-last one the tested tree, within 5 minutes of the last entry. It fails a queue read that holds a
-layer before the call, a layer without every layer below it queued ahead of it, or the plain pull
-request before the run entered it. A recording with no merge-async call, no queue read before the
-call, a missing call, queue or merge time, or an answer that does not judge the stack (none, 401,
-403, 404, 429 or 5xx) gives UNKNOWN.
+repository's old name with the repository it names now, and sends writes there too. It then reads
+the rules GitHub applies to `main` (`GET /repos/<repo>/rules/branches/main`) and records them; any
+rule above that is not met refuses the run before its first write, and a record of such rules gives
+UNKNOWN.
 
-A second stack then gets a commit on its layer 2 after its required checks passed, and is entered
-at its top layer's tested head: no layer of it may merge, and a request that reads `merged` fails.
-The recording keeps layer 2's checks at its tested head, and the queue reads once GitHub enqueued
-the stack. It gives UNKNOWN when the request is still pending at the end, a layer is still queued,
-GitHub did not judge the request, the commit does not come after layer 2's checks, an enqueued
-stack never showed in the queue, or the final state is not of the stack's layers with layer 2 at
-the pushed commit.
+It reads `main` (the tested main) and its tree, opens `--layers` one-file pull requests (2 through
+30), each on the one below it and the first on `main`, makes them a native stack
+(`POST /repos/<repo>/stacks`) and reads each layer's stack object back: a layer without one gives
+UNKNOWN. The tested tree is `main`'s tree with every layer's file. For each layer, bottom first, it
+reads `main` and posts `merge-bot` success at the layer's head only while `main` is still the tested
+main: GitHub keeps a `merge-bot` success valid after `main` moves, so the post must follow the read.
+After one more read that finds the tested main, it calls `PUT /repos/<repo>/pulls/<top layer>/merge-async`
+with `merge_method` `squash` and `sha` at the top layer's head, and reads the request's result
+until it reads `merged` or `failed`, for at most 5 minutes. It records every read of `main` and
+every post with their times, the call's answer and its last result, each layer at the end with its
+merge commit's parents and tree, and `main`'s head and tree at the end.
 
-`--last-group-differs` passes only when nothing merged, as for `github-groups`. `--no-wait` enters
-the plain pull request right after the call's answer; it fails for that entry, and where GitHub
-queued the plain pull request ahead of a layer. A request that reads failed ends the run at once.
-A replay needs the record's `--layers`, `--last-group-differs` and `--no-wait`; a record of
-`cybermonklabs/legion`, or of a ruleset whose enforcement is not `active`, fails. On every exit the
-command dequeues its own entries still queued, top layer first, and keeps the pull requests and
-refs as evidence.
+It passes when the request reads `merged`, every layer merged, `main` gained one squash commit per
+layer in stack order, each with one parent and the first on the tested main, `main`'s tree is the
+tested tree, and each post and the call followed a read of `main` that found the tested main. It
+fails a merge commit with two parents, squash commits out of stack order, a layer left open after
+`merged`, a call without `squash` or at another head, a post or call made after `main` moved or
+without a read of `main` before it, a post from another App, a tree that differs, and a record of
+`cybermonklabs/legion`. It gives UNKNOWN for a record with no call, no result or no reads of
+`main`, a result that never ended, an unreadable layer or commit, `main` rules that are not the
+route's, and a run whose guard found `main` moved, so it made no call.
+
+`--top-layer-only` posts `merge-bot` on the top layer alone. It passes when GitHub refuses the stack
+(the result reads `failed`, as GitHub answered `Required status check "merge-bot" was not set by the
+expected GitHub app.`), every layer stays open and `main` stays at the tested main; it fails when a
+layer merged or `main` moved. `--main-moves` moves `main` after the posts: it opens one plain
+one-file pull request on `main`, posts `merge-bot` at its head and squash-merges it with
+`PUT /repos/<repo>/pulls/<n>/merge` and `sha` pinned. It passes when the guard before the call
+found `main` at that squash and made no call, and no layer merged; it fails when a call was made or
+a layer merged. GitHub alone accepts a stale `merge-bot`, so this control tests the run's guard,
+not GitHub. The two controls run apart. A replay needs the record's `--layers`, `--top-layer-only`
+and `--main-moves`. On every exit the command keeps the pull requests and refs as evidence.
 
 ## Local tests
 

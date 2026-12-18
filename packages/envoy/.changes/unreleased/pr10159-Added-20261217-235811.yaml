@@ -1,15 +1,15 @@
 kind: Added
 body: |-
-  `merge-bot-check github-stack --repo <scratch>` measures a GitHub stack's entry and merge in a
-  scratch repository's merge queue. It opens a stack of `--layers` one-file pull requests (3 by
-  default) and a plain pull request, reads each layer's stack object back before any entry,
-  enters the stack with one `merge-async` call at its top layer's head, and enters the plain pull
-  request only after a queue read shows every layer queued in stack order. It passes when all of
-  them merge after the last merge group passed, the layers as squash commits in stack order,
-  within 5 minutes of the last entry, and when a second stack whose layer 2 got a commit after its
-  tests merges no layer. `--last-group-differs` and `--no-wait` are its negative controls; a
-  recording with no `merge-async` call is UNKNOWN; it refuses `cybermonklabs/legion` and any
-  `--repo` that GitHub answers under another name.
+  `merge-bot-check github-stack --repo <scratch>` measures how the merge bot lands a GitHub stack
+  with no merge queue, in a scratch repository whose `main` requires `merge-bot` from App 5341240
+  and linear history. It opens a native stack of `--layers` one-file pull requests (2 through 30, 3
+  by default), posts `merge-bot` on each layer's head right after a read of `main` finds it
+  unmoved, and after one more such read calls `merge-async` on the top layer with `merge_method`
+  `squash` and `sha` pinned. It passes when every layer merged as one squash commit in stack order,
+  each with one parent, and `main`'s tree is the tested tree. `--top-layer-only` passes when GitHub
+  refuses a stack with `merge-bot` on the top layer only; `--main-moves` passes when the run makes
+  no call after `main` moved. A record with no call, no result or no reads of `main` is UNKNOWN; it
+  refuses `cybermonklabs/legion` and any `--repo` that GitHub answers under another name.
 time: 2026-12-17T23:58:11Z
 custom:
   Issue: pr10159
