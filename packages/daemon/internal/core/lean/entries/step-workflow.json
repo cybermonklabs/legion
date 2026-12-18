@@ -67,7 +67,8 @@
       "Cores.Workflow.SettleRerun",
       "Cores.Workflow.Faults.RerunWithdrawsOwe",
       "Cores.Workflow.MergedNeverBackStep",
-      "Cores.Workflow.Faults.MergedSentBack"
+      "Cores.Workflow.Faults.MergedSentBack",
+      "Cores.Workflow.Faults.FirstStartRejoin"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -488,6 +489,21 @@
       "name": "Workflow.SettleAttest.moveOn_other",
       "module": "Cores.Workflow.SettleAttest",
       "test": "TestLean_SettleAttest_moveOn_other"
+    },
+    {
+      "name": "Workflow.SettleAttest.before_first_step_not_rejoined",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_before_first_step_not_rejoined"
+    },
+    {
+      "name": "Workflow.SettleAttest.step_before_first_step",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_step_before_first_step"
+    },
+    {
+      "name": "Workflow.Faults.FirstStartRejoin.waits",
+      "module": "Cores.Workflow.Faults.FirstStartRejoin",
+      "test": "TestLean_Faults_FirstStartRejoin_waits"
     },
     {
       "name": "Workflow.SettlePasses.identity_does_not_settle",
@@ -7429,6 +7445,16 @@
       "test": "TestLean_Faults_MergedStands_refutes_pull_request",
       "valid": "Workflow.Faults.MergedStands.controls",
       "valid_test": "TestLean_Faults_MergedStands_controls"
+    },
+    {
+      "id": "first-start-rejoined",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FirstStartRejoin",
+      "refutes": "Workflow.Faults.FirstStartRejoin.waits",
+      "witness": "Workflow.Faults.FirstStartRejoin.refutes",
+      "test": "TestLean_Faults_FirstStartRejoin_refutes",
+      "valid": "Workflow.Faults.FirstStartRejoin.control",
+      "valid_test": "TestLean_Faults_FirstStartRejoin_control"
     },
     {
       "id": "returns-merged",
