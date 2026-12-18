@@ -220,57 +220,22 @@ func editNoticeNames(t *testing.T, database *store.Store, artifactID string) (ed
 // reader does. In each case the session's socket is open read-only beside carol's, a person's
 // writable socket, and nothing is written through the session's:
 //
-//   - connectedCreditLocked credits the session with carol's edit as well as carol, since ygo
-//     does not say which connection sent an update, and names it as the session it is, never as a
-//     person: the document owes both, and the version the settlement writes lists both;
-//   - recordEditNotice counts people alone, so the notice that version opens names carol among its
-//     editors and names the session nowhere;
 //   - connectedActors names it, so a lost write names it among the document's participants
 //     (lostWriteParticipants);
 //   - connectedMarkAuthors counts people alone, so an unrecorded mark naming the session, in
 //     either spelling, ages and is swept a TTL after it was first seen though the session is
 //     connected throughout.
 //
-// Controls: a session registered as anyone else, or not registered, fails the credit and the
-// participants. A reader that counted a session as a person fails on what it then does: the credit
-// names a person of the session's id, recordEditNotice lists the session among the notice's
-// editors, and the sweep keeps the marks as an open composer's.
+// It is credited with no edit: TestAReadOnlyConnectionIsNoEditsAuthor holds that.
+//
+// Controls: a session registered as anyone else, or not registered, fails the participants. A
+// reader that counted a session as a person fails on what it then does: the sweep keeps the marks
+// as an open composer's.
 func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 	t.Parallel()
 	session := tokenSession()
 	carol := PersonCaller("carol").Actor
 	both := actorsByKey([]model.Actor{carol, session})
-
-	t.Run("credited beside the person who edits, as a session, and named by no edit notice", func(t *testing.T) {
-		service, artifactID := newTestService(t)
-		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-		settleCurrentGeneration(t, service, artifactID)
-		if rows := editNoticeRows(t, service.store, artifactID, false); rows != 0 {
-			t.Fatalf("the seed left %d edit notice rows, want none before carol edits", rows)
-		}
-		before := latestVersionNumber(t, service, artifactID)
-		person := sessionBesidePerson(t, service, artifactID, session, "First.\n\nSecond.\n")
-		editAsBrowser(t, service, artifactID, person, "First, by carol.\n\nSecond.\n")
-		waitForLandedAppends(t, service, artifactID)
-		if owed := pendingAuthors(t, service, artifactID); !reflect.DeepEqual(actorsByKey(owed), both) {
-			t.Fatalf("the document owes %+v, want carol %+v and the session %+v, as the session it is", owed, carol, session)
-		}
-		settleCurrentGeneration(t, service, artifactID)
-		if latest := latestVersionNumber(t, service, artifactID); latest != before+1 {
-			t.Fatalf("the settlement wrote version %d, want %d", latest, before+1)
-		}
-		if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(actorsByKey(authors), both) {
-			t.Fatalf("the settled version lists %+v, want carol %+v and the session %+v", authors, carol, session)
-		}
-		editors, last := editNoticeNames(t, service.store, artifactID)
-		if !strings.Contains(editors, `"carol"`) {
-			t.Fatalf("the settled version's edit notice lists the editors %s, want carol among them", editors)
-		}
-		if strings.Contains(editors, session.ID) || strings.Contains(last, session.ID) {
-			t.Fatalf("the edit notice names the session %s (editors %s, last editor %q): a notice tells of a person's edit", session.ID, editors, last)
-		}
-	})
 
 	t.Run("named among a lost write's participants", func(t *testing.T) {
 		service, artifactID := newTestService(t)
@@ -315,5 +280,93 @@ func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 				t.Errorf("the unrecorded mark %s naming the connected session outlived its TTL: the sweep kept it as an open composer's", id)
 			}
 		}
+	})
+}
+
+// readOnlyBesideAsk is the document a read-only connection's row edits beside: carol replaces the
+// first paragraph and types an ask block, both in one edit.
+const readOnlyBesideAsk = "First, by carol.\n\n:::ask{#carol-ask urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n\nSecond.\n"
+
+// A connection admitted read-only cannot send the room an update, so it is never an edit's author:
+// the person who types beside it is the edit's sole sender. In both cases carol's writable
+// connection replaces a paragraph and types an ask block while a read-only connection is open in
+// the same room, and the edit owes carol alone, names carol as its latest edit source, and records
+// carol as the ask block's author. In the first case the read-only connection is a broker-issued
+// token's session, both sockets real: the version the settlement writes lists carol alone, its edit
+// notice names carol as its last editor and the session nowhere, and the settled ask is carol's.
+// In the second it is a person's browser admitted read-only (a closed issue, or a page the fleet
+// does not admit), registered as authorize registers it, beside carol's.
+//
+// Control: a credit that counted every connected connection rather than the writable ones
+// (connectedCreditLocked and soleWriter reading state.connected) fails both cases: the edit owes
+// the read-only connection too, names no latest edit source, and records the ask block as
+// SettlementActor's; in the first case the notice is then held, naming no last editor.
+func TestAReadOnlyConnectionIsNoEditsAuthor(t *testing.T) {
+	t.Parallel()
+	carol := PersonCaller("carol").Actor
+	alone := actorsByKey([]model.Actor{carol})
+	requireCarolSoleSender := func(t *testing.T, service *Service, artifactID string) {
+		t.Helper()
+		if owed := pendingAuthors(t, service, artifactID); !reflect.DeepEqual(actorsByKey(owed), alone) {
+			t.Fatalf("the document owes %+v, want carol %+v alone: a read-only connection sends no edit", owed, carol)
+		}
+		_, latest, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
+		if err != nil {
+			t.Fatalf("read the document's latest edit source: %v", err)
+		}
+		if latest == nil || actorKey(*latest) != actorKey(carol) {
+			t.Fatalf("the document's latest edit source is %+v, want carol %+v, the edit's sole sender", latest, carol)
+		}
+		if author := recordedAskAuthors(t, service.store, artifactID)["carol-ask"]; actorKey(author) != actorKey(carol) {
+			t.Fatalf("the ask block carol typed is recorded as %+v's, want carol's", author)
+		}
+	}
+
+	t.Run("beside a broker-issued token's session", func(t *testing.T) {
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+		settleCurrentGeneration(t, service, artifactID)
+		if rows := editNoticeRows(t, service.store, artifactID, false); rows != 0 {
+			t.Fatalf("the seed left %d edit notice rows, want none before carol edits", rows)
+		}
+		session := tokenSession()
+		before := latestVersionNumber(t, service, artifactID)
+		person := sessionBesidePerson(t, service, artifactID, session, "First.\n\nSecond.\n")
+		editAsBrowser(t, service, artifactID, person, readOnlyBesideAsk)
+		waitForLandedAppends(t, service, artifactID)
+		requireCarolSoleSender(t, service, artifactID)
+
+		settleCurrentGeneration(t, service, artifactID)
+		if latest := latestVersionNumber(t, service, artifactID); latest != before+1 {
+			t.Fatalf("the settlement wrote version %d, want %d", latest, before+1)
+		}
+		if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(actorsByKey(authors), alone) {
+			t.Fatalf("the settled version lists %+v, want carol %+v alone", authors, carol)
+		}
+		editors, last := editNoticeNames(t, service.store, artifactID)
+		if !strings.Contains(editors, `"carol"`) || !strings.Contains(last, `"carol"`) {
+			t.Fatalf("the settled version's edit notice lists the editors %s and the last editor %q, want carol as both", editors, last)
+		}
+		if strings.Contains(editors, session.ID) || strings.Contains(last, session.ID) {
+			t.Fatalf("the edit notice names the session %s (editors %s, last editor %q): a notice tells of a person's edit", session.ID, editors, last)
+		}
+		if author := blockAskAuthor(t, service, artifactID, "carol-ask"); actorKey(author) != actorKey(carol) {
+			t.Fatalf("the settlement made carol's ask with author %+v, want carol", author)
+		}
+	})
+
+	t.Run("beside a person's browser admitted read-only", func(t *testing.T) {
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+		settleCurrentGeneration(t, service, artifactID)
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("warm the room: %v", err)
+		}
+		service.addReadOnlyConnection(artifactID, 9, model.Actor{Kind: "user", ID: "dave", Proven: true})
+		editAsConnectedPeer(t, service, artifactID, 1, carol, appendBlocks(t, ":::ask{#carol-ask urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n"))
+		waitForLandedAppends(t, service, artifactID)
+		requireCarolSoleSender(t, service, artifactID)
 	})
 }

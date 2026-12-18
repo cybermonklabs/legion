@@ -13,6 +13,14 @@ body: |-
   person's sign-in opens the socket as before: writable where the issue is open and the live
   servers admit the page.
 
+  A connection admitted read-only - a token's, or a browser's on a closed issue or a page the live
+  servers do not admit - is never credited with an edit. It cannot send one, so the person who
+  types beside it is the edit's sole sender: the edit and its version list that person alone, its
+  edit notice names that person as the last editor, and an ask block the person types is theirs.
+  Before, every connection in the room was credited with each edit, so a read-only reader beside
+  an editor was listed as an author, held the editor's notice as naming nobody, and made the
+  editor's ask block the settlement's.
+
   A token's socket reads its room's project as `GET /api/v1/artifacts/{id}` reads it for the same
   token: with the token's own list, never as the browser of the token's person. A room the token
   does not see, such as a document of a private project its list does not name, is refused `404`

@@ -684,16 +684,16 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	}
 	state.recordIssueLocked(connection.issue)
 	open := connection.issue.open && !state.closed
-	connection.room = room
-	connection.id = s.nextConnection.Add(1)
-	connection.added = true
-	s.registerConnectionLocked(state, connection.id, connection.caller.Actor)
-	s.unlockState(room, state)
 	query := r.URL.Query()
 	admission := connection.admission
 	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	admission.page = schemaPageOf(query)
 	admission.writable = connection.caller.Actor.Kind == "user" && open && fleet.admits(admission.page, admission.documentSince)
+	connection.room = room
+	connection.id = s.nextConnection.Add(1)
+	connection.added = true
+	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, admission.writable)
+	s.unlockState(room, state)
 	s.schemaAdmissions.admit(admission)
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
