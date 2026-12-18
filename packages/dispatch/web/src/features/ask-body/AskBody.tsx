@@ -481,7 +481,7 @@ export function AskBody({
     (shownRewrite.state !== "failed" && shownRewrite.state !== "rewritten") ? null : (
       <p
         aria-hidden="true"
-        className={`min-w-0 basis-full text-xs xl:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
+        className={`min-w-0 basis-full text-xs hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
         data-ask-rewrite-rule=""
       >
         {shownRewrite.reason}
