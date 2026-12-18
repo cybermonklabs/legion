@@ -4,11 +4,11 @@ package api
 // run roles in. Each issue pod records the contract of the daemon that made it
 // (`internal/runtime/sandbox`'s `contractAnnotation`, DaemonAPIVersion()), and the drift read gives
 // a pod recorded below the floor the floor kind (`runtime.DriftFloor`), which breaks, so the
-// daemon opens an update round over it at once, paced by `pod_update_max_open_rounds` and
-// `pod_update_rounds_per_minute`. A pod recorded above this daemon's own contract, after a pin
-// moved back, gets no floor kind. The rule for raising it is the floor rule in this file's header
-// below.
-const DaemonAPIFloor = 293
+// daemon opens an update round over it. The opening follows `pod_update_max_open_rounds` and
+// `pod_update_rounds_per_minute`. A project's pause can still hold the opening.
+// A pod recorded above this daemon's own contract, after a pin
+// moved back, gets no floor kind. The rule for raising the floor is below.
+func DaemonAPIFloor() int { return entryNumber(stateReadCredentialContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record
 // (dispatch://INFRA-4754): a pod that records no contract was made by a daemon before that change
@@ -69,8 +69,10 @@ const DaemonAPIFirstFloor = 293
 // gets it an update round. So a change raises the floor, to its own contract, when a pod made by
 // an older daemon can no longer run a role under this one: for example a break in that pod's
 // launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi
-// loading this daemon's plugin pair. A change that breaks a pod of a daemon before the record
-// raises the floor above the first floor. Every pod below the floor then takes one paced round.
+// loading this daemon's plugin pair. It does so by naming its own entry in DaemonAPIFloor
+// (entryNumber of the entry's constant), never a number. A change that breaks a pod of a daemon
+// before the record raises the floor above the first floor. The resulting rounds follow the
+// opening rules above.
 //
 // 8: secrets broker enrollment -- AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR on an enrolled pod's worker
 // container, and the shim's hello2.
@@ -375,8 +377,9 @@ const DaemonAPIFirstFloor = 293
 // workspace was lost. The controller's pod loses its init container with them, since the sessions
 // directory it made is gone. `runtime.kubernetes.session_store` must name a store that keeps
 // sessions in a database, `postgres` or `cloudsql-iam` — an omitted key is the same refusal as an
-// explicit `pvc` — since a session kept as a file on the pod's disk would die with the pod and the
-// next launch's resume would fail on the missing file, retiring the claim after three failures. A
+// explicit `pvc` — since a session kept as a file on the pod's disk would die with the pod, and the
+// next launch would find no session to resume, so the claim would start a fresh agent without that
+// conversation (internal/supervise's startFresh). A
 // daemon before 37 sets `LEGION_EXPECT_ISSUE_VOLUME=true` on a pod whose `workspace-init` from
 // this commit knows neither that name nor exit 3, so a lost disk is
 // provisioned afresh and reported as provisioned, and that daemon resumes a role onto a session
@@ -3582,12 +3585,12 @@ const DaemonAPIFirstFloor = 293
 // `withoutUnadmittedHoldReason`).
 // A second value set gets wider with it: `admission.held`'s `reason` takes
 // `children_before_retro` (a parent whose plan has no acceptance step, held before its retro,
-// with `heldBy` naming each issue beneath it still in the workflow) and `task_stopped` (a task
-// that was stopped, held where it keeps no slot, with no `heldBy`), in that order between
-// `accepted_ancestor` and `at_work` (`record.HeldReasons`); both read `unclassified` before. The
-// plugin reads the word as a `z.enum`, so a caller whose contract is below 219 is served each row
-// of either word as `unclassified` with no `heldBy`, the row it read for that issue before
-// (valueStrips, `withoutUnadmittedHeldWords`; answers.go's heldReasons records the two at 219).
+// with `heldBy` naming each issue beneath it still in the workflow and not in `verifying`) and
+// `task_stopped` (a task that was stopped, held where it keeps no slot, with no `heldBy`), in that
+// order between `accepted_ancestor` and `at_work` (`record.HeldReasons`); both read `unclassified`
+// before. The plugin reads the word as a `z.enum`, so a caller whose contract is below 219 is
+// served each row of either word as `unclassified` with no `heldBy`, the row it read for that issue
+// before (valueStrips, `withoutUnadmittedHeldWords`; answers.go's heldReasons records the two at 219).
 // `settings.projects.<KEY>.default_steps`, the steps a task that names none runs, came with it: a
 // key below `projects`, which no reader types, so no record holds it and nothing is served down
 // (answers.go's typedSettings). The three notice kinds this entry adds (`task-stopped`,
@@ -3736,11 +3739,10 @@ const DaemonAPIFirstFloor = 293
 // `DisallowUnknownFields`), so an unsent `intake-gave-up` notice row is refused at every attempt
 // and logged `outbox row failed` each time; and it applies or drops a message with an open failure
 // without telling the table, so after a roll forward the sweep would give up as passed a message
-// that applied. The way back is the migration header's last paragraph (`migrations.WayBack`), the
-// same text `docs/kubernetes.md` carries under "Rolling back the release that gives up on intake
-// messages": with the daemon stopped, delete the project's unsent `intake-gave-up` controller
-// notices and its open failures, each statement naming the project. The given-up records and the
-// three tables stay, which the older binary never reads and a roll forward finds in place.
+// that applied. The way back is the migration header's last paragraph (`migrations.WayBack`):
+// with the daemon stopped, delete the project's unsent `intake-gave-up` controller notices and its
+// open failures, each statement naming the project. The given-up records and the three tables
+// stay, which the older binary never reads and a roll forward finds in place.
 // (This entry took 195 when main declared 193, read on 2026-11-20 at 8a9540682d, and the open
 // pull requests read that day declared 194 and 196 to 199. The forward merge of 2026-11-20 that
 // brought in 6a85d7237c brought main's 199 (#4495, INFRA-4605's entry above). A reading of every

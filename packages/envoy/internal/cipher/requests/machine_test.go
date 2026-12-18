@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,11 +96,10 @@ func replayer(st *store.Store) func(context.Context, string, time.Time) (bool, e
 
 // newEnrollment inserts a live enrollment directly, rather than through enroll.Service.Create:
 // that service still writes the enrollments.approver_kind/approver_issue columns migration 0005
-// already dropped (Task 7's own fix, tracked in this task's report, not this file's job), so it
-// cannot be used to build fixtures on this schema yet. Its launcher credential is a person's
-// (operator) or no one's, and names no service. Returns the enrollment id and the requester's own
-// signing key, whose RFC 7638 thumbprint the row carries (and Create checks a request object's iss
-// against).
+// already dropped, so it cannot be used to build fixtures on this schema yet. Its launcher
+// credential is a person's (operator) or no one's, and names no service. Returns the enrollment id
+// and the requester's own signing key, whose RFC 7638 thumbprint the row carries (and Create
+// checks a request object's iss against).
 func newEnrollment(t testing.TB, st *store.Store, kind, runtimeID string, operator, subject *string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	return insertEnrollment(t, st, kind, runtimeID, operator, nil, subject)
@@ -150,8 +150,8 @@ func newFixture(t testing.TB) (m *Machine, enrollmentID string, requesterKey *ec
 
 // newAppFixture is newFixture whose deployment serves each of apps, a github-app secret the test
 // stores, through a profile of its own name (policytest.AppProfile), as the broker serves every
-// App it releases: one no profile names is refused (policy.ReasonGitHubAppNoProfile). With no apps
-// the deployment has no profiles file.
+// uppercase App it releases: one no profile names is refused (policy.ReasonGitHubAppByName). With
+// no apps the deployment has no profiles file.
 func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
 	t.Helper()
 	st := storetest.Open(t)
@@ -167,6 +167,7 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 		Skew:              time.Minute,
 		Replay:            replayer(st),
 		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
+		Subjects:          identities(t),
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	return m, enrollmentID, requesterKey, fixtureOperator
@@ -285,14 +286,14 @@ func TestValuesRefusesAGrantWhoseRowWasForged(t *testing.T) {
 }
 
 // TestValuesRefusesAChainTheBrokerDidNotWrite pins what "every release re-verifies the whole
-// chain" means now that no approval signature exists: a grant releases only while its record is
-// an agent_secret record, reproduces its own content-addressed id, embeds a request object its
-// requester really signed, and carries exactly one terminal decision, an approval by the record's
-// approver. Each subtest writes the kind of row only a writer other than the broker could — past
-// the append-only trigger and the one-decision unique index where it must — and the grant that
-// released before the write releases nothing after it. Nor does reuse hand it back: a new request
-// for the same name opens a fresh pending request rather than returning the grant whose chain no
-// longer verifies.
+// chain" means for a chain that holds no approval signature: a grant releases only while its
+// record is an agent_secret record, reproduces its own content-addressed id, embeds a request
+// object its requester really signed, and carries exactly one terminal decision, an approval by
+// the record's approver. Each subtest writes the kind of row only a writer other than the broker
+// could — past the append-only trigger and the one-decision unique index where it must — and the
+// grant that released before the write releases nothing after it. Nor does reuse hand it back: a
+// new request for the same name opens a fresh pending request rather than returning the grant
+// whose chain no longer verifies.
 func TestValuesRefusesAChainTheBrokerDidNotWrite(t *testing.T) {
 	t.Parallel()
 	for name, tamper := range map[string]func(t testing.TB, st *store.Store, recordID string){
@@ -378,9 +379,8 @@ func TestCreateRefusesLoginHintAndForeignThumbprint(t *testing.T) {
 	}
 }
 
-// TestCreateRefusesAnInvalidSessionID pins the bound on the request's own session_id override
-// (LEGION-587's hardening): an unsigned claim any enrolled process may send, capped and
-// shape-checked before it is ever stored.
+// TestCreateRefusesAnInvalidSessionID pins the bound on the request's own session_id override: an
+// unsigned claim any enrolled process may send, capped and shape-checked before it is ever stored.
 func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -439,8 +439,8 @@ func TestDenyOpensNoRecord(t *testing.T) {
 // proves the service: a pod under the service's login running as another account, a pod running
 // as the service's account under a login for a service the broker does not register, the
 // operator's own machine session, and a pod no service's launcher enrolled are each denied it with no
-// record. Nobody approved the service pod's grant and it runs on no one's machine, so it belongs
-// to no person and every signed-in person's grant list holds it.
+// record. Nobody approved the service pod's grant and its session acts for no person, so it
+// belongs to no person and is on nobody's grant list.
 func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 	t.Parallel()
 	m, _, _, operator := newFixture(t)
@@ -487,8 +487,8 @@ func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 	}
 	for _, person := range []string{operator, otherPerson} {
 		grants, err := m.GrantsForApprover(ctx, person)
-		if err != nil || len(grants) != 1 || grants[0].GrantID != *granted.GrantID {
-			t.Errorf("GrantsForApprover(%s) = %+v, %v; want the service pod's grant, which belongs to no person", person, grants, err)
+		if err != nil || len(grants) != 0 {
+			t.Errorf("GrantsForApprover(%s) = %+v, %v; want no grant, including the service pod's automatic grant %s", person, grants, err, *granted.GrantID)
 		}
 	}
 	if grants, err := m.GrantsForApprover(ctx, record.AnyoneApprover); err != nil || len(grants) != 0 {
@@ -603,18 +603,63 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	}
 }
 
+// optionsDescriber is Store with the ReadOptions of each Describe recorded.
+type optionsDescriber struct {
+	secretstore.Store
+	mu   sync.Mutex
+	seen []secretstore.ReadOptions
+}
+
+func (d *optionsDescriber) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	d.mu.Lock()
+	d.seen = append(d.seen, opts)
+	d.mu.Unlock()
+	return d.Store.Describe(ctx, id, opts)
+}
+
+// TestAMissRereadLetsTheStoreAnswerItsLastList pins that the miss path rereads a name the
+// live policy does not serve through policy.Current.RefreshUnserved: its Describe carries
+// FromLastList, so a store that keeps to a request budget answers it from its last List rather
+// than spend a request on each session's ask (onepassword.Store.Describe), and a name created
+// since the last reload is still served from a store that asks its service.
+func TestAMissRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	described := &optionsDescriber{Store: fixtureStore(m)}
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(described, fixtureService), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Policy = cur
+	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
+	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
+	if err != nil || req.State != "granted" {
+		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want granted through the miss path's reread", req, err)
+	}
+	described.mu.Lock()
+	defer described.mu.Unlock()
+	if len(described.seen) != 1 || !described.seen[0].FromLastList {
+		t.Fatalf("the miss path asked Describe with %+v; want one Describe with FromLastList", described.seen)
+	}
+}
+
 // TestANameNoSecretCanCarrySpendsNoMissReread pins that a requested name no secret can carry -
-// free text, or one past Secrets Manager's name limit - is refused before it costs the
+// free text, one past Secrets Manager's name limit, or a dotted name that breaks the rules of one,
+// by a label that holds an underscore or by its 201 characters - is refused before it costs the
 // enrollment a miss-path token: after a request naming only such names, a secret created since
-// the last reload is still served by the enrollment's one reread.
+// the last reload is still served by the enrollment's one reread. The refusal is the unknown
+// secret's own, and no refusal the profiles file gives a name, each of which is an unknown secret
+// too.
 func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	m.MissRereads = &ratelimit.Limit{Every: time.Hour, Burst: 1}
 	ctx := context.Background()
 	tooLong := "A" + strings.Repeat("B", 512-len(policytest.Prefix))
-	if _, err := m.Create(ctx, enr, signRequest(t, m, key, "free text", "not a secret name", tooLong), ""); !errors.Is(err, policy.ErrUnknownSecret) {
-		t.Fatalf("Create(names no secret can carry) = %v, want policy.ErrUnknownSecret", err)
+	dottedTooLong := "github.alice." + strings.Repeat("a", 188)
+	_, err := m.Create(ctx, enr, signRequest(t, m, key, "free text", "not a secret name", tooLong, "github.leg_ion", dottedTooLong), "")
+	if !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) || errors.Is(err, policy.ErrServedOnlyAsProfiles) {
+		t.Fatalf("Create(names no secret can carry) = %v, want policy.ErrUnknownSecret and no refusal of the profiles file's", err)
 	}
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
@@ -623,12 +668,12 @@ func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
 	}
 }
 
-// TestARereadItsCallerAbandonedRaisesNoAlarm pins that a miss-path reread cut short by its own
+// TestARereadItsCallerAbandonedLogsNoLoadFailure pins that a miss-path reread cut short by its own
 // request's end is that request's failure, not Secrets Manager's: the broker logs no
 // LoadFailedMessage, the line that reports a failed reread of the store, and answers the request
 // with its context's error, writing no request and so no grant.
-func TestARereadItsCallerAbandonedRaisesNoAlarm(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -639,13 +684,13 @@ func TestARereadItsCallerAbandonedRaisesNoAlarm(t *testing.T) {
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
 	if !errors.Is(err, context.Canceled) || req.GrantID != nil {
 		t.Fatalf("Create whose request ended during the reread = %+v, %v; want context.Canceled and no grant", req, err)
 	}
-	if strings.Contains(logged.String(), policy.LoadFailedMessage) {
-		t.Fatalf("an abandoned reread logged the alarm's line:\n%s", logged.String())
+	if failures := loggedLines(t, capture, policy.LoadFailedMessage); len(failures) != 0 {
+		t.Fatalf("an abandoned reread logged LoadFailedMessage:\n%s", loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -665,11 +710,11 @@ func (d abandoningDescriber) Describe(ctx context.Context, id string, _ secretst
 	return secretstore.Listing{}, fmt.Errorf("describe %s: %w", id, ctx.Err())
 }
 
-// TestAnOrdinaryRereadFailureRaisesThePolicyAlarm pins the other half of that rule: a reread
+// TestAnOrdinaryRereadFailureLogsOneLoadFailure pins the other half of that rule: a reread
 // Secrets Manager itself fails, while the request is still live, logs LoadFailedMessage once,
 // naming the requested secret, and the name stays unknown with no request written.
-func TestAnOrdinaryRereadFailureRaisesThePolicyAlarm(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	loader := policytest.Loader(secretstoretest.Failing{Store: fixtureStore(m), DescribeErr: errors.New("throttled")}, fixtureService)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
@@ -678,18 +723,12 @@ func TestAnOrdinaryRereadFailureRaisesThePolicyAlarm(t *testing.T) {
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 	if _, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), ""); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Fatalf("Create whose reread Secrets Manager failed = %v; want policy.ErrUnknownSecret", err)
 	}
-	var alarms []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, policy.LoadFailedMessage) {
-			alarms = append(alarms, line)
-		}
-	}
-	if len(alarms) != 1 || !strings.Contains(alarms[0], "name=BRAND_NEW_KEY") {
-		t.Fatalf("alarm lines = %q; want exactly one naming BRAND_NEW_KEY\n%s", alarms, logged.String())
+	if failures := loggedLines(t, capture, policy.LoadFailedMessage); len(failures) != 1 || failures[0].attrs["name"] != "BRAND_NEW_KEY" {
+		t.Fatalf("LoadFailedMessage lines = %v; want exactly one naming BRAND_NEW_KEY\n%s", failures, loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -1448,9 +1487,9 @@ const leftOutLine = "broker: a profile's permission was left out, since the inst
 // what the installation holds left out (Release.GitHubLeftOut), and writes one WARN line for each
 // entry (leftOutLine) with the profile's name, the account and the entry.
 func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
-	logged := policytest.CaptureLog(t)
+	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
+	capture := captureRecords(machine)
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	var scopes []secrets.GitHubScope
 	machine.Minters = map[string]Minter{
@@ -1459,7 +1498,7 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
 			scopes = append(scopes, *req.GitHub)
-			return secrets.Minted{Value: "token", LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
+			return secrets.Minted{Value: "token", Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
 		},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
@@ -1477,18 +1516,13 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 	if !reflect.DeepEqual(scopes, want) {
 		t.Fatalf("the minter's scopes = %+v, want the profile's own, %+v", scopes, want)
 	}
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, "permission was left out") {
-			lines = append(lines, line)
-		}
-	}
+	lines := linesOf(capture, leftOutLine)
 	if len(lines) != 2 {
-		t.Fatalf("logged %d %q lines, want one for each entry: %s", len(lines), leftOutLine, logged.String())
+		t.Fatalf("logged %d %q lines, want one for each entry: %s", len(lines), leftOutLine, loggedText(capture))
 	}
 	for i, entry := range []string{"contents:write", "members"} {
-		if line := lines[i]; !strings.Contains(line, "WARN "+leftOutLine) || !strings.Contains(line, "name=APP_KEY") || !strings.Contains(line, "account=ada") || !strings.Contains(line, "permission="+entry) {
-			t.Fatalf("line %d = %q; want a WARN %q naming APP_KEY, ada and %s", i, line, leftOutLine, entry)
+		if line := lines[i]; line["level"] != "WARN" || line["name"] != "APP_KEY" || line["account"] != "ada" || line["permission"] != entry {
+			t.Fatalf("line %d = %v; want a WARN %q naming APP_KEY, ada and %s", i, line, leftOutLine, entry)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 // matches, wildcards included, with the concrete subject, body and stored time; past the last one
 // it is nats.ErrMsgNotFound, and with no stream nats.ErrStreamNotFound.
 func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
+	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -102,7 +104,7 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 	if _, err := responder.SubscribeSync(DeliverSubject("ses_silent")); err != nil {
 		t.Fatalf("subscribe the silent subject: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 
@@ -141,12 +143,14 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 // measured beside it, so a measurement that could not see the channel fails here rather than
 // passing the probe.
 func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
+	// Not parallel: it counts the bytes the process allocated per request (runtime.ReadMemStats
+	// around them), which a test beside it would be counted into.
 	client, responder := requestCoreClient(t)
 	subject := DeliverSubject("ses_allocation")
 	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond(nil) }); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	const requests = 64
@@ -296,6 +300,38 @@ func TestReachesPrivateStreamSubjectBoundsInterests(t *testing.T) {
 	for _, tc := range cases {
 		if got := ReachesPrivateStreamSubject(tc.SessionID, tc.Topic, tc.Roles); got != tc.Want {
 			t.Errorf("ReachesPrivateStreamSubject(%q, %q, %v) = %v, want %v", tc.SessionID, tc.Topic, tc.Roles, got, tc.Want)
+		}
+	}
+}
+
+// Every private stream subject of the listener has a shared case of its own: a literal subject
+// under it that the rule answers private. @legion/envoy-client's mirror runs the same file, so a
+// private subject the listener adds without a case fails here, and one whose case the client's
+// list does not reach fails there.
+func TestEveryPrivateStreamSubjectHasALiteralSharedCase(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "private-stream-subjects.json"))
+	if err != nil {
+		t.Fatalf("read the shared cases: %v", err)
+	}
+	var cases []struct {
+		Topic string `json:"topic"`
+		Want  bool   `json:"want"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("read the shared cases: %v", err)
+	}
+	for _, private := range privateStreamSubjects {
+		covered := false
+		for _, tc := range cases {
+			literal := !strings.ContainsAny(tc.Topic, "*>")
+			if tc.Want && literal && SubjectContains(private, tc.Topic) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			t.Errorf("testdata/private-stream-subjects.json holds no literal subject under %q that the rule answers private: add one, so the client's mirror is checked on it", private)
 		}
 	}
 }

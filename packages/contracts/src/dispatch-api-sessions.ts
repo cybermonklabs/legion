@@ -7,18 +7,6 @@ import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
  * the payload of `role.undelivered`, an event's copy for a role that reached no session.
  */
 
-/**
- * The longest `TmuxPlace.layout` either side handles: the cap the session's own client applies
- * before it sends a place (`packages/envoy-client/src/tmux-place.ts`, which drops a longer
- * layout and reports the place without it) and the cap a reader applies before it parses one
- * (`packages/dispatch/web/src/features/machines/tmux-layout.ts`). A layout grows with every
- * split, so a pathological window would make every heartbeat carry kilobytes a drawing can do
- * without; and because the listener stores whatever a session registers and Dispatch answers it
- * unchanged, a reader that trusted the sender's cap would parse a string no tmux wrote. One
- * number here, read by both, so neither side can drift from the other.
- */
-export const TMUX_LAYOUT_MAX = 2_000;
-
 // SubscriptionRemovedEventPayload is the wire payload of subscription.removed:
 // a human unsubscribed session_id from topics on this issue or document, and
 // this record is both the audit trail and the direct notice routed to that
@@ -74,3 +62,16 @@ export const RoleUndeliveredEventPayloadSchema = z
   .readonly();
 
 export type RoleUndeliveredEventPayload = z.output<typeof RoleUndeliveredEventPayloadSchema>;
+
+/** Why Dispatch's HTTP stop route could not read an answer from the session. */
+export const AgentInterruptNoAnswerCauseSchema = z.enum(["no_responder", "timeout", "unreadable"]);
+export type AgentInterruptNoAnswerCause = z.output<typeof AgentInterruptNoAnswerCauseSchema>;
+
+/** A 409 from the HTTP stop route, not an answer on the session's NATS reply subject.
+ * Older Dispatch builds omit `cause`; a cause this reader does not know gives no certainty. */
+export const AgentInterruptNoAnswerResponseSchema = z.object({
+  code: z.literal("AGENT_NO_ANSWER"),
+  error: z.string(),
+  cause: AgentInterruptNoAnswerCauseSchema.optional(),
+});
+export type AgentInterruptNoAnswerResponse = z.output<typeof AgentInterruptNoAnswerResponseSchema>;

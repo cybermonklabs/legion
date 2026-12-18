@@ -66,16 +66,9 @@
 #    without one the step exits 127 and the job carries on: that is what left every legion
 #    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
 #    a job that checked nothing out, got its checkout.
-# 7. A job that calls a reusable workflow (`uses:` and no `steps:`) names no secret but
-#    GITHUB_TOKEN in its text, and carries no `secrets: inherit`, which hands it every secret,
-#    unless its `uses:` is `./` and the path of a workflow on WORKFLOWS: the called workflow's jobs
-#    are what run the secret, and this check reads only those. So a names job pointed at
-#    worker-image.yaml, which runs a docker build, or a `secrets:` block added to worker_image, is
-#    refused here rather than passing unread. A call to a listed workflow carries no
-#    `secrets: inherit` either: it would hide from rule 8 which secret the call passes.
 # 8. A step that starts publishing a build job's output waits for that output's private-name check.
-#    A names job is a job whose text names secrets.PRIVATE_NAME_TERMS; it checks the output of
-#    each job it needs. In any other job, a step whose `if:` tests `needs.<build>.result ==
+#    A names job maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it needs.
+#    In any other job, a step whose `if:` tests `needs.<build>.result ==
 #    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
 #    chain, since every later step of it reads the step before it: that `if:` also tests
 #    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
@@ -94,8 +87,14 @@
 #    `github.event.workflow_run.event == 'workflow_dispatch'` (only a dispatch's run builds the
 #    branch head the candidate's tag names: a pull request's run builds the merge ref, and a merge
 #    group's or a push's run is no candidate). The terms are compared as
-#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around a
-#    conjunct dropped; their order and any other conjunct decide nothing.
+#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around
+#    the whole or a conjunct dropped; their order and any other conjunct decide nothing.
+#    An if: holding a `${{` is refused unless it is one `${{ }}` from its first character to its
+#    last as YAML reads it: GitHub reads any other such text, a block scalar's trailing newline
+#    after the `}}` or a quoted `${{` in a condition written whole among them, as a string that
+#    is true whatever it holds, or not at all. A `${{` or `}}` left in the expression outside a
+#    single-quoted literal is refused too. The split into top-level terms is
+#    workflow_conditions.py's, beside this script.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -118,11 +117,9 @@
 # earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
 # code. check-private-names.sh is not dependency code: it sources nothing, and runs bash builtins
 # and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
-# the runner's own; it is the one script a job holding the deployment's term list runs
-# (release.yaml's claude_envoy_names and release-notes-names.yaml's job, through
-# .github/actions/private-names-packed-plugin and .github/actions/private-names-release-notes).
-# The
-# classification is of a command a step runs, never of a word a comment or another command's
+# the runner's own. The names jobs run it through .github/actions/private-names-packed-plugin
+# or .github/actions/private-names-release-notes.
+# The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
 # steps are read as a job's steps are (each `run:` under its own `shell:`), and any other kind of
@@ -144,24 +141,22 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: exactly the five workflows WORKFLOWS lists: release.yaml, release-envoy-listener.yaml,
-# release-envoy-infra.yaml, release-notes-names.yaml, the reusable workflow that release.yaml's
-# and the listener's notes names jobs call, whose job holds the deployment's term list, and
-# image-candidate.yaml, whose job pushes another run's image as data. Rules 1-3
-# and 6 read every job that has `steps:`; a job that calls a reusable workflow (`uses:` and no
-# steps: those names jobs, and release.yaml's worker_image) is out of their scope, since what it
-# runs is that workflow's own jobs, which this check reads when the workflow is on WORKFLOWS
-# (release-notes-names.yaml is; worker-image.yaml, which builds the worker image, is not). Rule 7
-# reads every such job. Rule 4 reads the job it names. Rule 5 reads every job's `if:`, steps or
-# not. Rule 9 reads every job of a workflow_run workflow.
+# Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
+# already published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
+# steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
+# names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
+# workflow.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_release_credentials, and its tests as
+# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+# The caller's PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
+# (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import os
 import re
@@ -171,6 +166,7 @@ from pathlib import Path
 import yaml
 
 from shell_commands import commands_of
+from workflow_conditions import ConditionError, top_level_conjuncts
 
 
 class LineLoader(yaml.SafeLoader):
@@ -196,8 +192,8 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
-NOTES_NAMES = Path(".github/workflows/release-notes-names.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
+BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -223,7 +219,7 @@ TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 # tag, and nothing else pushes.
 PUSH_COMMAND = "release-push.sh push-tag"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, NOTES_NAMES, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -823,38 +819,6 @@ def check_conditions(path: Path, jobs: Mapping) -> None:
                 f"job it reads",
             )
 
-# 7. A job that calls a reusable workflow hands a secret only to one this check reads.
-LOCAL_CALLS = {f"./{workflow}" for workflow in WORKFLOWS}
-
-
-def check_call(path: Path, name: str, job: Mapping, job_line: int) -> None:
-    uses = job.get("uses")
-    if not isinstance(uses, str):
-        return
-    if uses in LOCAL_CALLS:
-        # A listed workflow's own jobs are read, but `secrets: inherit` hands it every secret and
-        # hides from rule 8 which one the call passes: a names job called so stops counting as one.
-        if job.get("secrets") == "inherit":
-            problem(
-                path, job.lines.get("secrets", job_line),
-                f"job '{name}' calls {uses} with 'secrets: inherit', which hands it every secret "
-                f"and hides from rule 8 the one it needs; pass that one secret by name",
-            )
-        return
-    named = [
-        (line, secret.group(0))
-        for _, line, text in texts_of(job, line=job_line)
-        if (secret := OTHER_SECRET.search(text))
-    ]
-    if job.get("secrets") == "inherit":
-        named.append((job.lines.get("secrets", job_line), "every secret ('secrets: inherit')"))
-    for line, secret in named:
-        problem(
-            path, line,
-            f"job '{name}' calls {uses}, a workflow this check does not read, but its text names "
-            f"{secret}; a job that calls a reusable workflow hands a secret but GITHUB_TOKEN only "
-            f"to a workflow on WORKFLOWS, called as './' and its path",
-        )
 
 # 8. A step that starts publishing a build's output waits for the names job that checks it.
 NAMES_SECRET = re.compile(
@@ -913,53 +877,6 @@ WORKFLOW_RUN_TERMS = (
         "the merge ref), and no other event's run is a candidate",
     ),
 )
-EXPRESSION = re.compile(r"\$\{\{(.*)\}\}", re.DOTALL)
-
-
-def enclosed(text: str) -> bool:
-    """Whether text is one parenthesised group: the `(` it starts with closes at its last
-    character, a `(` or `)` inside a string literal counting for nothing."""
-    if not (text.startswith("(") and text.endswith(")")):
-        return False
-    depth, quoted = 0, False
-    for index, char in enumerate(text):
-        if char == "'":
-            quoted = not quoted
-        elif not quoted and char == "(":
-            depth += 1
-        elif not quoted and char == ")":
-            depth -= 1
-            if depth == 0:
-                return index == len(text) - 1
-    return False
-
-
-def operands(text: str, operator: str) -> list[str]:
-    """text split on operator where no parenthesis and no string literal is open, each operand
-    stripped of the parentheses around it whole."""
-    parts, depth, quoted, start, index = [], 0, False, 0, 0
-    while index < len(text):
-        char = text[index]
-        if char == "'":
-            quoted = not quoted
-        elif not quoted and char == "(":
-            depth += 1
-        elif not quoted and char == ")":
-            depth -= 1
-        elif not quoted and depth == 0 and text.startswith(operator, index):
-            parts.append(text[start:index])
-            index += len(operator)
-            start = index
-            continue
-        index += 1
-    parts.append(text[start:])
-    found = []
-    for part in parts:
-        part = part.strip()
-        while enclosed(part):
-            part = part[1:-1].strip()
-        found.append(part)
-    return found
 
 
 def triggers_of(doc: Mapping) -> list[str]:
@@ -987,12 +904,13 @@ def check_workflow_run(path: Path, jobs: Mapping) -> None:
                     f"workflow_run workflow checks out nothing: the run it pushes from is data, "
                     f"and no code of it runs where the job's credentials are",
                 )
-        cond = job.get("if")
         line = job.lines.get("if", job_line)
-        text = " ".join(cond.split()) if isinstance(cond, str) else ""
-        if expression := EXPRESSION.fullmatch(text):
-            text = expression.group(1).strip()
-        if len(operands(text, "||")) > 1:
+        try:
+            conjuncts = top_level_conjuncts(job.get("if"))
+        except ConditionError as error:
+            problem(path, line, f"job '{name}' runs on workflow_run, but its if: has {error}")
+            continue
+        if conjuncts is None:
             problem(
                 path, line,
                 f"job '{name}' runs on workflow_run, but its if: joins terms with || at its top "
@@ -1000,7 +918,6 @@ def check_workflow_run(path: Path, jobs: Mapping) -> None:
             )
             continue
         must = f"job '{name}' runs on workflow_run, so its if: must hold"
-        conjuncts = operands(text, "&&")
         for term, why in WORKFLOW_RUN_TERMS:
             if term not in conjuncts:
                 problem(path, line, f"{must} '{term}' as a conjunct of its top level: {why}")
@@ -1027,7 +944,6 @@ for path in WORKFLOWS:
         if not isinstance(job, Mapping):
             continue
         if not isinstance(job.get("steps"), list):
-            check_call(path, str(name), job, jobs.lines.get(name, 1))
             continue
         check_job(path, str(name), job, jobs.lines.get(name, 1), job["steps"], doc)
 

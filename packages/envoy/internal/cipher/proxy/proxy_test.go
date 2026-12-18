@@ -16,6 +16,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -28,6 +29,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -39,8 +41,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -931,6 +935,137 @@ func TestEachCallToABoundHostLogsOneLine(t *testing.T) {
 	}
 }
 
+// TestACarriedCallWhoseAnswerIsCutLogsItsOneLine: a call the proxy carried writes its one call
+// line however the copy of its answer to the command ended. When that copy fails after the
+// service has answered - the command went away, the service broke off its answer, or the watcher
+// ended the call because its grant stopped carrying it - ReverseProxy aborts the handler, and the
+// line still comes, marked aborted, with the status the service answered, so whoever counts the
+// lines counts the call. The control is a call whose answer was copied whole: its whole line,
+// masked only in its time and its answer id, is the one below, and names nothing aborted.
+func TestACarriedCallWhoseAnswerIsCutLogsItsOneLine(t *testing.T) {
+	const partial = "partial"
+	served := airlockAnswers("served", "HTTP_200")
+	// cutRig is a rig on the fake clock, whose watcher reads the grant only when a row ticks it,
+	// and whose answers are counted on a registry of its own: an answer is counted after its
+	// handler has returned, which is after the call's line is written, so the count is the row's
+	// wait for the call to be over. Its stand-in service answers the first bytes of a body of
+	// 100 and flushes them; then it ends its answer with end, which has the request.
+	cutRig := func(t *testing.T, end func(*http.Request)) (*rig, *metrics.Registry) {
+		registry := metrics.New()
+		r := newRig(t, Options{Clock: fakeClock(), Answers: answer.NewAnswers(registry)})
+		r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, partial)
+			_ = http.NewResponseController(w).Flush()
+			end(request)
+			return true
+		})
+		return r, registry
+	}
+	// untilCancelled is an end that waits for the proxy to cancel the service's call.
+	untilCancelled := func(request *http.Request) { <-request.Context().Done() }
+	// call sends the row's call under ctx and reads the bytes the service flushed.
+	call := func(t *testing.T, r *rig, ctx context.Context) *http.Response {
+		t.Helper()
+		request, err := newRequest(ctx, http.MethodGet, "https://"+boundHost+"/v1/things", "", "Authorization", "Bearer "+workerPlaceholder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := r.client(workerPlaceholder).Do(request)
+		if err != nil {
+			t.Fatalf("the call through the proxy: %v", err)
+		}
+		t.Cleanup(func() { reply.Body.Close() })
+		got := make([]byte, len(partial))
+		if _, err := io.ReadFull(reply.Body, got); err != nil || string(got) != partial {
+			t.Fatalf("the answer's first bytes are %q (%v); want the service's %q", got, err, partial)
+		}
+		return reply
+	}
+	for _, row := range []struct {
+		name string
+		// cut sends the row's call, ends the copy of its answer before the answer's end, and
+		// answers the rig, its registry and the answer the command was sent.
+		cut func(t *testing.T) (*rig, *metrics.Registry, *http.Response)
+		// cuts is how many lines of the watcher's cut the row writes (cutMessage).
+		cuts int
+	}{
+		{name: "the command leaves while the answer streams", cut: func(t *testing.T) (*rig, *metrics.Registry, *http.Response) {
+			r, registry := cutRig(t, untilCancelled)
+			ctx, leave := context.WithCancel(testwait.Context(t))
+			defer leave()
+			reply := call(t, r, ctx)
+			leave()
+			return r, registry, reply
+		}},
+		{name: "the service breaks off its answer", cut: func(t *testing.T) (*rig, *metrics.Registry, *http.Response) {
+			r, registry := cutRig(t, func(*http.Request) { panic(http.ErrAbortHandler) })
+			reply := call(t, r, testwait.Context(t))
+			if _, err := io.Copy(io.Discard, reply.Body); err == nil {
+				t.Fatal("the answer the service broke off reached its end without a read error")
+			}
+			return r, registry, reply
+		}},
+		{name: "the watcher ends the call once its grant stops carrying it", cuts: 1, cut: func(t *testing.T) (*rig, *metrics.Registry, *http.Response) {
+			r, registry := cutRig(t, untilCancelled)
+			reply := call(t, r, testwait.Context(t))
+			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+			r.watchTick(t)
+			if err := streamEnd(t, "the answer to end once the watcher read its ended grant", reply.Body); err == nil {
+				t.Fatal("the answer reached its end after the watcher read its ended grant; want it cut by the proxy")
+			}
+			return r, registry, reply
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, registry, reply := row.cut(t)
+			// The row's CONNECT and its call.
+			answersCountedReach(t, registry, served, 2)
+			id := reply.Header.Get(answer.Header)
+			lines := linesNaming(r.logs.calls(), id)
+			if len(lines) != 1 {
+				t.Fatalf("the cut call wrote %d call lines naming its answer id %s; want one (every call line: %v)", len(lines), id, r.logs.calls())
+			}
+			for field, want := range map[string]any{
+				"aborted": true, "allowed": true, "status": int64(http.StatusOK), "upstream_status": int64(http.StatusOK),
+				"secret": workerName, "method": http.MethodGet, "path": "/v1/things",
+			} {
+				if got := lines[0].fields[field]; got != want {
+					t.Errorf("the cut call's %s = %v; want %v (whole line: %v)", field, got, want, lines[0].fields)
+				}
+			}
+			if cuts := r.logs.cuts(); len(cuts) != row.cuts {
+				t.Errorf("the row wrote %d lines of the watcher's cut; want %d: %v", len(cuts), row.cuts, cuts)
+			}
+		})
+	}
+
+	t.Run("control: an answer copied whole writes its whole line and names nothing aborted", func(t *testing.T) {
+		registry := metrics.New()
+		r := newRig(t, Options{Clock: fakeClock(), Answers: answer.NewAnswers(registry)})
+		reply, _ := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
+		answersCountedReach(t, registry, served, 2)
+		var written []string
+		for line := range strings.Lines(r.logs.written.String()) {
+			if strings.Contains(line, `"message":"`+callMessage+`"`) {
+				written = append(written, strings.TrimSuffix(line, "\n"))
+			}
+		}
+		if len(written) != 1 {
+			t.Fatalf("the call wrote %d call lines; want one: %q", len(written), written)
+		}
+		// The time is the moment the line was written, and the answer id is new for each answer.
+		line := regexp.MustCompile(`^\{"time":"[^"]*",`).ReplaceAllString(written[0], `{"time":"<time>",`)
+		line = strings.Replace(line, `"answer_id":"`+reply.Header.Get(answer.Header)+`"`, `"answer_id":"<answer id>"`, 1)
+		const want = `{"time":"<time>","severity":"INFO","message":"airlock proxy: a call to a bound host","answer_id":"<answer id>",` +
+			`"enrollment":"enrollment-00000000","grant":"grant-00000000","secret":"WORKER_TOKEN","issue":"INFRA-1352",` +
+			`"host":"example.com","method":"GET","path":"/v1/things","status":200,"allowed":true,"way":"swap","upstream_status":200}`
+		if line != want {
+			t.Errorf("the call wrote the line\n%s\nwant\n%s", line, want)
+		}
+	})
+}
+
 // TestOneRequestIsHandledForOneNameOfTheGrant: two secrets of one grant can be bound to one host,
 // and the decision is over one secret, so the request is handled for the secret it carries a
 // placeholder of - and for the first candidate when it carries none, which is still decided and
@@ -1776,6 +1911,43 @@ func TestATunnelToAServiceThatNeverClosesIsGoneWithinTheIdleLimit(t *testing.T) 
 	// of file, or the reset of a connection closed with bytes still unread.
 	if _, err := io.Copy(io.Discard, upstream); errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatal("the service's own connection was still open after the tunnel ended; want it closed with both ends")
+	}
+}
+
+// TestTheIdleLimitKeepsATunnelTheCommandOnlyReads: a stream the command only reads - a download,
+// a service's events - crosses the command's side of the tunnel as the proxy's writes alone, so
+// those writes are what keep that side's window open. A tunnel whose bytes all go to the command
+// is not ended while they keep coming.
+func TestTheIdleLimitKeepsATunnelTheCommandOnlyReads(t *testing.T) {
+	const idle = 400 * time.Millisecond
+	const sinkHost = "sink.example.net"
+	fake := fakeClock()
+	r := newRig(t, Options{Idle: idle, Clock: fake})
+	sink, accepted := startSink(t)
+	r.addresses[sinkHost] = []netip.Addr{netip.MustParseAddr("93.184.216.41")}
+	r.dialTo[net.JoinHostPort(sinkHost, "443")] = sink
+
+	answer, conn, reader := r.connectRaw(net.JoinHostPort(sinkHost, "443"), basic(workerPlaceholder))
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT %s = %d; want 200", sinkHost, answer.StatusCode)
+	}
+	upstream := testwait.Receive(t, "the service's end of the tunnel", accepted)
+	fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
+	// Three times the idle limit, a byte from the service every half of it and none from the
+	// command: a limit that ends the tunnel here is one whose clock the proxy's write to the
+	// command did not push out.
+	for range 6 {
+		if _, err := upstream.Write([]byte("x")); err != nil {
+			t.Fatalf("the tunnel the command only reads was closed while bytes were coming: the service's write: %v", err)
+		}
+		conn.SetReadDeadline(readDeadline(t))
+		if _, err := reader.ReadByte(); err != nil {
+			t.Fatalf("the tunnel the command only reads was closed while bytes were coming: %v", err)
+		}
+		// The byte has crossed both wrappers by now - the command read it through them - so
+		// the service's side has pushed its clock out with its read and the command's side
+		// with its write, and half a window costs them nothing.
+		fake.Advance(idle / 2)
 	}
 }
 

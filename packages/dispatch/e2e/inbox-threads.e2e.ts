@@ -1,7 +1,11 @@
-import { setLiveSessions } from "./agents";
+/** @stack real the drawer's own bar is read after a navigation cancels the first agents read, which
+ *  a recording answers with the cancelled entry */
+import { openAgents, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
+import { openFilterPanel } from "./filters";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, seedTwelve, THREAD_SESSION } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -25,23 +29,23 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The Inbox page, narrowed to its Reply rows: the list the drawer must not touch.
-    await page.goto("/?type=reply");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
+    // The Inbox page, narrowed to its Comment and Message rows - the two comment threads and the
+    // message thread: the list the drawer must not touch.
+    await page.goto("/?type=comment,message");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
     // The drawer is offered on every page but the Inbox itself, so the reader opens it with `i`
     // from a page of its own.
-    await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
-    await page.locator("body").focus();
+    await openAgents(page);
     await page.keyboard.press("i");
     const drawer = page.getByTestId("inbox-drawer");
     await expect(drawer).toBeVisible();
     const drawerRows = drawer.locator("[data-inbox-row]");
     await expect(drawerRows).toHaveCount(12);
 
-    await drawer.locator("[data-inbox-filter]").click();
-    await drawer.getByRole("button", { name: "Filter by type" }).click();
+    // The drawer's row has one filter trigger, and the panel it opens is portalled to the body.
+    await openFilterPanel(page, drawer);
+    await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" });
     await options.getByRole("option", { name: /^Agent message, / }).click();
     await expect(drawerRows).toHaveCount(3);
@@ -51,9 +55,11 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     await page.keyboard.press("Escape");
     await drawer.getByRole("button", { name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
-    await page.goto("/?type=reply");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
-    await expect(page.locator('[data-inbox-filter-token="type:agent"]')).toHaveCount(0);
+    await page.goto("/?type=comment,message");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    await expect(
+      page.getByRole("button", { name: "Remove Type: Agent message filter" })
+    ).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -109,6 +115,9 @@ async function clampedParts(turn: Locator): Promise<string[]> {
 }
 
 // It is no stubbed row either: it carries `@phone`, and the `iphone` project runs none.
+// SLOW(>=2s): it seeds an issue and a thread with a forty-line reply, signs in, loads the Inbox and
+// then the Agents page with the Inbox drawer open, reads the whole reply in each and walks every
+// element of it for a clamp.
 test("a long reply shows whole in the reading pane and on a card @phone", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -125,9 +134,8 @@ test("a long reply shows whole in the reading pane and on a card @phone", async 
     await selectRow(page, replyRowId(thread));
     await expectWholeReply(inboxPane(page).locator("[data-inbox-thread-body]"));
 
-    await page.goto("/agents");
-    await page.locator("body").focus();
-    await page.keyboard.press("i");
+    await openAgents(page);
+    await pressOnceTheShellListens(page, "i");
     const drawer = page.getByRole("dialog", { name: "Inbox" });
     await expect(drawer).toBeVisible();
     await expectWholeReply(

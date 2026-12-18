@@ -1,0 +1,5 @@
+{
+  "code": "NO_ROUTE",
+  "error": "no route for GET /api/v2/issues/ACME-1/row",
+  "hint": "GET /api/v2 lists every route"
+}

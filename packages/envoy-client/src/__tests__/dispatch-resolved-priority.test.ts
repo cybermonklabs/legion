@@ -113,6 +113,8 @@ function issueBody(key: string) {
     open_asks: [],
     repo: null,
     resolved_repo: null,
+    // A Dispatch older than the walk is older than due dates too, and answers no `due_date`.
+    ...(issue?.resolved_priority === undefined ? {} : { due_date: null }),
     last_seq: 0,
     advances: [],
     advances_revision: 0,

@@ -20,6 +20,7 @@ import (
 // connection event that woke it before the connection was connected: about 5 over the outage and
 // nats.go's reconnect wait of up to 1.1 s, where a 10 ms poll would pass some 300 times.
 func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
+	t.Parallel()
 	const outage = 2 * time.Second
 	server, url := testnats.Start(t)
 	client, err := Connect([]string{url})
@@ -75,6 +76,7 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 // ends. A publish waiting for the reconnect still returns once the connection is connected: its
 // wait reads the connection's own status again every reconnectRecheck, with the event still queued.
 func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.T) {
+	t.Parallel()
 	server, url := testnats.Start(t)
 	client, err := Connect([]string{url})
 	if err != nil {
@@ -94,9 +96,12 @@ func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.
 	t.Cleanup(func() { close(release) })
 
 	server.Stop(t)
-	testwait.Until(t, "the client to read its connection lost once its server stopped (the last read is whether it still read connected)", func() (bool, bool) {
-		connected := client.Connected()
-		return connected, !connected
+	// The client's connected flag is moved by the connection's own callbacks (noteConnection), and
+	// this row holds the disconnect's, so the outage is read from the connection itself: the flag
+	// reads connected until the held callback runs, which is this row's point.
+	testwait.Until(t, "the connection to read its outage once its server stopped (the last read is its status)", func() (nats.Status, bool) {
+		status := conn.Status()
+		return status, status != nats.CONNECTED
 	})
 	reconnected := conn.StatusChanged(nats.CONNECTED)
 	published := make(chan error, 1)

@@ -1,12 +1,14 @@
-// Package cputest reads CPU time, the measure every growth test in this module times a call by. A
+// Package cputest reads CPU time, for the tests in this module that time a call. A
 // call's wall time counts every moment the scheduler leaves the process off a core, so a loaded
 // machine stretches it on either side of a comparison without the call doing more work; CPU time
 // leaves that out. It is not immune to load: a busy machine still slows the process's own CPU time
 // through shared caches and clock frequency, so a comparison still samples each side more than
-// once. pmdoc's linear-time tests, the api's save ladders, the api's bounds on the judgment of the
-// form of The Spec and specgraph's linear-time rows time calls this way, so it lives here once; it
-// is an ordinary package rather than a _test.go file because Go cannot share test-only code across
-// packages (see internal/stacktest's identical reasoning).
+// once. pmdoc's one timed growth row, the api's save ladders, the api's bounds on the judgment of
+// the form of The Spec, specgraph's linear-time rows and the docs package's chained-clients row
+// time calls this way, and the docs row times them with the garbage collector stopped
+// (TimedWithoutCollections), so both live here once; it is an ordinary package rather than a
+// _test.go file because Go cannot share test-only code across packages (see internal/stacktest's
+// identical reasoning).
 //
 // It reads two clocks. Process is the whole process's, every goroutine's and the garbage
 // collector's. OnThread is the clock of the one OS thread a call runs on, which counts that call's
@@ -16,29 +18,15 @@ package cputest
 import (
 	"fmt"
 	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"sync"
-	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
-// Process is this process's total CPU time, user and system, since it started
-// (getrusage(RUSAGE_SELF)). It counts every goroutine, so a test that times one call by it runs
-// no other measured work beside that call: such a test does not call t.Parallel, and go test
-// starts a run's parallel tests only once every serial test of that run has ended, so none of them
-// runs beside it.
-func Process() time.Duration {
-	var usage syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
-		panic(fmt.Sprintf("getrusage(RUSAGE_SELF): %v", err))
-	}
-	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
-}
-
 // OnThread runs op with the calling goroutine locked to its OS thread and returns the CPU time,
-// user and system, that thread spent while op ran (clock_gettime(CLOCK_THREAD_CPUTIME_ID)). It
-// counts op's own goroutine alone. Every other goroutine runs on other threads and is left out:
+// user and system, that thread spent while op ran (thread). It counts op's own goroutine alone.
+// Every other goroutine runs on other threads and is left out:
 // the garbage collector's mark workers, which mark the whole process's heap whenever a collection
 // falls due during op, and whatever other work the process runs. The collector work the runtime
 // does on op's own goroutine stays in: the mark assists its allocation is charged, the sweeping
@@ -52,16 +40,6 @@ func OnThread(op func()) time.Duration {
 	start := thread()
 	op()
 	return thread() - start
-}
-
-// thread is the CPU time of the OS thread the calling goroutine runs on; a caller that reads it
-// twice and subtracts holds the goroutine on that thread between the readings (OnThread).
-func thread() time.Duration {
-	var now unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &now); err != nil {
-		panic(fmt.Sprintf("clock_gettime(CLOCK_THREAD_CPUTIME_ID): %v", err))
-	}
-	return time.Duration(now.Nano())
 }
 
 // resolution and threadResolution are the smallest steps Process and the thread clock move in on
@@ -197,4 +175,47 @@ func Growth(samples, scale int, small, large func() (run func())) (growth float6
 // run of a window is run itself.
 func Again(run func()) func() func() {
 	return func() func() { return run }
+}
+
+// TimedWithoutCollections is the CPU time this process spends running work (Process after less
+// Process before), with the garbage collector settled before work starts and stopped while it
+// runs, so the time is work's own.
+//
+// A collection inside the window adds CPU time that depends on when it lands rather than on work.
+// Whether one lands depends on the heap goal the untimed setup and the tests before it leave
+// behind, and how long it runs depends on everything the process holds, not on work: its mark
+// workers run on every processor work leaves idle, and Process counts them. Stopping the collector
+// hides nothing a growth test asks about: work that grows faster than its input does so on its own
+// goroutines, inside the window, and allocation that grows faster still pays inside the window
+// for the fresh memory it touches.
+//
+// limit is the most memory, in bytes, the runtime may hold while the collector is stopped, unless
+// the process already runs under a lower memory limit, which is kept. Work that allocates without
+// bound is then collected rather than killing the process, and its window comes back with an
+// error naming its collections, since their time is in its reading. The collector's settings are
+// restored when work returns.
+//
+// It reports through no *testing.T, so a caller may run it on a goroutine that outlives its test
+// (testing panics the whole binary on a Fail from such a goroutine) and report the error on the
+// test's own.
+func TimedWithoutCollections(limit int64, work func()) (time.Duration, error) {
+	runtime.GC()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	limit = min(debug.SetMemoryLimit(-1), limit)
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
+	cycles := gcCycles()
+	before := Process()
+	work()
+	took := Process() - before
+	if collected := gcCycles() - cycles; collected != 0 {
+		return took, fmt.Errorf("%d collections ran inside a timed window, which grew the memory the runtime holds to the %d MiB limit; their CPU time is in its %s", collected, limit>>20, took.Round(time.Millisecond))
+	}
+	return took, nil
+}
+
+// gcCycles is how many collections this process has completed.
+func gcCycles() uint64 {
+	sample := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(sample)
+	return sample[0].Value.Uint64()
 }

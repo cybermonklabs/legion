@@ -13,12 +13,15 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // editNoticeRow is a document's pending edit notice as document_edit_notices holds it, with the
@@ -479,13 +482,8 @@ func TestEditNoticeSweepSendsADueNotice(t *testing.T) {
 	if _, open := readEditNotice(t, service, artifactID); open {
 		t.Fatal("the sent notice's row is still there")
 	}
-	select {
-	case event := <-published:
-		if event.Type != "artifact.human_edited" {
-			t.Fatalf("published %q, want artifact.human_edited", event.Type)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the sent notice was never published")
+	if event := testwait.Receive(t, "the sent notice to be published", published); event.Type != "artifact.human_edited" {
+		t.Fatalf("published %q, want artifact.human_edited", event.Type)
 	}
 }
 
@@ -508,6 +506,8 @@ func TestEditNoticeSweepOwnsAProjectDocumentsNoticeByTheDocument(t *testing.T) {
 // writer holding the document owner's lock can do - is not the notice it read, so the claim's
 // callback refuses it, and the event append the server already ran in the same batch rolls back
 // with it: no event, nothing published, the moved notice left as it stands, no failure reported.
+// Nothing published is read from the order the broker hands a subscriber its events in: a marker
+// the test publishes once the sweep has returned arrives after every event the sweep published.
 func TestEditNoticeSweepSendsNothingForANoticeMovedBehindItsClaim(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -547,10 +547,14 @@ func TestEditNoticeSweepSendsNothingForANoticeMovedBehindItsClaim(t *testing.T) 
 	if from != 1 || to != 3 {
 		t.Fatalf("notice = %d..%d, want the moved 1..3 left as it stands", from, to)
 	}
-	select {
-	case event := <-published:
+	// The sweep publishes synchronously (events.Stream.Publish delivers before returning), so any
+	// event it published is already buffered. The marker also catches a publish whose delivery is
+	// delayed while holding the fan-out lock: that earlier publish still reaches this
+	// subscription before the marker.
+	marker := model.Event{Type: "test.edit-notice-sweep-returned"}
+	service.events.Publish(marker)
+	if event := testwait.Receive(t, "the marker published once the sweep returned", published); event.Type != marker.Type {
 		t.Fatalf("published %s for a notice the sweep did not claim", event.Type)
-	case <-time.After(200 * time.Millisecond):
 	}
 }
 
@@ -667,7 +671,7 @@ func TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			for range 3 {
-				sent, err := service.sendDueEditNotices(store.WithTransactionTracking(context.Background()))
+				sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background()))
 				if err != nil {
 					t.Errorf("sweep: %v", err)
 				}
@@ -721,7 +725,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 		}
 		held = true
 		go func() {
-			sent, err := service.sendDueEditNotices(store.WithTransactionTracking(context.Background()))
+			sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background()))
 			swept <- sweepResult{sent, err}
 		}()
 		deadline := time.Now().Add(10 * time.Second)
@@ -764,7 +768,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("no notice went once the quiet time passed")
 		}
-		if _, err := service.sendDueEditNotices(store.WithTransactionTracking(context.Background())); err != nil {
+		if _, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background())); err != nil {
 			t.Fatalf("sweep after the quiet time: %v", err)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -838,31 +842,44 @@ func TestEditNoticeSweepSkipsDeletedArtifact(t *testing.T) {
 	}
 }
 
-// answerDecision answers the harness's ask as the answer route does: the row first, then the
-// block's server-owned attributes, written as the person who answered.
+// answerDecision answers the harness's ask as the answer route does, as the person who answered.
 func answerDecision(t *testing.T, service *Service, artifactID, askID string, person model.Actor) {
 	t.Helper()
 	answeredAt := time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC)
-	answerJSON, err := json.Marshal(model.AskAnswer{User: person.ID, Selected: []string{"REST"}, At: answeredAt})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(), `update asks set state = 'answered', answer = $2 where id = $1`, askID, answerJSON); err != nil {
-		t.Fatalf("answer the indexed ask: %v", err)
-	}
-	if err := joinedSetBlockAttributes(service, artifactID, "decision", map[string]any{
-		"state": "answered", "answered_by": person.ID, "answered_at": answeredAt.Format(time.RFC3339Nano), "selected": []string{"REST"},
-	}, person); err != nil {
-		t.Fatalf("write the answered block's attributes: %v", err)
+	change := asks.Answered(model.AskAnswer{User: person.ID, Selected: []string{"REST"}, At: answeredAt})
+	change.Who, change.At = person, answeredAt
+	settleAskAs(t, service, artifactID, "decision", askID, person, change)
+}
+
+// settleAskAs writes change on askID, the ask of the block blockID on artifactID, as the answer
+// and resolve routes write theirs, in one transaction, as person: on the ask's node and its row
+// (asks.Settle), then into the ask's block (KeepAskBlockInStep) - while another build serves the
+// attributes that build's pages read, and on a fleet of one build the ones a version keeps - so
+// the document's next settlement writes the one version the answer or resolve writes (R3).
+func settleAskAs(t *testing.T, service *Service, artifactID, blockID, askID string, person model.Actor, change asks.Change) {
+	t.Helper()
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		tx, _ := txFromContext(ctx)
+		ask, err := asks.Settle(ctx, tx, askID, change)
+		if err != nil {
+			return err
+		}
+		ask.BlockID, ask.BlockArtifactID = &blockID, &artifactID
+		return service.KeepAskBlockInStep(ctx, ask, person)
+	}); err != nil {
+		t.Fatalf("settle the ask of block %s: %v", blockID, err)
 	}
 }
 
 // A person's answer to an ask block changes only the block's server state, and its own event
 // (ask.answered) already reaches the spec's writers: the version it leaves sends no edit notice,
-// and the window it opened goes.
+// and the window it opened goes. An answer writes one version, which changes only the
+// server-owned attributes of the ask's block (R3); while another build serves (serveTwoBuilds)
+// that block carries the answer's words for that build's pages too.
 func TestEditNoticeAnAnswerAloneSendsNone(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, _ := blockAskHarness(t)
+	serveTwoBuilds(t, service.store)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	answerDecision(t, service, artifactID, askID, alice)
 	settle()
@@ -881,21 +898,16 @@ func TestEditNoticeAnAnswerAloneSendsNone(t *testing.T) {
 	}
 }
 
-// A person's resolve of an ask block changes only its server state too, and sends no notice.
+// A person's resolve of an ask block changes only its server state too, and sends no notice. As
+// an answer's, its one version changes only the server-owned attributes of the ask's block (R3).
 func TestEditNoticeAResolveAloneSendsNone(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, _ := blockAskHarness(t)
+	serveTwoBuilds(t, service.store)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
-	resolution, err := json.Marshal(model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: alice, At: time.Now().UTC()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(), `update asks set state = 'resolved', resolution = $2 where id = $1`, askID, resolution); err != nil {
-		t.Fatalf("resolve the indexed ask: %v", err)
-	}
-	if err := joinedSetBlockAttributes(service, artifactID, "decision", map[string]any{"state": "resolved"}, alice); err != nil {
-		t.Fatalf("resolve the block: %v", err)
-	}
+	change := asks.Resolved(model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: alice, At: time.Now().UTC()})
+	change.Who, change.At = alice, time.Now().UTC()
+	settleAskAs(t, service, artifactID, "decision", askID, alice, change)
 	settle()
 	if _, open := readEditNotice(t, service, artifactID); !open {
 		t.Fatal("the resolve's version opened no window; this test needs one to show the sweep drops it")

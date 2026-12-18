@@ -2,10 +2,9 @@
 
 // The runtime a live proof uses when it needs a real Oh My Pi pane and the host has no tmux. A
 // Legion pod on a worker image from before dispatch://INFRA-3257 carries no tmux and may not have
-// one added for a test (a tool the worker image lacks is an image change,
-// skill://legion-worker/references/tools.md), and LINUX's worker-lean image, which copies the
-// worker image's /usr/local/bin and not its /usr/bin, carries none either. So
-// provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
+// one added for a test (a tool the worker image lacks is an image change), and LINUX's worker-lean
+// image, which copies the worker image's /usr/local/bin and not its /usr/bin, carries none either.
+// So provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
 // starts each worker as a child process group of the test process instead of as a pane on the
 // daemon's private tmux server, wherever it runs.
 //
@@ -25,8 +24,9 @@
 //
 //   - There is no tmux, so there is no window, no pane id and no server-wide environment table.
 //     The locator still says `tmux`, because `runtime.Locator.Validate` admits two runtime words,
-//     and a local process is neither a pod nor nothing. Its window is the claim's issue and its
-//     pane `%<pid>`, so `Locator.Label` still reads as a place. The incarnation is
+//     and a local process is neither a pod nor nothing. Its window is the claim's issue, or
+//     `controller` for the daemon's own controller, which works on no issue (launch), and its pane
+//     `%<pid>`, so `Locator.Label` still reads as a place. The incarnation is
 //     the tmux runtime's own `<pid>:<start ticks>`, read from /proc, so a reissued pid is told from
 //     the process the locator recorded exactly as it is there.
 //   - The inner Oh My Pi command is an argv rather than a shell fragment. It names the claim's
@@ -34,7 +34,7 @@
 //     runtime.WriteSystemPrompt under the claim's name, and that path as the one `--append-system-prompt` value.
 //   - No GitHub credential is minted and no `gh` bundle is written: the pane of this proof pushes
 //     nothing, so its spec carries no repository and PaneInputs names no owners directory, which
-//     is the same pane a runtime with no GitHubCredential function opens.
+//     is the same pane a runtime with no GitHubBundles source opens.
 //   - ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no
 //     repository on its host; this runtime makes the claim's working directory itself.
 //   - PodDrift, ReplacePod and CleanupTree hold nothing per place or per tree, so each answers
@@ -68,12 +68,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // localStopGrace is how long a stop waits for a child to end after the shutdown frame and then
@@ -95,6 +97,17 @@ type localPane struct {
 	pid     int
 	log     string
 	done    chan struct{}
+}
+
+// running is whether the pane's process group's leader still runs: its Wait goroutine has not
+// closed done.
+func (p *localPane) running() bool {
+	select {
+	case <-p.done:
+		return false
+	default:
+		return true
+	}
 }
 
 // localRuntime is the runtime itself. Conns is the daemon's own connection directory, which the
@@ -141,6 +154,17 @@ type localRuntime struct {
 	// paneLogs is the directory each worker's stdout and stderr is written under, one file per
 	// launch, kept for the run's evidence.
 	paneLogs string
+	// secretFiles answers the files one launch writes under runtime.SecretsDir and names to its
+	// pane beside the boot token's, which every launch writes and hands the shim (bootTokenFile,
+	// agentCommand); nil writes the boot token's alone. The rig writes every other secret of the
+	// spec (rigSecretFiles).
+	secretFiles func(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile
+	// stateHome answers the state home every pane of one claim keeps, nil for none. A launch then
+	// makes it, tells its pane it as XDG_STATE_HOME, and ends what the pane's generation left
+	// under it once the pane's process group has ended (endRoleProcesses). The rig keeps one for
+	// each claim (rigRoleStateHome).
+	stateHome    func(stateDir string, token claim.Token) string
+	workspaceDir func(issue string) string
 
 	mu      sync.Mutex
 	panes   map[claim.Token]*localPane
@@ -186,7 +210,7 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 // what else its daemon needs to the overrides this answers.
 func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source,
+		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 			r.conns, r.stream = listener, address
 			return rt, nil
@@ -296,13 +320,21 @@ func (r *localRuntime) killEverything() {
 	}
 }
 
+// startedPanes is a copy of every launch this runtime made, oldest first, taken under its lock:
+// each the pane it started, with the spec it was started from (its generation and boot token
+// among it).
+func (r *localRuntime) startedPanes() []*localPane {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.started)
+}
+
 // Launches is every spec this runtime was asked to start, in order, so a step can read which
 // session a relaunch opened and what it was started from.
 func (r *localRuntime) Launches() []runtime.SpawnSpec {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	specs := make([]runtime.SpawnSpec, 0, len(r.started))
-	for _, pane := range r.started {
+	panes := r.startedPanes()
+	specs := make([]runtime.SpawnSpec, 0, len(panes))
+	for _, pane := range panes {
 		specs = append(specs, pane.spec)
 	}
 	return specs
@@ -317,6 +349,27 @@ func (r *localRuntime) LaunchesOf(token claim.Token) []runtime.SpawnSpec {
 		}
 	}
 	return specs
+}
+
+// current is token's latest launch, and nil before its first.
+func (r *localRuntime) current(token claim.Token) *localPane {
+	for _, pane := range slices.Backward(r.startedPanes()) {
+		if pane.spec.Claim == token {
+			return pane
+		}
+	}
+	return nil
+}
+
+// bootTokenOf is the claim and generation the launch that minted token was started for: what
+// the relay names a connection by, since a boot token is a secret and is never printed.
+func (r *localRuntime) bootTokenOf(token string) (claim.Token, uint64, bool) {
+	for _, spec := range r.Launches() {
+		if spec.BootToken == token {
+			return spec.Claim, spec.Generation, true
+		}
+	}
+	return "", 0, false
 }
 
 func (r *localRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -342,9 +395,10 @@ func (r *localRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec r
 	return r.launch(ctx, spec)
 }
 
-// launch starts one worker: its working directory and boot-token file written, then its child in
-// a process group of its own (agentCommand). A claim whose process still runs is refused, one
-// claim and one process, as the tmux runtime refuses it.
+// launch starts one worker: its working directory and secret files written (the boot token's
+// alone unless secretFiles names more), then its child in a process group of its own
+// (agentCommand). A claim whose process still runs is refused, one claim and one process, as the
+// tmux runtime refuses it.
 func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := runtime.ValidateSpawnSpec(spec, nil); err != nil {
 		return runtime.Locator{}, err
@@ -362,23 +416,30 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	seq := r.seq
 	r.mu.Unlock()
 
-	workDir := r.workDir(spec.Issue)
+	// The daemon's own controller works on no issue, so it runs in a window and a working
+	// directory of its own, named as the tmux runtime names them (its controllerWindow): a locator
+	// whose window is empty is one the store refuses to read back.
+	window, workDir := strings.ToLower(spec.Issue), r.workDir(spec.Issue)
+	if spec.Role == claim.RoleController {
+		window, workDir = "controller", filepath.Join(r.stateDir, "controller")
+	}
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: make its working directory: %w", spec.Claim, err)
 	}
-	bootToken := runtime.SecretFile{
-		Variable: "LEGION_BOOT_TOKEN",
-		Path:     runtime.SecretFilePath(r.stateDir, string(spec.Claim)),
-		Value:    spec.BootToken,
+	boot := bootTokenFile(r.stateDir, spec)
+	var others []runtime.SecretFile
+	if r.secretFiles != nil {
+		others = r.secretFiles(r.stateDir, spec)
 	}
-	if err := runtime.WriteSecretFiles(r.stateDir, []runtime.SecretFile{bootToken}); err != nil {
+	files := append([]runtime.SecretFile{boot}, others...)
+	if err := runtime.WriteSecretFiles(r.stateDir, files, paneuser.Modes{}); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -386,14 +447,26 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchTokenFile,
 		NATSURLs: r.natsURLs, RoleConfigFiles: r.overlays(spec.Claim),
-	}, []runtime.SecretFile{bootToken})
+	}, files)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 
-	argv, pairs, err := r.agentCommand(spec, bootToken, promptFile)
+	argv, pairs, err := r.agentCommand(spec, boot, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err
+	}
+	// With stateHome, each claim keeps a state home of its own, as the sandbox runtime gives each
+	// role one (roleStateHome), so its Oh My Pi runs a worker-daemon broker of its own;
+	// endRoleProcesses ends what the pane's generation left under it once the pane's process group
+	// has ended. XDG_STATE_HOME comes after every pair a pane is told, the XDG directories among
+	// them, so it is the one the pane reads.
+	var stateHome string
+	if r.stateHome != nil {
+		stateHome = r.stateHome(r.stateDir, spec.Claim)
+		if err := os.MkdirAll(stateHome, 0o700); err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: make its state home: %w", spec.Claim, err)
+		}
 	}
 	logPath := filepath.Join(r.paneLogs, fmt.Sprintf("%s.%d.log", spec.Claim, seq))
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -402,7 +475,10 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = workDir
-	cmd.Env = append(r.paneEnvironment(spec.Claim, variables, workDir), pairs...)
+	cmd.Env = append(r.paneEnvironment(spec.Claim, variables, spec.Issue), pairs...)
+	if stateHome != "" {
+		cmd.Env = append(cmd.Env, "XDG_STATE_HOME="+stateHome)
+	}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	// Its own process group: one signal ends the shim, Oh My Pi and whatever Oh My Pi started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -424,7 +500,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 			Runtime:     runtime.RuntimeTmux,
 			Claim:       spec.Claim,
 			Incarnation: strconv.Itoa(pid) + ":" + strconv.FormatUint(ticks, 10),
-			Tmux:        &runtime.TmuxLocator{Window: strings.ToLower(spec.Issue), Pane: "%" + strconv.Itoa(pid)},
+			Tmux:        &runtime.TmuxLocator{Window: window, Pane: "%" + strconv.Itoa(pid)},
 		},
 	}
 	r.mu.Lock()
@@ -433,12 +509,28 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	r.mu.Unlock()
 	go func() {
 		_ = cmd.Wait()
+		if stateHome != "" {
+			if ended := endRoleProcesses(stateHome, spec.Generation); len(ended) > 0 {
+				fmt.Fprintf(logFile, "rig: the process group ended; ended the %d processes of generation %d left under its state home %s, as the generation's namespace ends them: %v\n",
+					len(ended), spec.Generation, stateHome, ended)
+			}
+		}
 		logFile.Close()
 		close(pane.done)
 		r.report(runtime.Observation{Locator: pane.locator, Kind: runtime.Gone, At: time.Now(),
 			Detail: "the worker's process group ended; its log is " + logPath})
 	}()
 	return pane.locator, nil
+}
+
+// bootTokenFile is the file a launch writes the spec's boot token to and names to its pane as
+// LEGION_BOOT_TOKEN, under runtime.SecretsDir and named `<claim>`, as the tmux runtime names it.
+func bootTokenFile(stateDir string, spec runtime.SpawnSpec) runtime.SecretFile {
+	return runtime.SecretFile{
+		Variable: "LEGION_BOOT_TOKEN",
+		Path:     runtime.SecretFilePath(stateDir, string(spec.Claim)),
+		Value:    spec.BootToken,
+	}
 }
 
 // standInCommand is the placeholder process of a claim the proof stands in for (standsIn). It
@@ -498,26 +590,50 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 // workDir is the working directory of every pane of issue, which launch makes: the roles of one
 // issue share it, as they share the issue's jj workspace in a pod.
 func (r *localRuntime) workDir(issue string) string {
+	if r.workspaceDir != nil && issue != "" {
+		return r.workspaceDir(issue)
+	}
 	return filepath.Join(r.stateDir, "workspaces", issue)
+}
+
+// canonicalWorkspaces makes each issue's working directory the one Provision makes for it in
+// repository (workspace.Location). The legion tool takes no other LEGION_WORKSPACE as the issue's
+// working copy (taskDir in packages/pi-shared/src/handoff-record.ts), so a proof whose panes
+// complete their steps through it needs this.
+func (r *localRuntime) canonicalWorkspaces(repository string) {
+	r.t.Helper()
+	repo, err := ghrepo.Parse("the proof's repository", repository)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.workspaceDir = func(issue string) string {
+		located, err := workspace.Location(r.stateDir, repo, issue)
+		if err != nil {
+			panic(err)
+		}
+		return located.Dir
+	}
 }
 
 // paneEnvironment is the child's whole environment. It holds the variables a pane is told, and
 // the PATH a pane is told (the daemon's launcher directory first, as workerbin.Path puts it). It
 // holds the HOME and OMP_PROFILE that select the run's own Oh My Pi profile. Under tmux those
-// reach a pane from the daemon's own environment through the tmux server. It also holds TMPDIR,
-// what the proof gives its panes itself (environment) and what it gives token's pane alone
-// (claimEnvironment). Nothing of the test process's own environment rides through. This test runs
+// reach a pane from the daemon's own environment through the tmux server. TMPDIR is outside the
+// workspace so temporary files such as shell snapshots do not enter the pane's commits. The
+// proof also supplies environment for all panes and claimEnvironment for this pane alone.
+// Nothing of the test process's own environment rides through. This test runs
 // inside a Legion pod, whose environment names that pod's workspace, daemon and credentials. A
 // pane that inherited them would register with the wrong daemon.
-func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, workDir string) []string {
+func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, issue string) []string {
+	tmpDir := filepath.Join(r.stateDir, "tmp", issue)
 	env := []string{
 		"PATH=" + workerbin.Path(os.Getenv("PATH"), r.stateDir),
 		"HOME=" + r.home,
 		"OMP_PROFILE=" + r.profile,
-		"TMPDIR=" + filepath.Join(workDir, "tmp"),
+		"TMPDIR=" + tmpDir,
 		"LANG=C.UTF-8",
 	}
-	_ = os.MkdirAll(filepath.Join(workDir, "tmp"), 0o700)
+	_ = os.MkdirAll(tmpDir, 0o700)
 	env = append(env, r.environment...)
 	if r.claimEnvironment != nil {
 		env = append(env, r.claimEnvironment(token)...)
@@ -658,7 +774,11 @@ func (r *localRuntime) observation(loc runtime.Locator) runtime.Observation {
 }
 
 // Observe is the periodic sweep: every tracked process reported every interval, plus the Gone each
-// Wait goroutine reports the moment its child ends.
+// Wait goroutine reports the moment its child ends. The channel it returns closes when ctx ends,
+// as runtime.Runtime's Observe says: the daemon's stop waits for the goroutine that reads it
+// (supervision.stop), and a channel that never closed would run every stop out to its whole budget
+// (stopBudget). Reports go to the runtime's own buffer (obs), which outlives each call, so a daemon
+// the rig restarts reads what the stopped one left unread.
 func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	go func() {
 		ticker := time.NewTicker(localObserveInterval)
@@ -680,7 +800,23 @@ func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation,
 			}
 		}
 	}()
-	return r.obs, nil
+	out := make(chan runtime.Observation)
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case o := <-r.obs:
+				select {
+				case out <- o:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out, nil
 }
 
 // report puts one observation on the channel, dropping it when nothing is reading: an observation
@@ -735,8 +871,14 @@ func (r *localRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Kno
 
 // AdoptWorkingCopy is nothing to do: this proof's workers commit nothing, and their working
 // directory is no jj workspace.
-func (r *localRuntime) AdoptWorkingCopy(context.Context, runtime.Locator, runtime.GitIdentity) error {
+func (r *localRuntime) AdoptWorkingCopy(context.Context, runtime.Locator, runtime.GitIdentity, string) error {
 	return nil
+}
+
+// StartAtBranch is nothing to do, for the reason AdoptWorkingCopy is: this proof's working
+// directory is no jj workspace, and no next change of its issue is started.
+func (r *localRuntime) StartAtBranch(context.Context, runtime.Locator, runtime.StartAt) (runtime.StartedAt, error) {
+	return runtime.StartedAt{}, nil
 }
 
 // ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no

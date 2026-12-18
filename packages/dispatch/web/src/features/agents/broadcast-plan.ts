@@ -1,9 +1,13 @@
-import { DELIVERY_CAPABILITIES, MAX_BROADCAST_RECIPIENTS } from "@legion/contracts";
+import {
+  DELIVERY_CAPABILITIES,
+  MAX_BROADCAST_RECIPIENTS,
+} from "@legion/contracts/dispatch-api-constants";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
+import { ownWords } from "../threads/quote-reply";
 
 /** A session a broadcast would leave out, with its composer-facing reason named through
  *  `MODE_LABELS`. The server's stored diagnostic keeps the wire name. */
@@ -42,7 +46,7 @@ export interface BroadcastRequest {
   readonly session_ids: string[];
 }
 
-/** The agent list a plan is judged against, as `useAgents` answers it: the rows of its last
+/** The agent list a plan is judged against, as `useAgentRows` answers it: the rows of its last
  *  successful read, whether its latest read succeeded (`current`), and whether that read failed
  *  because Envoy is refilling the list (`refilling`). */
 export interface BroadcastRoster {
@@ -316,7 +320,8 @@ export function broadcastSendState(
         lines.length === 0
           ? null
           : lines.flatMap((line, index) => (index === 0 ? line : [" ", ...line])),
-      refusal: body.trim() === "" ? ["Type a message first."] : null,
+      // A quote (`> ` lines) is not the reader's own words.
+      refusal: ownWords(body).trim() === "" ? ["Type a message first."] : null,
       refusalOnNotice: false,
     };
   }

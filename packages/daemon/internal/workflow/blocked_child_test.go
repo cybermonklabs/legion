@@ -33,7 +33,7 @@ func seedMirror(t *testing.T, pool *pgxpool.Pool, key, status string, waits ...s
 func applyMirrored(t *testing.T, pool *pgxpool.Pool, engine *Engine, eventID string, fact intake.Fact) {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), "LEGION")
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", eventID, fact, mirror, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", eventID, fact, mirror, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -65,8 +65,8 @@ func seedTreeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 // clock: the tree the held children of these tests belong to.
 func seedHeldTree(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
 	seedGate(t, pool, gate)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
@@ -242,7 +242,7 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
-		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2})
+		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
@@ -305,7 +305,7 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
-				Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2})
+				Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
 			startUnblockedChildren(t, pool, engine)
 
 			if got := phaseOf(t, pool, "LEGION-208"); got != phase.Admitted {
@@ -333,8 +333,8 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 }
 
 // R2: the notice that reports the move out of admitted carries no role. The gate's opening is
-// the one move out of that phase (Table), and admitted is the architect's own (phase.RoleFor), so
-// a role on the notice would tell the architect that its own phase ended. noticeFor writes the
+// the one move out of that phase (Table), and admitted is the architect's own, which no step of
+// the task's line names, so a role on the notice would tell the architect that its own phase ended. noticeFor writes the
 // notice of a move out of admitted with no role.
 func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	t.Parallel()
@@ -348,7 +348,7 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
-		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2})
+		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-208"); got != phase.Planning {
@@ -379,8 +379,8 @@ func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U", LingerUntil: &until})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
 	seedAdmittedChild(t, pool, "LEGION-209")
 	seedAdmittedChild(t, pool, "LEGION-210")
 	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
@@ -388,7 +388,7 @@ func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	seedMirror(t, pool, "LEGION-300", "in_progress")
 	seedMirror(t, pool, "LEGION-301", "done")
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "timer", "linger:LEGION-208:4",
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "timer", "linger:LEGION-208:4",
 		intake.LingerExpired{Issue: "LEGION-208", Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the linger's expiry: %v", err)
 	}
@@ -448,7 +448,7 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	}
 
 	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
-		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2})
+		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
 	startUnblockedChildren(t, pool, engine)
 	for key, want := range map[string]struct {
 		at     phase.Phase

@@ -84,7 +84,6 @@ type spreadEvent struct {
 // reads it.
 type spreads map[ast.Node]bool
 
-// readSpreads reads every list's and every list item's spread from a document's lines.
 func readSpreads(root ast.Node, lines sourceLines) spreads {
 	events := newLineMachine(root, lines).run()
 	moveContainerExits(events)
@@ -103,9 +102,6 @@ const (
 	kindDefinition
 )
 
-// token is the kind of event this container's enter and exit are written as: a quote and a list
-// are the two the walks over the stream tell apart, and a typed block and a footnote definition
-// are containers of no kind of their own there.
 func (k containerKind) token() spreadToken {
 	switch k {
 	case kindQuote:
@@ -117,8 +113,6 @@ func (k containerKind) token() spreadToken {
 	}
 }
 
-// openContainer is one container the line machine holds open, with the state its continuation
-// reads and writes.
 type openContainer struct {
 	kind containerKind
 	node ast.Node
@@ -133,8 +127,6 @@ type openContainer struct {
 	indent int
 }
 
-// opening is a container the goldmark tree opens on a line: a quote, a typed block, a footnote
-// definition, a list with its first item, or a later item of a list already open.
 type opening struct {
 	kind containerKind
 	node ast.Node
@@ -183,7 +175,6 @@ type lineMachine struct {
 	// block's content starts, so that contentEnd stops at its prefix rather than walking back
 	// past the line (contentEnd).
 	typedLeft []bool
-	// lastStrip is, by line, the position the last prefix token of the line starts at, or -1.
 	lastStrip []int
 	// fenced is, by line, whether a typed block's opening or closing fence stands on it, whose
 	// line ending resolveFenceLineEndings types a lineEnding however blank the rest of the line
@@ -194,8 +185,6 @@ type lineMachine struct {
 	events []spreadEvent
 }
 
-// newLineMachine reads from the tree what the machine needs of it: where each container opens,
-// which lines a leaf block continues across, and which lines a flow construct holds.
 func newLineMachine(root ast.Node, lines sourceLines) *lineMachine {
 	machine := &lineMachine{
 		lines:        lines,
@@ -290,12 +279,10 @@ func newLineMachine(root ast.Node, lines sourceLines) *lineMachine {
 	return machine
 }
 
-// openAt records that the tree opens a container on line.
 func (m *lineMachine) openAt(line int, entry opening) {
 	m.openings[line] = append(m.openings[line], entry)
 }
 
-// lastLine is the last line of the source node's own lines reach.
 func (m *lineMachine) lastLine(node ast.Node) int {
 	segments := node.Lines()
 	if segments.Len() == 0 {
@@ -329,17 +316,12 @@ func (m *lineMachine) markFlow(node ast.Node) {
 	}
 }
 
-// eventInsert is events to put before the event at at, which writeInserts does once the whole
-// document is read.
 type eventInsert struct {
 	at     int
 	events []spreadEvent
 }
 
-// run reads the document line by line and writes the event stream.
 func (m *lineMachine) run() []spreadEvent {
-	// fenceDepth is how many containers stood around a fenced code block no fence closed that is
-	// still taking lines, or -1 where none is.
 	fenceDepth := -1
 	for line := range m.lines.starts {
 		if depth, ok := m.openFence[line]; ok {
@@ -380,8 +362,6 @@ func (m *lineMachine) run() []spreadEvent {
 	return m.events
 }
 
-// readLine writes one line's events and answers whether a fenced code block no fence closed still
-// takes the lines after it, as how many containers stood around it or -1.
 func (m *lineMachine) readLine(line, fenceDepth int) int {
 	cursor := m.cursorAt(line)
 	m.lineFirst[line] = len(m.events)
@@ -405,8 +385,6 @@ func (m *lineMachine) readLine(line, fenceDepth int) int {
 		prefix = append(prefix, events...)
 		continued++
 		if entry.kind == kindDirective {
-			// Where its content starts, which the line is bare only where the line's own
-			// content starts at as well (directive-container.ts, `bare`).
 			typed, typedOffset = true, cursor.offset()
 			around = len(prefix)
 		}
@@ -510,8 +488,6 @@ func (m *lineMachine) readLine(line, fenceDepth int) int {
 	return fenceDepth
 }
 
-// typedIsLazy reports whether the typed block the line ends ran no continuation on it, which is
-// what resolveContentExits reads as a lazy end of its content document.
 func (m *lineMachine) typedIsLazy(keep, continued int) bool {
 	for index := len(m.stack) - 1; index >= keep; index-- {
 		if m.stack[index].kind == kindDirective {
@@ -617,8 +593,6 @@ func (m *lineMachine) exitsATypedBlock(keep int) bool {
 	return false
 }
 
-// keepsAnOpenDirective reports whether a typed block stands among the first keep containers of
-// the stack, so that every container past them is inside one that goes on.
 func (m *lineMachine) keepsAnOpenDirective(keep int) bool {
 	for _, entry := range m.stack[:keep] {
 		if entry.kind == kindDirective {
@@ -628,7 +602,6 @@ func (m *lineMachine) keepsAnOpenDirective(keep int) bool {
 	return false
 }
 
-// contState is what a container's continuation answered for a line.
 type contState uint8
 
 const (
@@ -640,8 +613,6 @@ const (
 	contFail
 )
 
-// continueContainer runs one container's continuation over the line, as micromark's document
-// tokenizer runs it, and answers the prefix tokens it read.
 func (m *lineMachine) continueContainer(entry *openContainer, cursor *lineCursor, line int, newItem ast.Node) (contState, []spreadEvent) {
 	switch entry.kind {
 	case kindQuote:
@@ -708,7 +679,6 @@ func (m *lineMachine) continueContainer(entry *openContainer, cursor *lineCursor
 	}
 }
 
-// continueList runs micromark's list continuation (list.js, tokenizeListContinuation).
 func (m *lineMachine) continueList(entry *openContainer, cursor *lineCursor) contState {
 	if m.blankFrom(*cursor) {
 		entry.further = entry.further || entry.initialBlank
@@ -735,8 +705,6 @@ func (m *lineMachine) continueList(entry *openContainer, cursor *lineCursor) con
 	return contOK
 }
 
-// openContainer pushes a container the tree opens on the line, writing its enter and the prefix
-// tokens micromark reads for it.
 func (m *lineMachine) openContainer(entry opening, cursor *lineCursor, line int) {
 	switch entry.kind {
 	case kindQuote:
@@ -784,9 +752,6 @@ func (m *lineMachine) openContainer(entry opening, cursor *lineCursor, line int)
 	}
 }
 
-// itemPrefix reads a list item's marker the way micromark reads it (list.js, tokenizeListStart),
-// and answers how many columns its continuation strips from the lines it continues
-// (containerState.size) and whether the rest of the marker's line is blank (initialBlankLine).
 func (m *lineMachine) itemPrefix(cursor *lineCursor) (size int, initialBlank bool) {
 	// The linePrefix the document tokenizer read before the container start (document.js,
 	// tokenizeContainer) opens the item's size.
@@ -820,8 +785,6 @@ func (m *lineMachine) itemPrefix(cursor *lineCursor) (size int, initialBlank boo
 	return initial + len(marker) + 1, false
 }
 
-// skipDefinitionLabel steps the cursor past a footnote definition's `[^label]:` and the
-// whitespace after it, which its own line's content starts past.
 func (m *lineMachine) skipDefinitionLabel(cursor *lineCursor) {
 	for cursor.i < cursor.end && m.source[cursor.i] != ':' {
 		cursor.step()
@@ -834,9 +797,6 @@ func (m *lineMachine) skipDefinitionLabel(cursor *lineCursor) {
 	}
 }
 
-// exit writes the exits of every container past keep, innermost first, and pops them. lazyLine is
-// whether the line the exits stand on was lazy for micromark's flow construct, and continued how
-// many continuations ran on it.
 func (m *lineMachine) exit(keep int, lazyLine bool, continued int) {
 	for index := len(m.stack) - 1; index >= keep; index-- {
 		entry := m.stack[index]

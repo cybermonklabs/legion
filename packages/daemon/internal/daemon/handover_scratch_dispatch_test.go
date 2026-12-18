@@ -27,18 +27,21 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	client := &http.Client{Timeout: 10 * time.Second}
+	// Each request the test sends Dispatch goes through scratchDispatchClient and waits for its
+	// reply under replyContext, cancelled when the test returns.
+	replies, cancelReplies := replyContext(t)
+	defer cancelReplies()
 	patch, err := json.Marshal(map[string]any{"status": "in_progress", "labels": []string{"repo:x"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPatch, baseURL+"/api/v1/issues/"+issue, bytes.NewReader(patch))
+	request, err := http.NewRequestWithContext(replies, http.MethodPatch, baseURL+"/api/v1/issues/"+issue, bytes.NewReader(patch))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "smoke")
-	response, err := client.Do(request)
+	response, err := scratchDispatchClient.Do(request)
 	if err != nil {
 		t.Fatalf("set the child mid-run: %v", err)
 	}
@@ -47,7 +50,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 		t.Fatalf("set the child mid-run = %s", response.Status)
 	}
 	daemonDispatch := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
-	before, err := daemonDispatch.GetIssue(context.Background(), issue)
+	before, err := daemonDispatch.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the mid-run child: %v", err)
 	}
@@ -57,10 +60,10 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	until := time.Now().UTC()
 	parent := root
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}, phase.Done); err != nil {
 			return err
 		}
-		if err := records.PutIssue(context.Background(), tx, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: issue, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: issue, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"}, phase.Implementing); err != nil {
 			return err
 		}
 		return records.PutHandover(context.Background(), tx, record.Handover{Issue: issue, Tree: root, Generation: 2})
@@ -78,19 +81,19 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 		t.Fatalf("outbox rows after the hand-over = %d, want it finished", remaining)
 	}
 
-	after, err := daemonDispatch.GetIssue(context.Background(), issue)
+	after, err := daemonDispatch.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the handed-over child: %v", err)
 	}
 	if after.Status != "todo" || !after.HandedOver || !slices.Contains(after.Labels, "repo:x") || after.LastSeq != before.LastSeq+1 {
 		t.Fatalf("the handed-over child = %#v (it was at sequence %d), want todo with repo:x and legion, one event later", after, before.LastSeq)
 	}
-	eventsRequest, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+issue+"/events?order=desc&limit=1", nil)
+	eventsRequest, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v1/issues/"+issue+"/events?order=desc&limit=1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	eventsRequest.Header.Set("Authorization", "Bearer "+token)
-	eventsResponse, err := client.Do(eventsRequest)
+	eventsResponse, err := scratchDispatchClient.Do(eventsRequest)
 	if err != nil {
 		t.Fatalf("read the hand-over's event: %v", err)
 	}

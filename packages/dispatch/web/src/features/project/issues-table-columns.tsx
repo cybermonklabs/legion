@@ -1,21 +1,20 @@
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
-import { useMemo } from "react";
+import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
-import { issueProject } from "../../lib/issue-key";
+import { issueNumber, issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
+import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
-  checkboxAccent,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
@@ -23,8 +22,8 @@ import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
-import { referenceTriggerProps } from "../refs/RefPreview";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 import type { IssueListing } from "./issues-table-data";
@@ -61,6 +60,33 @@ declare module "@tanstack/react-table" {
     /** The types for the declaration's own parameters, which it does not otherwise use. */
     value?: [TData, TValue];
   }
+}
+
+/** Whether every issue of the table's listing is in (`ListingRead.allIn`), which `IssuesTable`
+ *  provides: the one channel its Queue cells, its rows' Start next and its selection bar read,
+ *  and the one place the rule of what waits for it is written. A listing read in pages draws its
+ *  first page while its whole read is out, and until that read is in nothing answers over part of
+ *  the listing as if over all of it:
+ *  - a view that sorts, filters, searches, groups, narrows the rows any other way or shows a page
+ *    past the rows in draws no row, and every sort and filter says it waits (`IssuesTable`,
+ *    `ISSUE_ROWS_WAIT`);
+ *  - nothing counts the rows: the status bar, the pager, the filters' counts;
+ *  - no Queue cell draws a place and no row draws Start next: a queue counted over part of the
+ *    listing would name the wrong head, and the rows would gain or lose the button when the rest
+ *    arrives;
+ *  - the selection bar draws no "Select all N matching", which counts the rows the filters match,
+ *    and its Start next, which places issues in Legion's whole queue, says it waits and cannot be
+ *    pressed. */
+export const AllInContext = createContext(true);
+
+/** A row's place in Legion's queue, drawn once every issue is in (`AllInContext`). */
+function QueuePlace({ place }: { readonly place: number | undefined }): ReactNode {
+  const allIn = useContext(AllInContext);
+  return !allIn || place === undefined ? null : (
+    <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
+      #{place}
+    </span>
+  );
 }
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
@@ -120,37 +146,43 @@ const renderings = (
     accessorFn: (item) => item.queue,
     sortUndefined: "last",
     sortDescFirst: false,
-    cell: ({ getValue }) => {
-      const place = getValue<number | undefined>();
-      return place === undefined ? null : (
-        <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
-          #{place}
-        </span>
-      );
-    },
+    cell: ({ getValue }) => <QueuePlace place={getValue<number | undefined>()} />,
   },
   key: {
     header: "Key",
     accessorFn: (item) => item.issue.key,
     sortingFn: (a, b) =>
-      Number(a.original.issue.key.split("-")[1]) - Number(b.original.issue.key.split("-")[1]),
-    cell: ({ row }) => (
-      <span className="flex items-center gap-1 font-semibold whitespace-nowrap">
-        <Link
-          className={`${linkText} ${linkHoverText}`}
-          to={buildIssuePath({ key: row.original.issue.key, kind: "issue" })}
-          {...referenceTriggerProps({ key: row.original.issue.key, kind: "issue" })}
-        >
-          {row.original.issue.key}
-        </Link>
-        {issueIsUnread(
-          row.original.issue,
-          userState?.[row.original.issue.key]?.last_read_seq ?? 0
-        ) ? (
-          <UnreadDot />
-        ) : null}
-      </span>
-    ),
+      Number(issueNumber(a.original.issue.key)) - Number(issueNumber(b.original.issue.key)),
+    // The key whole: in a column too narrow for it on one line it wraps after its hyphen, so the
+    // project stands over the number that tells the rows apart, and a project key too long for
+    // the column breaks inside it. No column holds every key, so nothing cuts one. The link is
+    // named the key itself, whatever line it breaks on. The unread dot moves under the key where
+    // the two do not fit on one line.
+    cell: ({ row }) => {
+      const key = row.original.issue.key;
+      const number = issueNumber(key);
+      return (
+        <span className="flex flex-wrap items-center gap-1 font-semibold">
+          <Link
+            aria-label={key}
+            className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            to={buildIssuePath({ key, kind: "issue" })}
+            {...referenceTriggerProps({ key, kind: "issue" })}
+          >
+            {issueProject(key)}
+            {number === "" ? null : (
+              <>
+                -<wbr />
+                {number}
+              </>
+            )}
+          </Link>
+          {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
+            <UnreadDot />
+          ) : null}
+        </span>
+      );
+    },
   },
   title: {
     header: "Title",

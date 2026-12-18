@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
-// undeliveredEvent is what the message about an undelivered event names of it, as appendUndelivered
-// reads it: its own issue, the id of the post it carries, and the document it is about - the
-// event's own document, or the document an issue's document event names (payload artifact_id, as
-// artifact.version and artifact.human_edited carry it) - with what that document's address is
-// written from (refs.ArtifactRef): its issue, project, session, slug, kind and whether it is its
-// issue's primary document.
 type undeliveredEvent struct {
 	issueKey        *string
 	postID          string
@@ -45,15 +39,22 @@ const undeliveredNoteWindow = time.Hour
 
 // noteUndelivered notes, in tx, the event record names as undelivered to its role, for the
 // message postUndeliveredNotes posts about it: on the event's own issue, or on the issue of its
-// document, which is the issue whose route the role is. It joins the window of that issue and role
-// opened less than undeliveredNoteWindow before whose message is not posted yet, and opens one at
-// now when none was. The note names the post an issue's comment or message event carries
+// document, which is the issue whose route the role is or on whose ask an answer named the role
+// (addAnswerParties). It joins the window of that issue and role opened less than
+// undeliveredNoteWindow before whose message is not posted yet, and opens one at now when none
+// was. The note names the post an issue's comment or message event carries
 // (dispatch://<issue>/<kind>/<id>), or else the document a document event is about, by the
 // address the dashboard copies for it (refs.ArtifactRef: dispatch://<issue>/spec for an issue's
 // primary document), and names nothing for any other event, which the message names by its id and
-// type alone. An event of neither an issue nor an issue's document is noted nowhere, with an Error
-// line (appendUndelivered says why no write makes one). A repeat of the note for one event and
-// role is no new note.
+// type alone. A repeat of the note for one event and role is no new note.
+//
+// A message about undelivered copies is posted on an issue alone (api.Background.PostSystemMessage
+// posts it on its issue), so an event of a project document, a document of no issue, has no place
+// for one: such an event reaches a role only as an answer to an ask on that document whose text
+// names the role (addAnswerParties), and the role.undelivered record appendUndelivered appended in
+// the document's history is all its notice. So this notes nothing for it, logs one Info line and
+// returns no error. An event of no issue and no document is noted nowhere, with an Error line
+// (appendUndelivered says why no write makes one).
 func noteUndelivered(ctx context.Context, tx pgx.Tx, record model.RoleUndeliveredEventPayload, about undeliveredEvent) error {
 	var issueKey string
 	switch {
@@ -61,6 +62,10 @@ func noteUndelivered(ctx context.Context, tx pgx.Tx, record model.RoleUndelivere
 		issueKey = *about.issueKey
 	case about.documentIssue != nil:
 		issueKey = *about.documentIssue
+	case about.documentID != nil:
+		slog.Info("dispatch outbox: an event recorded undelivered to a role is of a project document, where no message is posted; the role.undelivered record in the document's history is the only notice",
+			"event_id", record.EventID, "role", record.Role, "document_id", *about.documentID)
+		return nil
 	default:
 		slog.Error("dispatch outbox: an event recorded undelivered to a role is of neither an issue nor an issue's document, so no message is posted about it",
 			"event_id", record.EventID, "role", record.Role)
@@ -91,8 +96,6 @@ func noteUndelivered(ctx context.Context, tx pgx.Tx, record model.RoleUndelivere
 	return nil
 }
 
-// dispatchPostKind is the kind of post an event of type eventType carries, as a reference names
-// it - a suggestion is a comment - and "" for an event that carries no post.
 func dispatchPostKind(eventType string) string {
 	switch prefix, _, _ := strings.Cut(eventType, "."); prefix {
 	case "comment", "suggestion":
@@ -103,9 +106,6 @@ func dispatchPostKind(eventType string) string {
 	return ""
 }
 
-// undeliveredWindow is one window of events recorded undelivered to role whose message goes on
-// issue issueKey (noteUndelivered): the hour from openedAt, its notes in event order, and how many
-// of the posts of its message have failed so far.
 type undeliveredWindow struct {
 	issueKey string
 	role     string
@@ -114,7 +114,6 @@ type undeliveredWindow struct {
 	failures int
 }
 
-// undeliveredNote is one event of a window: what the message names of it.
 type undeliveredNote struct {
 	eventID   int64
 	eventType string
@@ -125,10 +124,6 @@ type undeliveredNote struct {
 	documentID string
 }
 
-// undeliveredWindowsQuery reads the windows due a message: unposted, an hour old by the database's
-// clock (undeliveredNoteWindow), and past any back-off a failed post left, oldest first, batchSize
-// at most, each with its notes in event order. It reads none while instance does not hold the
-// publisher hold, on the database's clock, so a process the hold has left posts nothing.
 const undeliveredWindowsQuery = `
 	with hold as (
 		select exists (select 1 from duty_holds where name = $3 and holder = $4 and expires_at > now()) as mine
@@ -151,8 +146,6 @@ const undeliveredWindowsQuery = `
 	order by n.window_opened_at, n.issue_key, n.role, n.event_id
 `
 
-// undeliveredMessageNamespace is the namespace a window's message id is derived in
-// (undeliveredWindow.messageID).
 var undeliveredMessageNamespace = uuid.MustParse("6d3f4b2e-9a0c-5e1f-8b7a-2c4d6e8f0a1b")
 
 // messageID is the id of w's message: derived from its issue, its role, the moment it opened and
@@ -235,8 +228,6 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 	return len(windows) == batchSize, false
 }
 
-// dueUndeliveredWindows reads the windows due a message (undeliveredWindowsQuery), each with its
-// notes in event order, and none while instance does not hold the publisher hold.
 func dueUndeliveredWindows(ctx context.Context, deps Deps, instance uuid.UUID) ([]undeliveredWindow, error) {
 	rows, err := deps.Store.Pool.Query(ctx, undeliveredWindowsQuery, undeliveredNoteWindow, batchSize, publisherHold, instance)
 	if err != nil {
@@ -263,8 +254,6 @@ func dueUndeliveredWindows(ctx context.Context, deps Deps, instance uuid.UUID) (
 	return windows, nil
 }
 
-// markUndeliveredWindowPosted marks each of window's notes posted with messageID, the id of the
-// window's message, while instance holds the publisher hold.
 func markUndeliveredWindowPosted(ctx context.Context, deps Deps, instance uuid.UUID, window undeliveredWindow, messageID string) error {
 	_, err := deps.Store.Pool.Exec(ctx, `
 		update outbox_role_undelivered_notes set posted_at = now(), message_id = $3::uuid, next_attempt_at = null
@@ -274,8 +263,6 @@ func markUndeliveredWindowPosted(ctx context.Context, deps Deps, instance uuid.U
 	return err
 }
 
-// backOffUndeliveredWindow counts one more failed post on each of window's notes and has the window
-// wait retryAfter before it is read again, while instance holds the publisher hold.
 func backOffUndeliveredWindow(ctx context.Context, deps Deps, instance uuid.UUID, window undeliveredWindow, retryAfter time.Duration) error {
 	_, err := deps.Store.Pool.Exec(ctx, `
 		update outbox_role_undelivered_notes set attempt_count = attempt_count + 1, next_attempt_at = now() + $3::interval
@@ -285,7 +272,6 @@ func backOffUndeliveredWindow(ctx context.Context, deps Deps, instance uuid.UUID
 	return err
 }
 
-// eventIDs is the id of each event window's notes name, in note order.
 func (w undeliveredWindow) eventIDs() []int64 {
 	ids := make([]int64, 0, len(w.notes))
 	for _, note := range w.notes {
@@ -356,9 +342,6 @@ func undeliveredMessage(window undeliveredWindow) string {
 	return body.String()
 }
 
-// undeliveredNoteLine is note as one list item of a window's message, with its line end. A
-// reference over undeliveredReferenceUnits is named by its document's id and its length, or, for
-// a reference that names no document, by its length alone.
 func undeliveredNoteLine(note undeliveredNote) string {
 	var line strings.Builder
 	fmt.Fprintf(&line, "- event %d (%s)", note.eventID, note.eventType)

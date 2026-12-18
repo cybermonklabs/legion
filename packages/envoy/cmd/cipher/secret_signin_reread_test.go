@@ -6,9 +6,7 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,7 +27,7 @@ import (
 // names the new enrollment afterwards. Before, the reread took the lapsed enrollment, was refused,
 // went again unsigned at a second token of both reread buckets, and the write was never checked.
 func TestATypedWriteOnALapsedSignInRegistersItAgainAndIsChecked(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_signin_reread_test.go:40); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.typedWrite, main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.typedWrite, main.useStdin, secretStdin set by useStdin).
 	const person = "ada@example.com"
 	for _, form := range []string{"create", "retag"} {
 		t.Run(form, func(t *testing.T) {
@@ -41,13 +39,11 @@ func TestATypedWriteOnALapsedSignInRegistersItAgainAndIsChecked(t *testing.T) {
 				t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 				t.Setenv(cipherclient.SessionVar, "")
 				forceMetadataMachine(t)
-				if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-					t.Fatalf("login: %v", err)
-				}
+				signInForTest(t, issuer)
 				store := cipherclient.SignIns(os.Getenv)
 				first, err := store.Choose("")
 				if err != nil {
-					t.Fatalf("the sign-in login kept: %v", err)
+					t.Fatalf("the sign-in setup kept: %v", err)
 				}
 				broker.lapse()
 

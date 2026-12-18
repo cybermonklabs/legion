@@ -1,0 +1,10 @@
+{
+  "issue": "LEGION",
+  "notice": {
+    "key": "legion-outbox:1",
+    "kind": "tick",
+    "class": "wake",
+    "origin": "daemon",
+    "reason": "Review the next admission batch"
+  }
+}

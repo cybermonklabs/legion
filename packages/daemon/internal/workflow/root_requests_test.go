@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // readmitRoot leaves key done and writes its re-admission as admit's readmit writes it: the next
@@ -22,12 +23,12 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	leaveAs(t, pool, engine, key, "done")
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		issue.Generation++
-		issue.Phase, issue.Hold, issue.LingerUntil = phase.Admitted, nil, nil
+		issue.Hold, issue.LingerUntil = nil, nil
 		issue.Status, issue.DispatchStatus = "todo", "todo"
-		if err := engine.store.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, engine.store, issue, phase.Admitted); err != nil {
 			return err
 		}
-		return engine.ClearTreeGeneration(ctx, tx, issue.Tree, stepClock)
+		return engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1, stepClock)
 	})
 }
 

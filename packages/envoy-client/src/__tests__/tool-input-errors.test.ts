@@ -30,7 +30,7 @@ describe("ToolInputError", () => {
       [
         "dispatch message was not called: 1 problem",
         "- --body is required (string)",
-        "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --clear-images, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
         "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'",
       ].join("\n")
     );
@@ -121,7 +121,7 @@ describe("formatZodIssues", () => {
       })
     ).toEqual([
       'unknown field "replace" in --ops-json[0]; allowed: op, find, with, occurrence, markdown, ' +
-        "after, before, block, index, type, attributes",
+        "after, before, into, block, index, type, attributes",
     ]);
   });
 

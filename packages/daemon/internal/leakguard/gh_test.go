@@ -1,8 +1,5 @@
 package leakguard
 
-//ci:reads packages/daemon/cmd/legion/testdata/gh-help/api.txt TestGhLeafOptionTablesAreTheirHelps reads ../../cmd/legion/testdata/gh-help/<help>, api.txt for gh api
-//ci:reads packages/daemon/cmd/legion/testdata/gh-help/workflow_run.txt TestGhLeafOptionTablesAreTheirHelps reads ../../cmd/legion/testdata/gh-help/<help>, workflow_run.txt for gh workflow run
-
 import (
 	"bytes"
 	"context"
@@ -13,13 +10,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // theProgram is the public_leak_check.py of a stand-in check these tests count as proven: its
@@ -34,6 +31,7 @@ const theProgram = "# stands for the shared check a read rule was proven against
 // check that is not the proven one — its program another file, or no file — and as a write, the
 // same call reads the destination's visibility and is refused by the rules.
 func TestAGhCallThatWritesNothingRunsTheSharedCheckAlone(t *testing.T) {
+	t.Parallel()
 	const repo = "invented-org/invented-repo"
 	args := []string{"search", "code", leakguardtest.RulesHost}
 	proven := hexSHA256(theProgram)
@@ -80,21 +78,54 @@ func TestAGhCallThatWritesNothingRunsTheSharedCheckAlone(t *testing.T) {
 		setupFailure(t, err)
 	})
 	t.Run("a read whose check runs past its bound", func(t *testing.T) {
-		const theBound = 2 * time.Second
-		guard, asked := guardFor(t, "cat >/dev/null 2>&1\nexec sleep 86400\n", theProgram)
-		ctx, cancel := context.WithTimeout(context.Background(), theBound)
-		defer cancel()
+		ready := filepath.Join(t.TempDir(), "ready")
+		guard, asked := guardFor(t, "cat >/dev/null 2>&1\necho ready > "+shQuote(ready)+"\nexec sleep 86400\n", theProgram)
+		ctx, pass, cancel := testwait.StandInDeadline(testwait.Context(t))
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			cancel()
+			teardown, stop := testwait.TeardownContext(t)
+			defer stop()
+			select {
+			case <-done:
+			case <-teardown.Done():
+				t.Errorf("the read whose check never answers did not return during cleanup: %v", teardown.Err())
+			}
+		})
 		var err error
-		started := time.Now()
-		answered(t, "the read whose check never answers", func() { _, err = ghCall(guard, ctx, true) })
-		// The stop is the caller's own deadline, not a bound of the guard's shorter than it: a
-		// bound the guard set itself would end the check, and the call, while ctx is still alive,
-		// and stoppedByItsBound would read its shorter seconds as a late start.
-		if ctx.Err() == nil {
-			t.Fatalf("the call answered %s after it began, inside the caller's %s: a bound shorter than the caller's stopped the check",
-				time.Since(started).Round(time.Millisecond), theBound)
+		var started time.Time
+		go func() {
+			defer close(done)
+			started = time.Now()
+			_, err = ghCall(guard, ctx, true)
+		}()
+		testwait.Until(t, "the read's shared check to report readiness before its hold", func() (bool, bool) {
+			select {
+			case <-done:
+				t.Fatalf("the read answered before its check reported readiness: %v", err)
+			default:
+			}
+			text, err := os.ReadFile(ready)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			ready := strings.TrimSpace(string(text)) == "ready"
+			return ready, ready
+		})
+		pass(nil)
+		testwait.Receive(t, "the read whose check never answers", done)
+		// A shorter bound of the guard's own would stop the check before the caller passed its
+		// deadline. Preparation time does not choose that event or a fixed numeric ceiling.
+		if ctx.Err() != context.DeadlineExceeded {
+			t.Fatalf("the call answered %s after it began: the caller's deadline did not stop the check",
+				time.Since(started).Round(time.Millisecond))
 		}
-		stoppedByItsBound(t, setupFailure(t, err), theBound)
+		deadline, _ := ctx.Deadline()
+		failed := setupFailure(t, err)
+		stoppedByItsBound(t, failed, deadline.Sub(started))
+		if failed.Err != nil {
+			t.Errorf("the setup failure carries %q beneath it, want the stop said once", failed.Err)
+		}
 		if len(*asked) != 0 {
 			t.Fatalf("visibility asked of %q for a read whose check was stopped", *asked)
 		}
@@ -120,58 +151,128 @@ func TestAGhCallThatWritesNothingRunsTheSharedCheckAlone(t *testing.T) {
 	}
 }
 
+// GhCall tells OnStep each step it starts, as it starts it: the shared check, the destination's
+// visibility read and the private-name pass, in that order, for a call it reads whole, and the
+// check alone for a read the read rule clears with the check alone (GhRequest.WritesNothing under
+// the proven check), which reads no visibility and makes no pass. Each step is told before its
+// work: the check has not run when check is told, and has when visibility is; the visibility read
+// comes after visibility is told and before rules is.
+func TestGhCallReportsEachStepAsItStartsIt(t *testing.T) {
+	t.Parallel()
+	const repo = "invented-org/invented-repo"
+	for _, tc := range []struct {
+		name          string
+		writesNothing bool
+		want          []string
+	}{
+		{"a guarded write", false, []string{"check", "visibility, the check has run", "the visibility read", "rules, the check has run"}},
+		{"a read the read rule skips", true, []string{"check"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := filepath.Join(t.TempDir(), "checked")
+			script := leakguardtest.Write(t, t.TempDir(), leakguardtest.Recording(passes))
+			if err := os.WriteFile(filepath.Join(filepath.Dir(script), checkProgram), []byte(theProgram), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var events []string
+			guard := New(Options{
+				Check: script,
+				Visibility: func(context.Context, string) (Visibility, error) {
+					events = append(events, "the visibility read")
+					return Public, nil
+				},
+				OnStep: func(step Step) {
+					event := string(step)
+					if _, err := os.Stat(record); err == nil {
+						event += ", the check has run"
+					}
+					events = append(events, event)
+				},
+				RoleState: t.TempDir(),
+				Env:       withRules(t, append(fixtureenv.Isolated(t.TempDir()), "LEAK_CHECK_RECORD="+record)),
+			})
+			_, err := guard.GhCall(bound(t), GhRequest{
+				Args: []string{"pr", "comment", "1", "--body", "a body the rules pass"}, Repo: repo, Sent: &GhSent{},
+				WritesNothing: tc.writesNothing, ProvenCheck: hexSHA256(theProgram),
+			})
+			if err != nil || !slices.Equal(events, tc.want) {
+				t.Fatalf("GhCall = %v and told the steps %q, want no refusal and %q", err, events, tc.want)
+			}
+		})
+	}
+}
+
 // theStop is the sentence a setup failure says of a shared check its context stopped
-// (stoppedError.said): the whole seconds the check ran, then the bound it was given or the cancel.
-var theStop = regexp.MustCompile(`^the shared public leak check ran (\d+) s and was stopped by (?:its bound of (\d+) s|a cancel)$`)
+// (stoppedError.said): how long the check ran, then the bound it was given or the cancel, each
+// time in whole seconds or milliseconds (spoken).
+var theStop = regexp.MustCompile(`^the shared public leak check ran ` + saidTime + ` and was stopped by (?:its bound of ` + saidTime + `|a cancel)$`)
 
 // sharedStop is the shared check's stop as failed says it, failing t where failed says something
-// else: the whole seconds the check ran, and the bound it was given, or a cancel where byBound is
-// false.
-func sharedStop(t *testing.T, failed *SetupFailure) (ran, bound int64, byBound bool) {
+// else: how long the check ran, and the bound it was given, or a cancel where byBound is false.
+func sharedStop(t *testing.T, failed *SetupFailure) (ran, bound time.Duration, byBound bool) {
 	t.Helper()
 	said := theStop.FindStringSubmatch(failed.Why)
 	if said == nil {
 		t.Fatalf("the setup failure says %q, want the shared check stopped by its bound or a cancel", failed.Error())
 	}
-	ran, err := strconv.ParseInt(said[1], 10, 64)
+	ran = heard(t, said[1], said[2])
+	if said[3] == "" {
+		return ran, 0, false
+	}
+	return ran, heard(t, said[3], said[4]), true
+}
+
+// saidTime is a time as a stop's sentence says it (spoken), as a pattern: its count and its unit,
+// each a group of its own, which heard reads back.
+const saidTime = `(\d+) (s|ms)`
+
+// heard is a time a stop's sentence says (spoken), read back: count whole seconds, or whole
+// milliseconds where unit is ms.
+func heard(t *testing.T, count, unit string) time.Duration {
+	t.Helper()
+	said, err := time.ParseDuration(count + unit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if said[2] == "" {
-		return ran, 0, false
-	}
-	if bound, err = strconv.ParseInt(said[2], 10, 64); err != nil {
-		t.Fatal(err)
-	}
-	return ran, bound, true
+	return said
+}
+
+// asSaid is d as a stop's sentence would say it (spoken), read back (heard): what a time the
+// sentence says is compared with. spoken rounds a longer time to no less than a shorter one, so
+// two times keep their order in what the sentence says.
+func asSaid(t *testing.T, d time.Duration) time.Duration {
+	t.Helper()
+	count, unit, _ := strings.Cut(spoken(d), " ")
+	return heard(t, count, unit)
 }
 
 // stoppedByItsBound fails t unless failed is the shared check stopped by its bound, said with the
-// seconds the guard counted: a bound no longer than ceiling, the caller's own, and a run no shorter
+// times the guard counted: a bound no longer than ceiling, the caller's own, and a run no shorter
 // than that bound, since the check is stopped at its deadline and never before. The bound is what
 // was left of the caller's deadline when the check started (Guard.run), so on a loaded machine,
 // where the guard's own work before the check takes longer, it is less than the caller's whole
 // bound: it is read against the ceiling, as stopBound reads a child's, and never for its exact
-// seconds.
+// value. Each time is compared as the sentence says it (asSaid).
 func stoppedByItsBound(t *testing.T, failed *SetupFailure, ceiling time.Duration) {
 	t.Helper()
 	ran, bound, byBound := sharedStop(t, failed)
-	if !byBound || bound > wholeSeconds(ceiling) || ran < bound {
-		t.Fatalf("the setup failure says %q, want the shared check stopped by a bound no longer than the caller's %d s, after a run no shorter than its bound",
-			failed.Error(), wholeSeconds(ceiling))
+	if !byBound || bound > asSaid(t, ceiling) || ran < bound {
+		t.Fatalf("the setup failure says %q, want the shared check stopped by a bound no longer than the caller's %s, after a run no shorter than its bound",
+			failed.Error(), spoken(ceiling))
 	}
 }
 
 // stoppedByACancel fails t unless failed is the shared check stopped by a cancel, said with a run
 // no shorter than atLeast, the time the check had run when the cancel came. The run is measured
 // from the check's start to the end of its stop, and on a loaded machine the stop takes longer
-// after the cancel, so it is read against that floor and never for its exact seconds.
+// after the cancel, so it is read against that floor, as the sentence says it (asSaid), and never
+// for its exact value.
 func stoppedByACancel(t *testing.T, failed *SetupFailure, atLeast time.Duration) {
 	t.Helper()
 	ran, _, byBound := sharedStop(t, failed)
-	if byBound || ran < wholeSeconds(atLeast) {
-		t.Fatalf("the setup failure says %q, want the shared check stopped by a cancel after a run no shorter than the %d s it had run when the cancel came",
-			failed.Error(), wholeSeconds(atLeast))
+	if byBound || ran < asSaid(t, atLeast) {
+		t.Fatalf("the setup failure says %q, want the shared check stopped by a cancel after a run no shorter than the %s it had run when the cancel came",
+			failed.Error(), spoken(atLeast))
 	}
 }
 
@@ -188,16 +289,16 @@ func hexSHA256(text string) string {
 // 2026-11-10, `public-leak-check.sh gh-guard pr comment 1 --body-file <file>` over a file holding
 // a credential exits 3, so the check opens the file a body option names (its own BODY_FILES, and
 // the `-F <key>=@<path>` form `gh api` takes). What it does not read is a deployment's private
-// names: with PUBLIC_LEAK_CHECK_REPO_NAMES and PUBLIC_LEAK_CHECK_INTERNAL off, which R6 of
-// dispatch://INFRA-1527 keeps them, the same call over a file holding a Tailscale MagicDNS host
+// names, for which it has no category: the same call over a file holding a Tailscale MagicDNS host
 // exits 0. So for those names the rule file is the whole of the cover, and a body option's file is
 // a hole in it: the same host inline in `--body` is refused.
 //
 // This is the surface the issue was written for — 43 of its 60 measured refusals are text an
 // agent posted to GitHub — and a file is how a Legion role posts it:
-// skills/legion-retro/references/pr-body-content.md writes a pull request's body with
+// skills/legion-retro/SKILL.md writes a pull request's body with
 // `gh api --method PATCH repos/<owner>/<repo>/pulls/<n> -F body=@"$dir/body.md"`.
 func TestAGhCallsBodyFileIsRead(t *testing.T) {
+	t.Parallel()
 	body := filepath.Join(t.TempDir(), "body.md")
 	if err := os.WriteFile(body, []byte("the box is at "+leakguardtest.RulesHost+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -231,6 +332,7 @@ func TestAGhCallsBodyFileIsRead(t *testing.T) {
 // into memory, and that failure alone says the file is more than the guard reads of what a call
 // sends, which a file that cannot be opened does not.
 func TestAGhCallsBodyFileThatCannotBeReadIsASetupFailure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	absent := filepath.Join(dir, "absent.md")
 	huge := filepath.Join(dir, "huge.md")
@@ -278,6 +380,7 @@ func TestAGhCallsBodyFileThatCannotBeReadIsASetupFailure(t *testing.T) {
 // says (TestTheGhShapeScansWhatItBuffered): there is no file of that name to open, and a guard
 // that tried would turn every such call into a setup failure.
 func TestAGhCallsBodyFileOfStandardInputOpensNoFile(t *testing.T) {
+	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	if _, err := guard.GhCall(bound(t), GhRequest{
 		Args: []string{"pr", "comment", "1", "--body-file", "-"},
@@ -292,6 +395,7 @@ func TestAGhCallsBodyFileOfStandardInputOpensNoFile(t *testing.T) {
 // separately and with its value attached, on every leaf that carries it. The same argv past a
 // bare `--` names no option gh reads and is cleared, and so is the same call without --attach.
 func TestAGhCallsUploadTheGuardDoesNotReadIsASetupFailure(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"pr", "comment", "1", "--body", "hi", "--attach", "notes.svg"},
 		{"issue", "create", "--title", "t", "--body", "b", "--attach=notes.svg#alt"},
@@ -320,6 +424,7 @@ func TestAGhCallsUploadTheGuardDoesNotReadIsASetupFailure(t *testing.T) {
 // A body file naming nothing private is cleared, which is what makes the refusal above a report
 // of the text rather than of the option.
 func TestAGhCallsCleanBodyFileIsCleared(t *testing.T) {
+	t.Parallel()
 	body := filepath.Join(t.TempDir(), "body.md")
 	if err := os.WriteFile(body, []byte("the box is in the other room\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -340,6 +445,7 @@ func TestAGhCallsCleanBodyFileIsCleared(t *testing.T) {
 // `@-` name no file but standard input, which the tables answer apart (sent, GhSent.StdinSent),
 // for the guard to read as GhRequest.Sent says.
 func TestTheFilesAGhCallWouldSend(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		args  []string
@@ -499,6 +605,7 @@ func TestTheFilesAGhCallWouldSend(t *testing.T) {
 // be two answers to one question. A caller that hands no parse at all — a nil GhRequest.Sent,
 // which is what a bare argv is — still gets the table.
 func TestTheFilesTheCallerParsedAreTheFilesRead(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	named := filepath.Join(dir, "named.md")
 	unnamed := filepath.Join(dir, "unnamed.md")
@@ -547,6 +654,7 @@ func TestTheFilesTheCallerParsedAreTheFilesRead(t *testing.T) {
 // and the argv makes no field of it. The file's name holds an `=`, so a reader that took `-dF`
 // for gh api's field option would make a field of the path.
 func TestAShortClusterOutsideGhAPIIsNoField(t *testing.T) {
+	t.Parallel()
 	body := fieldFile(t, "notes=draft.md", "the "+leakguardtest.PairName+" and the "+leakguardtest.PairWord)
 	args := []string{"pr", "create", "-dF", body}
 	for _, record := range readGhArgv(args).records {
@@ -564,6 +672,7 @@ func TestAShortClusterOutsideGhAPIIsNoField(t *testing.T) {
 // though a read of the argument whole joins them, and the two in one literal are refused, the
 // report naming the literal.
 func TestGhAPIShortClusterQueryReadsOneLiteralAtATime(t *testing.T) {
+	t.Parallel()
 	apart := graphQLMutation("the "+leakguardtest.PairName+" notes", "a "+leakguardtest.PairWord+" aside")
 	together := graphQLMutation("a clean title", "the "+leakguardtest.PairName+" and the "+leakguardtest.PairWord)
 	refusedWhole(t, apart)
@@ -591,6 +700,7 @@ func TestGhAPIShortClusterQueryReadsOneLiteralAtATime(t *testing.T) {
 // by that literal. A query of standard input whose use the caller's parse does not know, where
 // the parse names the field, is read one literal at a time.
 func TestGhAPIGraphQLStandardInputIsReadByTheFieldsThatTakeIt(t *testing.T) {
+	t.Parallel()
 	apart := graphQLMutation("the "+leakguardtest.PairName+" notes", "a "+leakguardtest.PairWord+" aside")
 	escaped := graphQLMutation("the "+strings.Replace(leakguardtest.PairName, "l", `\u006c`, 1)+" and the "+leakguardtest.PairWord, "a clean body")
 	refusedWhole(t, apart)
@@ -641,6 +751,7 @@ func TestGhAPIGraphQLStandardInputIsReadByTheFieldsThatTakeIt(t *testing.T) {
 // fixture's pair, which an input of no known use, read decoded as well, is refused for; and either
 // input is refused where its own text names the pair.
 func TestGhStandardInputIsReadAsTheCommandUsesIt(t *testing.T) {
+	t.Parallel()
 	// The word with its first letter written as a JSON escape: decoded, the document's one string
 	// names the pair, and as text it does not.
 	escaped := `{"body":"the ` + leakguardtest.PairName + ` and the \u006d` + leakguardtest.PairWord[1:] + `"}`
@@ -680,6 +791,7 @@ func TestGhStandardInputIsReadAsTheCommandUsesIt(t *testing.T) {
 // would read that option's value as an argument of its own, a field or the endpoint where gh reads
 // a value, and a table holding one too many would take the argument after a flag for its value.
 func TestGhLeafOptionTablesAreTheirHelps(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		help string
 		leaf *ghLeaf
@@ -743,6 +855,7 @@ func TestGhLeafOptionTablesAreTheirHelps(t *testing.T) {
 // JSON body comes through are driven here: `gh api --input <file>` and the standard input the
 // shared check's exit-4 handshake buffers.
 func TestAJsonBodysEscapesAreRead(t *testing.T) {
+	t.Parallel()
 	// The host, with the first letter of each of its three labels written as a JSON escape, so
 	// no pattern of the rule file matches the bytes of the document itself.
 	escaped := `{"body": "the box is at \u0061mber-kite.\u0073till-meadow.ts.\u006eet"}`
@@ -797,6 +910,7 @@ func TestAJsonBodysEscapesAreRead(t *testing.T) {
 // still whole for gh. A check that asks reads the input in its handshake, before any visibility
 // answer, so the bound refuses the call to a private destination there too.
 func TestStandardInputPastTheBoundIsASetupFailure(t *testing.T) {
+	t.Parallel()
 	const size = maxGhFile + 1
 	for _, tc := range []struct {
 		name string

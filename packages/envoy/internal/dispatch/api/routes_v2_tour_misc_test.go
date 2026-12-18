@@ -11,10 +11,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -43,6 +46,12 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},
 		{
+			// The tour's recipient session by id and a role no session holds; the tour's listener
+			// lists no session, so the read answers no item.
+			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {tourRecipient}, "role": {"tour-role"}}),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				from, to := window()
@@ -50,6 +59,15 @@ func miscTourSteps() []tourStep {
 					Path:  map[string]string{"session_id": tourRecipient},
 					Query: url.Values{"from": {from}, "to": {to}, "max_chars": {"1000"}, "limit": {"10"}},
 					As:    alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				tour.agentStream.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
+				return tourRequest{
+					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
 				}
 			},
 		},
@@ -79,6 +97,10 @@ func miscTourSteps() []tourStep {
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{} },
 		},
 		{
+			Method: http.MethodGet, Pattern: "/openapi", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{} },
+		},
+		{
 			Method: http.MethodGet, Pattern: "/search-results", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"q": {"toured issue"}}),
 		},
@@ -93,6 +115,39 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Query: url.Values{
 					"q": {"toured issue"}, "project": {tour.project(t), tour.project(t)}, "from": {from}, "to": {to},
 				}, As: alice}
+			},
+		},
+		{
+			// Alice's opened hit of her own search, the first hit it answered at rank 1, once the
+			// search's record is stored.
+			Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				search, hit := tour.searchRecord(t)
+				return tourRequest{
+					Path: map[string]string{"id": search},
+					Body: map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1},
+					As:   alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SearchRecordNotFound}},
+		},
+		{
+			// The records of the last hour, alice's search of the toured issues among them, its first
+			// hit at rank 1 and its address, owner and title: she may see it.
+			Method: http.MethodGet, Pattern: "/search-records", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.searchRecord(t)
+				from, to := window()
+				return tourRequest{Query: url.Values{"from": {from}, "to": {to}, "real_callers": {"true"}, "limit": {"10"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-records", Name: "the newest page below a position", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.searchRecord(t)
+				before := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				from, to := window()
+				return tourRequest{Query: url.Values{"from": {from}, "to": {to}, "before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
 			},
 		},
 		{
@@ -113,6 +168,16 @@ func miscTourSteps() []tourStep {
 				if _, err := embedqueue.Coverage(t.Context(), tour.database, ""); errors.Is(err, embedqueue.ErrCoverageNotFilled) {
 					fillCoverageCounts(t, tour.database)
 				}
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/legion/admission-blocks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				nameLegionDaemon(t, tour.handler, project, "http://legion-tour.example:13370")
+				seedLegionObservation(t, tour.database, project, legion.AdmissionKey, legion.FieldAdmission, `{"cap":2}`,
+					time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC))
 				return tourRequest{As: alice}
 			},
 		},
@@ -165,6 +230,15 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(nil),
 		},
 		{
+			// The map the tour's asset store holds (tourSourceMap); a name no build stored is the
+			// object the path names, missing.
+			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"file": tourSourceMap}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{
@@ -209,6 +283,34 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
 			},
 		},
+		{
+			// The broker token of an account entry that names no person and no project, one of the
+			// two credentials the route answers, reads a page holding a merged head's repository.
+			Method: http.MethodGet, Pattern: "/covered-repositories", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				seedExec(t, tour.database, "a merged head of the tour", `
+					insert into pull_request_heads (repo, number, head_sha, state)
+					values ('acme/toured', 1, '0123456789abcdef0123456789abcdef01234567', 'merged')
+					on conflict do nothing
+				`)
+				caller := newBrokerCaller(t)
+				token := "a-tour-token-for-a-service-" + uuid.NewString()
+				tour.brokerTokens.Says(token, personlessAccountToken(caller.jkt))
+				return tourRequest{Query: url.Values{"limit": {"5"}}, As: tourCaller{Token: token, Broker: caller}}
+			},
+		},
+		{
+			// The service-account token of the reader the tour's server lists reads the repositories
+			// of a project of its own.
+			Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": tour.project(t)},
+					As:   tourBearer(tour.serviceTokens.mintAs(t, projectRepositoryReader)),
+				}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
 	}
 }
 
@@ -236,6 +338,24 @@ func (tour *routeTour) sessionGroup(t *testing.T) string {
 		t.Fatalf("create a session group: %d %s", created.Code, created.Body.String())
 	}
 	return decodeBody[delivery.SessionGroup](t, created).ID
+}
+
+// searchRecord is alice's search of a toured issue through GET /api/v2/search-results once its
+// record is stored: the record's id, which the answer carried as search_id, and the first hit the
+// search answered, the hit at rank 1.
+func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
+	t.Helper()
+	tour.issue(t)
+	response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())
+	}
+	answer := decodeBody[searchResultsV2](t, response)
+	if answer.SearchID == "" || len(answer.Items) == 0 {
+		t.Fatalf("the search of the toured issues answered search_id %q and %d hits, want an id and a hit", answer.SearchID, len(answer.Items))
+	}
+	awaitBackgroundWrites(t, tour.served)
+	return answer.SearchID, answer.Items[0]
 }
 
 // tourDeployRun is the deploy-repository run deployRun records.
@@ -274,7 +394,7 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 }
 
 // searchedIssues is the keys of the issues a search answered, sorted.
-func searchedIssues(results []model.SearchResult) []string {
+func searchedIssues(results []displaymodel.SearchResult) []string {
 	var keys []string
 	for _, result := range results {
 		if result.Kind == "issue" {
@@ -351,10 +471,11 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	processAllPending(t, database, embedder)
 	want := []string{keys["MSVA"], keys["MSVB"]}
 	slices.Sort(want)
-	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit}
-	for name, statement := range map[string]string{"column": searchQueryMeaningSeveral, "joined": searchQueryMeaningSeveralJoined} {
+	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	present := searchKinds(0).statements()
+	for name, statement := range map[string]string{"column": present.meaningSeveral, "joined": present.meaningSeveralJoined} {
 		rows, err := database.Pool.Query(context.Background(), statement,
-			searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity())...)
+			presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)
 		if err != nil {
 			t.Fatalf("%s: run the statement: %v", name, err)
 		}
@@ -373,10 +494,12 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 // pass with no end as running only while it is the newest pass of all, inside the window or not:
 // an open pass a newer one has overtaken reads ended_without_completing in a window that ends
 // before the newer began, though its process is live and the lease is held. With neither bound it
-// reads the last 24 hours, as /api/v1 does.
+// reads the last 24 hours, as /api/v1 does. The server's live window is pastTheRun, as in
+// TestCIReconcilePassesShowsARunningPass, so the newest pass still reads running however long a
+// loaded machine takes between the heartbeat and the read.
 func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
 	instance := seedServerProcess(t, database, 0)
 	overtaken := openCIPass(t, database, instance, 26*time.Hour)
 	newest := openCIPass(t, database, instance, time.Minute)

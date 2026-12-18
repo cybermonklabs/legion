@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -129,17 +131,26 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	// The loop runs at the production interval on a fake, which the test moves to the loop's
+	// first tick, one interval after it starts, once the loop has armed it.
+	fake := clocktest.New(time.Now())
+	first := fake.Now().Add(MaintenanceSweepInterval)
+	// The lease pool is opened here, on the test goroutine, where a failure to open it may stop
+	// the test.
+	leases := sweepLeases(t, rig.database)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunMaintenanceSweep(ctx, rig.database.Pool, 50*time.Millisecond, sweepLeases(t, rig.database), nil)
+		runMaintenanceSweepOn(ctx, fake, rig.database.Pool, MaintenanceSweepInterval, leases, nil)
 	}()
-	testwait.UntilPolling(t, 20*time.Millisecond, "the maintenance loop's first leased pass (the lease lines it logged)", func() (string, bool) {
+	fake.AwaitArmedAt(t, "the maintenance loop's first tick", first)
+	fake.Set(first)
+	testwait.Until(t, "the maintenance loop's first leased pass (the lease lines it logged)", func() (string, bool) {
 		return logs.Lines("lease="), countLeaseLines(logs, "dispatch duty: leased pass ran", maintenanceLease) > 0
 	})
 	stop()
-	<-done
+	testwait.Receive(t, "the maintenance loop to return once stopped", done)
 	var keys []string
 	rows, err := rig.database.Pool.Query(context.Background(), `select idempotency_key from request_keys order by 1`)
 	if err != nil {
@@ -205,6 +216,33 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	}
 	if _, merged := answer["code"]; merged || string(answer["advice"]) != `{"kept":true}` || string(answer["id"]) != `"m1"` {
 		t.Fatalf("the refreshed answer = %s, want the resource and the first answer's advice alone", response.Body.String())
+	}
+}
+
+// A replay that reads a recovered create's resource again (writeRefreshed) answers the audience its
+// first answer stored read again, and keeps one that answer called unknown: the events that answer
+// named need not be every event the write reached its audience through, so a known audience read
+// from them alone would tell the client those events' recipients, or nobody, were all it reached.
+func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	for _, known := range []bool{false, true} {
+		stored, err := json.Marshal(map[string]any{"id": "m1", "write_recipients": model.WriteRecipients{
+			Known: known, Items: []model.WriteRecipient{}, EventIDs: []int64{},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/messages", nil)
+		served.writeRefreshed(response, request, http.StatusCreated, stored, map[string]any{"id": "m1"})
+		var answer writeRecipientFields
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Recipients == nil || answer.Recipients.Known != known {
+			t.Errorf("the replay of a first answer whose audience was known=%v answered %s, want known=%v", known, response.Body.String(), known)
+		}
 	}
 }
 

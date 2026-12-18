@@ -6,18 +6,19 @@ import { ApiError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
-import { type IssueRoute, parseIssuePath } from "../refs/routes";
+} from "../../theme/shell-classes";
+import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
 import { FootSlot } from "./slots/foot";
@@ -33,15 +34,17 @@ export function IssueOutlinePage(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   return (
-    <div data-issue-page="">
-      {route === undefined ? (
-        <NotFoundPage />
-      ) : (
-        // key={route.key}: a move to another issue starts every slot fresh, as today's page
-        // keys `IssueDetail`.
-        <IssueOutline key={route.key} route={route} />
-      )}
-    </div>
+    <FollowingReaderActsProvider>
+      <div data-issue-page="">
+        {route === undefined ? (
+          <NotFoundPage />
+        ) : (
+          // key={route.key}: a move to another issue starts every slot fresh, as today's page
+          // keys `IssueDetail`.
+          <IssueOutline key={route.key} route={route} />
+        )}
+      </div>
+    </FollowingReaderActsProvider>
   );
 }
 

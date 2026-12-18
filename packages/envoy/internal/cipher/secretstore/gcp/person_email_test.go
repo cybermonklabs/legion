@@ -1,9 +1,3 @@
-// The person a sign-in is, for --owner me (PersonEmail): the email Google's userinfo endpoint
-// names for the token the writer signs in with, lowercased, and the refusal of a token it names
-// no person for. The agent-secrets CLI's tests (cmd/cipher secret_gcp_test.go) check only what the
-// CLI does with these answers: the owner it writes, and the refusal it prints with its exit code;
-// these check the writer's own answers.
-
 package gcp_test
 
 import (
@@ -17,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// recordUserinfo makes o's userinfo read note in asked the access token it is asked about, then
-// answer as o's did.
 func recordUserinfo(o *gcp.Options, asked *string) {
 	inner := o.Userinfo
 	o.Userinfo = func(ctx context.Context, creds *google.Credentials) (string, error) {
@@ -31,11 +23,6 @@ func recordUserinfo(o *gcp.Options, asked *string) {
 	}
 }
 
-// TestPersonEmailIsTheUserinfoEmailOfTheTokenItSignsInWith: PersonEmail asks Google's userinfo
-// endpoint about the token every call signs in with - a person's own credentials file's, beside a
-// gcloud login or not; the active gcloud login's; a lent token's, alone or beside a credentials
-// file, a person's own credentials file or a gcloud login - and answers the email it names,
-// lowercased.
 func TestPersonEmailIsTheUserinfoEmailOfTheTokenItSignsInWith(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's, gcptest.UseGcloud's, gcptest.UseNoADC's and gcptest.UseLentAccessToken's t.Setenv).
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"

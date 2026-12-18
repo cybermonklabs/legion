@@ -13,28 +13,91 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
-// Client is the Dispatch surface the workflow needs. It deliberately exposes only the reads and
-// writes the daemon owns; callers preserve the order ListIssues returns when deciding admission.
+// Client is the Dispatch surface the daemon needs. It exposes only reads and writes the daemon owns.
 type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
+	// ListChildren is every issue whose Dispatch parent is parent, in any project, as summaries in
+	// Dispatch's order: a parent's children are not all of its own project, and the project
+	// listing names none of another. A summary carries no project; its key names it.
+	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
+	// DeliveryRank reads Dispatch's decision for exactly the given line, slot holders and keys of
+	// the line that wait for a slot.
+	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
+	// ForwardMerges reads one pair through Dispatch's conflict worker. A failed or unsupported
+	// remote read is recorded by the caller, not retried as an outbox delivery failure.
+	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
-	GetIssue(ctx context.Context, key string) (Issue, error)
-	SetStatus(ctx context.Context, key, status string) (Issue, error)
-	// SetStatusAt is SetStatus on the issue's sequence as the caller read it, so a change Dispatch
-	// recorded since that read is refused rather than overwritten: the daemon's own queued writes
-	// (the outbox's status row) go through it, while a route that writes a status on a person's or
-	// an architect's command takes SetStatus, having read nothing to be overtaken.
+	// IssueRow reads one issue's row alone, GET /api/v2/issues/{key}?exclude=artifacts: the issue's
+	// own fields, read with none of its documents, so the read's time does not grow with them. It is
+	// the daemon's one read of one issue. Where Dispatch refuses that read as one it does not serve
+	// (a 4xx other than a 404 IssueNotFound, a 408 and a 429: a Dispatch older than the row read
+	// answers 400 QUERY_KEY_UNKNOWN), it reads the issue's whole detail, GET /api/v2/issues/{key},
+	// and on the same refusal of that read GET /api/v1/issues/{key}, and returns the answer of the
+	// last read it makes as it is, so a missing issue is Missing on every Dispatch and no refusal of
+	// the row read is. Before each of those detail reads it logs one Warn line, "Dispatch does not
+	// serve the issue row read; reading the issue's whole detail", with the issue, the refusal
+	// (`refused`, its status and its code) and the read it makes next (`read`). A success, a 404
+	// IssueNotFound and every other failure (a 5xx, a 408, a 429, a transport failure, a deadline)
+	// are returned at once. It keeps no memory of a refusal, so the first read after Dispatch serves
+	// the row read is the row read.
+	IssueRow(ctx context.Context, key string) (Issue, error)
+	// IssueChildren reads one issue's direct children as Dispatch lists them, every status, icebox
+	// included, in Dispatch's order: GET /api/v2/issues/{key}?exclude=artifacts&include=children,
+	// the issue's row with its children and none of its documents. It is the close's read of the
+	// children beside its record (record.CheckReadAnswer.Children). Where Dispatch refuses that
+	// read as one it does not serve (IssueRow's rule), it reads GET
+	// /api/v2/issues/{key}?include=children, and on the same refusal of that read GET
+	// /api/v1/issues/{key}, which lists the children unasked, and returns the answer of the last
+	// read it makes as IssueRow does. Before each of those reads it logs one Warn line, "Dispatch
+	// does not serve the issue children read; reading the issue's whole detail", with the issue,
+	// the refusal (`refused`) and the read it makes next (`read`). An answer with no `children`
+	// member is an error naming the read, so a read that lists none is never taken for an issue
+	// with no child; `"children": []` is an issue with none, an empty slice.
+	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
+	// IssueResults is Dispatch's computed state of each check of the issue's Verification
+	// document (GET /api/v1/issues/{key}/results, with no query), and IssueResultsAt the same
+	// states with each check compared with commit alone (?at=<commit>).
+	IssueResults(ctx context.Context, key string) (IssueResults, error)
+	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
+	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
+	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
+	// ISSUE_CHANGED rather than written over. The outbox's status row writes through it, but the
+	// todo that starts a next change goes marked (SetStatusMarked), and through it only where
+	// Dispatch does not serve that route.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
+	// SetStatusAtKeyed is SetStatusAt under key (IdempotencyKeyHeader), whose answer reads as a
+	// Verdict (VerdictOf): every status write the daemon makes for a caller who asked for it goes
+	// through it (api's sendOwnWrite; record.OwnWriteAsker names who asks), under the key it
+	// recorded with who asked before the write, and sends a write that did not settle again under
+	// that key.
+	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
+	// SetAcceptanceStatus is SetStatusAt for the daemon's own acceptance of an issue, retro or
+	// done, sent with refuse_open_foreign_children: Dispatch refuses it while a child of another
+	// project is open under the issue (409 ForeignChildOpen, an *Error naming each in its Issues),
+	// and when anything was recorded on the issue since the caller read it (409 ISSUE_CHANGED).
+	// sign_off and close_root write their status with it, before the daemon records the
+	// acceptance or the close.
+	SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error)
+	// SetStatusMarked is SetStatusAt marked with writeID, a UUID of the caller's own, which
+	// Dispatch stores on the write's own issue event (`write_id`) and on no other, so the caller
+	// tells that event from any other write's: POST /api/v2/issues/{key}/status-writes, fenced on
+	// issue.LastSeq, under a key of the write, that sequence and keyRound, the count of the
+	// refusals that wrote nothing which the caller sent the write again after. Dispatch stores a
+	// given UUID on at most one event, so a writeID an event already carries is refused 409
+	// WriteIDTaken. The outbox sends the todo that starts a next change with it
+	// (record.NextChangeStatusRow). Its error, nil included, reads as a Verdict (VerdictOf), and a
+	// Dispatch that does not serve the route answers its router's 404 (NoRouteAtV2).
+	SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error)
 	// ReleaseClaim clears the issue's Dispatch claim through DELETE
 	// /api/v1/issues/{key}/claim, as the daemon's own session. Dispatch answers 409
 	// ISSUE_CLAIMED when this caller may not release the holder, and 409 CLAIM_CONTENDED when
 	// the holder changed twice while the request ran, so nothing was applied.
 	ReleaseClaim(ctx context.Context, key string) error
 	HandOver(ctx context.Context, issue Issue, status string) error
-	PostMessage(ctx context.Context, key, body string) error
+	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	// UploadArtifact writes a markdown document on the issue under name, and answers the slug
@@ -45,9 +108,32 @@ type Client interface {
 	// (envoy_dispatch_document_replacements_unguarded_total); a token behind the live document is
 	// still refused 409 PRECONDITION_FAILED.
 	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
+	// ArtifactToken reads the whole-document token and the version of the issue's document at
+	// slug, which an upload names to replace exactly what it read (UploadArtifactOver). A
+	// document the issue does not hold is ErrDocumentNotFound.
+	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
+	// UploadArtifactOver writes a markdown document on the issue under name over the version whose
+	// token it names, and answers the slug Dispatch filed it under. An empty token names none, as
+	// the first write of a document does. A token the document moved past is refused with the
+	// token that stands (StaleDocument).
+	UploadArtifactOver(ctx context.Context, key, name, content, token string) (slug string, err error)
 	// EventsAfter is the issue's event log after a sequence, oldest first, each event as Dispatch
 	// serves it: the boot catch-up's read of what a root's durable stream may not have delivered.
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
+	// EventsPage is one page of the issue's event log after a sequence, as EventsAfter reads it a
+	// page at a time: the boot's catch-up of check states reads an issue's log page by page, so each
+	// page read and the applications of its events have a deadline of their own.
+	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
+	// IssueEvent reads one event of the issue's event log by its global id (GET
+	// /api/v1/issues/{key}/events?ids={id}), as Dispatch stores it: the event and true, false where
+	// Dispatch stores no event of that id on that issue, and an error for every answer that is
+	// neither, which is no evidence either way. It is the read-back of a delivered Dispatch event.
+	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
+	// ProjectEvent reads one event of project's event log by its global id (GET
+	// /api/v1/events/log?after={id-1}&limit=1): the event and true for that id and project, false
+	// for a higher id, and an error for every other answer. An empty page wraps
+	// ErrEventBeyondHorizon: the safe horizon does not yet establish whether the event is stored.
+	ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
 	Approval(ctx context.Context, artifactID string) (Approval, error)
 	// Ask reads one ask by its id (GET /api/v1/asks/{id}): its state and who resolved it (the
 	// type Ask).
@@ -64,10 +150,11 @@ type Client interface {
 	// ARTIFACT_NOT_FOUND there is ErrDocumentNotFound, and its router's 404 `no route for …` or a
 	// 405 is ErrNoChangesRoute.
 	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (ArtifactChanges, error)
-	// ApprovedVersionBefore is the highest version of the document below version that a review
-	// approved (GET /api/v1/artifacts/{id}/reviews), 0 when no review approved one. A Dispatch
-	// that answers 404 ARTIFACT_NOT_FOUND there is ErrDocumentNotFound.
-	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, error)
+	// ApprovedVersionBefore is the highest version of the document below version that a person
+	// approved (Review.ByPerson; GET /api/v1/artifacts/{id}/reviews), 0 when no person approved
+	// one, and every approved review below version that is no person's, which the reader passes
+	// over. A Dispatch that answers 404 ARTIFACT_NOT_FOUND there is ErrDocumentNotFound.
+	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
 	Handoff(ctx context.Context, id string) (Handoff, error)
 	// PutGatedSteps publishes the design-gate steps the deployment gates onto project's Dispatch
 	// project row, in the order it gates them; an empty list is a deployment that gates none.
@@ -91,6 +178,10 @@ type Client interface {
 	// record id of the issue, with the run's identity in write, on the record's experiment route.
 	// Dispatch writes each field once, so a pair sent again changes nothing.
 	PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error
+	// PutStepCommits writes the commits a run of the record id of the issue started and ended at,
+	// with the record's identity out of write, on the record's commits route. Dispatch writes each
+	// field once, so commits sent again change nothing.
+	PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error
 	// PutPlan writes the plan one run of the issue carries out onto Dispatch's plan id of the
 	// issue. Its source, document, version and tasks are one fact: a write whose version is above
 	// the version Dispatch holds replaces all four, and one at or below it changes nothing (a
@@ -102,12 +193,12 @@ type Client interface {
 }
 
 // DesignGateDocument is one entry of an issue's design-gate publication, as Dispatch's route
-// takes and answers it: Step is one of `decisions`, `criteria` and `spec`, ArtifactID the
-// document that step's gate recorded, and Holds whether the issue's tree is gated on that step,
-// which Dispatch's advice reads in place of the project's gated steps. Holds is sent as null only
-// for an entry an older daemon queued without it, which Dispatch answers by the project's list.
-// The step is a string here rather than the record's own type, because this package names
-// Dispatch's wire shapes and imports no record of the daemon's.
+// takes and answers it: Step is `criteria` or `spec`, ArtifactID the document that step's gate
+// recorded, and Holds whether the issue's tree is gated on that step, which Dispatch's advice
+// reads in place of the project's gated steps. Holds is sent as null only for an entry an older
+// daemon queued without it, which Dispatch answers by the project's list. The step is a string
+// here rather than the record's own type, because this package names Dispatch's wire shapes and
+// imports no record of the daemon's.
 type DesignGateDocument struct {
 	Step       string `json:"step"`
 	ArtifactID string `json:"artifact_id"`
@@ -115,11 +206,15 @@ type DesignGateDocument struct {
 }
 
 // RoleHolder is one entry of an issue's role-holder publication, as Dispatch's route takes it: Role
-// is one of the six Legion roles and Session the session that holds it on the issue. The role is a
-// string here rather than claim.Role, because this package names Dispatch's wire shapes.
+// is one of the six Legion roles or a role the deployment defines, and Session the session that
+// holds it on the issue, Claim the claim it holds the role by and WorksStep whether that claim
+// works the role's step. The role is a string here rather than claim.Role, because this package
+// names Dispatch's wire shapes.
 type RoleHolder struct {
-	Role    string `json:"role"`
-	Session string `json:"session"`
+	Role      string `json:"role"`
+	Session   string `json:"session"`
+	Claim     string `json:"claim,omitempty"`
+	WorksStep bool   `json:"works_step,omitempty"`
 }
 
 // StepWrite is the body of a step record's write, as Dispatch's route takes it, the actor aside:
@@ -128,8 +223,8 @@ type RoleHolder struct {
 // leaves out, and it takes a text field sent as "" as left out; a time and ReturnedTo are pointers
 // because their zero is a value (a moment, and the retro's place 0). Answers is a pointer because
 // an empty list is a value too, a step with no call, apart from not knowing. It mirrors the
-// record's own StepRecord, the rating and the experiment aside, because this package imports no
-// record of the daemon's.
+// record's own StepRecord, the rating, the experiment and the commits aside, because this package
+// imports no record of the daemon's.
 type StepWrite struct {
 	Task       string        `json:"task"`
 	Step       int           `json:"step"`
@@ -142,11 +237,22 @@ type StepWrite struct {
 	Model      *string       `json:"model,omitempty"`
 	SetModel   *string       `json:"set_model,omitempty"`
 	Answers    *[]ModelCalls `json:"answers,omitempty"`
-	StartedAt  *time.Time    `json:"started_at,omitempty"`
-	EndedAt    *time.Time    `json:"ended_at,omitempty"`
-	Result     *string       `json:"result,omitempty"`
-	ReturnedTo *int          `json:"returned_to,omitempty"`
-	Report     *string       `json:"report,omitempty"`
+	// Profile is the role profile the launch of the step's agent ran (`legacy` or `rebuilt`),
+	// left out where the end read none. A Dispatch before the field refuses no write over it: it
+	// takes no key it does not know and drops it.
+	Profile    *string    `json:"profile,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	EndedAt    *time.Time `json:"ended_at,omitempty"`
+	Result     *string    `json:"result,omitempty"`
+	ReturnedTo *int       `json:"returned_to,omitempty"`
+	Report     *string    `json:"report,omitempty"`
+}
+
+// identity is w's identity fields alone, every field the write may not know left out: the body a
+// write of a route beside the step route carries beside its own fields, which makes the record
+// where the run's start and end have not landed yet (HTTPClient.PutStepExperiment, PutStepCommits).
+func (w StepWrite) identity() StepWrite {
+	return StepWrite{Task: w.Task, Step: w.Step, Kind: w.Kind, Role: w.Role, Type: w.Type, Agent: w.Agent, Generation: w.Generation}
 }
 
 // ModelCalls is one model that answered a step's agent and the calls it answered, as Dispatch's
@@ -176,6 +282,17 @@ type PlanRating struct {
 type StepExperiment struct {
 	Experiment string `json:"experiment"`
 	Variant    string `json:"variant"`
+}
+
+// StepCommits is what the record's commits route takes beside the run's identity
+// (HTTPClient.PutStepCommits): the commit the run started at, its task's head then, and the commit
+// it ended at, the one the ending completion or review decision named, else its task's head then,
+// each 40 lowercase hexadecimal digits. Each is "" where the write names none, and left out of the
+// body then, which Dispatch takes as stating nothing. It mirrors the record's own StepRecord's two
+// fields of the same names, because this package imports no record of the daemon's.
+type StepCommits struct {
+	StartCommit string `json:"start_commit,omitempty"`
+	EndCommit   string `json:"end_commit,omitempty"`
 }
 
 // PlanWrite is the body of a plan's write, as Dispatch's route takes it, the actor aside: the run
@@ -260,7 +377,8 @@ type IssueSummary struct {
 	// LastSeq is how far Dispatch's own event log for the issue has run. A record whose applied
 	// sequence is behind it has events still to come on the stream, which carry the actor this
 	// snapshot does not.
-	LastSeq int64
+	LastSeq      int64
+	RankRevision *int64
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to: its own, else its
 	// nearest ancestor's, else its project's default; empty when it resolves to none.
 	ResolvedRepo string
@@ -280,7 +398,7 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
 // Issue is the workflow data from Dispatch's issue-detail route. HandedOver is resolved here, at
@@ -296,12 +414,11 @@ type Issue struct {
 	Labels            []string
 	HandedOver        bool
 	PrimaryArtifactID string
-	// VerificationArtifactID and DecisionsArtifactID are the issue's Verification document and its
-	// decisions document (Approval.Role ArtifactRoleVerification and ArtifactRoleDecisions), each
-	// empty when the issue holds none.
+	// VerificationArtifactID is the issue's Verification document (Approval.Role
+	// ArtifactRoleVerification), empty when the issue holds none.
 	VerificationArtifactID string
-	DecisionsArtifactID    string
 	LastSeq                int64
+	RankRevision           *int64
 	// Priority is IssueSummary.Priority.
 	Priority *int
 	Resolved *ResolvedPriority
@@ -312,6 +429,32 @@ type Issue struct {
 	// Claim is the issue's claim Dispatch shows, nil for none; ClaimUnread is IssueSummary's.
 	Claim       *Claim
 	ClaimUnread bool
+	// Links is the issue's external links as the issue's row read lists them (IssueRow, its
+	// external_links), in Dispatch's order. The merge read takes a link to a pull request as a
+	// candidate of the issue's merge. It is empty for an issue with none, and for an Issue made from
+	// a listing (IssueSummary.Issue), which carries none. LinksKnown says the read named the links
+	// at all: an answer with no external_links (a Dispatch release that serves none), or a null, and
+	// an Issue made from a listing say nothing of them, which is never no links
+	// (intake.DetailLinks).
+	Links      []IssueLink
+	LinksKnown bool
+}
+
+// IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its
+// model.IssueChild): its key and its status, the only fields of Dispatch's child it keeps, since
+// record.ChildOpen reads the status alone. The JSON names are Dispatch's own, which the read
+// decodes a child by, so the close's stored read (record.CheckRead.Answer) keeps a child as
+// Dispatch answered it.
+type IssueChild struct {
+	Key    string `json:"key"`
+	Status string `json:"status"`
+}
+
+// IssueLink is one external link of an issue as Dispatch's issue row read lists it (its
+// model.ExternalLink): the URL, and the kind Dispatch names it by, "" for none.
+type IssueLink struct {
+	URL  string `json:"url"`
+	Kind string `json:"kind"`
 }
 
 // ResolvedPriority is a resolved priority as a Dispatch read serves it: Priority its level, 0 for P0
@@ -335,6 +478,152 @@ func (c *Claim) Holder() string {
 	return c.Kind + ":" + c.ID
 }
 
+// IssueResults is Dispatch's computed state of each check of an issue's Verification document,
+// as GET /api/v1/issues/{key}/results answers it (its issueCheckResults): the issue, the
+// document's id, empty where the issue has none, and each check in document order. An issue with
+// no Verification document answers no check. The JSON names are Dispatch's own (its
+// displaymodel.CheckBlock, model.CheckBasis, displaymodel.CheckPassStands and model.PassStandsSubject), and the
+// close's stored read (record.CheckRead.Answer) keeps the answer in them, so a stored read decodes
+// as the read did. No mechanism shares a value between this module and Dispatch's, so the
+// spellings change together. A field of Dispatch's answer that these types do not name is not
+// decoded.
+type IssueResults struct {
+	Issue                  string       `json:"issue"`
+	VerificationArtifactID string       `json:"verification_artifact_id"`
+	Checks                 []CheckBlock `json:"checks"`
+}
+
+// CheckBlock is one check of the Verification document as the results read answers it: its block
+// id, the document it is in, when it is proved (CheckBeforeMerge, CheckAfterMerge,
+// CheckDefaultBranch), the branches it names, the CI check that proves it where one does, what it
+// reads and the deployed program it reads, every commit and branch its results are compared with,
+// why there are none where none is, and whether a pass of it stands there. Branches is each branch
+// name and `<owner>/<repo>:<branch>` entry of the block's `branches`, as the block writes it, and
+// nil where it names none: Dispatch compares a before_merge check that names branches only with
+// the heads of pull requests on them. Subject is "" where the block names none, which reads as
+// CheckSubjectCode, and Program is "" where it names none. Its results are read by the ids that
+// decide its answer (PassStands.Results), so the list of every result is not kept.
+// CIRepo is repository applicability for ordinary and CI-derived checks, as Dispatch wrote it.
+type CheckBlock struct {
+	BlockID         string       `json:"block_id"`
+	ArtifactID      string       `json:"artifact_id"`
+	When            string       `json:"when"`
+	Branches        []string     `json:"branches,omitempty"`
+	CICheck         string       `json:"ci_check,omitempty"`
+	CIRepo          string       `json:"ci_repo,omitempty"`
+	Subject         string       `json:"subject,omitempty"`
+	Program         string       `json:"program,omitempty"`
+	ComparedWith    []CheckBasis `json:"compared_with"`
+	ComparedNothing string       `json:"compared_nothing,omitempty"`
+	PassStands      PassStands   `json:"pass_stands"`
+}
+
+// CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed
+// (the commit a read's ?at= names), CheckBasisPullRequest (a pull request's head, Merged where that
+// pull request merged and the commit is its final head) or CheckBasisBranch. Repo is the
+// `owner/repo` of a basis in a repository the issue links a pull request in, and "" for the
+// issue's own repository.
+// MergeCommit is set on a branch basis where Dispatch holds the merge of the issue's work on that
+// branch: a result stands at the branch only at a commit whose history holds it. A branch basis
+// names none where no merge is asked of its commits, where no commit of it can count, and where
+// Dispatch cannot learn or order the merge now.
+type CheckBasis struct {
+	Kind        string `json:"kind"`
+	Repo        string `json:"repo,omitempty"`
+	Commit      string `json:"commit,omitempty"`
+	Branch      string `json:"branch,omitempty"`
+	MergeCommit string `json:"merge_commit,omitempty"`
+	PullRequest *int   `json:"pull_request,omitempty"`
+	Merged      bool   `json:"merged,omitempty"`
+}
+
+// PassStands is Dispatch's answer for one check: whether a pass of it stands (PassStandsYes,
+// PassStandsNo, PassStandsUnknown) and, for an answer that is not yes, why (the PassStandsReason
+// values). Results is the ids of the results that decide the answer, where the rule that answers
+// names them, the pass before the fail for PassStandsReasonPassAndFail, and Commit is their
+// commit, "" where Results is empty. A before_merge check carries a subject for each head a pass
+// must stand at, within its scope (its ci_repo repository and its branches, where it names
+// them): each open pull request's head there, or, where none is open there, the final head of the
+// one that merged last. A check that is not yet due, or whose branches match no pull request,
+// carries none. Deploy is the current deploy of the program a live check reads (subject
+// production or graph), nil for a check of code and for a live check whose program Dispatch holds
+// no deploy of.
+type PassStands struct {
+	Answer   string              `json:"answer"`
+	Reason   string              `json:"reason,omitempty"`
+	Subjects []PassStandsSubject `json:"subjects,omitempty"`
+	Results  []string            `json:"results,omitempty"`
+	Commit   string              `json:"commit,omitempty"`
+	Deploy   *CheckDeploy        `json:"deploy,omitempty"`
+}
+
+// CheckDeploy is the current deploy of the program a live check reads, as Dispatch names it beside
+// the check's branch bases (its displaymodel.CheckDeploy): the program, the commit it runs, and when that
+// build was deployed. A result of the check counts only at that commit, recorded at or after
+// DeployedAt.
+type CheckDeploy struct {
+	Program    string    `json:"program"`
+	Commit     string    `json:"commit"`
+	DeployedAt time.Time `json:"deployed_at"`
+}
+
+// PassStandsSubject is one head a before_merge check's pass must stand at, its Basis, and the
+// check's state there: its answer, its reason where the answer is not yes, and the ids of the
+// results that decide it.
+type PassStandsSubject struct {
+	Basis   CheckBasis `json:"basis"`
+	Answer  string     `json:"answer"`
+	Reason  string     `json:"reason,omitempty"`
+	Results []string   `json:"results,omitempty"`
+}
+
+// The answers of PassStands and PassStandsSubject, as Dispatch spells them.
+const (
+	PassStandsYes     = "yes"
+	PassStandsNo      = "no"
+	PassStandsUnknown = "unknown"
+)
+
+// The reasons of PassStands and PassStandsSubject, as Dispatch spells them: the newest result that
+// counts is a fail; no result counts; a pass and a fail count at one commit; the newest result is
+// one Dispatch could not place; and a read Dispatch makes did not answer. A live check has four
+// more: it names no program; Dispatch holds no deploy of its program; the current deploy does not
+// hold the merge; and no result counts at the current deploy.
+// not_yet_due means a before_merge check without branches is waiting for an open part to merge.
+// no_pull_request_on_branches means no open or merged pull request matches the check's branches.
+const (
+	PassStandsReasonFail                    = "fail"
+	PassStandsReasonNoResult                = "no_result"
+	PassStandsReasonPassAndFail             = "pass_and_fail"
+	PassStandsReasonNotPlaced               = "not_placed"
+	PassStandsReasonReadFailed              = "read_failed"
+	PassStandsReasonProgramNotNamed         = "program_not_named"
+	PassStandsReasonNoDeploy                = "no_deploy"
+	PassStandsReasonDeployNotMerged         = "deploy_not_merged"
+	PassStandsReasonNoResultFromDeploy      = "no_result_from_deploy"
+	PassStandsReasonNotYetDue               = "not_yet_due"
+	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
+)
+
+// The kinds of CheckBasis, as Dispatch names and spells them (its model.CheckBasisNamed,
+// model.CheckBasisPullRequest and model.CheckBasisBranch).
+const (
+	CheckBasisNamed       = "named"
+	CheckBasisPullRequest = "pull_request"
+	CheckBasisBranch      = "branch"
+)
+
+// The values of a check's `when`, and of its `subject`, as Dispatch's block schema spells them
+// (pmdoc/schema/blocks.json, block `check`).
+const (
+	CheckBeforeMerge       = "before_merge"
+	CheckAfterMerge        = "after_merge"
+	CheckDefaultBranch     = "default_branch"
+	CheckSubjectCode       = "code"
+	CheckSubjectProduction = "production"
+	CheckSubjectGraph      = "graph"
+)
+
 // Actor is who Dispatch names as having made a change: Kind `user` is a person, `session` an agent
 // session, and `system` Dispatch itself (its document settlement among them). Every Dispatch event
 // carries one.
@@ -345,6 +634,31 @@ type Actor struct {
 
 func (a Actor) Person() bool { return a.Kind == "user" }
 
+// ByPerson is the one rule of who approved: whether a review that actor made, of kind, is a
+// person's. kind is the review's kind as Dispatch records it, nil only
+// where the record holds no `kind` key. It is a person's where actor is of kind `user` and names
+// an id, and kind is absent, which reads as `person`, the default of Dispatch's column, or is the
+// string `person`. A `user` with no id names no person, as record.PersonActor holds, and a kind
+// that is present and anything but `person` (`plan_review`, the empty string that a null or a
+// value that is no string reads as, any other word) is no person's. Actor.Person, which the ask
+// rules read, is not this rule.
+func ByPerson(actor Actor, kind *string) bool {
+	return actor.Kind == "user" && actor.ID != "" && (kind == nil || *kind == "person")
+}
+
+// ReviewKindNamed is a review's kind as a message names it: the kind Dispatch records, `person`
+// for a record that holds no `kind` key (which ByPerson reads as `person`), and `none` for a
+// present kind that is empty.
+func ReviewKindNamed(kind *string) string {
+	switch {
+	case kind == nil:
+		return "person"
+	case *kind == "":
+		return "none"
+	}
+	return *kind
+}
+
 // Name is the actor as `<kind>:<id>`, the form a claim's holder takes and Legion's notices name a
 // decision's author in (record.Notice.Actor), or empty for no actor.
 func (a Actor) Name() string {
@@ -354,7 +668,7 @@ func (a Actor) Name() string {
 	return a.Kind + ":" + a.ID
 }
 
-// SettlementActor is Dispatch's document settlement, which closes an ask whose decision block left
+// SettlementActor is Dispatch's document settlement, which closes an ask whose ask block left
 // its document in its own name (Dispatch's docs.SettlementActor).
 var SettlementActor = Actor{Kind: "system", ID: "document-settlement"}
 
@@ -366,7 +680,9 @@ var SettlementActor = Actor{Kind: "system", ID: "document-settlement"}
 // shares, since one transaction writes both), and Seq that event's sequence on the issue. Each is
 // zero when Dispatch gave none: At when the document has no review, Seq also for a review Dispatch
 // recorded before it kept the sequence, and from a Dispatch that predates it. By is who gave the
-// review State shows (an approval or a changes request), zero when Dispatch names nobody.
+// review State shows (an approval or a changes request), zero when Dispatch names nobody. Kind,
+// CarriesVersion and CarryKnown are that review's, as Review holds them, and ByPerson reads By and
+// Kind.
 //
 // CurrentSHA256 and DigestOwed are Dispatch's hash-gate verdict on the latest version (R1 of
 // dispatch://INFRA-6065): the latest version's digest, nil while it is owed and from a Dispatch
@@ -374,10 +690,11 @@ var SettlementActor = Actor{Kind: "system", ID: "document-settlement"}
 // digest_owed, so an absent field reads apart from false. Stands, OwesDigest and DigestFound read
 // them.
 //
-// Primary, Role and Slug are what the document is on its issue, which is how a design-gate step
-// finds the document it binds to (api's gateRegister): Primary is the issue's primary document,
-// Role the part it plays beside it (ArtifactRoleVerification, ArtifactRoleDecisions, or "" for
-// none) and Slug the name Dispatch filed it under.
+// Primary and Role are what the document is on its issue, which is how a design-gate step finds
+// the document it binds to (api's gateRegister): Primary is the issue's primary document, and Role
+// the part it plays beside it (ArtifactRoleVerification, or "" for none). Slug is the name
+// Dispatch filed it under, which a reference to one of its blocks names (DocumentRef, api's
+// planAt).
 type Approval struct {
 	IssueKey      string
 	State         string
@@ -394,17 +711,23 @@ type Approval struct {
 	Slug          string
 	CurrentSHA256 *string
 	DigestOwed    *bool
+	// Kind is the review's kind: nil only where Dispatch's record holds no `kind` key; where the
+	// key is present, a pointer to the string it holds, and a pointer to the empty string where it
+	// holds null or any value that is no string.
+	Kind *string
+	// CarriesVersion is the version of the person's approval that the review is Dispatch's carry
+	// of (`carries_version`), nil for a review that is no carry, and CarryKnown whether Dispatch
+	// sent the `carries_version` key at all.
+	CarriesVersion *int
+	CarryKnown     bool
 }
 
-// ArtifactRoleVerification and ArtifactRoleDecisions are two of the parts Dispatch records a
-// document playing on its issue (model.Artifact.Role), and DecisionsSlug and VerificationSlug the
-// names it files those two documents under, which a reference to either names
-// (workflow's stepRef). No mechanism shares a value between this module and Dispatch's, so the
-// spellings change together.
+// ArtifactRoleVerification is the part Dispatch records a Verification document playing on its
+// issue (model.Artifact.Role), and VerificationSlug the name it files that document under, which a
+// reference to it names (workflow's stepRef). No mechanism shares a value between this module and
+// Dispatch's, so the spellings change together.
 const (
 	ArtifactRoleVerification = "verification"
-	ArtifactRoleDecisions    = "decisions"
-	DecisionsSlug            = "decisions-md"
 	VerificationSlug         = "verification-md"
 )
 
@@ -438,6 +761,87 @@ func (a Approval) Stands() bool {
 		return a.State == "approved" && !*a.DigestOwed
 	}
 	return a.ApprovedLatest() != 0
+}
+
+// ByPerson says whether the review the approval shows is a person's (ByPerson of By and Kind). An
+// approval that names nobody, the zero actor or a `user` with no id, is no person's.
+func (a Approval) ByPerson() bool {
+	return ByPerson(a.By, a.Kind)
+}
+
+// Shows says whether review is the review the approval shows: the same version, state, actor,
+// kind, carries_version and time. The approval read and the reviews list are two requests that
+// share no review id, so a review that agrees in every field the rule of who approved reads is
+// taken as the one the approval shows.
+func (a Approval) Shows(review Review) bool {
+	return a.Version != nil && *a.Version == review.Version && a.State == review.State && a.By == review.Actor &&
+		equalPointed(a.Kind, review.Kind) && equalPointed(a.CarriesVersion, review.CarriesVersion) && a.At.Equal(review.At)
+}
+
+// equalPointed says whether a and b are both nil or point to equal values.
+func equalPointed[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// CarryOpens is the rule of a step that waits on version of a document and opens on Dispatch's
+// carry of a person's approval of it. It looks only at an approval that stands (Stands), is
+// `approved`, is a carry (CarriesVersion set) and is a person's (ByPerson), at a version V above
+// version, with CarriesVersion O. Where O is version, it opens, with no reviews read. Where O is
+// below version, it opens only where the person's newest approved review of version, older than
+// the carry, is a carry whose CarriesVersion is O: Dispatch carried the same approval onto
+// version. It scans reviews, the document's whole list newest first, from the review after the
+// carry (the first review of the list the approval Shows; a list that holds none opens nothing),
+// for the first review of version that is `approved`, whose actor is the carry's (the same kind
+// and id) and which is a person's (Review.ByPerson), so a `plan_review` by the same `user` is
+// never the person's review; that review opens the step only where it is a carry of O. Where O is
+// above version, it does not open. passed is each `approved` review that is no person's which the
+// scan visits, whatever its version: from the review after the carry down to the review the scan
+// takes, or to the end of the list where it takes none.
+func CarryOpens(approval Approval, reviews []Review, version int) (opens bool, passed []Review) {
+	if !personsCarryAbove(approval, version) {
+		return false, nil
+	}
+	origin := *approval.CarriesVersion
+	switch {
+	case origin == version:
+		return true, nil
+	case origin > version:
+		return false, nil
+	}
+	after := slices.IndexFunc(reviews, approval.Shows) + 1
+	if after == 0 {
+		return false, nil
+	}
+	for _, review := range reviews[after:] {
+		if review.State != "approved" {
+			continue
+		}
+		if !review.ByPerson() {
+			passed = append(passed, review)
+			continue
+		}
+		if review.Version == version && review.Actor == approval.By {
+			return review.CarriesVersion != nil && *review.CarriesVersion == origin, passed
+		}
+	}
+	return false, passed
+}
+
+// personsCarryAbove says whether approval is one CarryOpens looks at: it stands (Stands), is a
+// carry (CarriesVersion set) and is a person's (ByPerson), at a version above version.
+func personsCarryAbove(approval Approval, version int) bool {
+	return approval.Stands() && approval.CarriesVersion != nil && approval.ByPerson() && approval.Version != nil && *approval.Version > version
+}
+
+// CarryReadsReviews says whether CarryOpens needs the document's reviews to decide on approval for
+// a step that waits on version: approval is a person's standing carry at a version above version
+// (personsCarryAbove) that carries a version below it. A carry of version or above it, a carry
+// that is no person's, and one that does not stand are decided with none.
+func CarryReadsReviews(approval Approval, version int) bool {
+	return personsCarryAbove(approval, version) && *approval.CarriesVersion < version
 }
 
 // OwesDigest says whether Dispatch sends digest_owed and still owes the digest of the latest
@@ -497,12 +901,26 @@ type Review struct {
 	Actor   Actor
 	At      time.Time
 	Reason  string
+	// Kind is the review's kind: nil only where Dispatch's record holds no `kind` key; where the
+	// key is present, a pointer to the string it holds, and a pointer to the empty string where it
+	// holds null or any value that is no string.
+	Kind *string
+	// CarriesVersion is the version of the person's approval that the review is Dispatch's carry
+	// of (`carries_version`), nil for a review that is no carry, and CarryKnown whether Dispatch
+	// sent the `carries_version` key at all.
+	CarriesVersion *int
+	CarryKnown     bool
+}
+
+// ByPerson says whether the review is a person's (ByPerson of Actor and Kind).
+func (r Review) ByPerson() bool {
+	return ByPerson(r.Actor, r.Kind)
 }
 
 // Artifact is one document or file an issue holds, as Dispatch lists it: its id, the slug Dispatch
 // filed it under, its kind (Document), whether it is the issue's primary document, the part it
-// plays beside it (ArtifactRoleVerification, ArtifactRoleDecisions, `plan`, or "" for none) and
-// its latest version, 0 for one with none.
+// plays beside it (ArtifactRoleVerification, `plan`, or "" for none) and its latest version, 0 for
+// one with none.
 type Artifact struct {
 	ID            string
 	Slug          string
@@ -549,7 +967,7 @@ var ErrNoBlocks = errors.New("Dispatch answered the document version without its
 // ArtifactChanges is what changed in a document from version From to version To, as Dispatch's
 // GET /api/v1/artifacts/{id}/changes answers it (its artifactChanges), whose JSON it decodes as it
 // stands, as DesignGateDocument names its route's shape. Both versions are compared with their
-// decision blocks cut out, so an answer a person gave, or an ask added or moved, changes no
+// ask blocks cut out, so an answer a person gave, or an ask added or moved, changes no
 // section and no block. Dispatch makes exactly one of three things true of an answer:
 // DecisionOnly, the cut is the whole change (the stored texts differ and cut to the same text);
 // Unchanged, the two versions differ in nothing any section, run or block holds (their stored
@@ -557,7 +975,8 @@ var ErrNoBlocks = errors.New("Dispatch answered the document version without its
 // one item. So an answer that names nothing says which of the first two it is. A Dispatch from
 // before Unchanged sends no such field, so an identical version from it decodes as an answer that
 // names nothing and is neither. Two versions of a document never change, so the answer for one
-// pair never goes stale.
+// pair never goes stale. DecisionOnly is the route's field decision_only, which names ask blocks:
+// the cut keeps every `decision` block, so a change to one is a change of the work.
 type ArtifactChanges struct {
 	ArtifactID   string `json:"artifact_id"`
 	From         int    `json:"from"`
@@ -623,6 +1042,66 @@ const (
 	ChangeMoved   = "moved"
 )
 
+// DeliveryRankAnswer carries either a decision or Dispatch's reason it could not read one.
+type DeliveryRankAnswer struct {
+	Decision *RankDecision
+	Unread   *RankUnread
+}
+
+// RankDecision is Dispatch's ordering of the exact line and its comparison of the first key that
+// waits for a slot with each holder. First is "" where Dispatch answers null: no key waits.
+type RankDecision struct {
+	Project      string       `json:"project"`
+	Setting      string       `json:"rank_order"`
+	Bands        []RankBand   `json:"bands"`
+	First        string       `json:"first"`
+	Holders      []RankHolder `json:"holders"`
+	ReadSet      RankReadSet  `json:"read_set"`
+	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
+	HiddenInputs bool         `json:"hidden_inputs"`
+	ReadAt       time.Time    `json:"read_at"`
+}
+
+// RankBand carries the ordered returned and starting parts of a band.
+type RankBand struct {
+	Band     string   `json:"band"`
+	Returned []string `json:"returned"`
+	Starting []string `json:"starting"`
+}
+
+// RankHolder says whether the decision's first waiting key ranks above a holder.
+type RankHolder struct {
+	Issue      string `json:"issue"`
+	BelowFirst bool   `json:"below_first"`
+}
+
+// RankReadSet carries a value keyed by each visible issue and project.
+type RankReadSet struct {
+	Issues   map[string]int64 `json:"issues"`
+	Projects map[string]int64 `json:"projects"`
+}
+
+// deliveryRankResponse decodes both top-level response shapes.
+type deliveryRankResponse struct {
+	RankDecision
+	Unread *RankUnread `json:"unread"`
+}
+
+// RankUnread is Dispatch's refusal to give a partial decision.
+type RankUnread struct {
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
+}
+
+// ErrNoDeliveryRankRoute wraps the router's 404 from a Dispatch without the delivery-rank route.
+var ErrNoDeliveryRankRoute = errors.New("dispatch has no delivery-rank route")
+
+// ErrEventBeyondHorizon is ProjectEvent's empty page from Dispatch's global event log, whose read
+// stops at its safe horizon (packages/envoy/internal/dispatch/api/events.go, listEventLog). It
+// establishes no miss: the event may become readable on a later attempt, so ProjectEvent wraps it
+// as a failed read, which errors.Is can tell from every other failed answer.
+var ErrEventBeyondHorizon = errors.New("Dispatch's event log answered no event at or above the requested id within its safe horizon")
+
 // ErrNoChangesRoute is a Dispatch build that cannot say what changed between two versions: it
 // answered GET /api/v1/artifacts/{id}/changes with its router's 404 `no route for <METHOD> <path>`
 // (NoRoute), or with a 405, which is what a build without the route answers. ArtifactChanges wraps
@@ -634,13 +1113,37 @@ const (
 var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 
 // ErrDocumentNotFound is a Dispatch that holds no document of the id a read of one document
-// names, GET /api/v1/artifacts/{id}/changes or GET /api/v1/artifacts/{id}/reviews: it answered
-// 404 ARTIFACT_NOT_FOUND (ArtifactNotFound), a document deleted since its gate recorded it. A
-// build without a route answers its router's own 404, whose code is not this one (NoRoute), so
-// the two stay apart and the reason recorded says which it was. ArtifactChanges and
-// ApprovedVersionBefore wrap it around Dispatch's own refusal, and a caller records what it asked
-// unreadable at once: a deleted document does not come back with a wait.
+// names, GET /api/v1/artifacts/{id}/changes or GET /api/v1/artifacts/{id}/reviews, or no
+// document of the slug a read of an issue's document names (ArtifactToken): it answered 404
+// ARTIFACT_NOT_FOUND (ArtifactNotFound), a document deleted since its gate recorded it, or one
+// never written. A build without a route answers its router's own 404, whose code is not this one
+// (NoRoute), so the two stay apart and the reason recorded says which it was. ArtifactChanges,
+// ApprovedVersionBefore and ArtifactToken wrap it around Dispatch's own refusal. A caller of the
+// first two records what it asked unreadable at once: a deleted document does not come back with
+// a wait.
 var ErrDocumentNotFound = errors.New("dispatch holds no such document")
+
+// DocumentToken is a document's whole-document token and the number of its newest version, as GET
+// /api/v1/issues/{key}/artifacts/{slug}/text answers them (ArtifactToken). The token is what an
+// upload names to replace the document it read (UploadArtifactOver). Version is 0 where Dispatch
+// names none.
+type DocumentToken struct {
+	Token   string
+	Version int
+}
+
+// StaleDocument is Dispatch's 409 PRECONDITION_FAILED to an upload that named a token of a version
+// that no longer stands (UploadArtifactOver). Current is the token of the version that stands,
+// which an upload names to replace it, and "" where Dispatch named none: a token named where no
+// document stands, or a document that has no token. Err is Dispatch's own refusal, which
+// PermanentRefusal reads as it reads any coded 409.
+type StaleDocument struct {
+	Current string
+	Err     *Error
+}
+
+func (e *StaleDocument) Error() string { return e.Err.Error() }
+func (e *StaleDocument) Unwrap() error { return e.Err }
 
 // ArtifactNotFound is Dispatch's own spelling of the 404 its artifact routes answer for an id
 // that names no artifact (packages/envoy/internal/dispatch/api/artifacts.go,
@@ -687,11 +1190,60 @@ type Caller struct {
 }
 
 // Error is a non-success response from Dispatch. Code is empty only when the response did not
-// carry Dispatch's normal error body.
+// carry Dispatch's normal error body. Issues is the children a refusal of an acceptance write
+// names as holding it (ForeignChildrenOpen): each open child of another project of a
+// ForeignChildOpen refusal, and each child entry of a ParentStatusConflict refusal; empty for
+// every other refusal. Echoed and Replayed are set on the answer to a keyed write alone
+// (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and whether Dispatch
+// replayed it from the key's first request (KeyedVerdict).
 type Error struct {
-	Status  int
-	Code    string
-	Message string
+	Status   int
+	Code     string
+	Message  string
+	Issues   []ForeignChild
+	Echoed   bool
+	Replayed bool
+}
+
+// ForeignChild is one child that Dispatch names as holding an acceptance write: its key, its
+// project and the status it shows. A ForeignChildOpen refusal names its project; a
+// ParentStatusConflict refusal names none, and its key's project is taken.
+type ForeignChild struct {
+	Key     string `json:"key"`
+	Project string `json:"project"`
+	Status  string `json:"status"`
+}
+
+// ForeignChildOpen is Dispatch's own spelling of its refusal of an acceptance write
+// (HTTPClient.SetAcceptanceStatus) while a child of another project is open: any status but done
+// and icebox, as record.ChildOpen reads a child the daemon does not record
+// (packages/envoy/internal/dispatch/api/issue_parent.go, refuseOpenForeignChildren). No mechanism
+// shares a value between this module and Dispatch's, so the spellings change together.
+const ForeignChildOpen = "FOREIGN_CHILD_OPEN"
+
+// ParentStatusConflict is Dispatch's refusal of a status write that its parent status rule
+// (R24, DISPATCH_PARENT_STATUS_RULE) refuses, which it judges before the open-child check: a done
+// is refused while any child is not done, in any project, an iceboxed child of another project
+// included, which ForeignChildOpen lets through. Its issues name each issue that holds the rule,
+// with its relation to the issue written, "parent" or "child".
+const ParentStatusConflict = "PARENT_STATUS_CONFLICT"
+
+// ForeignChildrenOpen is the children that err, Dispatch's refusal of an acceptance write, names
+// as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
+// ParentStatusConflict that names at least one child (a parent entry holds no child, so one that
+// names only the parent is no such refusal).
+func ForeignChildrenOpen(err error) ([]ForeignChild, bool) {
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict {
+		return nil, false
+	}
+	switch refusal.Code {
+	case ForeignChildOpen:
+		return refusal.Issues, true
+	case ParentStatusConflict:
+		return refusal.Issues, len(refusal.Issues) > 0
+	}
+	return nil, false
 }
 
 // Missing says whether a Dispatch call failed because what it asked for is not there, as against
@@ -722,6 +1274,17 @@ func Contended(err error) bool {
 // the two spellings change together.
 const ParentContended = "PARENT_CONTENDED"
 
+// WriteIDTaken is Dispatch's 409 to a marked status write (HTTPClient.SetStatusMarked) whose UUID
+// an event already carries, on that issue or another: Dispatch stores a given UUID on at most one
+// event, so the write wrote nothing
+// (packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go, which
+// answers apicode.WriteIDTaken). Dispatch judges the request's fence first, so the event that
+// carries the UUID stands at or below the request's sequence, or on another issue. PermanentRefusal
+// takes it as permanent, as it takes every coded 409 but two; the outbox reads the issue's whole
+// log first (internal/daemon's nextChangeWrite.answer, which calls recover after 0). No mechanism
+// shares a value between this module and Dispatch's, so the two spellings change together.
+const WriteIDTaken = "WRITE_ID_TAKEN"
+
 // IssueClaimed and ClaimContended are Dispatch's own spellings of the two 409s a claim release
 // meets, neither of them final: ISSUE_CLAIMED is the holder still holding the claim
 // (packages/envoy/internal/dispatch/api/issue_claim.go, writeClaimError), and CLAIM_CONTENDED is
@@ -745,24 +1308,42 @@ const (
 const IssueNotFound = "ISSUE_NOT_FOUND"
 
 // NoRoute is whether err is a Dispatch process's answer that it has no route for the request: its
-// router's 404 under the code NOT_FOUND whose message starts "no route for "
-// (packages/envoy/internal/dispatch/routes/router.go, staticHandler; the TypeScript clients'
-// NO_ROUTE_MESSAGE_PREFIX). A Dispatch older than a route answers it this way, and so does the
-// older build while a release rolls out, so no handler ran and the request is taken once the
-// release that serves the route is live. A handler's own 404 NOT_FOUND, for a resource it does not
-// hold, carries another message ("the document has no version 5" among them), so the message is
-// what tells the router's answer apart. No mechanism shares a value between this module and
-// Dispatch's, so the spellings change together.
+// router's 404 under the code NOT_FOUND for an /api/v1 path, or NO_ROUTE for an /api/v2 one, whose
+// message starts "no route for " (packages/envoy/internal/dispatch/routes/router.go, writeNoRoute;
+// the TypeScript clients' NO_ROUTE_MESSAGE_PREFIX). A Dispatch older than a route answers it this
+// way, and so does the older build while a release rolls out, so no handler ran and the request is
+// taken once the release that serves the route is live. A handler's own 404 NOT_FOUND, for a
+// resource it does not hold, carries another message ("the document has no version 5" among them),
+// so the message is what tells the router's answer apart from a v1 handler's. No mechanism shares a
+// value between this module and Dispatch's, so the spellings change together.
 func NoRoute(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode &&
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
+		(refusal.Code == noRouteCodeV1 || refusal.Code == noRouteCodeV2) &&
 		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
 }
 
 const (
-	noRouteCode          = "NOT_FOUND"
+	noRouteCodeV1        = "NOT_FOUND"
+	noRouteCodeV2        = "NO_ROUTE"
 	noRouteMessagePrefix = "no route for "
 )
+
+// NoRouteAtV2 is whether err is a Dispatch process's answer that it has no route for a request
+// under /api/v2: its router's 404 under the code NO_ROUTE
+// (packages/envoy/internal/dispatch/routes/router.go, writeNoRoute;
+// testdata/issue-row/no-route-status-writes-v2.json). Only the router answers that code, so the
+// code alone tells its answer from a handler's own 404, ISSUE_NOT_FOUND among them, with no
+// reading of the message, as NoRoute needs under /api/v1. A Dispatch older than the marked status
+// write (HTTPClient.SetStatusMarked) answers it so, and so does the older build while a release
+// rolls out: no handler ran, and nothing was written. No mechanism shares a value between this
+// module and Dispatch's, so the spellings change together.
+func NoRouteAtV2(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteAtV2Code
+}
+
+const noRouteAtV2Code = "NO_ROUTE"
 
 // PermanentRefusal is a write Dispatch will refuse the same way however many times it is made:
 // the issue is gone, or what it carries is something Dispatch will not take. Only a refusal
@@ -770,7 +1351,8 @@ const (
 //
 // Everything else is an outage a caller rides out: every 5xx, every transport failure, "come back
 // later" (408, 429), a codeless 4xx from whatever sits in front of Dispatch, a credential answer
-// (401, 403), and 409 PARENT_CONTENDED. A revoked or expired token says nothing about the write —
+// (401, 403), 409 PARENT_CONTENDED and KEY_IN_FLIGHT. KEY_COMMITTED is an outcome to interpret by
+// the write's own contract, not a refusal. A revoked or expired token says nothing about the write —
 // an operator restores it and the same body is taken — so reading one as permanent would drop the
 // write for good. PARENT_CONTENDED is an issue PATCH that found its parent moved by a concurrent
 // reparent at every attempt to lock it, so nothing was applied and the same body is taken once the
@@ -788,6 +1370,7 @@ func PermanentRefusal(err error) (*Error, bool) {
 		refusal.Status == http.StatusUnauthorized,
 		refusal.Status == http.StatusForbidden,
 		refusal.Status == http.StatusConflict && refusal.Code == ParentContended,
+		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted),
 		refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_JSON" && unknownNewerField(refusal.Message):
 		return nil, false
 	}

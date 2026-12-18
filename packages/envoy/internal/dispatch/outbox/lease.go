@@ -14,13 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
-	// publisherHold names the hold (duty.Hold) a process publishes the outbox under: one process
-	// at a time holds it, and only the holder reads and sends events.
 	publisherHold = "dispatch-outbox"
 	// eventsChannel is the channel migration 0107's trigger notifies once per statement that
 	// inserts events, whichever process committed it.
@@ -81,7 +79,6 @@ const (
 // holds it to the take-over bound rather than to nothing.
 var publisherHoldOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Second, Margin: 2 * time.Second}
 
-// timerClock is the part of clock.Clock the outbox uses for its timers and kept-lane reads.
 type timerClock interface {
 	NewTimer(time.Duration) clock.Timer
 	WithTimeout(context.Context, time.Duration) (context.Context, context.CancelFunc)
@@ -94,10 +91,6 @@ type holdEnd string
 const (
 	// stopping: ctx ended; the hold is released.
 	stopping holdEnd = "stopping"
-	// natsLost: NATS stayed down for natsLossGrace, a batch's sends failed and the probe of their
-	// connection failed too - the batch's own or the one behind a keep's handover (handOverKept) -
-	// the probe behind a fallback pass's keep's handover failed, or the expiry pass's probe of its
-	// connection failed; the hold is released.
 	natsLost holdEnd = "NATS lost"
 	// holdLost: the hold reported itself lost, its deadline had passed when a scan was to start
 	// a batch or when a send of one was to be written, or a record found it another's; its
@@ -111,7 +104,8 @@ const (
 // by to take the hold over.
 type Outbox struct {
 	deps Deps
-	// clock defaults to the real clock. A test can replace it before Run starts.
+	// clock is Deps.Clock, or the real clock when that is nil. A test of this package can
+	// replace it before Run starts.
 	clock timerClock
 	// holdClock is the publisher hold's clock. Nil uses the real clock.
 	// A test can replace it before taking the hold or starting Run.
@@ -163,12 +157,17 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
+	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
+	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
+	// pass reads and writes it.
+	keptDeliveriesPrunedAt time.Time
 }
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It makes the
 // record of the fallback copies its passes find held behind an earlier event (heldCopies) and
-// registers that record's gauges on deps.Metrics when it is set, and it bounds each read through
-// deps.KeptLanes at probeTimeout (boundedKeptLanes).
+// registers that record's gauges on deps.Metrics when it is set, it runs the timers that
+// Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each read
+// through deps.KeptLanes at probeTimeout (boundedKeptLanes).
 func New(deps Deps) *Outbox {
 	host, err := os.Hostname()
 	if err != nil {
@@ -185,6 +184,9 @@ func New(deps Deps) *Outbox {
 		wake:        make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
+	}
+	if deps.Clock != nil {
+		o.clock = deps.Clock
 	}
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
@@ -236,8 +238,7 @@ func (o *Outbox) Publishing() bool {
 // send, settles the sends still in flight as lost (sendChains), records what NATS already
 // answered and releases the rest (scanBatch), and then releases the hold (publish), which wakes
 // a standby at once. Run returns once that is done and every wake source has stopped; a graceful
-// stop of the process waits for that before it closes the pool, up to cmd/dispatch's
-// outboxStopBudget.
+// stop of Dispatch waits for that until the serving exit deadline before closing the pool.
 func (o *Outbox) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -248,8 +249,8 @@ func (o *Outbox) Run(ctx context.Context) {
 	wg.Go(func() { o.wakeOnConnectionChange(ctx) })
 	// The publisher is one of the process's transaction openers, so its context carries the
 	// pool's marker: a read it ever makes while one of its transactions is open is refused
-	// rather than left to deadlock the pool (store.ErrNestedAcquire).
-	publishing := store.WithTransactionTracking(ctx)
+	// rather than left to deadlock the pool (poolguard.ErrNestedAcquire).
+	publishing := poolguard.WithTransactionTracking(ctx)
 	for {
 		hold := o.standby(publishing)
 		if hold == nil {
@@ -259,7 +260,6 @@ func (o *Outbox) Run(ctx context.Context) {
 	}
 }
 
-// signal wakes the holder's loop, or leaves the wake already pending.
 func (o *Outbox) signal() {
 	select {
 	case o.wake <- struct{}{}:
@@ -267,7 +267,6 @@ func (o *Outbox) signal() {
 	}
 }
 
-// signalStandby wakes the standby's loop, or leaves the wake already pending.
 func (o *Outbox) signalStandby() {
 	select {
 	case o.standbyWake <- struct{}{}:
@@ -395,9 +394,6 @@ func (o *Outbox) answering() bool {
 	return true
 }
 
-// tryHold takes the publisher hold, or returns how long until the current holder's hold lapses on
-// the database's clock: zero when it already has (it was released or lapsed between the two
-// statements), and holdRetry when the database did not answer.
 func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	pool := o.deps.Store.Pool
 	options := publisherHoldOptions
@@ -410,6 +406,9 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	var remaining time.Duration
 	held := false
 	if err == nil {
+		if o.deps.StoodBy != nil {
+			o.deps.StoodBy()
+		}
 		remaining, held, err = duty.Expiry(ctx, pool, publisherHold)
 	}
 	if err != nil {
@@ -672,9 +671,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 	}
 }
 
-// scanEnd is how a scan ended: fenced, the hold's deadline had passed before a batch, a send of
-// one met it, or a record found the hold another's; natsLost, a batch's sends failed for the
-// connection and the probe of it failed; failed, a statement failed.
 type scanEnd struct {
 	fenced, natsLost, failed bool
 }
@@ -784,7 +780,6 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	}
 }
 
-// ranBatch is one batch a scan started, as it came back.
 type ranBatch struct {
 	batch batchResult
 	err   error
@@ -807,7 +802,7 @@ type lanes struct {
 	// sequence of statements one lookup read makes (loadLookups), and around the transaction a
 	// settle of an abandoned mention makes (mentionComment.settleAbandoned), which waits on the
 	// comment owner's lock - every use of the pool a batch makes, since the batches of one scan
-	// share one mark of its one-connection-per-caller rule (store.ErrNestedAcquire) - and never
+	// share one mark of its one-connection-per-caller rule (poolguard.ErrNestedAcquire) - and never
 	// across a send.
 	statements    sync.Mutex
 	afterGateWait func()
@@ -816,7 +811,6 @@ type lanes struct {
 	wake func()
 }
 
-// newLanes is the lanes of one scan, whose released owners wake it through wake.
 func newLanes(wake func()) *lanes {
 	return &lanes{inFlight: map[string]struct{}{}, wake: wake}
 }
@@ -891,11 +885,6 @@ func (l *lanes) unlock() {
 	}
 }
 
-// statement runs fn on the outbox's pool with no other batch's statement beside it: one
-// statement, the run of them a lookup read makes, or the transaction a settle of an abandoned
-// mention makes, each holding the gate from its first act to its last. A batch run with no lanes
-// - one by itself, and the fallback pass, which is no batch at all - runs fn with no gate to
-// take.
 func (l *lanes) statement(fn func() error) error {
 	l.lock()
 	defer l.unlock()

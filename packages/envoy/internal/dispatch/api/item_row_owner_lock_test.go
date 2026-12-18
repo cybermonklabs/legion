@@ -9,15 +9,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,16 +53,6 @@ import (
 // it decides on the row as the lock froze it, or on a row it read before it - shows only where the
 // row changed underneath it while it waited. The anchor-block backfill is driven that way, and why
 // is written at readyAnchorBlockBackfill.
-
-// itemRowOwnerLockQueued bounds the wait for a writer's backend to queue behind the held lock. A
-// writer reaches its owner lock in milliseconds - the reads before it are the request's own - so
-// this bound is reached only by a call stuck somewhere other than that lock, and the failure then
-// names the backend rather than hanging the package until go test's -timeout.
-const itemRowOwnerLockQueued = 30 * time.Second
-
-// itemRowOwnerLockFinish bounds the wait for the writer to answer once the lock is given back. A
-// writer that queued has only its own work left, so this is far longer than any row takes.
-const itemRowOwnerLockFinish = 60 * time.Second
 
 // lockedItemWrite is one writer readied to run against a held owner lock.
 type lockedItemWrite struct {
@@ -120,10 +111,11 @@ func (c itemRowLockCase) writer() string { return c.file + " " + c.function }
 // lock. Every writer the census names that takes its owner lock in a transaction of its own is
 // here - the five comment routes, the comment delete's clear, the four ask routes, the two
 // approval-request writers, the three message writers and the anchor-block backfill - and such a
-// writer added to the census is added here too, as a row of its own. Those that write inside a
-// transaction their caller opened rest on that caller's lock, which no row here drives; the gap
-// map (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
-// keeps the two lists one.
+// writer added to the census is added here too, as a row of its own. A route's row names the
+// function that writes its row, which the route's handler runs (writeComment, writeAskEdit).
+// Those that write inside a transaction their caller opened rest on that caller's lock, which no
+// row here drives; the gap map (itemRowLockNoRow) names each with why, and
+// TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
 var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
@@ -170,13 +162,15 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask edit route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "rewordAsk",
+		function: "writeAskEdit",
 		ready:    readyAskEdit,
 	},
 	{
+		// The answer route writes the ask's row through the one writer of an ask's answer state
+		// (asks.Settled.Queue), which its ledger queues under the owner lock the route took.
 		name:     "the ask answer route",
-		file:     "internal/dispatch/api/ask_transitions.go",
-		function: "answerTransition",
+		file:     "internal/dispatch/asks/settle.go",
+		function: "Queue",
 		ready:    readyAskAnswer,
 	},
 	{
@@ -539,7 +533,7 @@ func recordingSessionListener(t *testing.T, capabilities ...string) (listener *h
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, func() []listenedFrame {
 		mu.Lock()
 		defer mu.Unlock()
@@ -620,7 +614,7 @@ func readyAskCreate(t *testing.T) lockedItemWrite {
 }
 
 // readyAskEdit drives PATCH /api/v1/asks/{id}, which rewords the ask row under the ask's owner
-// lock, taken before the document's (editAsk, requireOpenOwner).
+// lock, taken before the document's (rewordAsk, requireOpenOwner, then writeAskEdit).
 func readyAskEdit(t *testing.T) lockedItemWrite {
 	t.Helper()
 	fixture := newItemRowFixture(t, testServerOptions{}, "Ask edit", "A spec.\n")
@@ -900,10 +894,18 @@ const (
 // (docs.refreshAnchors), and the row then asks which quote's block the command pinned. Under the
 // lock it is the moved quote's, read under the lock it waited for; without the lock it is the old
 // quote's, pinned over an anchor that no longer holds that quote.
+//
+// The fixture's server settles past the run (pastTheRun), so the only writer of the anchor while
+// the command waits is the holder. A settlement refreshes every open anchor of the document from
+// its mark (docs.refreshAnchors), and the comment's mark still sits on the first passage. On the
+// harness's settle, 20 ms of the real clock after the fixture's writes, a settlement that came
+// late, queued behind the holder and was let through ahead of the command would put the old quote
+// back before the command re-read it: the row would fail a command that took the lock, at a
+// moment the machine chose and not the row.
 func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 	t.Helper()
 	ctx := context.Background()
-	fixture := newItemRowFixture(t, testServerOptions{}, "Anchor block backfill", "Introduction.\n\nTarget passage.\n")
+	fixture := newItemRowFixture(t, testServerOptions{settle: pastTheRun}, "Anchor block backfill", "Introduction.\n\nTarget passage.\n")
 	comment := createThreadComment(t, fixture.handler, fixture.issueKey, map[string]any{
 		"body":   "Please clarify this.",
 		"anchor": map[string]any{"artifact": "spec", "quote": backfillAnchorQuote},
@@ -1073,8 +1075,14 @@ func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	}
 	callStore := &store.Store{Pool: store.NewPool(opened)}
 	// Registered before anything the caller registers over this store - a server's wait, a
-	// document service's shutdown - so that those run first and the pool closes after them.
-	t.Cleanup(callStore.Pool.Close)
+	// document service's shutdown - so that those run first and the pool closes after them. The
+	// close waits for every connection in use to come back, which a writer a failed row left held
+	// never does, so it runs through the shared wait and fails naming the pool rather than hanging
+	// the binary to its timeout.
+	testcleanup.Add(t, func() {
+		testwait.Returns(t, "every connection of the call's one-connection pool to come back, so the pool closes",
+			callStore.Pool.Close)
+	})
 	conn, err := callStore.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("acquire the call's connection: %v", err)
@@ -1098,8 +1106,8 @@ func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	})
 	// Registered after the store's close and so run before it, cleanups running last registered
 	// first, which leaves the service its connection while it shuts down.
-	t.Cleanup(func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown the command's document service: %v", err)
 		}
 	})

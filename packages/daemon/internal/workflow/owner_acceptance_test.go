@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -62,10 +63,12 @@ func ownerSilence(key string, generation uint64) intake.WorkerSilent {
 	return intake.WorkerSilent{Issue: key, Role: claim.RoleArchitect, Generation: generation, LastStep: owedIdleSince(), Bound: owedBound}
 }
 
-// applyOwned applies fact under id through engine, failing the test on an error.
-func applyOwned(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
+// applyOwned applies fact under id through engine on pool counted (countedFixturePool), failing the
+// test on an error. A pool counted already is used as it is, so a store that writes on the same
+// pool joins the fact's transaction.
+func applyOwned(t *testing.T, pool store.TxPool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "supervise", id, fact, engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", id, fact, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -84,7 +87,8 @@ func ownerSteps(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
-	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	seedAt(t, pool, root, phase.Reviewing)
+	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	if told := ownerSteps(t, pool, root.Key); len(told) != 1 {
 		t.Fatalf("the move into accepting told %+v, want one owner-step", told)
 	}
@@ -102,7 +106,8 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
-	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	seedAt(t, pool, root, phase.Reviewing)
+	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 
 	told := ownerSteps(t, pool, root.Key)
 	want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
@@ -194,13 +199,20 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 // the end of the run's notice at end, as the outbox's finish writes it with the row's delete.
 type finishingStore struct {
 	record.Store
-	pool *pgxpool.Pool
+	pool store.TxPool
 	end  time.Time
 }
 
 func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step record.NoticeStep) (bool, error) {
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, finish pgx.Tx) error {
-		return s.Store.MarkOwnerStepEnded(ctx, finish, issue, step, s.end)
+		run, ran, err := s.Store.RunOfNotice(ctx, finish, issue, step)
+		if err != nil {
+			return err
+		}
+		if !ran {
+			return fmt.Errorf("finish the owner-step of %s %+v: no stored run", issue, step)
+		}
+		return s.Store.MarkOwnerStepEnded(ctx, finish, run.Ref, s.end)
 	}); err != nil {
 		return false, err
 	}
@@ -221,9 +233,10 @@ func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 	seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
 	now := stepClock.Add(time.Hour)
 	engine := engineAt(now)
-	engine.store = finishingStore{Store: engine.store, pool: pool, end: now.Add(-time.Minute)}
+	counted := countedFixturePool(pool)
+	engine.store = finishingStore{Store: engine.store, pool: counted, end: now.Add(-time.Minute)}
 
-	if result := applyOwned(t, pool, engine, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {
+	if result := applyOwned(t, counted, engine, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {
 		t.Fatalf("the pass after the finish = %+v, want the fact left unspent", result)
 	}
 	if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
@@ -254,7 +267,8 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
-			move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+			seedAt(t, pool, root, phase.Reviewing)
+			move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			if !tc.queued {
 				dropNotices(t, pool, root.Key)
 			}
@@ -379,12 +393,21 @@ func failOwner(t *testing.T, pool *pgxpool.Pool, engine *Engine, n int) (starts 
 	return starts, died
 }
 
-// failedOwnerChild is LEGION-209 standing at its acceptance under LEGION-208, its own architect's
-// claim failed with session: "" for a claim whose session no store holds.
-func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
+// failedOwnerChild is a child at generation 3 standing at its acceptance under the root
+// (seedAt), its own architect's claim failed with session: "" for a claim whose session no store
+// holds. The child walks the plan acceptingChildPlan writes where planned, which needs the child's
+// record first, and today's plan otherwise.
+func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string, planned bool) {
 	t.Helper()
-	stepRoot(t, pool, phase.Implementing)
-	stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+	parent := "LEGION-208"
+	child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
+		Title: "LEGION-209", Parent: &parent, Phase: phase.Accepting, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
+	if planned {
+		seedIssue(t, pool, child)
+		acceptingChildPlan(t, pool)
+	}
+	seedAt(t, pool, child, phase.Accepting)
 	seedChildPR(t, pool, record.PullRequestOpen)
 	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed, "")
 	execSQL(t, pool, `update claims set session = $1 where issue = 'LEGION-209' and role = 'architect'`, session)
@@ -409,7 +432,7 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			failedOwnerChild(t, pool, tc.session)
+			failedOwnerChild(t, pool, tc.session, false)
 			engine := stepEngine(nil)
 			for n := 1; n <= 4; n++ {
 				starts, died := failOwner(t, pool, engine, n)
@@ -453,6 +476,10 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 		}
+		// The controller writes a root's backlog only on a person's word, so the reason has it ask.
+		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
+			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
+		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
 			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
@@ -463,13 +490,27 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	if got := issueAt(t, pool, root.Key); got != phase.Accepting {
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
 	}
+	// A failure while the start the one before it queued still waits queues no second start, and
+	// its notice to the controller says the start is queued and how the owner is stopped.
+	for n := 5; n <= 6; n++ {
+		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
+			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+	}
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 1 {
+		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
+	}
+	died := noticesOf(t, pool, root.Key, "worker-died")
+	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
+	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
+		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
+	}
 }
 
 // The architect above stops a child's own architect that fails at each start of its acceptance.
 // After the fourth failure, its stop_task of the child's task at acceptance:owner is taken and the
 // task is held task-stopped, and the next failure of the owner's claim queues no start and no
 // worker-died. For a child whose experiment's group runs the project's default steps, stop_task
-// answers PLAN_NOT_TAKEN; the architect above's status write backlog takes the child out of the
+// answers PLAN_NOT_TAKEN; the child's move to backlog, on a person's word, takes it out of the
 // workflow, and the next failure queues no start.
 //
 // The control: a restart that does not read a stopped task or a child out of the workflow starts
@@ -479,8 +520,7 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Run("the stop of the child's task", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses")
-		acceptingChildPlan(t, pool)
+		failedOwnerChild(t, pool, "ses", true)
 		engine := stepEngine(nil)
 		for n := 1; n <= 4; n++ {
 			failOwner(t, pool, engine, n)
@@ -501,8 +541,7 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Run("the backlog write where the group runs the default steps", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses")
-		acceptingChildPlan(t, pool)
+		failedOwnerChild(t, pool, "ses", true)
 		drawnInto(t, pool, "LEGION-209", "planning", "b", "default")
 		engine := stepEngine(nil)
 		for n := 1; n <= 4; n++ {

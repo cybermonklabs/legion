@@ -14,11 +14,13 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -33,7 +35,7 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-301', 'LEGION-301', 'LEGION', 'running', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		values ('LEGION-301', 'LEGION-301', 'LEGION', 'running', 'admitted', 1, 'in_progress', 'A', 1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -53,8 +55,10 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 
 	// The upgrade's boot fills the record from Dispatch and GitHub.
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
-	if _, err := backfillRepositories(ctx, pool, records, client, "LEGION", state,
-		newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), ghrepo.Renames{}, productionRepositoryReads(), quietLogger()); err != nil {
+	if _, err := backfillRepositories(ctx, repositoryBackfill{
+		pool: pool, records: records, client: client, project: "LEGION", stateDir: state, acts: ownActs{},
+		named: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), reads: productionRepositoryReads(), log: quietLogger(),
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -79,25 +83,40 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "LEGION", Repositories: heard, Logger: quietLogger()}); err != nil {
+	if _, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "LEGION", Repositories: heard, Logger: quietLogger(),
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the restart's consumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the restart's consumers")}); err != nil {
 		t.Fatal(err)
 	}
 	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.Acme.Widgets.>") {
 		t.Fatalf("GitHub filters after the restart = %v, want Acme/Widgets heard in GitHub's spelling", filters)
 	}
-	if _, err := js.Publish(ctx, "notifications.github.Acme.Widgets.pr.42", []byte(`{}`)); err != nil {
-		t.Fatal(err)
-	}
-	consumer, err := stream.Consumer(ctx, "legion-go-LEGION-github")
+	const subject = "notifications.github.Acme.Widgets.pr.42"
+	ack, err := js.Publish(ctx, subject, []byte(`{}`))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("publish %s: %v", subject, err)
 	}
-	info, err := consumer.Info(ctx)
+	const durable = "legion-go-LEGION-github"
+	consumer, err := stream.Consumer(ctx, durable)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open GitHub durable %s: %v", durable, err)
 	}
-	if info.NumPending != 1 {
-		t.Fatalf("pending on the GitHub consumer after GitHub's event = %d, want the event", info.NumPending)
+
+	// The publish acknowledgement can arrive before JetStream updates the consumer's pending count.
+	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.Remaining(t)))
+	if err != nil {
+		t.Fatalf("fetch %s from %s: %v", subject, durable, err)
+	}
+	msg, ok := <-batch.Messages()
+	if !ok {
+		t.Fatalf("no delivery from %s for %s at stream sequence %d: %v", durable, subject, ack.Sequence, batch.Error())
+	}
+	meta, err := msg.Metadata()
+	if err != nil {
+		t.Fatalf("read metadata of %s delivered by %s: %v", msg.Subject(), durable, err)
+	}
+	if got := msg.Subject(); got != subject || meta.Sequence.Stream != ack.Sequence {
+		t.Fatalf("%s delivered %s at stream sequence %d, want %s at sequence %d", durable, got, meta.Sequence.Stream, subject, ack.Sequence)
 	}
 }
 
@@ -114,7 +133,7 @@ func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) 
 		pool := isolatedOutboxPool(t)
 		records := projectRecords{Store: record.NewStore(), project: "LEGION"}
 		if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-			values ('LEGION-301', 'LEGION-301', 'LEGION', 'running', 'implementing', 1, 'in_progress', 'A', 1, 'acme/widgets', 'main')`); err != nil {
+			values ('LEGION-301', 'LEGION-301', 'LEGION', 'running', 'admitted', 1, 'in_progress', 'A', 1, 'acme/widgets', 'main')`); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -129,7 +148,9 @@ func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) 
 		w, records := seed(t)
 		github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main"})
 		w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
-		if _, err := backfillRepositories(ctx, w.pool, records, &listingDispatch{}, "LEGION", t.TempDir(), w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), quietLogger()); err != nil {
+		if _, err := backfillRepositories(ctx, repositoryBackfill{
+			pool: w.pool, records: records, client: &listingDispatch{}, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(), log: quietLogger(),
+		}); err != nil {
 			t.Fatal(err)
 		}
 		got := recordedIssue(t, w, "LEGION-301")
@@ -150,7 +171,10 @@ func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) 
 		github := newNamedGitHub(t, map[string]string{})
 		w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
 		var logs strings.Builder
-		left, err := backfillRepositories(ctx, w.pool, records, &listingDispatch{}, "LEGION", t.TempDir(), w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), slog.New(slog.NewTextHandler(&logs, nil)))
+		left, err := backfillRepositories(ctx, repositoryBackfill{
+			pool: w.pool, records: records, client: &listingDispatch{}, project: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(),
+			log: slog.New(slog.NewTextHandler(&logs, nil)),
+		})
 		if err != nil || !left || !strings.Contains(logs.String(), "issue=LEGION-301 repo=acme/widgets cause=\"the read of acme/widgets from GitHub failed: ") {
 			t.Fatalf("backfill = left %t, %v, logging:\n%s\nwant LEGION-301 left, logged with the failed read, and no error", left, err, logs.String())
 		}

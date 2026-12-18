@@ -126,10 +126,6 @@ func (s *Service) reserveRetirement(room string, held *crdt.Doc) *roomState {
 	}
 }
 
-// endRetirement ends the reservation a retirement took on state, room's record
-// (reserveRetirement), once ygo's close of the room has returned: the writers and settlements
-// waiting for it go on (awaitRetirement). The reservation held the record, so this is the record
-// it was taken on.
 func (s *Service) endRetirement(room string, state *roomState) {
 	state.mu.Lock()
 	retiring := state.retiring
@@ -160,9 +156,6 @@ func (s *Service) awaitRetirement(ctx context.Context, room string, retiring <-c
 	}
 }
 
-// takeUpSettlementRoom is ygo's OnFirstPeer: a browser has joined the room, which is no longer a
-// room a settlement loaded for itself, and idles out as any room a browser left
-// (retireSettlementRoom).
 func (s *Service) takeUpSettlementRoom(_ context.Context, room string) {
 	if state := s.lockExistingState(room); state != nil {
 		state.warmed = nil

@@ -1,8 +1,6 @@
 package sandbox
 
 import (
-	"bytes"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -222,13 +220,14 @@ func TestTheControllerCarriesNoVariant(t *testing.T) {
 	}
 }
 
-// A launch over a pod built before an arm's mount was added is told none of that arm's overlays —
-// the degrade a kept pod has always had — and says so once, naming the issue, the role, the
-// experiment and the arm. The other arm, whose mount the pod does hold, still reaches the role.
-// The launch's spend attributes name only that other arm in legion.arms, so each model call of
-// the generation records that it ran outside the arm it was drawn into; a launch that builds its
-// own pod, the control, names both arms there.
-func TestAKeptPodMissingOneArmsMountDropsThatArmAndLogsIt(t *testing.T) {
+// A launch over a pod built before an arm's mount was added is told none of that arm's overlays,
+// and its reading of the pod says so (keptPod): the arm's file is among the entries the launch
+// leaves out, with why, and the arm among those it does not carry. The other arm, whose mount the
+// pod does hold and whose files the pod's record lists, still reaches the role. The launch's spend
+// attributes name only that other arm in legion.arms, so each model call of the generation records
+// that it ran outside the arm it was drawn into; a launch that builds its own pod, the control,
+// names both arms there.
+func TestAKeptPodMissingOneArmsMountDropsThatArmAndLeavesItOut(t *testing.T) {
 	t.Parallel()
 	before := runtimeWithOptions(t, func(o *Options) {
 		mountExperiments(o, alphaDir)
@@ -254,36 +253,31 @@ func TestAKeptPodMissingOneArmsMountDropsThatArmAndLogsIt(t *testing.T) {
 	if got, want := arms(after.roleOperatorEnv(launchOf(t, after, spec))), "alpha%3Aon%2Cbeta%3Aon"; got != want {
 		t.Errorf("a launch that builds its pod names %s=%q, want %q", runtime.SpendArmsAttribute, got, want)
 	}
-	s := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Spec: podOf(t, before, spec)}}}
+	s := &sandbox{Spec: sandboxSpec{PodTemplate: before.podTemplate(launchOf(t, before, spec))}}
 	l := launchOf(t, after, spec)
 	kept, readable := after.keptBy(s, "", l)
 	if !readable {
 		t.Fatal("keptBy could not read the pod's template")
 	}
-	if !slices.Equal(kept.variantFiles, alphaOverlays) {
-		t.Fatalf("the kept pod holds %q, want alpha's alone: %q", kept.variantFiles, alphaOverlays)
+	told := slices.Concat([]string{operatorPod().Env["PI_CONFIG_FILES"]}, baselineRoleFiles[claim.RoleTester], alphaOverlays)
+	if !slices.Equal(kept.told, told) {
+		t.Fatalf("the kept pod's role is told %q, want the operator's, its own and alpha's alone: %q", kept.told, told)
+	}
+	if len(kept.leftOut) != 1 || !strings.HasSuffix(kept.leftOut[0], betaOverlays[0]+": "+addedSinceReason) {
+		t.Errorf("the kept launch leaves out %q, want beta's file alone, %s, since no mount of the pod holds it", kept.leftOut, betaOverlays[0])
+	}
+	if want := []string{"beta/on"}; !slices.Equal(kept.notCarried, want) {
+		t.Errorf("the kept launch does not carry %q, want %q: beta's overlays are not in its pod", kept.notCarried, want)
+	}
+	if want := spec.Variants[:1]; !reflect.DeepEqual(kept.carried, want) {
+		t.Errorf("the kept launch carries %+v, want alpha's arm alone, %+v: its mount the pod holds", kept.carried, want)
 	}
 	l.kept = &kept
-	logs := &bytes.Buffer{}
-	after.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	env := after.roleOperatorEnv(l)
-	want := strings.Join(slices.Concat([]string{operatorPod().Env["PI_CONFIG_FILES"]}, baselineRoleFiles[claim.RoleTester], alphaOverlays), ":")
-	if got := envOf(corev1.Container{Env: env})["PI_CONFIG_FILES"]; got != want {
+	if got, want := envOf(corev1.Container{Env: env})["PI_CONFIG_FILES"], strings.Join(told, ":"); got != want {
 		t.Errorf("the kept launch's PI_CONFIG_FILES = %q, want %q", got, want)
 	}
 	if got, want := arms(env), "alpha%3Aon"; got != want {
 		t.Errorf("the kept launch names %s=%q, want %q: beta's overlays are not in its pod", runtime.SpendArmsAttribute, got, want)
-	}
-	line := logs.String()
-	for _, named := range []string{"issue=" + spec.Issue, "role=tester", "experiment=beta", "variant=on", betaOverlays[0]} {
-		if !strings.Contains(line, named) {
-			t.Errorf("the launch logged\n%s\nwant one line naming %s", line, named)
-		}
-	}
-	if n := strings.Count(line, "experiment=beta"); n != 1 {
-		t.Errorf("the launch logged beta's drop %d times, want once:\n%s", n, line)
-	}
-	if strings.Contains(line, "experiment=alpha") {
-		t.Errorf("the launch logged a drop of alpha, whose mount the pod holds:\n%s", line)
 	}
 }

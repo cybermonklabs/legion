@@ -90,7 +90,9 @@ func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 // table's triggers, the embedding triggers included, as a restore's or a replication's writes do.
 // No other session sees the triggers off, since the two ALTERs commit with the writes. It needs
 // only ownership of table, which the test login holds over every table of the database
-// storetest.Open makes, where withTriggersOff's session_replication_role needs a superuser.
+// storetest.Open makes, where withTriggersOff's session_replication_role needs a superuser or a
+// login granted SET on that parameter, as the pod's test login is
+// (packages/daemon/docker/legion-testpg).
 func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn func(q querier)) {
 	t.Helper()
 	ctx := context.Background()
@@ -1527,7 +1529,7 @@ func (p *pausingProxy) serve(client net.Conn) {
 }
 
 // Run's coverage pass and its scan loop run side by side, so each must hold a connection of its
-// own: the pass is never refused as a second connection of one caller (store.ErrNestedAcquire)
+// own: the pass is never refused as a second connection of one caller (poolguard.ErrNestedAcquire)
 // because the scan loop has a cursor open at that moment, which ends the pass until the next tick,
 // 10 minutes later, and leaves content no trigger saw with no vector of its own. Here the scan
 // loop's claim has received its first row (a long title) and waits for the rest, cursor open,

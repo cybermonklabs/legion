@@ -8,7 +8,12 @@ import {
   issueSummaryQuery,
   messageQuery,
 } from "../features/refs/reference-target";
-import { requireEventReload, subscribeEventReload } from "./event-compatibility";
+import {
+  type ReloadReason,
+  requireBuildReload,
+  requireEventReload,
+  subscribeReload,
+} from "./event-compatibility";
 import { unknownEventTargets } from "./event-refresh";
 import {
   artifactBlocksQuery,
@@ -293,7 +298,6 @@ const projectReaders = (project: string): QueryKey[] => [
   ["components", project],
   projectArchitectureSourcesQuery(project).queryKey,
   legionDaemonQuery(project).queryKey,
-  ["inbox", project],
 ];
 // Keyed by their project, but each reads issues or documents in it, which a project id alone does
 // not name: a document summary, the related-items search, a board's missing parents, a board.
@@ -353,20 +357,23 @@ for (const raw of [
   });
 }
 
-test("reload subscriptions stop receiving events after cleanup", () => {
-  let first = 0;
-  let second = 0;
-  const stopFirst = subscribeEventReload(() => {
-    first += 1;
+test("reload subscriptions hear each reason and stop receiving after cleanup", () => {
+  const first: ReloadReason[] = [];
+  const second: ReloadReason[] = [];
+  const stopFirst = subscribeReload((reason) => {
+    first.push(reason);
   });
-  const stopSecond = subscribeEventReload(() => {
-    second += 1;
+  const stopSecond = subscribeReload((reason) => {
+    second.push(reason);
   });
   try {
     requireEventReload();
     stopFirst();
-    requireEventReload();
-    expect([first, second]).toEqual([1, 2]);
+    requireBuildReload();
+    expect({ first, second }).toEqual({
+      first: ["unknown-event"],
+      second: ["unknown-event", "build-retired"],
+    });
   } finally {
     stopFirst();
     stopSecond();

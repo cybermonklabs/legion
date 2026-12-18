@@ -22,17 +22,19 @@ import (
 var rawQueryReaders = map[string]string{
 	"api.v2Decoder.readQuery": "the decoder: the one reader of a /api/v2 route's query, which every handler behind it reads " +
 		"through v2Query",
-	"api.requestSession": "its fallback: the session a request names, decoded on a route the decoder reads and read off the " +
+	"api.requestSessionSent": "its fallback: the session a request names, decoded on a route the decoder reads and read off the " +
 		"raw query only on a route it does not read (a /api/v1 route, a test hook, a row of the INFRA-979 tree)",
 	"api.writeRequestFields": "the idempotency fingerprint, which holds the query whole, so a repeat with another query is " +
 		"another request (R4 lets it read the query whole)",
 	"api.unstorableParameter": "storable_text.go: every route refuses a parameter holding U+0000 or a byte that is not " +
 		"UTF-8 before its handler runs, whatever the route declares",
-	"api.legionStateURL": "settings_legion.go: the query of the daemon URL a Legion setting's body names, read to refuse " +
-		"a URL that carries one, and no request's query",
+	"api.referenceReadRequest": "reference_reads.go: the query of the single read that one read= value of the decoded query " +
+		"names, which it hands that read's own route unchanged, and no request's query",
 	"api.server.asOfGate": "the as_of gate: it runs a route the decoder reads before it reads the query, and reads as_of off " +
 		"the raw query only on a route it does not read (a route of the v1 table, a test hook, a row of the INFRA-979 tree), " +
 		"which keeps its /api/v1 rules",
+	"api.server.serveLiveSocket": "GET /ws/live, no /api/v2 route: a browser sets no header on a websocket, so a page names " +
+		"its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads",
 }
 
 // v1OnlyWriters are the response writers of package api that only a /api/v1 route's chain wraps an
@@ -46,7 +48,7 @@ var rawQueryReaders = map[string]string{
 var v1OnlyWriters = map[string]struct{ builtBy, reason string }{
 	"successorWriter": {
 		builtBy: "api.linkSuccessor",
-		reason: "routeHandler wraps only a /api/v1 route's chain in linkSuccessor, and no /api/v2 answer carries its Link " +
+		reason: "routeHandler wraps only a /api/v1 route's chain in linkSuccessor, and no /api/v2 answer carries a successor-version Link " +
 			"(TestAV1AnswerLinksTheV2RouteThatAnswersForIt)",
 	},
 }

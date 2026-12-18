@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import type { IssueDetails } from "../../api/types";
 import { safeExternalHref } from "../../lib/external-href";
-import { focusVisibleRing, pageInkText, pageMutedText } from "../../theme/classes";
+import { focusVisibleRing, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "./page-structure";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words";
 

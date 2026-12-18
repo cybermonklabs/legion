@@ -4,29 +4,33 @@
  * Every flow of the column - a question's (`ReadingPane.tsx`) and a thread's (`ThreadPane.tsx`)
  * - draws under `PaneFrame` with only its own reads and its own effects, and the two that show
  * a document beside the list are one `DocumentPane` over `useDocumentAtBlock`: a question
- * written as a decision block and a comment thread anchored in a project document are the same
+ * written as a decision block and a comment thread anchored to text of a document are the same
  * placement problem, and the same pane.
  */
 
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { focusVisibleRing, quoteAccentBorder } from "../../theme/classes";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { liveTextQueryOptions, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
+import { quoteAccentBorder } from "../../theme/classes";
+import { focusVisibleRing } from "../../theme/shell-classes";
+import type { AskAnswered } from "../ask-body/ask-writes";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
+import {
+  DOCUMENT_DRAWN_ATTRIBUTE,
+  liveTextQueryOptions,
+  ProofDocument,
+  type ProofDocumentProps,
+} from "../doc/ProofDocument";
+import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, type SectionHold } from "./pane-placement";
-
-/**
- * How long the column waits after the last change of the selected question before it opens
- * another document. Each document mount opens a websocket, a Y.Doc and an editor, so a reader
- * holding `j` down a list of thirty questions opens one room, not thirty.
- */
-const DOCUMENT_SETTLE_MS = 200;
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
@@ -52,7 +56,7 @@ function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
  * before any heading has no section, and the column then scrolls to the top and draws no bar.
  */
 function sectionHeadingId(content: HTMLElement, blockId: string): string | undefined {
-  const blocks = [...content.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`)];
+  const blocks = [...content.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)];
   const at = blocks.findIndex((block) => block.dataset.blockId === blockId);
   for (let index = at - 1; index >= 0; index -= 1) {
     const block = blocks[index];
@@ -76,13 +80,47 @@ function sectionBarOf(
     return undefined;
   }
   const contentTop = content.getBoundingClientRect().top;
-  const top = heading.getBoundingClientRect().top - contentTop;
-  const blockRect = block.getBoundingClientRect();
+  // A heading or block a fold hides is measured at its fold, where the reader sees it.
+  const top = foldAnchor(heading).getBoundingClientRect().top - contentTop;
+  const blockRect = foldAnchor(block).getBoundingClientRect();
   return { height: blockRect.top - contentTop - top + blockRect.height, top };
 }
 
 function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): boolean {
   return left?.height === right?.height && left?.top === right?.top;
+}
+
+/**
+ * Brings a comment's own mark into the column's visible box, and moves the column as little as
+ * it can: a mark above the box comes to its top, a mark below it comes to its foot, and a mark
+ * taller than the box comes to its top. A mark already in view moves nothing. The editor draws a
+ * mark as one span for each run of its text, so a range across a link or an emphasis is several
+ * spans, and the box measured is the box of all of them. Only the column is moved, so the focus
+ * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
+ * which watches this same column, reads the move as the page's own rather than as the reader
+ * taking the column over (`features/doc/readers-place.ts`).
+ */
+function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
+  const spans = content.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`);
+  if (spans.length === 0) {
+    return;
+  }
+  let top = Number.POSITIVE_INFINITY;
+  let bottom = Number.NEGATIVE_INFINITY;
+  for (const span of spans) {
+    // A mark a fold hides is brought into view at its fold.
+    const rect = foldAnchor(span).getBoundingClientRect();
+    top = Math.min(top, rect.top);
+    bottom = Math.max(bottom, rect.bottom);
+  }
+  const box = column.getBoundingClientRect();
+  // In whole pixels, rounded toward the mark, since the column scrolls by whole pixels: a
+  // fraction rounded away would leave that fraction of the mark outside the box.
+  if (top < box.top) {
+    moveTheBox(column, -Math.ceil(box.top - top));
+  } else if (bottom > box.bottom) {
+    moveTheBox(column, Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top)));
+  }
 }
 
 /** Whether the column has settled on this document: it follows the selection only once the
@@ -102,7 +140,10 @@ export function useSettledOnDocument(artifactId: string): boolean {
 
 /** The column's frame: the head above the one scroller every flow draws in, with the section
  *  bar beside the drawn content. The refs are the flow's, which measures and scrolls what it
- *  drew; the card flow measures nothing and passes none. */
+ *  drew; the card flow measures nothing and passes none. A press in the frame - in its head, in
+ *  its body, or in a list either of them opens - arms the page's hand-off at the frame
+ *  (`armOnPress`), so the Inbox's own hand-off for a question that goes reads it as the reader's
+ *  (`Inbox.tsx`, below `paneScroller`). */
 export function PaneFrame({
   children,
   content,
@@ -125,6 +166,7 @@ export function PaneFrame({
       className="flex h-full min-h-0 flex-col gap-3"
       data-testid="inbox-pane"
       id="inbox-pane"
+      {...ARM_ON_PRESS}
     >
       {head}
       {/* The one scroller every flow draws in is a focus stop of its own, so a reader who has
@@ -137,6 +179,7 @@ export function PaneFrame({
       <section
         aria-label="Question body"
         className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+        data-inbox-pane-scroller=""
         data-testid="inbox-pane-scroller"
         ref={scroller}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
@@ -152,7 +195,9 @@ export function PaneFrame({
               style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
             />
           )}
-          <div className="pl-3" ref={content}>
+          {/* `data-inbox-pane-content` is how the question card's answer keeper finds this box
+              (`PANE_CONTENT_SELECTOR`, `answer-place.ts`). */}
+          <div className="pl-3" data-inbox-pane-content="" ref={content}>
             {children}
           </div>
         </div>
@@ -166,8 +211,9 @@ export function PaneFrame({
 interface DocumentAtBlock {
   /** The document, once the read lands. */
   readonly artifact: Artifact | undefined;
-  /** Whether the editor has drawn the block the column is opened at; undefined while it has
-   *  drawn no block at all, and false once it has drawn a document holding no such block. */
+  /** Whether the editor has drawn the block the column is opened at; undefined until the editor
+   *  has drawn the whole document, and false once a whole document holding no such block is
+   *  drawn. */
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
   /** The document cannot be opened beside the list: the read failed, or its own admission did. */
@@ -197,26 +243,30 @@ interface DocumentAtBlock {
  * The column follows the selection only once it has settled (`useSettledOnDocument`), reads the
  * document under the document page's own keys, and reports whether the editor has drawn the
  * block it was opened at: a question written as a decision block, and a comment thread anchored
- * in a project document, are the same placement problem, and this is the one answer to it.
+ * to text of a document, are the same placement problem, and this is the one answer to it. A
+ * comment's own mark is brought into view after the section is placed, never in its place.
  */
 function useDocumentAtBlock({
   artifactId,
   blockId,
   issueKey,
   item,
+  markId,
 }: {
   artifactId: string;
   blockId: string;
   issueKey: string | null;
   item: string;
+  /** The comment's own mark, for a thread anchored to text; null for a decision block. */
+  markId: string | null;
 }): DocumentAtBlock {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [sectionBar, setSectionBar] = useState<SectionBar | undefined>(undefined);
   const [sectionBlockId, setSectionBlockId] = useState<string | undefined>(undefined);
-  // Whether the editor has drawn the block the column is opened at; undefined while it has drawn
-  // no blocks at all. A document that holds no such block is an anchor the column cannot place,
-  // which is what its host falls back from.
+  // Whether the editor has drawn the block the column is opened at; undefined until the whole
+  // document is drawn. A document that holds no such block is an anchor the column cannot
+  // place, which is what its host falls back from.
   const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
   // This column's placement, while one is on: the hold on the column, and the item it was armed
   // for. The reading effect below arms one for each item the reader opens, the effect after it
@@ -276,12 +326,15 @@ function useDocumentAtBlock({
       const hold = placement.current?.hold;
       const block = blockElement(drawn, blockId);
       if (block === null) {
-        // Nothing drawn yet says nothing about the block; a drawn document without it does.
-        if (drawn.querySelector(`[${BLOCK_ID_ATTRIBUTE}]`) === null) {
+        // A document still being drawn says nothing about the block: the editor builds it a
+        // batch of blocks at a time, from the top, so a block deep in the document is missing
+        // for as long as the build has not reached it. Only the drawn document - every block
+        // of it in the editor - says the block is not there (`DOCUMENT_DRAWN_ATTRIBUTE`).
+        if (drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) === null) {
           return;
         }
-        // A block of this document stands in the column, which is what the clocks are of, even
-        // where it is not the one the column was opened at.
+        // The document stands drawn in the column, which is what the clocks are of, even where
+        // the block the column was opened at is not one of its blocks.
         hold?.drawing();
         setBlockFound(false);
         return;
@@ -296,16 +349,22 @@ function useDocumentAtBlock({
       // or not the scroll has got there yet: it is what the head's "Open page" opens at. The
       // bar below it is drawn for as long as the document is, placement or none.
       setSectionBlockId(headingId);
-      if (hold?.writes() === true) {
+      if (hold?.writes() === true && (headingId === undefined || heading !== null)) {
         // A block before any heading has no section, so the column opens at the document's
         // start. That write stays for a document the column already shows: the scroller is one
         // element that outlives the row, so a second question of it would otherwise open at the
         // offset the question before it left. A section whose own heading is not drawn is
         // written not at all, as it is not today: the start of the document is not where it is.
-        if (headingId === undefined) {
-          column.scrollTop = 0;
-        } else if (heading !== null) {
+        if (heading === null) {
+          putTheBoxAt(column, 0);
+        } else {
           scrollElementToTop(heading, column);
+        }
+        // Then the comment's own mark, which a long section can leave below the column's foot,
+        // is brought into view, so the reader sees the range the comment is about. It is placed
+        // after the section on every pass, never instead of it.
+        if (markId !== null) {
+          bringMarkIntoView(drawn, markId, column);
         }
       }
       const bar = sectionBarOf(drawn, heading, block);
@@ -328,7 +387,7 @@ function useDocumentAtBlock({
       drawing.disconnect();
       resizing.disconnect();
     };
-  }, [blockId, item, showsDocument]);
+  }, [blockId, item, markId, showsDocument]);
 
   // The placement is let go with the item it was armed for, and not with the document the
   // column happens to be showing. React runs every cleanup of a commit before every effect of
@@ -336,13 +395,12 @@ function useDocumentAtBlock({
   // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
   // or `blockId` alone runs neither half of this effect, so a read of the document that fails
   // and recovers arms no second placement for the item the reader is still on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
       placement.current = undefined;
-      // "Skip to the answer" leaves a re-run that reads the reader on the window and lives up
-      // to three seconds. Dropped here, it cannot write the next item's column.
+      // "Skip to the answer" leaves a re-run that watches the column's drawn document until the
+      // landing watch's limit (`LIMIT_MS`). Dropped here, it cannot write the next item's column.
       cancelBlockScroll();
     };
   }, [item]);
@@ -351,8 +409,11 @@ function useDocumentAtBlock({
     const column = scroller.current;
     if (column !== null) {
       // The reader's own placement: the column is theirs from here, so the section's is over.
+      // The drawn document is what the skip's re-run watches, so a card, a picture or a font
+      // drawing above the block puts the block back at the top rather than pushing it down the
+      // column (`scrollBlockToTop`).
       placement.current?.hold.release();
-      scrollBlockToTop(blockId, column);
+      scrollBlockToTop(blockId, column, content.current ?? undefined);
     }
   }, [blockId]);
 
@@ -384,7 +445,7 @@ function PaneDocument({
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
-  onAskAnswered: (askId: string) => void;
+  onAskAnswered?: AskAnswered;
   user: AuthenticatedUser;
 }): ReactNode {
   return (
@@ -429,6 +490,7 @@ function noVersionChange(): void {}
  * skeleton opens, and whose slot the document carries, the ask's answer or the thread.
  */
 export function DocumentPane({
+  after,
   anchoredThread,
   artifactId,
   blockId,
@@ -441,6 +503,9 @@ export function DocumentPane({
   onAskAnswered,
   paneBody,
 }: {
+  /** What the column draws under the document, or under what it falls back to: Done's record
+   *  of the reader's answers and replies on the ask the document holds (`DonePane.tsx`). */
+  after?: ReactNode;
   /** The thread drawn under its own block, for a comment thread anchored in the document; a
    *  decision block's ask needs none, because the block draws its own question and thread. A
    *  host that passes one falls back where the document holds no such block: an anchor the
@@ -464,12 +529,18 @@ export function DocumentPane({
   label?: string;
   /** The document the skeleton says it is opening. */
   loadingName: string;
-  onAskAnswered: (askId: string) => void;
+  onAskAnswered?: AskAnswered;
   /** The `data-inbox-pane-body` mark the thread column puts on what it drew
    *  (`ThreadPane.tsx`); a question's body carries none. */
   paneBody?: "ask" | "document";
 }): ReactNode {
-  const document = useDocumentAtBlock({ artifactId, blockId, issueKey, item });
+  const document = useDocumentAtBlock({
+    artifactId,
+    blockId,
+    issueKey,
+    item,
+    markId: anchoredThread?.markId ?? null,
+  });
   const { artifact, blockFound, failed, user } = document;
 
   const body = (): ReactNode => {
@@ -500,6 +571,7 @@ export function DocumentPane({
       sectionBar={document.sectionBar}
     >
       {body()}
+      {after}
     </PaneFrame>
   );
 }

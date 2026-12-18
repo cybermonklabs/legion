@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies answers: the bodies of the
@@ -25,14 +25,14 @@ type handoffBodies struct {
 	Left []string `json:"left"`
 }
 
-// handoffBody is one id the answer answered: the handoff's body, the exact text written, or null
+// handoffBody is one id the answer answered: the handoff's body, the text as stored, or null
 // for an id that is no handoff of the issue the path names. For a caller that asked for the
 // trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
 // and nil where they would take the answer past its limit (getHandoffBodies).
 type handoffBody struct {
-	ID         string                       `json:"id"`
-	Body       *string                      `json:"body"`
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	ID         string                              `json:"id"`
+	Body       *string                             `json:"body"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // getHandoffBodies is GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>: the bodies of up to
@@ -72,10 +72,6 @@ func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// parseHandoffBodyIDs reads the route's one `ids`, each id the canonical spelling of a uuid. Its
-// refusals come in this order, each 400: `ids` absent, empty or given more than once, an empty
-// id, or an id asked twice, in any spelling of it (INVALID_QUERY); more than
-// contracts.HandoffBodiesMaxIDs ids (INVALID_QUERY); an id that is not a uuid (HANDOFF_ID_INPUT).
 func parseHandoffBodyIDs(values []string) ([]string, error) {
 	switch {
 	case len(values) > 1:
@@ -198,8 +194,6 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 			case index > 0:
 				return handoffBodies{Bodies: entries[:index], Left: ids[index:]}, nil
 			}
-			// Every entry kept counts its body. The first is kept whatever its size, without its
-			// trees where they pass the limit.
 			count += sizes[index]
 		}
 	}
@@ -216,7 +210,6 @@ func encodedLength(value any) (int, error) {
 	return int(counted) - 1, nil
 }
 
-// byteCount is a writer that keeps nothing and counts the bytes it is given.
 type byteCount int
 
 func (c *byteCount) Write(written []byte) (int, error) {

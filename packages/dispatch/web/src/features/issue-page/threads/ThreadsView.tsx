@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/classes";
+import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { buildIssuePath } from "../../refs/routes";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
 import { issueAddress } from "../issue-address";
@@ -61,7 +61,11 @@ interface DrawnRecord {
  * It draws no outline, no children's section, none of the issue's three sentences and no version
  * control (R1): only the two columns, in the outline's measure.
  */
-export function ThreadsView({ issue, route }: SlotProps): ReactNode {
+export function ThreadsView({
+  addressActs,
+  issue,
+  route,
+}: SlotProps & { readonly addressActs?: RefObject<AbortController | undefined> }): ReactNode {
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
@@ -127,7 +131,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   // itself, as long as Threads stays open, so each mark that lands, and each event that moves
   // it, reads it again at once, while a record is open or not, and the next record opened
   // finds it fresh and sends no read of its own.
-  const human = useIsHuman(EVENT_FRESH);
+  const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
@@ -140,6 +144,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       // R12: Escape with no caret in a box closes the record and returns to the list. With the
       // caret in a box the record takes the caret out first (`OpenedRecord`), and a menu, a
       // dialog or Details takes the press before the page does.
+      effect: "moves the reader",
       id: "threads-close-record",
       keys: "Escape",
       label: THREADS_WORDS.close_record,
@@ -172,6 +177,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
             issue={issue}
             key={opened.id}
             record={opened}
+            {...(addressActs === undefined ? {} : { addressActs })}
             thread={thread}
           />
         ) : lookup.kind === "missing" ? (

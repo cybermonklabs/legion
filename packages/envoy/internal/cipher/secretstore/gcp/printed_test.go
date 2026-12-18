@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// wantNamedNotPrinted fails t unless text names each of named and holds none of secrets.
 func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secrets ...string) {
 	t.Helper()
 	for _, secret := range secrets {

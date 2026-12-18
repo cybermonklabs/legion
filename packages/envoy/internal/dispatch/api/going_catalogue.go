@@ -4,17 +4,13 @@ package api
 // graph, and serves it at GET /api/v1/going/catalogue and at GET /api/v2/going-actions, each
 // naming the rows of its own version.
 //
-// The catalogue is the dispatch tools that write, all but two: the specs in
-// packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all day,
-// each carried whole through contracts.DispatchTools — its own curated description, which is
-// what a model chooses on, and its own argument schema. The catalogue holds every tool that
-// writes but dispatch_review and dispatch_project_update, and that many actions is under the
-// count where a model's choice measurably falls apart, so the list is read whole: nothing
-// searches it, and no second schema is authored per route. It leaves the two out on purpose: a
-// review records an approval or a changes request in a person's name, dispatch_project_update
-// turns a check of a project on or off (its proven-sessions setting), and the loop that proposes
-// operations on Dispatch's graph must never propose either, so goingToolRoutes names no row for
-// them.
+// The catalogue is the dispatch tools that write, all but the ones goingToolsLeftOut names: the
+// specs in packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all
+// day, each carried whole through toolspec.DispatchTools — its own curated description, which is
+// what a model chooses on, and its own argument schema. The list is read whole: nothing searches
+// it, and no second schema is authored per route. How a model's choice among the actions holds up
+// as the list grows is unmeasured. goingToolsLeftOut holds each tool it leaves out on purpose with
+// its reason, and both versions' descriptions build their sentence from it.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
@@ -22,10 +18,9 @@ package api
 // (mutatingRoutes, the set TestEveryMutatingRouteIsClassed reads), a placeholder nothing fills,
 // or a relation in neither edge family refuses to mount (register). The other direction is a
 // report rather than a refusal, since a write no tool in the catalogue performs is not an error:
-// most are work still to do, and the two review routes, the document header's and the one
-// dispatch_review performs, and the two routes of the proven-sessions setting, which
-// dispatch_project_update performs, are kept out on purpose. TestTheMutatingRoutesNoToolSpecNames
-// names every one of them.
+// most are work still to do, and the writes of the tools goingToolsLeftOut names, dispatch_api
+// aside, with the document header's review route, which records a review as dispatch_review
+// does, are kept out on purpose. TestTheMutatingRoutesNoToolSpecNames names every one of them.
 //
 // Nothing here decides anything: the catalogue says what an action is and what it takes, and
 // GoingCaller performs one an agent already chose. The loop that chooses is not in this package.
@@ -43,6 +38,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"sort"
@@ -50,8 +46,11 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 // goingCataloguePath is the path of the route that serves the /api/v1 catalogue, and
@@ -92,14 +91,72 @@ type goingToolRoute struct {
 	Body map[string]any
 }
 
+// goingToolsLeftOut is every dispatch tool that writes and that the catalogue leaves out on
+// purpose, each with its reason, in the order the descriptions name them: the loop that proposes
+// operations on Dispatch's graph must never propose any of them, so goingToolRoutes names no row
+// for them. goingCatalogueDescription and the /api/v2 route's description build their sentence
+// from it (goingToolsLeftOutNames, goingToolsLeftOutReasons), so a tool added here changes both
+// and no prose copy is left behind.
+var goingToolsLeftOut = []struct{ Tool, Reason string }{
+	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
+	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
+	{"dispatch_settle", "dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call"},
+	{"dispatch_state", "dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final"},
+	{"dispatch_premortem_convert", "dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place"},
+	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
+	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
+	{"dispatch_architecture_source", "dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources)"},
+	{"dispatch_artifact_rename", "dispatch_artifact_rename renames a document"},
+	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},
+	{"dispatch_reject_suggestion", "dispatch_reject_suggestion rejects a suggestion"},
+	{"dispatch_reopen_comment", "dispatch_reopen_comment reopens a thread"},
+	{"dispatch_api", "dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them"},
+	{"dispatch_issue_blocker_add", "dispatch_issue_blocker_add would send its blocked_by list as the body member of that name, since the catalogue's caller sends each argument as the member of its own name (GoingCaller.Do), and that member replaces the issue's whole list of blocked-by links"},
+	{"dispatch_issue_blocker_remove", "dispatch_issue_blocker_remove would send its list the same way, so the catalogue has no action that changes an issue's blocked-by links"},
+}
+
+// goingToolsLeftOutNames lists the tools goingToolsLeftOut names as a sentence does.
+func goingToolsLeftOutNames() string {
+	tools := make([]string, len(goingToolsLeftOut))
+	for index, left := range goingToolsLeftOut {
+		tools[index] = left.Tool
+	}
+	return joinAnd(tools)
+}
+
+// goingToolsAwaitingV2 is the words the /api/v2 catalogue's description adds for each tool that
+// writes and whose /api/v2 rows await their routes (no row in goingToolRoutesV2), in the order of
+// toolspec.DispatchTools, since that catalogue serves no action for any of them
+// (buildGoingCatalogue); none where no tool awaits one.
+func goingToolsAwaitingV2() string {
+	var tools []string
+	for _, tool := range toolspec.DispatchTools {
+		if rows, writes := goingToolRoutesV2[tool.Name]; writes && len(rows) == 0 {
+			tools = append(tools, tool.Name)
+		}
+	}
+	if len(tools) == 0 {
+		return ""
+	}
+	return ", and not " + joinAnd(tools) + ", whose /api/v1 routes have no /api/v2 route yet"
+}
+
+// goingToolsLeftOutReasons says why the catalogue leaves out each tool goingToolsLeftOut names:
+// each one's reason, and the rule that holds for all of them.
+func goingToolsLeftOutReasons() string {
+	reasons := make([]string, len(goingToolsLeftOut))
+	for index, left := range goingToolsLeftOut {
+		reasons[index] = left.Reason
+	}
+	return strings.Join(reasons, ", ") + ", and the loop that proposes operations must never propose any of them"
+}
+
 // goingToolRoutes is the rows of the server's table each dispatch tool writes, by the tool's own
 // name, and so the tools the catalogue holds. A tool this map does not name is not in the
-// catalogue: the read tools; `dispatch_related`, whose POST row writes nothing (it runs the
-// related-item check and records none of it); and `dispatch_review` and
-// `dispatch_project_update`, which write and are left out on purpose. A review records an
-// approval or a changes request in a person's name, and dispatch_project_update turns a check of
-// a project on or off; the loop that proposes operations on Dispatch's graph must never propose
-// either, so neither gets a row here.
+// catalogue: the read tools, `dispatch_constraints`, `dispatch_lenses` and `dispatch_proposed`
+// among them; `dispatch_related`, whose POST row writes nothing (it runs the related-item check and
+// records none of it); and the tools goingToolsLeftOut names, which write and are left out on
+// purpose.
 //
 // The rows of one tool are tried in order, so the row a call performs is the first whose guard
 // it satisfies and whose placeholders it fills: a document write names its issue, else its
@@ -132,7 +189,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 		{
 			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
 			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"child_of", "blocked_by", "affects"},
+			Relations: []string{"child_of", "affects"},
 		},
 	},
 	"dispatch_claim": {
@@ -315,6 +372,17 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
+	// The removal of an untouched document and the restore, each by the document's id. The
+	// removal states the document's node gone and writes no edge of its own; the restore is refused
+	// and writes nothing.
+	"dispatch_artifact_delete": {{
+		Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}",
+		Path: map[string]string{"id": "artifact"},
+	}},
+	"dispatch_artifact_restore": {{
+		Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/restores",
+		Path: map[string]string{"id": "artifact"},
+	}},
 	"dispatch_project": {{
 		Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
 	}},
@@ -326,6 +394,40 @@ var goingToolRoutes = map[string][]goingToolRoute{
 		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/handoffs/{phase}",
 		Path: map[string]string{"key": "issue", "phase": "phase"},
 	}},
+	// The writes of the reasoning nodes under an issue (reasoning_routes.go, constraint_routes.go
+	// and pointer_routes.go). Each node stands under its parent by its part_of tuple and states who
+	// wrote it by authored_by where the credential proves an author. The pointer row's {id} is the
+	// node's store address, which the caller percent-encodes as one segment as every placeholder
+	// here is (chooseGoingRoute).
+	"dispatch_lens": {{
+		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/lenses",
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
+	}},
+	"dispatch_finding": {{
+		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings",
+		Path:      map[string]string{"key": "issue", "id": "lens"},
+		Relations: []string{"part_of", "authored_by"},
+	}},
+	"dispatch_risk": {{
+		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/risks",
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "prevented_by", "authored_by"},
+	}},
+	"dispatch_constraint": {{
+		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/constraints",
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "authored_by"},
+	}},
+	"dispatch_pointer": {{
+		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/pointers",
+		Path:      map[string]string{"key": "issue", "id": "node"},
+		Relations: graphstore.PointerKinds(),
+	}},
+	// A node's state (dispatch_state) has no row, and neither has its settle (dispatch_settle):
+	// the state route moves a node out of settled, undoing a settle, and into gone, which is
+	// final, and a person's credential passes the settle's caller rule for both, so the loop that
+	// proposes operations must never propose either, for the reason the catalogue's header gives.
 }
 
 // goingToolRoutesV2 is goingToolRoutes at /api/v2: for each tool, the /api/v2 rows that answer
@@ -345,7 +447,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_issue_update": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}",
 		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"child_of", "blocked_by", "affects"},
+		Relations: []string{"child_of", "affects"},
 	}},
 	"dispatch_claim": {
 		{
@@ -499,6 +601,14 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
+	"dispatch_artifact_delete": {{
+		Method: http.MethodDelete, Pattern: "/api/v2/artifacts/{id}",
+		Path: map[string]string{"id": "artifact"},
+	}},
+	"dispatch_artifact_restore": {{
+		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores",
+		Path: map[string]string{"id": "artifact"},
+	}},
 	"dispatch_project": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
 	}},
@@ -512,6 +622,16 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
 		Path: map[string]string{"key": "issue"},
 	}},
+	"dispatch_lens": {{
+		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/lenses",
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
+	}},
+	// The remaining reasoning writes await their /api/v2 routes.
+	"dispatch_finding":    nil,
+	"dispatch_risk":       nil,
+	"dispatch_constraint": nil,
+	"dispatch_pointer":    nil,
 }
 
 // goingToolTables is each version's table of the rows its catalogue names.
@@ -549,7 +669,7 @@ type GoingAction struct {
 	// (pmdoc.LinkKinds).
 	Relations []string `json:"relations,omitempty"`
 	// Request is the action's arguments: the tool spec's own schema.
-	Request []contracts.ToolField `json:"request"`
+	Request []toolspec.ToolField `json:"request"`
 	// Example is a call this action's schema accepts, the tool spec's own.
 	Example json.RawMessage `json:"example"`
 }
@@ -653,9 +773,17 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 		version:  version,
 	}
 	var refusals []string
-	for _, tool := range contracts.DispatchTools {
+	// awaiting holds each tool of this version's table that names no row, because its routes
+	// await this version (testdata/v1-awaiting-v2-routes.txt): an action with no route is one
+	// GoingCaller could never perform, so the catalogue serves none for it.
+	awaiting := map[string]bool{}
+	for _, tool := range toolspec.DispatchTools {
 		rows, writes := table[tool.Name]
 		if !writes {
+			continue
+		}
+		if len(rows) == 0 {
+			awaiting[tool.Name] = true
 			continue
 		}
 		takes := make(map[string]bool, len(tool.Arguments))
@@ -720,7 +848,7 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 		catalogue.actions = append(catalogue.actions, entry)
 	}
 	for name := range table {
-		if _, held := catalogue.byAction[name]; !held {
+		if _, held := catalogue.byAction[name]; !held && !awaiting[name] {
 			refusals = append(refusals, name+": no dispatch tool of that name (packages/contracts/src/dispatch-tools.ts)")
 		}
 	}
@@ -741,8 +869,8 @@ type goingCatalogueBody struct {
 	Actions []GoingAction `json:"actions"`
 }
 
-// getGoingCatalogue serves the catalogue whole. It is a list a reader scans, so there is nothing
-// to search and nothing to page.
+// getGoingCatalogue serves the catalogue whole. Its actions are a list a reader scans, so there is
+// nothing to search and nothing to page.
 func (s *server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -755,12 +883,12 @@ func (s *server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
 // routes the /api/v2 rows with each one's fixed body part. It is a type of its own, so GET
 // /api/v1/going/catalogue's shape does not change (dispatch://INFRA-4071/spec R3).
 type goingActionV2 struct {
-	Action      string                `json:"action"`
-	Description string                `json:"description"`
-	Routes      []goingRouteV2        `json:"routes"`
-	Relations   []string              `json:"relations,omitempty"`
-	Request     []contracts.ToolField `json:"request"`
-	Example     json.RawMessage       `json:"example"`
+	Action      string               `json:"action"`
+	Description string               `json:"description"`
+	Routes      []goingRouteV2       `json:"routes"`
+	Relations   []string             `json:"relations,omitempty"`
+	Request     []toolspec.ToolField `json:"request"`
+	Example     json.RawMessage      `json:"example"`
 }
 
 // goingRouteV2 is one /api/v2 row an action writes: its method and pattern, and the fixed part of
@@ -797,7 +925,8 @@ type GoingDoer interface {
 // GoingCaller performs an action an agent already chose. It holds the catalogue to the proposal
 // before it builds anything: an action the catalogue does not hold, a call the action's schema
 // refuses, and a call no row of the action takes, each answer an error of their own with no
-// request made.
+// request made. A call that names an argument only the dispatch command performs is answered
+// 400 GOING_INPUT, also with no request made (Do).
 type GoingCaller struct {
 	Catalogue GoingCatalogue
 	// BaseURL is the Dispatch server the action is performed against, without a trailing slash.
@@ -806,7 +935,13 @@ type GoingCaller struct {
 	// follow records this session as the ask's follower. A caller that is no session leaves it
 	// empty, and the rows needing one are passed over.
 	Session string
-	Doer    GoingDoer
+	// Run is the run of the command bar the caller acts for, the id its POST answered, which Do
+	// names in contracts.GoingRunHeader on every write it makes, so each node the write creates or
+	// changes carries a changed_by_run tuple to that run's interaction. A caller acting for no run
+	// leaves it empty, and no header is sent. Nothing in this package builds a caller: the loop
+	// that chooses an action, which would set it, is not here.
+	Run  string
+	Doer GoingDoer
 }
 
 // GoingUnknownActionError is the refusal of an action the catalogue does not hold. It is the
@@ -846,16 +981,26 @@ func (e GoingArgumentError) Error() string {
 // other argument becomes the request's JSON body, beside the row's fixed body part where it has
 // one. Nothing is sent until the catalogue holds the action and the tool's own schema accepts the
 // call. An argument naming a document by slug is the caller's to resolve to the id a row's path
-// takes.
+// takes. Every action of the catalogue writes, so every request Do sends names the caller's Run,
+// where it has one.
 //
 // On the /api/v2 catalogue an argument that picks among an action's rows (WhenArgument) is sent
 // to none of them: the row it picked, its method and its fixed body, already says what the
 // argument said. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
+//
+// remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
+// The catalogue refuses it with 400 before any request instead of forwarding an ignored field.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
+	}
+	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
+		response := httptest.NewRecorder()
+		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0,
+			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
+		return response.Result(), nil
 	}
 	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {
 		return nil, GoingArgumentError{Action: action, Reason: reason}
@@ -897,6 +1042,9 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if c.Run != "" {
+		request.Header.Set(contracts.GoingRunHeader, c.Run)
+	}
 	return c.Doer.Do(request)
 }
 
@@ -991,10 +1139,10 @@ func goingNoRouteReason(entry GoingAction) string {
 // checkGoingArguments holds a proposed call to one action's schema: every required argument is
 // named, every named argument is one the action takes, and each value is what its field holds.
 // The answer is the refusal, empty for a call the schema accepts.
-func checkGoingArguments(fields []contracts.ToolField, arguments map[string]any) string {
+func checkGoingArguments(fields []toolspec.ToolField, arguments map[string]any) string {
 	// The names first, whole: the "takes no argument" check below reads every field, not the
 	// ones a refusal did not stop at.
-	declared := make(map[string]contracts.ToolField, len(fields))
+	declared := make(map[string]toolspec.ToolField, len(fields))
 	for _, field := range fields {
 		declared[field.Name] = field
 	}
@@ -1024,7 +1172,7 @@ func checkGoingArguments(fields []contracts.ToolField, arguments map[string]any)
 }
 
 // checkGoingValue answers why value is not what field holds, empty where it is.
-func checkGoingValue(field contracts.ToolField, value any) string {
+func checkGoingValue(field toolspec.ToolField, value any) string {
 	if value == nil {
 		if field.Nullable {
 			return ""
@@ -1032,26 +1180,26 @@ func checkGoingValue(field contracts.ToolField, value any) string {
 		return "is null, which it may not be"
 	}
 	switch field.Kind {
-	case contracts.ToolFieldString:
+	case toolspec.ToolFieldString:
 		if _, ok := value.(string); !ok {
 			return "must be a string"
 		}
-	case contracts.ToolFieldEnum:
+	case toolspec.ToolFieldEnum:
 		text, ok := value.(string)
 		if !ok || !slices.Contains(field.Values, text) {
 			return "must be one of " + strings.Join(field.Values, ", ")
 		}
-	case contracts.ToolFieldNumber:
+	case toolspec.ToolFieldNumber:
 		switch value.(type) {
 		case float64, float32, int, int64, json.Number:
 		default:
 			return "must be a number"
 		}
-	case contracts.ToolFieldBoolean:
+	case toolspec.ToolFieldBoolean:
 		if _, ok := value.(bool); !ok {
 			return "must be true or false"
 		}
-	case contracts.ToolFieldArray:
+	case toolspec.ToolFieldArray:
 		items, ok := value.([]any)
 		if !ok {
 			return "must be an array"
@@ -1061,7 +1209,7 @@ func checkGoingValue(field contracts.ToolField, value any) string {
 				return fmt.Sprintf("item %d %s", index, reason)
 			}
 		}
-	case contracts.ToolFieldObject:
+	case toolspec.ToolFieldObject:
 		nested, ok := value.(map[string]any)
 		if !ok {
 			return "must be an object"
@@ -1069,7 +1217,7 @@ func checkGoingValue(field contracts.ToolField, value any) string {
 		if reason := checkGoingArguments(field.Fields, nested); reason != "" {
 			return "holds no valid value: " + reason
 		}
-	case contracts.ToolFieldAny:
+	case toolspec.ToolFieldAny:
 	}
 	return ""
 }

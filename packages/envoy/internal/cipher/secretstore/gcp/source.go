@@ -1,8 +1,3 @@
-// The sources the GCP writer takes its credential from, in the order it tries them (newWriter): a
-// token or a credentials file the environment names, then a gcloud configuration or login it
-// chooses, then a file the person set up, then the active gcloud login, then the machine's own
-// identity. A source that is absent is skipped; one that is present but fails stops the command.
-
 package gcp
 
 import (
@@ -16,27 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// gcpSource is one Google credential source, in the order newWriter tries them.
 type gcpSource int
 
 const (
-	// sourceLentToken is the access token CLOUDSDK_AUTH_ACCESS_TOKEN holds.
 	sourceLentToken gcpSource = iota
-	// sourceCredentialsFile is the credentials file GOOGLE_APPLICATION_CREDENTIALS names.
 	sourceCredentialsFile
-	// sourceChosenGcloud is the gcloud configuration CLOUDSDK_ACTIVE_CONFIG_NAME names, or the
-	// gcloud login CLOUDSDK_CORE_ACCOUNT names.
 	sourceChosenGcloud
-	// sourceWellKnownFile is gcloud's application_default_credentials.json
-	// (wellKnownCredentialsFile).
 	sourceWellKnownFile
-	// sourceActiveGcloud is the login of gcloud's active configuration.
 	sourceActiveGcloud
-	// sourceMetadata is the machine's own service account, as the metadata server names it.
 	sourceMetadata
 )
 
-// name is how a refusal that found no source names s.
 func (s gcpSource) name() string {
 	switch s {
 	case sourceLentToken:
@@ -103,8 +88,6 @@ func wellKnownCredentialsName() string {
 	}
 }
 
-// gcloudConfigurations is the name of every gcloud configuration gcloudConfigDir holds
-// (configurations/config_<name>), sorted; none where it holds none or cannot be read.
 func gcloudConfigurations() []string {
 	dir := gcloudConfigDir()
 	if dir == "" {
@@ -124,8 +107,6 @@ func gcloudConfigurations() []string {
 	return names
 }
 
-// gcloudConfigurationList is gcloudConfigurations for a sentence: the names joined with commas,
-// or "none".
 func gcloudConfigurationList() string {
 	if names := gcloudConfigurations(); len(names) > 0 {
 		return strings.Join(names, ", ")

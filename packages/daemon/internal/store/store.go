@@ -6,37 +6,21 @@ package store
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
-	"net"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
-
-// migrateLock is the advisory lock two daemons migrating the same database take
-// turns on. The number is arbitrary and fixed: only agreement matters.
-const migrateLock int64 = 1208001
-
-// pingAfterIdle is how long a connection sits idle in the pool before an acquire pings it, which
-// is pgxpool's own default (pgx v5.13.0 pgxpool/pool.go:278-279). PoolConfig's ShouldPing keeps it
-// for every acquire but a bounded one, whose BEGIN is the check (Pool.BeginTx).
-const pingAfterIdle = time.Second
 
 // sessionResetBound bounds each step that ends apply's hold on a migration's connection: the reset
 // of the connection's session, and the close of a connection whose reset failed
@@ -44,25 +28,6 @@ const pingAfterIdle = time.Second
 // just answered. So the bound stops only a wait for a server that no longer answers, and a longer
 // bound would only hold the boot.
 const sessionResetBound = 5 * time.Second
-
-// idleBoundParam is the PostgreSQL setting that ends a connection sitting inside an open
-// transaction with no statement running, and idleBound the value this pool's connections carry
-// (Open). It is set once, on the pool, because the invariant is the pool's and not any one call
-// site's: no transaction of this daemon idles on purpose, so one setting enforces it and no
-// caller can forget it. The measured failure it answers is INFRA-3169, where all 32 connections
-// of the production pool sat `idle in transaction` and every claim write and state read timed
-// out behind them.
-//
-// Thirty seconds, because inside a healthy transaction of this daemon the gap between two
-// statements is the Go work between them — milliseconds in the state projection's per-issue loop
-// — so the bound is three orders of magnitude above the gap it must never cut, and far below the
-// hour a stalled connection would otherwise be held. It bounds the gap between statements and
-// nothing else: a statement that runs long, a lock wait included, is a statement_timeout's to
-// bound, and the state route sets that one on its own transaction (internal/api's stateRoute).
-const (
-	idleBoundParam = "idle_in_transaction_session_timeout"
-	idleBound      = 30 * time.Second
-)
 
 // Store is the daemon's handle on its database. The pool is the guarded one (Pool): the pgx pool
 // it wraps is this package's alone, so no caller can ask for a connection past the refusal a
@@ -72,6 +37,8 @@ type Store struct {
 	// roleHoldersQueued is PublishRoleHolders' wake, read at each claim write. It is nil until the
 	// daemon turns the publication on, and while it is nil no claim write queues one.
 	roleHoldersQueued atomic.Pointer[func(issue string)]
+	// controllerPublish is nil unless the daemon can publish to Dispatch with its broker credential.
+	controllerPublish atomic.Pointer[controllerPublication]
 	// idleRecords is the record's half of the idle view (IdleRecords), which ReadIdleRecordsWith
 	// sets. It is nil until the daemon wires the idle release, and while it is nil the view reads
 	// none of it.
@@ -82,164 +49,33 @@ type Store struct {
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
 	stateQueued atomic.Pointer[statePublication]
+	// afterConfirmationClaims runs in ConfirmPodRelease's transaction right after its one read of
+	// the issue's claims (confirmationClaims), on that transaction's context; nil, in production, is
+	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,
+	// between that read and the record it writes.
+	afterConfirmationClaims func(ctx context.Context)
 }
 
-// Open connects to dsn and waits for the server to answer, so a daemon that
-// gets a Store has a database and one that does not is told where it failed.
-// Its pool is PoolConfig's, so every connection runs the store's text rule, and a dsn whose exec
-// mode the rule cannot run in is refused here, before any connection is opened.
-// Every connection of the pool carries the idle bound (idleBound) unless dsn names a value of
-// its own, so a deployment can raise or lower it without a release.
-//
-// "Names a value of its own" is what pgx reads out of the DSN: pgconn.ParseConfig puts every key
-// it does not know itself — pool_max_conns and the rest of pgxpool's own keys aside, which
-// pgxpool.ParseConfig takes out — into Config.RuntimeParams under that key, so a DSN written
-// `?idle_in_transaction_session_timeout=5s` arrives here as that entry and is kept. A value
-// written as `options=-c%20idle_in_transaction_session_timeout%3D5s` does not: pgx parses no
-// `options` string, so it arrives as one RuntimeParams entry under `options` and this check does
-// not see it. Such a DSN gets the daemon's value set beside it in the startup packet, and the
-// startup parameter is what the server ends up running with (measured on PostgreSQL 18.6,
-// 2026-11-12). A deployment that wants another value writes it as its own DSN key.
+// Open connects to dsn and waits for the server to answer.
+// The Postgres layer sets the idle transaction bound and applies the store's text rule.
 func Open(ctx context.Context, dsn string) (*Store, error) {
-	config, err := PoolConfig(dsn)
-	if err != nil {
-		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
-	}
-	if _, named := config.ConnConfig.RuntimeParams[idleBoundParam]; !named {
-		// Milliseconds with no unit, which is the unit this setting counts in: the one spelling
-		// the server reads the same whatever its own unit display is.
-		config.ConnConfig.RuntimeParams[idleBoundParam] = strconv.FormatInt(idleBound.Milliseconds(), 10)
-	}
-	raw, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
-	}
-	pool := NewPool(raw)
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
-	}
-	return &Store{pool: pool}, nil
+	return OpenTraced(ctx, dsn, nil)
 }
 
-// PoolConfig is dsn as pgxpool parses it, with the store's codec rule on every connection the pool
-// opens (registerStorableCodecs, its AfterConnect). Open builds the daemon's pool with it, and a
-// test that builds a pool of its own does too (testpg.ClonePool), so what the test writes passes
-// the rule the daemon's writes pass.
-//
-// It gives a bounded transaction's connection the bounds BoundAfterAcquire states. A dial such a
-// transaction waits for runs under the transaction's write bound: BeforeConnect lowers the connect
-// timeout pgxpool gives every dial (two minutes where dsn names none) to it, reading the bound
-// from the dial's context, which keeps the values of the acquiring one (puddle's constructor
-// context). And it pings no connection a bounded transaction is handed: that transaction's BEGIN,
-// under its write bound, is the check, and Pool.BeginTx replaces a connection the BEGIN finds the
-// server closed, as the ping would. Without these a database that stops answering in the middle of
-// a dial or a ping held such a transaction for the whole of its wait in the pool's queue. Every
-// other connection keeps pgxpool's own dial timeout and its ping after pingAfterIdle.
-//
-// It refuses a dsn whose default_query_exec_mode is exec or simple_protocol. The codec rule picks
-// the text rule or the JSON rule by the type of each parameter, and pgx learns that type from the
-// server only in the three other modes: cache_statement (pgx's default), cache_describe and
-// describe_exec. In exec and simple_protocol pgx encodes each argument with no parameter type, so
-// a jsonb argument would get the text rule and keep a \u0000 escape the server refuses. A daemon
-// that cannot keep the rule does not start.
-func PoolConfig(dsn string) (*pgxpool.Config, error) {
-	config, err := pgxpool.ParseConfig(dsn)
+// OpenTraced is Open with tracer on every connection of the store's pool (pgx's
+// ConnConfig.Tracer), nil for none: the store a test opens to see each statement its callers send,
+// and the daemon's own store, which opens with none.
+func OpenTraced(ctx context.Context, dsn string, tracer pgx.QueryTracer) (*Store, error) {
+	pool, err := pg.Open(ctx, dsn, pg.WithTracer(tracer))
 	if err != nil {
-		return nil, err
+		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
-	var mode string
-	switch config.ConnConfig.DefaultQueryExecMode {
-	case pgx.QueryExecModeExec:
-		mode = "exec"
-	case pgx.QueryExecModeSimpleProtocol:
-		mode = "simple_protocol"
-	default:
-		config.AfterConnect = registerStorableCodecs
-		config.BeforeConnect = func(ctx context.Context, connConfig *pgx.ConnConfig) error {
-			if bound := afterAcquireOf(ctx); bound != nil && bound.write < connConfig.ConnectTimeout {
-				connConfig.ConnectTimeout = bound.write
-			}
-			return nil
-		}
-		config.ShouldPing = func(ctx context.Context, params pgxpool.ShouldPingParams) bool {
-			return afterAcquireOf(ctx) == nil && params.IdleDuration > pingAfterIdle
-		}
-		return config, nil
-	}
-	return nil, fmt.Errorf("default_query_exec_mode=%s is refused: the store's text rule needs the type "+
-		"of each parameter, which pgx learns from the server only in cache_statement, cache_describe "+
-		"and describe_exec", mode)
+	return &Store{pool: wrapPool(pool)}, nil
 }
 
 // DSNSetting names the setting the daemon's own DSN comes from, as Open's refusal of a DSN pgx
 // cannot parse names it (pgdsn.ConnectError).
 const DSNSetting = "postgres_dsn (or LEGION_POSTGRES_DSN)"
-
-// OpenRetryable reports whether err, an error Open returned, is one the next attempt to open the
-// store can clear: the database gave no answer, or it answered with a code that tells the client
-// to try again later (dispatch://INFRA-2597/spec R3). It reads the error's types from a closed
-// list, in this order, and never its text:
-//
-//   - A *pgconn.PgError anywhere in the chain — inside the *pgconn.ConnectError pgx wraps a refused
-//     connection in, and inside pgdsn.ConnectError's error — is the server's answer. A code of
-//     class 08 (connection exception) can clear, and so can 53300 (too many connections), 57P01
-//     (admin shutdown), 57P02 (crash shutdown) and 57P03 (cannot connect now). Every other code
-//     is an answer the next attempt gets again: a refused password (28P01), a connection
-//     pg_hba.conf does not admit (28000), a database that does not exist (3D000).
-//   - A *pgconn.ParseConfigError is a DSN pgx cannot read, which no attempt changes.
-//   - A TLS failure is not tried again: a certificate the client cannot verify, a peer that does
-//     not answer in TLS (tls.RecordHeaderError), and a TLS alert, on the handshake or on a later
-//     record, one the server sent or one the client sent itself (tlsalert.In, which reads the
-//     *net.OpError crypto/tls returns an alert as by its Op). Through pgx v5.13.0 on Open's path,
-//     a server that demands a client certificate and one that speaks only TLS 1.1 each gave a
-//     "remote error", and a handshake message of a type TLS does not define gave a "local error".
-//     It is read before the network types because an alert arrives as a *net.OpError, and
-//     because one error carries the failure at each address pgx tried: with sslmode=verify-full
-//     at localhost, the certificate refused at 127.0.0.1 came beside a *net.OpError for the dial
-//     to ::1.
-//   - A *net.OpError that is no alert (a refused connection, a reset), a *net.DNSError (a host
-//     name that does not resolve), io.EOF and io.ErrUnexpectedEOF (a connection closed before an
-//     answer), and a timeout — context.DeadlineExceeded, or an error pgconn.Timeout reads as one —
-//     are no answer, and can clear. context.DeadlineExceeded is the attempt's own deadline:
-//     through Ping, pgxpool's Acquire returns the plain context error when the deadline passes
-//     before the connection answers, which pgconn.Timeout does not read.
-//
-// Every other error cannot clear, a stop of the caller (context.Canceled) among them. The rule
-// supervise.SortClaimWriteFailure reads a claim write by is not this one: it owes every
-// *pgconn.ConnectError whatever the server answered, which here would try a refused password ten
-// times.
-func OpenRetryable(err error) bool {
-	var answer *pgconn.PgError
-	if errors.As(err, &answer) {
-		switch answer.Code {
-		case "53300", "57P01", "57P02", "57P03":
-			return true
-		}
-		return strings.HasPrefix(answer.Code, "08")
-	}
-	var unparsed *pgconn.ParseConfigError
-	if errors.As(err, &unparsed) {
-		return false
-	}
-	var (
-		unverified *tls.CertificateVerificationError
-		authority  x509.UnknownAuthorityError
-		hostname   x509.HostnameError
-		invalid    x509.CertificateInvalidError
-		header     tls.RecordHeaderError
-	)
-	if errors.As(err, &unverified) || errors.As(err, &authority) || errors.As(err, &hostname) ||
-		errors.As(err, &invalid) || errors.As(err, &header) || tlsalert.In(err) {
-		return false
-	}
-	var (
-		network *net.OpError
-		lookup  *net.DNSError
-	)
-	return errors.As(err, &network) || errors.As(err, &lookup) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err)
-}
 
 // Close releases the pool's connections.
 func (s *Store) Close() {
@@ -267,13 +103,31 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 	return s.migrate(ctx, all)
 }
 
-// migrate is Migrate over a given set of migrations, so a test can take a
-// database through the same transactions, lock and version rows with a set it
-// crafts — a migration merged out of order, say — rather than only the set the
-// binary embeds.
+// migrate is Migrate over a given set of migrations, so a test can take a database through the
+// same read, transactions, lock and version rows with a set it crafts — a migration merged out of
+// order, say — rather than only the set the binary embeds.
+//
+// It reads every version schema_version records once, in one read-only transaction
+// (recordedVersions), and calls apply only for a migration that read does not show. A boot of a
+// database that records every migration therefore opens that one transaction and none for any
+// migration. An apply for each migration would spend a connection, a transaction, the lock and a
+// session reset on each of them. The read is part of boot, so a row an operator deleted before
+// boot, as a migration's way back does to re-arm it
+// (20261111225552_phase_entry.up.sql), reads as missing, and its migration is applied.
+// A migration the read shows missing still goes through apply, which takes the lock and checks
+// the version inside its own transaction: when two daemons boot beside each other and both read a
+// migration as missing, the one that takes the lock second finds the version recorded, so no
+// migration is applied twice.
 func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, error) {
+	recorded, err := ReadOnly(ctx, s.pool, "read schema_version", recordedVersions)
+	if err != nil {
+		return 0, err
+	}
 	applied := 0
 	for _, migration := range all {
+		if recorded[migration.Version] {
+			continue
+		}
 		ran, err := s.apply(ctx, migration)
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %s: %w", migration.Name, err)
@@ -283,6 +137,31 @@ func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, e
 		}
 	}
 	return applied, nil
+}
+
+// recordedVersions is every version schema_version records: the set migrate reads once, before
+// it applies anything. A database without the schema_version table records none: migration 1 is
+// what creates it. The cast holds the result at bigint whichever type the column has, as
+// schemaVersion's does, so a connection that read the versions before a timestamped migration
+// widened the column is not left with a cached plan whose result type changed.
+func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
+	exists, err := schemaVersionExists(ctx, tx)
+	if err != nil || !exists {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, "select version::bigint from schema_version")
+	if err != nil {
+		return nil, fmt.Errorf("read schema_version: %w", err)
+	}
+	recorded := map[int]bool{}
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
+		recorded[version] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read schema_version: %w", err)
+	}
+	return recorded, nil
 }
 
 // SchemaVersion is the highest migration version this database has recorded —
@@ -435,7 +314,8 @@ func boots(ctx context.Context, tx pgx.Tx, project string) (int, time.Time, erro
 // because apply resets the connection's session before the connection returns to the pool.
 // releaseMigrationConn says why, and what a failed reset changes.
 func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {
-	conn, unmark, err := s.pool.acquire(ctx)
+	// The migrator's connection counts in the boot class, whatever class its caller names.
+	conn, unmark, err := s.pool.acquire(pg.InClass(ctx, pg.ClassBoot))
 	if err != nil {
 		return false, err
 	}
@@ -447,7 +327,7 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 	}()
 	ran := false
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migrateLock); err != nil {
+		if err := pg.TakeLock(ctx, tx, pg.KeyMigrate); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
 		recorded, err := versionRecorded(ctx, tx, migration.Version)
@@ -525,8 +405,15 @@ func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn, migration str
 	}
 	slog.Warn("legion: the session reset of a migration's connection failed, so the connection is closed and not returned to the pool",
 		"migration", migration, "error", err)
-	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
-	defer cancelClose()
+	closeHijacked(ctx, conn)
+}
+
+// closeHijacked removes conn from the pool (Hijack) and closes it, on a context that a cancelled
+// ctx does not cancel, bounded by sessionResetBound: the server ends the session the connection
+// held, and the connection never returns to the pool.
+func closeHijacked(ctx context.Context, conn *pgxpool.Conn) {
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
+	defer cancel()
 	_ = conn.Hijack().Close(closeCtx)
 }
 

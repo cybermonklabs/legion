@@ -919,7 +919,8 @@ test("an attempt listener that throws fails no read: the read answers, and the o
  *  too busy to take. */
 const searchTimedOut = new ApiError(503, {
   code: "SEARCH_TIMEOUT",
-  error: "the search statement ran past its 15s bound, so nothing was found",
+  error:
+    "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result",
 });
 const databaseBusy = new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
 
@@ -1260,13 +1261,22 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
 /**
  * When each request of one read went out, in ms after the first, through main.tsx's retry options
  * and the real API client, with every response a 503 refusal carrying `headers`. The clock is
- * fake and moves in 10 ms steps until `ms` have passed.
+ * fake and moves in 1 ms steps until `ms` have passed, so each request reads its retry's due time
+ * whether Bun runs the retry inside `jest.advanceTimersByTime` or after it returns, as long as the
+ * request goes out within the turns `settle` gives it before the next step. Which of the two Bun
+ * does depends on whether anything earlier in the file's run awaited a real event-loop task, such
+ * as a real timer, `setImmediate` or file read
+ * (docs/testing/a-dispatch-unit-test-runs-in-random-order.md).
  */
-async function refusedReadStarts(headers: Record<string, string>, ms: number): Promise<number[]> {
+async function refusedReadStarts(
+  headers: Record<string, string>,
+  ms: number,
+  code = "OVERLOADED"
+): Promise<number[]> {
   const starts: number[] = [];
   const client = createApiClient(async () => {
     starts.push(Date.now());
-    return Response.json({ code: "OVERLOADED", error: "busy" }, { headers, status: 503 });
+    return Response.json({ code, error: "busy" }, { headers, status: 503 });
   });
   const queryClient = new DispatchQueryClient({
     defaultOptions: {
@@ -1279,11 +1289,14 @@ async function refusedReadStarts(headers: Record<string, string>, ms: number): P
   jest.useFakeTimers();
   try {
     void queryClient
-      .fetchQuery({ queryFn: () => client.whoAmI(), queryKey: ["whoami"] })
+      .fetchQuery({
+        queryFn: () => client.search("navigation"),
+        queryKey: ["search", "navigation"],
+      })
       .catch(() => undefined);
-    for (let elapsed = 0; elapsed < ms; elapsed += 10) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 1) {
       await settle();
-      jest.advanceTimersByTime(10);
+      jest.advanceTimersByTime(1);
     }
     await settle();
   } finally {
@@ -1306,10 +1319,20 @@ test("a read refused with Retry-After: 2 is retried no sooner than 2 s later and
   }
 });
 
+test("a busy search honors Retry-After and stops after two retries", async () => {
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  try {
+    expect(await refusedReadStarts({ "Retry-After": "1" }, 4_100, "SEARCH_BUSY")).toEqual([
+      0, 1_000, 2_000,
+    ]);
+  } finally {
+    random.mockRestore();
+  }
+});
+
 test("a read refused without Retry-After is retried at 500 ms", async () => {
   const starts = await refusedReadStarts({}, 700);
-  expect(starts[1]).toBeGreaterThanOrEqual(500);
-  expect(starts[1]).toBeLessThan(510);
+  expect(starts[1]).toBe(500);
 });
 
 test("a read refused with a Retry-After longer than a minute still retries within a minute", () => {

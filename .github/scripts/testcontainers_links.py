@@ -17,7 +17,10 @@ What it checks, per Go module (packages/envoy and packages/daemon unless others 
 
   * every main package of `go list ./...`, and every main package in a testdata directory of the
     module, which `./...` does not list but a test can build and start (the daemon's
-    internal/runtime/tmux/testdata/omp-standin.go is one): `go list -deps` of each;
+    internal/runtime/tmux/testdata/omp-standin.go is one): `go list -deps` of each. One command
+    is exempt, STARTED_ONCE_PER_TEST_BINARY's: a fixture helper that a test binary starts at most
+    once and keeps until it ends, so it pays the init once per test binary, as a test binary does,
+    and lets a test binary that starts itself use containers without linking the library;
   * every test binary that starts itself, under the build that compiles the code that starts it:
     `go list -deps -test` of each. A package's test binary starts itself when one of its own
     _test.go files names `os.Args[0]`, `os.Executable(` or `testenv.Executable(` on a line that
@@ -43,8 +46,8 @@ exits 0 when every binary it found is clean, and 2 on a usage error.
 
 Usage: testcontainers_links.py [MODULE_DIR ...], each directory as your shell reads it.
 Go modules are downloaded as `go list` needs them, so it runs where the module cache can fill.
-CI runs it in ci.yaml's ci-filters job; its tests (testcontainers_links.test.sh) run in ci.yaml's
-test job.
+CI runs it as //.github/scripts:testcontainers_links, and its tests (testcontainers_links.test.sh)
+as //.github/scripts:testcontainers_links_test, each in a test leg of ci.yaml.
 """
 
 import os
@@ -63,15 +66,19 @@ SELF_START = re.compile(r"\bos\.Args\[0\]|\bos\.Executable\(|\btestenv\.Executab
 BARE_TAG = re.compile(r"^[A-Za-z0-9_.]+$")
 EXCLUDED_BY_CONSTRAINTS = "build constraints exclude all Go files"
 PACKAGE_FIELDS = "ImportPath,Name,Dir,GoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,TestImports,XTestImports"
+# The commands a test binary starts at most once and keeps until it ends: Envoy's NATS image
+# helper, which runs the daemon tests' nats-server containers through the Testcontainers NATS
+# module for their test binaries, which start themselves (packages/daemon/internal/testnats,
+# container.go). Each pays the init once per test binary that uses it, not at each start of a child.
+STARTED_ONCE_PER_TEST_BINARY = {"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage"}
 
 
 class Refusal(Exception):
-    """A module this script cannot judge, with what it could not read."""
+    pass
 
 
 @dataclass
 class SelfStart:
-    """A package whose test binary starts itself under one build: tags "" is the default."""
 
     package: str
     tags: str
@@ -80,8 +87,6 @@ class SelfStart:
 
 @dataclass
 class Binary:
-    """One binary to hold to the rule: its root in the import graph go list gave for its build,
-    and what to call it and why it is checked."""
 
     root: str
     edges: dict
@@ -91,12 +96,11 @@ class Binary:
 
 @dataclass
 class Report:
-    """What one module holds: every binary checked, the self-starting test builds among them, and
-    each binary that links testcontainers with its chain."""
 
     binaries: list = field(default_factory=list)
     self_starts: list = field(default_factory=list)
     offenders: list = field(default_factory=list)
+    exempt: list = field(default_factory=list)
 
 
 def go(module: Path, *args: str) -> str:
@@ -110,8 +114,6 @@ def go(module: Path, *args: str) -> str:
 
 
 def first_self_start_line(path: Path):
-    """The first line of path that names a way to start the test binary, as `file:line`, or
-    None. A `//` comment line does not count."""
     with open(path, encoding="utf-8") as source:
         for number, line in enumerate(source, 1):
             if line.lstrip().startswith("//"):
@@ -124,8 +126,6 @@ def first_self_start_line(path: Path):
 
 
 def testdata_dirs(packages: list, module: Path) -> list:
-    """Each directory under a testdata directory of a listed package that holds a .go file other
-    than a test file, relative to module, as `./<path>`."""
     dirs = set()
     for package in packages:
         testdata = Path(package["Dir"]) / "testdata"
@@ -141,9 +141,6 @@ def testdata_dirs(packages: list, module: Path) -> list:
 
 
 def helpers_that_start_the_binary(packages: list) -> dict:
-    """Test helpers of the module that start the test binary which runs them: package -> evidence.
-    A helper imports "testing"; it starts the binary when one of its own files names a way to, or
-    when it imports a helper that does."""
     helpers = {}
     by_path = {p["ImportPath"]: p for p in packages}
     for package in packages:
@@ -169,7 +166,6 @@ def helpers_that_start_the_binary(packages: list) -> dict:
 
 
 def self_starting_tests(packages: list) -> list:
-    """Every (package, build) whose test binary starts itself, with the evidence for each."""
     helpers = helpers_that_start_the_binary(packages)
     found = []
     for package in packages:
@@ -209,7 +205,6 @@ def self_starting_tests(packages: list) -> list:
 
 
 def graph(module: Path, *args: str) -> dict:
-    """ImportPath -> Imports over one `go list -deps` run."""
     return {p["ImportPath"]: p.get("Imports", [])
             for p in go_build_tags.decode_stream(go(module, "list", "-deps", "-json=ImportPath,Imports", *args))}
 
@@ -220,7 +215,6 @@ def base(path: str) -> str:
 
 
 def chain_to_forbidden(edges: dict, root: str):
-    """The shortest import chain from root to a testcontainers package, or None."""
     if root not in edges:
         raise Refusal(f"go list listed no package {root}, so its closure is unknown")
     parent = {root: None}
@@ -272,6 +266,9 @@ def check_module(module: Path) -> Report:
 
     edges = graph(module, *mains)
     for main in mains:
+        if main in STARTED_ONCE_PER_TEST_BINARY:
+            report.exempt.append(main)
+            continue
         report.binaries.append(Binary(main, edges, f"the command {main}", "a command pays the init at every start"))
 
     report.self_starts = self_starting_tests(packages)
@@ -315,6 +312,8 @@ def main(argv: list) -> int:
         for start in report.self_starts:
             build = f" (built with -tags {start.tags})" if start.tags else ""
             print(f"  {start.package}{build}: {start.evidence}")
+        for main in report.exempt:
+            print(f"{name}: {main} is exempt: a test binary starts it at most once (STARTED_ONCE_PER_TEST_BINARY)")
         for binary, chain in report.offenders:
             print(f"::error::{name}: {binary.what} links testcontainers-go, and {binary.why}. "
                   f"The import chain: {shown(chain)}")

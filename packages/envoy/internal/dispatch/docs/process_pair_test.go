@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -43,11 +44,17 @@ func newProcessPair(t *testing.T) processPair {
 	return newProcessPairTo(t, nil)
 }
 
-// newProcessPairTo is newProcessPair with both processes writing their lines to logger
-// (newSeededProcessPairTo).
+// newProcessPairTo is newProcessPairOnClock on the real clock.
 func newProcessPairTo(t *testing.T, logger *slog.Logger) processPair {
 	t.Helper()
-	pair := newSeededProcessPairTo(t, "First.\n\nSecond.\n", logger)
+	return newProcessPairOnClock(t, logger, nil)
+}
+
+// newProcessPairOnClock is newProcessPair with both processes writing their lines to logger and
+// running on serviceClock (newSeededProcessPairOnClock).
+func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) processPair {
+	t.Helper()
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", logger, serviceClock)
 	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
 	return pair
 }
@@ -64,15 +71,23 @@ func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	return newSeededProcessPairTo(t, markdown, nil)
 }
 
-// newSeededProcessPairTo is newSeededProcessPair with both processes, and task B's gated store,
-// writing their lines to logger (Deps.Logger); nil writes them where the default logger points as
-// each is written.
+// newSeededProcessPairTo is newSeededProcessPairOnClock on the real clock.
 func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) processPair {
+	t.Helper()
+	return newSeededProcessPairOnClock(t, markdown, logger, nil)
+}
+
+// newSeededProcessPairOnClock is newSeededProcessPair with both processes, and task B's gated
+// store, writing their lines to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a
+// nil logger writes them where the default logger points as each is written, and a nil clock is
+// the real clock. Each process shuts down through docstest.Shutdown
+// (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
+func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	taskA, serverA := newTestServiceInstanceTo(t, database, logger)
-	taskB, gateB := newGatedServiceInstanceTo(t, storetest.SecondProcess(t, database), logger)
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
+	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)
@@ -91,10 +106,12 @@ func (pair processPair) runRoomSync(t *testing.T) {
 	runRoomSync(t, newRoomSync(pair.taskB))
 }
 
-// openReader connects login's reader to the document on server and waits for the document.
+// openReader connects login's reader to the document on server, sends its token as a page does as
+// its socket opens (connectWriter), and waits for the document. A reader that sent no token is
+// read-only and its awareness reaches nobody.
 func (pair processPair) openReader(t *testing.T, server *httptest.Server, login string) *docstest.Peer {
 	t.Helper()
-	reader := connectPeer(t, server.URL, pair.artifactID, login)
+	reader := connectWriter(t, server.URL, pair.artifactID, login)
 	if err := reader.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), roomWait(t)); err != nil {
 		t.Fatalf("%s's reader never received the document: %v", login, err)
 	}

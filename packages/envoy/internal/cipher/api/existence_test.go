@@ -335,7 +335,7 @@ func (*throttled) Error() string {
 
 // TestARereadNoCallerWaitsOnLogsTheStoresFailure: a reread run after its 202, whose store fails,
 // has no caller to be told of it, so it is the broker's failure and it logs the ERROR line
-// "broker: reread secret failed" that an operator's alert counts, naming the secret.
+// "broker: reread secret failed", which reports the broker's own failures, naming the secret.
 func TestARereadNoCallerWaitsOnLogsTheStoresFailure(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	local := memory.New()
@@ -430,7 +430,7 @@ func TestAPanicInARereadsPeerNoticeNamesTheStep(t *testing.T) {
 // with no credential is answered 200 with all of it, the very answer a session and Dispatch get.
 func TestSettingsStayOpenToACallerWithNoCredential(t *testing.T) {
 	t.Parallel()
-	ts := newTestServerWith(t, func(d *api.Deps) { d.GoogleExchangeAudience = "agent-secrets-vm" })
+	ts := newTestServerWith(t, func(d *api.Deps) { d.SettingsFields["google_exchange_audience"] = "agent-secrets-vm" })
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	status, open := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
 	settings := decode[map[string]any](t, open)

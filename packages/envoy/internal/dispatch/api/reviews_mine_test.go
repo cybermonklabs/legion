@@ -1,0 +1,181 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestMyReviewsFilters(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	root := createInteractionIssue(t, handler, "TEST", "Review root", "A spec")
+	child := createAnswerListIssue(t, handler, "Review child")
+	other := createInteractionIssue(t, handler, "OTHER", "Other review", "A spec")
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": root.Key}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("parent: %d %s", response.Code, response.Body)
+	}
+	standalone := createProjectDocument(t, handler, "OTHER", "Independent review", "# Review\n")
+	token := mintPersonalToken(t, handler, "alice", "review-reader", []string{model.ScopePerson, model.ScopeApprove})
+	var reviews []model.ArtifactReview
+	for index, artifact := range []string{root.PrimaryArtifactID, child.PrimaryArtifactID, other.PrimaryArtifactID, standalone.ID} {
+		body := map[string]any{"state": "changes_requested", "reason": "Keep the reason"}
+		var response *httptest.ResponseRecorder
+		if index == 1 {
+			response = agentRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", body, token.Token)
+		} else {
+			response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", body, "alice")
+		}
+		if response.Code != http.StatusCreated {
+			t.Fatalf("review: %d %s", response.Code, response.Body)
+		}
+		reviews = append(reviews, decodeBody[model.ArtifactReview](t, response))
+	}
+	// An approval made through an ask belongs to /me/answers, not to this list.
+	requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+other.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": sessionActor()})
+	if requested.Code != http.StatusCreated {
+		t.Fatalf("request: %d %s", requested.Code, requested.Body)
+	}
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+other.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("approve ask: %d %s", response.Code, response.Body)
+	}
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+standalone.ID+"/reviews", map[string]any{"state": "approved"}, "bob"); response.Code != http.StatusCreated {
+		t.Fatalf("bob review: %d %s", response.Code, response.Body)
+	}
+	require := func(query string, indices ...int) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", query, response.Code, response.Body)
+		}
+		var page struct {
+			Rows []struct {
+				model.ArtifactReview
+				Document           struct{ ID, Name, Project, Slug string }
+				Project, Root, Ref string
+			}
+			Total, Limit, Offset int
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Rows) != len(indices) || page.Total != len(indices) {
+			t.Fatalf("%s: %s; want %d rows", query, response.Body, len(indices))
+		}
+		for index, want := range indices {
+			row := page.Rows[index]
+			if row.ID != reviews[want].ID || row.Document.ID != row.ArtifactID || row.Document.Name == "" || row.Document.Project == "" || row.Document.Slug == "" || row.State != "changes_requested" || row.Version != 1 || row.Actor.ID != "alice" || row.Ref == "" || row.CreatedAt.IsZero() {
+				t.Fatalf("%s row = %+v want %s", query, row, reviews[want].ID)
+			}
+			if want == 1 && (row.Actor.Act == nil || row.Actor.Act.TokenName != "review-reader" || row.Root != root.Key || row.Project != "TEST") {
+				t.Fatalf("review provenance/tree = %+v", row)
+			}
+		}
+	}
+	require("", 3, 2, 1, 0)
+	require("?root="+root.Key, 1, 0)
+	require("?root="+child.Key, 1)
+	require("?through_token=no", 3, 2, 0)
+	require("?since="+url.QueryEscape(reviews[2].CreatedAt.Format(time.RFC3339Nano)), 3, 2)
+	require("?until="+url.QueryEscape(reviews[1].CreatedAt.Format(time.RFC3339Nano)), 1, 0)
+	require("?since="+url.QueryEscape(reviews[2].CreatedAt.Add(time.Nanosecond).Format(time.RFC3339Nano)), 3)
+	require("?until="+url.QueryEscape(reviews[1].CreatedAt.Add(-time.Nanosecond).Format(time.RFC3339Nano)), 0)
+	require("?project=TEST&project=OTHER", 3, 2, 1, 0)
+	require("?through_token=yes", 1)
+	require("?through_token=review-reader", 1)
+	require("?project=OTHER", 3, 2)
+	require("?root="+child.Key+"&through_token=yes", 1)
+	require("?project=TEST&root="+root.Key+"&through_token=review-reader&since="+url.QueryEscape(reviews[1].CreatedAt.Format(time.RFC3339Nano))+"&until="+url.QueryEscape(reviews[1].CreatedAt.Format(time.RFC3339Nano)), 1)
+	for _, query := range []string{"?project=NONE", "?root=TEST-999999", "?through_token=absent", "?since=2099-01-01T00:00:00Z"} {
+		require(query)
+	}
+	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews?since=bad", nil, "alice"); response.Code != http.StatusBadRequest {
+		t.Fatalf("bad time: %d %s", response.Code, response.Body)
+	}
+	if response := sessionRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil); response.Code != http.StatusForbidden {
+		t.Fatalf("shared credential: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestMyReviewsOrderMatchesAnswersAcrossOwners(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	busy := createInteractionIssue(t, handler, "TEST", "Owner with older activity", "A spec")
+	quiet := createAnswerListIssue(t, handler, "Owner with newer review")
+	for range 5 {
+		written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+busy.Key+"/comments", map[string]any{"body": "Older activity"}, "alice")
+		if written.Code != http.StatusCreated {
+			t.Fatalf("activity: %d %s", written.Code, written.Body)
+		}
+	}
+	review := func(artifact string) model.ArtifactReview {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]any{"state": "approved"}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("review: %d %s", response.Code, response.Body)
+		}
+		return decodeBody[model.ArtifactReview](t, response)
+	}
+	old, newer := review(busy.PrimaryArtifactID), review(quiet.PrimaryArtifactID)
+	var oldSeq, newSeq, oldEvent, newEvent int64
+	for _, entry := range []struct {
+		review     model.ArtifactReview
+		owner      string
+		seq, event *int64
+	}{
+		{old, busy.Key, &oldSeq, &oldEvent}, {newer, quiet.Key, &newSeq, &newEvent},
+	} {
+		if err := database.Pool.QueryRow(t.Context(), `select r.event_seq, e.id
+			from artifact_reviews r join events e on e.issue_key=$2 and e.seq=r.event_seq where r.id=$1`,
+			entry.review.ID, entry.owner).Scan(entry.seq, entry.event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if oldSeq <= newSeq || oldEvent >= newEvent {
+		t.Fatalf("fixture cannot detect owner-local ordering: old=(%d,%d) newer=(%d,%d)", oldSeq, oldEvent, newSeq, newEvent)
+	}
+	want := []string{newer.ID, old.ID}
+	requireOrder := func() {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("history: %d %s", response.Code, response.Body)
+		}
+		page := decodeBody[struct {
+			Rows []model.ArtifactReview `json:"rows"`
+		}](t, response)
+		got := make([]string, len(page.Rows))
+		for index, row := range page.Rows {
+			got[index] = row.ID
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("review order=%v want newer owner first %v", got, want)
+		}
+	}
+	requireOrder()
+	// Equal recorded times use the same global event-id tie break as /me/answers.
+	// Reverse UUID order so random review ids cannot make a broken query pass.
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for index, entry := range []struct {
+		review, id string
+		event      int64
+	}{
+		{old.ID, "ffffffff-ffff-4fff-8fff-fffffffffff0", oldEvent},
+		{newer.ID, "00000000-0000-4000-8000-000000000010", newEvent},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), `update artifact_reviews set id=$2, created_at=$3 where id=$1`, entry.review, entry.id, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `update events set created_at=$2 where id=$1`, entry.event, at); err != nil {
+			t.Fatal(err)
+		}
+		want[1-index] = entry.id
+	}
+	requireOrder()
+}

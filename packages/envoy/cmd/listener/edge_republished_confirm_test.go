@@ -136,7 +136,7 @@ func TestAnEdgeShowsNoGoneLegionAgentOfTheTokensProject(t *testing.T) {
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
 	}
 	record, err := json.Marshal(map[string]any{"session_id": gone, "machine_id": "shared-listener", "projects": []string{"PRIV"},
-		"updated_at": time.Now().Add(-3 * time.Hour).UnixMilli(), "self_subscribed": true})
+		"updated_at": rig.harness.sessionClock.Now().Add(-3 * time.Hour).UnixMilli(), "self_subscribed": true})
 	if err != nil {
 		t.Fatalf("encode the gone record: %v", err)
 	}
@@ -350,7 +350,7 @@ func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
 	rig.placeElsewhere(t, live, "PRIV")
 	body, err := json.Marshal(map[string]any{"session_id": forged, "machine_id": "shared-listener",
-		"updated_at": time.Now().Add(-time.Hour).UnixMilli(), "projects": []string{"PRIV"}, "self_subscribed": true})
+		"updated_at": rig.harness.sessionClock.Now().Add(-time.Hour).UnixMilli(), "projects": []string{"PRIV"}, "self_subscribed": true})
 	if err != nil {
 		t.Fatalf("encode the past-window record: %v", err)
 	}

@@ -12,8 +12,8 @@ import (
 )
 
 // An import through the default project labelled its issue repo:<owner>/<repo>, Dispatch's record
-// of the repository the issue came from, beside its GitHub issue link, until #4457 ended those
-// imports. The issue an earlier import made keeps that label, and it is no label of the caller's
+// of the repository the issue came from, beside its GitHub issue link, until those imports ended.
+// The issue an earlier import made keeps that label, and it is no label of the caller's
 // (R14): an issue stored as such an import left it, with its own repo: label of 43 characters and
 // 20 other labels, takes a labels replacement that sends its repo: label back unchanged with
 // another label in place of one of the 20, and refuses one that also sends a new label of 41
@@ -35,13 +35,14 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
+			t.Parallel()
 			handler, database := newTestHandlerWithStore(t)
 			if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 				"key": "DEFAULT", "name": "Default project",
 			}, "alice"); response.Code != http.StatusCreated {
 				t.Fatalf("create the default project: status=%d body=%s", response.Code, response.Body.String())
 			}
-			// The issue as an import through the default project left it before #4457: the
+			// The issue as an earlier import through the default project left it: the
 			// caller's 20 labels, then its own repo: label, and the link to the GitHub issue.
 			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": "DEFAULT", "title": "An issue an earlier import made", "force": true,

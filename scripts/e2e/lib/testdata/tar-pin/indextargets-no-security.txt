@@ -1,0 +1,10 @@
+# Derived from indextargets.txt, not read from an archive: its lines without the four of resolute-security, as apt-get indextargets prints them where the image's sources name no security pocket
+resolute main /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute_main_source_Sources.lz4
+resolute universe /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute_universe_source_Sources.lz4
+resolute restricted /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute_restricted_source_Sources.lz4
+resolute multiverse /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute_multiverse_source_Sources.lz4
+resolute-updates main /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-updates_main_source_Sources.lz4
+resolute-updates universe /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-updates_universe_source_Sources.lz4
+resolute-updates restricted /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-updates_restricted_source_Sources.lz4
+resolute-updates multiverse /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-updates_multiverse_source_Sources.lz4
+resolute-backports universe /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-backports_universe_source_Sources.lz4

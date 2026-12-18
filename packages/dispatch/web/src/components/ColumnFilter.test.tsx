@@ -52,8 +52,6 @@ const COUNTS: ReadonlyMap<string, number> = new Map([
   ["us", 1],
 ]);
 
-/** Each column's funnel as a table's header draws it, at `size` where one is given, with the
- *  column `open` names opened, and `counted` handed on where it is given. */
 function Funnels({
   counted,
   open,
@@ -143,8 +141,6 @@ test("a value filter whose counts nothing has counted yet draws no count beside 
   }
 });
 
-// A filter some of whose values count a read that has not answered yet: each of those values is
-// drawn with no count beside it, never a 0, and every value whose count is counted draws it.
 test("a value filter draws a count beside each value it is told is counted, and none beside the rest", () => {
   const view = render(<Funnels counted={(value) => value === "eu"} open="region" />);
   try {

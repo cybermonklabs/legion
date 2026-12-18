@@ -3,16 +3,23 @@
 # and the checks that say it held. This is the one implementation of that rule, and both places
 # that start this store run it: the shard job of .github/workflows/dispatch-browser.yaml, for the
 # browser suite's file store, and tests3.Start (seaweedfs.go beside this file, which embeds it),
-# inside the Go tests' SeaweedFS container. So the order of its steps, its waits and its checks
-# cannot drift apart between the two.
+# for the Go tests' SeaweedFS server. So the order of its steps, its waits and its checks cannot
+# drift apart between the two.
 #
-#   one-collection.sh prepare <collection> <server log>   once the S3 port answers, before any write
-#   one-collection.sh check <collection> <server log>     after writes
+#   one-collection.sh prepare <collection> <server log> [<master> [<filer>]]
+#       once the S3 port answers, before any write
+#   one-collection.sh check <collection> <server log> [<master> [<filer>]]
+#       after writes
 #
-# It drives the `weed server` on this machine's default ports (master 127.0.0.1:9333, filer
-# 127.0.0.1:8888) with `weed shell` and `wget`, which both images carry (busybox's in the
-# SeaweedFS image), and reads that server's log from the file named. It stays POSIX: the
-# SeaweedFS image's sh is busybox's, and the shard job runs its steps with `sh -e`. On a failure
+# It drives the `weed server` whose master and filer are at the addresses given. Without positional
+# addresses, SEAWEED_MASTER_PORT and SEAWEED_FILER_PORT select their loopback HTTP ports and the
+# corresponding SEAWEED_*_GRPC_PORT variables select gRPC ports; unset variables retain the defaults
+# master 127.0.0.1:9333 and filer 127.0.0.1:8888. Positional addresses take precedence.
+# An address is weed's own form, <host>:<port> or <host>:<port>.<gRPC port>: a `weed shell` reaches
+# an unnamed gRPC port at its HTTP port plus 10000, which can pass 65535 for an assigned port.
+# It runs `weed shell`, the first `weed` on PATH (tests3 puts its runfiles' first), and `wget`,
+# and reads the server's log from the file named. It stays POSIX: SeaweedFS's image uses busybox,
+# and the shard job runs its steps with `sh -e`. On a failure
 # it prints a `::error::` line naming what failed, what it read, and the end of the server's log,
 # and exits 1.
 #
@@ -33,22 +40,33 @@
 # its own, and TestOneCollectionFailsWhenTheRuleDoesNotHold (one_collection_test.go) has a case
 # that ends in each.
 #
-# The log lines this reads are SeaweedFS 3.97's, which .github/ci-images.yaml pins by digest for
-# both images; whoever moves that row reads them again.
+# The log lines this reads are SeaweedFS 3.97's: the images .github/ci-images.yaml pins by digest,
+# and the release archives MODULE.bazel pins for opted-in Go tests; whoever moves either reads
+# them again.
 set -eu
 
 usage() {
-  echo "::error::usage: one-collection.sh prepare|check <collection> <server log>; it was given: $*" >&2
+  echo "::error::usage: one-collection.sh prepare|check <collection> <server log> [<master> [<filer>]]; it was given: $*" >&2
   exit 1
 }
-[ $# -eq 3 ] || usage "$@"
+[ $# -ge 3 ] && [ $# -le 5 ] || usage "$@"
 step=$1
 collection=$2
 log=$3
+master_default=127.0.0.1:${SEAWEED_MASTER_PORT:-9333}
+filer_default=127.0.0.1:${SEAWEED_FILER_PORT:-8888}
+[ -z "${SEAWEED_MASTER_GRPC_PORT:-}" ] || master_default=$master_default.$SEAWEED_MASTER_GRPC_PORT
+[ -z "${SEAWEED_FILER_GRPC_PORT:-}" ] || filer_default=$filer_default.$SEAWEED_FILER_GRPC_PORT
+master=${4:-$master_default}
+filer=${5:-$filer_default}
+# The master's HTTP address, which wget asks: the address without a .<gRPC port> after its port.
+case $master in
+  *:*.*) master_http=${master%.*} ;;
+  *) master_http=$master ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# fail <message> [file...]: the message as an error, each file read, the end of the server's log.
 fail() {
   echo "::error::$1"
   shift
@@ -73,7 +91,7 @@ fail() {
 run_shell() {
   shell_seconds=$1 out=$2
   shift 2
-  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > "$out" 2>&1
+  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master="$master" -filer="$filer" > "$out" 2>&1
 }
 
 shell() {
@@ -88,7 +106,7 @@ shell() {
 # as for a shell, and the file says so; the wait that sent it tries again until its own seconds
 # run out.
 master() {
-  timeout -s KILL 10 wget -q -O - "http://127.0.0.1:9333$1" > "$2" 2>&1 || {
+  timeout -s KILL 10 wget -q -O - "http://$master_http$1" > "$2" 2>&1 || {
     status=$?
     echo "(no answer: exit $status; 137 is the 10 s bound ending it)" >> "$2"
     return "$status"
@@ -193,7 +211,6 @@ list() {
   shell 60 "$work/collections.txt" collection.list
 }
 
-# alone <pattern>: collections.txt lists one collection, and its line matches pattern.
 alone() {
   [ "$(grep -c 'collection:"' "$work/collections.txt")" = 1 ] && grep -q "$1" "$work/collections.txt"
 }

@@ -1,10 +1,11 @@
 // Package oauthwire is the wire contract of the broker's OAuth endpoints that the broker and the
 // callers it answers share: the clients they present, the scope a machine login asks for, the
-// ones a read token, a result entry's token, a Legion daemon's token and an approve-only token
-// hold (ScopeApprove), the names the token exchange knows a subject token by, the header of a
-// read trade's holder proof, the fields the broker adds to a token answer, the run a result
-// entry's token carries and the one reading of it every reader holds it to (ParseCIRun), the
-// session prefix a Legion daemon's own entry fixes, and the one grammar of a token's list of
+// ones a read token, a result entry's token, a Legion daemon's token, an approve-only token and a
+// confirmed box sign-in's token hold (ScopeApprove), the names the token exchange knows a subject
+// token by, the header of a read trade's holder proof, the fields the broker adds to a token
+// answer, the run a result entry's token carries and the one reading of it every reader holds it
+// to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, the longest an
+// introspection answer says it holds (MaxValidFor), and the one grammar of a token's list of
 // projects. It imports nothing of the broker — only the standard library and the project-key
 // rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
 // storage.
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -48,15 +50,16 @@ const (
 	// entry's trade that names no scope holds it beside ProjectScopeNone, as before.
 	ScopeRead = "read"
 	// ScopeApprove is the one OAuth scope of the token the broker mints for a person's approve
-	// grant and spends through its proxy: beside the project scope person it is an approve-only
+	// grant and spends through its proxy. Beside the project scope person it is an approve-only
 	// token, which a resource server that serves one holds to its approve routes and every other
-	// service refuses (ciphertoken). No exchange grants it to a token it hands out.
+	// service refuses (ciphertoken). The exchange grants it beside ScopePerson when the person
+	// confirmed approve for that box sign-in. A read trade does not retain ScopeApprove.
 	ScopeApprove = "approve"
 	// ScopePerson is the OAuth scope a token narrowed to reading holds beside ScopeRead when it
 	// acts for its person: a ProjectScopeReadPerson token that names a person, whose answer's
 	// scope is "read person". A ProjectScopeConsented token holds it, alone or beside ScopeP0,
-	// when its person approved it for that Dispatch sign-in (ConsentableScopes). No other token
-	// holds it.
+	// when its person approved it for that Dispatch sign-in (ConsentableScopes). A confirmed box
+	// sign-in's ordinary exchange holds it beside ScopeApprove. No other token holds it.
 	ScopePerson = "person"
 	// ScopeResults is the one OAuth scope a token minted from a result entry
 	// (BROKER_EXCHANGE_RESULT_WORKFLOWS) holds, beside the project scope ProjectScopeResults: a
@@ -72,20 +75,35 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
+	// ScopeIssueCreate lets a credential create issues within its existing project access, without
+	// granting person or bypassing the P0 rules. Where DISPATCH_ISSUE_CREATE_SCOPE is on, Dispatch
+	// lets a credential that holds it or ScopePerson create an issue, and holds one that holds it
+	// without ScopePerson and names one project to creating in that project; its grant does not
+	// depend on that setting. A ProjectScopeConsented token holds it when its person approved it
+	// for that Dispatch sign-in (ConsentableScopes). The exchange grants it to one other token, a
+	// project controller's own: the token of an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS
+	// marks, which names one project and a person and fixes no session, for a trade that does not
+	// ask for ScopeRead. That entry decides it, never the request: the exchange client is not
+	// registered for it, so the library refuses a request that names it invalid_scope.
+	ScopeIssueCreate = "issue-create"
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that
-	// project>, for a trade that does not ask for ScopeRead. Dispatch lets a credential that holds
-	// it write a Legion issue's status where DISPATCH_LEGION_STATUS_SCOPE refuses that write to
-	// others but the architect of an issue above. The entry decides it, never the request: the
+	// project>, for a trade that does not ask for ScopeRead. Dispatch reads it as the proof of the
+	// daemon's own token for its step records, its plans and its role-holder publications. The
+	// entry decides it, never the request: the
 	// exchange client is not registered for it, so the library refuses a request that names it
 	// invalid_scope. A resource server that does not read the word accepts the token and ignores it.
 	ScopeLegionStatus = "legion-status"
 	// LegionDaemonSessionPrefix starts the session name a Legion daemon writes its project's
-	// issues under: legion-daemon:<PROJECT>. The broker marks an entry that fixes it for its own
-	// project as a Legion daemon's own (exchange.Claims.LegionStatus), and Dispatch reads it
-	// through ciphertoken.LegionDaemonSessionPrefix: one spelling for both ends of this module.
-	// The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), another Go module,
-	// writes the name and changes together with this one.
+	// issues under and calls the Envoy listener as: legion-daemon:<PROJECT>. The broker marks an
+	// entry that fixes it for its own project as a Legion daemon's own
+	// (exchange.Claims.LegionStatus), and gives a session so named only as the fixed session of an
+	// entry (exchange.DaemonNamed). Dispatch reads it through ciphertoken.LegionDaemonSessionPrefix
+	// and the listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
+	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller): one spelling
+	// for every end of this module. The daemon's DaemonSession
+	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
+	// together with this one.
 	LegionDaemonSessionPrefix = "legion-daemon:"
 	// ExtraCredentialID is the token answer's field naming the launcher credential the login holds;
 	// the login's session carries it under the same key.
@@ -93,6 +111,17 @@ const (
 	// ExtraCredentialExpiresAt is the token answer's field holding that credential's expiry
 	// (RFC 3339).
 	ExtraCredentialExpiresAt = "credential_expires_at"
+	// ExtraApproveRequest carries the state of a box sign-in's approve request. Only the trade
+	// that opens the request receives its code, expiry and verification URI.
+	ExtraApproveRequest = "approve_request"
+	// ApproveRequestPending is a request that awaits the person's decision.
+	ApproveRequestPending = "pending"
+	// ApproveRequestApproved is a request the person confirmed.
+	ApproveRequestApproved = "approved"
+	// ApproveRequestRefused is a request the person denied.
+	ApproveRequestRefused = "refused"
+	// ApproveRequestExpired is a request whose deadline passed without a decision.
+	ApproveRequestExpired = "expired"
 	// ExtraDispatchScopes is the token answer's field holding a Dispatch sign-in's approved
 	// scopes, a JSON array of none or more of ConsentableScopes, on each answer of its device code
 	// grant and its refresh grant. A machine login's answers carry none. The login's session
@@ -121,7 +150,7 @@ const (
 	//
 	// A caller that wants a Dispatch access token and nothing else sends "false": each trade
 	// that asks writes a launcher_credentials row keyed by the machine and the key it proved
-	// (exchange.MachineSubject) and a token_login audit row, and a key is one process's, so a
+	// (google.MachineSubject) and a token_login audit row, and a key is one process's, so a
 	// fleet of short-lived callers that never read a secret would fill an operator's
 	// machine-logins list with rows nothing ever removes. Every TypeScript client's machine trade
 	// declines (packages/cipher-client/src/environment.ts, brokerTokenClient): none of them reads
@@ -143,6 +172,9 @@ const (
 	// the broker refuses any other cut invalid_request, naming this parameter. The token keeps the
 	// cut, and its introspection answer names it (Introspection.AsOf).
 	FormAsOf = "as_of"
+	// FormApprove asks to open an approve request on the first trade of a box sign-in.
+	// "true" is the only accepted value. This is not an OAuth scope parameter.
+	FormApprove = "approve"
 	// HeaderDPoPHolder is the request header of a read trade's second proof: a JWT of the DPoP
 	// shape (typ dpop+jwt, ES256, the P-256 key it is signed with embedded as jwk, htm, htu,
 	// iat and jti, and the server's nonce when it asks for one) over the same request as the
@@ -258,6 +290,10 @@ type AirlockName struct {
 	// The hosts the secret's airlock entry allows, which the command keeps off its NO_PROXY so
 	// their requests reach the proxy.
 	Hosts []string `json:"hosts"`
+	// The variables the name's kind declares, in the kind's order, which the client puts the
+	// name's placeholder in: [] for a kind that declares none. It is absent from a capability's
+	// name, which keeps its own variable alone, and from a broker from before the field.
+	Variables []string `json:"variables,omitzero"`
 }
 
 // The wire names of a token's project scope, which an introspection answer's ProjectScope carries
@@ -331,15 +367,17 @@ const (
 // order a page lists them. ScopePerson lets the token act as its person on the routes a
 // person's own credential reaches, and ScopeP0 lets it make work P0: set P0, or move, clear or
 // file work under a P0 issue. Dispatch's page starts ScopeP0 unticked, so a sign-in holds it only
-// where its person ticks it. Every other word is outside the set, Dispatch's approve first: it
-// settles what only the person settles, so no token traded from a Dispatch sign-in holds it. The
-// one broker token that holds approve is the approve capability's, which the broker mints and
-// holds itself for a person's own sign-in (oauth.Provider.grantApprove), and which no Dispatch
-// sign-in is traded for.
+// where its person ticks it. ScopeIssueCreate lets it create issues within its existing project
+// access, without granting ScopePerson or bypassing P0 rules, regardless of Dispatch's
+// issue-creation enforcement setting. Every other word is outside the set, Dispatch's approve
+// first: it settles what only the person settles, so no token traded from a Dispatch sign-in
+// holds it. The one broker token that holds approve is the approve capability's, which the
+// broker mints and holds itself for a person's own sign-in (oauth.Provider.grantApprove), and
+// which no Dispatch sign-in is traded for.
 //
 // It is contracts.DispatchSignInScopes, generated from DISPATCH_SIGN_IN_SCOPES in
-// packages/contracts, so the broker that takes a sign-in's scopes, the verifier that reads its
-// tokens (ciphertoken's shapeOf) and the clients and page that ask for them hold one list.
+// packages/contracts, so the broker that takes a sign-in's scopes and the clients and page that
+// ask for them hold one list.
 var ConsentableScopes = contracts.DispatchSignInScopes
 
 // Consentable reports whether word is one of ConsentableScopes.
@@ -394,29 +432,25 @@ func BaseProjectScope(word string) string {
 	return word
 }
 
-// AccountSubjectPrefix opens a Kubernetes service account's subject,
-// system:serviceaccount:<namespace>:<name>. It tells a Kubernetes subject from a Google account
-// address where a reader holds one string that may be either (exchange.Set.ProjectsForAccount);
-// whether a string is a whole subject is AccountSubject's to answer.
 const AccountSubjectPrefix = "system:serviceaccount:"
 
 // AccountSubject is a Kubernetes service account's whole subject, the one a pod's projected token
 // carries: system:serviceaccount:<namespace>:<name>, the namespace a DNS label and the name a DNS
-// subdomain. It is the one spelling of that grammar: the broker's configuration holds every
-// account its settings name to it (config), and the exchange every account entry and read entry
-// (exchange.NewSet), so it is also the service a ProjectScopeNamed token that names no person
-// and no project carries: the one entry that mints that shape is an account entry naming no
-// person, whose token acts as the account (exchange.Set.Pod). A resource server reads a named
-// token that names no person and no project and a service this does not match whole as no token
-// the broker mints (ciphertoken). A job's named token names no person and one project, and its
-// service is any identity a job entry lists, an account, a workflow or a Google account.
+// subdomain. It is the one spelling of that grammar: the broker's configuration holds every account
+// its settings name to it (config), and the exchange every account entry and read entry
+// (exchange.NewSet), so it is also the service a ProjectScopeNamed token that names no person and
+// no project carries: the one entry that mints that shape is an account entry naming no person,
+// whose token acts as the account (kubernetes.AccountEntry). A resource server reads a named token
+// that names no person and no project and a service this does not match whole as no token the
+// broker mints (ciphertoken). A job's named token names no person and one project, and its service
+// is any identity a job entry lists, an account, a workflow or a Google account.
 var AccountSubject = regexp.MustCompile(`^` + AccountSubjectPrefix + `[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$`)
 
 // CIRun is the GitHub Actions run a result entry's token was minted for, as the run's own GitHub
 // token named it: the claims of that token copied onto the token the exchange mints and answered
 // back by introspection (Introspection.CI), each a string as the claim spells it, WorkflowRef
 // being the token's job_workflow_ref. Every reader holds it to one rule, ParseCIRun: the exchange
-// mints a token only for a run that reads (exchange.Set.Workflow), a resource server admits one
+// mints a token only for a run that reads (the github identity provider's Decide), a resource server admits one
 // only so (ciphertoken), and Dispatch stores a result from the Run it reads to. The check run is
 // the job's identity: GitHub names the check run of each job, and a resource server reads its name
 // and its commit from GitHub by this id.
@@ -426,7 +460,7 @@ type CIRun struct {
 	// WorkflowRef is the token's job_workflow_ref, <owner>/<name>/<workflow path>@refs/heads/<branch>,
 	// which JobWorkflowPath reads the path out of: the workflow file the job is written in, at the
 	// branch the result entry takes it at, the repository's default branch
-	// (exchange.ResultWorkflowEntry.WorkflowRef). It is not the token's workflow_ref claim, the
+	// (the github provider's ResultEntry.WorkflowRef). It is not the token's workflow_ref claim, the
 	// workflow the run entered through, which for a run on any other branch is a workflow of that
 	// branch that calls this one. Its path is the one the run's session and principal name.
 	WorkflowRef string `json:"workflow_ref"`
@@ -573,7 +607,7 @@ func positiveDecimal(text string) (int64, bool) {
 // reads the path: it is what is left once the prefix "<repository>/" and the suffix "@<ref>" are
 // removed. It answers false for a workflow_ref that does not start with that prefix, does not end
 // with that suffix, or holds no path between them. The broker reads a run's workflow with it
-// (exchange.Set.Workflow).
+// (the github identity provider's Decide).
 func WorkflowPath(workflowRef, repository, ref string) (string, bool) {
 	prefix, suffix := repository+"/", "@"+ref
 	if len(workflowRef) <= len(prefix)+len(suffix) ||
@@ -586,15 +620,15 @@ func WorkflowPath(workflowRef, repository, ref string) (string, bool) {
 // JobBranchMark is what a job_workflow_ref holds between the path of the job's workflow file and
 // the name of the branch a result entry takes that file at. JobWorkflowPath cuts the path at the
 // last one, and the broker refuses an entry whose branch's name holds one
-// (exchange.CheckWorkflowRef), so both read the one mark.
+// (the github provider's CheckWorkflowRef), so both read the one mark.
 const JobBranchMark = "@refs/heads/"
 
 // JobWorkflowPath is the path, inside repository, of the workflow file that the job_workflow_ref
 // of a result entry's run names, "<repository>/<path>@refs/heads/<branch>": the file at the branch
-// the entry takes it at (exchange.ResultWorkflowEntry.WorkflowRef). That branch is not the run's
+// the entry takes it at (the github provider's ResultEntry.WorkflowRef). That branch is not the run's
 // ref, so no suffix the run names ends the path: the path is what lies between the prefix
 // "<repository>/" and the last "@refs/heads/". A workflow file's name may hold "@refs/heads/", and
-// the branch's name holds none (exchange.CheckWorkflowRef), so the last one begins the ref. It
+// the branch's name holds none (the github provider's CheckWorkflowRef), so the last one begins the ref. It
 // answers false for a job_workflow_ref that does not start with that prefix, holds no
 // "@refs/heads/" after it, or holds no path or no branch's name around the last. Every reader of
 // a results token's run reads the path with it through ParseCIRun (Run.Workflow), Dispatch the
@@ -615,11 +649,20 @@ func JobWorkflowPath(jobWorkflowRef, repository string) (string, bool) {
 // ResultPrincipal is the principal a result entry's run writes under: workflow-results:, the
 // repository and the path of the workflow file the job is written in (JobWorkflowPath), one
 // holder for every run of the workflow whatever its ref. The broker spells it so
-// (exchange.Set.Workflow), and Dispatch stores it as the recorder of a result, so the two spell
+// (the github identity provider's Decide), and Dispatch stores it as the recorder of a result, so the two spell
 // one string with one definition.
 func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
 }
+
+// TokenNotActiveCode is the code of the 401 a resource server answers a token the broker no
+// longer holds as live with (unknown, revoked or expired): Dispatch's (internal/dispatch/api) and
+// the Envoy listener's (cmd/listener's refuseBrokerToken). The Go token transport drops the token
+// it presented on it and trades again (internal/cipherclient's tokenTransport). Dispatch's code
+// table spells it again (apicode.BrokerTokenNotActive, internal/dispatch/api/apicode), and so do
+// the TypeScript clients (packages/envoy-client/src/dispatch-http.ts, tokenNotLive), so the three
+// spellings change together.
+const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
 
 // MaxProjects is the most projects one token names.
 const MaxProjects = 16
@@ -682,6 +725,11 @@ func JoinProjects(projects []string) string { return strings.Join(projects, " ")
 // passed whatever its clock says when it equals Dispatch's as_of (Dispatch's unavailable answer),
 // so the deadline itself could still lie ahead of a reader whose clock is behind.
 const NotHeldUntilPassed int64 = 1
+
+// MaxValidFor is the longest a live introspection answer says it holds (Introspection.ValidFor):
+// eight seconds. The broker answers no more, and a reader that keeps an answer reads the bound
+// from here rather than writing the figure again.
+const MaxValidFor = 8 * time.Second
 
 // Introspection is what the broker knows about one of its access tokens: the RFC 7662 answer the
 // broker's introspection route serialises and a resource server reads a presented token back
@@ -787,9 +835,12 @@ type Introspection struct {
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
 	// its person; ScopeResults when a result entry minted it; ScopeLegionStatus when a Legion
-	// daemon's own entry minted it and its trade did not ask for ScopeRead. A
+	// daemon's own entry minted it and its trade did not ask for ScopeRead; ScopeIssueCreate when
+	// an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks minted it, a project
+	// controller's own, and its trade did not ask for ScopeRead. A
 	// ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
 	// more. The token the broker mints for a person's approve grant holds ScopeApprove alone.
+	// A confirmed box sign-in's ordinary exchange holds "person approve".
 	// Every other exchanged token holds no scope, and a machine login's own token holds Scope.
 	Scope string `json:"scope,omitempty"`
 	// CI is the run a result entry's token was minted for. It is set exactly beside
@@ -811,6 +862,19 @@ type Introspection struct {
 	// ExpiresAt is when the token expires, in seconds since the epoch (RFC 7662's 'exp'), so a
 	// caller that remembers an affirmative answer can keep it no longer than the token lives.
 	ExpiresAt int64 `json:"exp,omitempty"`
+	// ValidFor is how long a reader may act on this answer, in whole seconds from the moment the
+	// broker wrote it: at most MaxValidFor, no later than one second before ExpiresAt, and no later
+	// than NotHeldUntil where that is set, rounded down. It is counted from those two members as
+	// this answer writes them, so it never runs past either, and a reader that counts it from the
+	// moment it sent its request drops the answer no later than the broker allows. The broker
+	// writes it on every active answer, a held one included, once the token's checks and the
+	// hold's are done. 0 is an answer good for no time at all: a token within a second of its
+	// expiry, a not-held answer whose deadline has passed (NotHeldUntilPassed), less than a second
+	// left, or an answer that names no expiry. It is absent, and nil, on an answer that is not
+	// active and on every answer of a broker built before it. The pointer distinguishes an omitted
+	// member from an explicit 0. A reader built before it reads exp and not_held_until as it always
+	// has.
+	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`
 	// Thumbprint is the JWK thumbprint of the key the token is DPoP-bound to (RFC 9449's 'jkt').

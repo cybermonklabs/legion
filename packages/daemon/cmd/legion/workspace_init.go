@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
@@ -146,10 +147,13 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	// commands that carry one being the exceptions workspace.CommandTimeout names, the issue's
 	// checkout among them (workspace.Provision, Request.CheckoutBound).
 	run := ws.runner(programbound.Of(&commandBudget), inputs.tools)
+	// The fill's downloads from the cache's bucket start the curl of their record of a TLS
+	// handshake timeout through procgroup.NoReaper: workspace-init reaps no child it did not start.
 	provisioned, err := workspace.Provision(ctx, run, workspace.Request{
 		StateDir: root, Repo: inputs.repository, Issue: issue, DefaultBranch: defaultBranch, CredentialHelper: credentialHelper,
-		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, log), Log: log,
-		Steps: steps,
+		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, procgroup.NoReaper, log), Log: log,
+		Origin: inputs.origin,
+		Steps:  steps,
 	})
 	if err != nil {
 		steps.Fail()
@@ -161,7 +165,8 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 }
 
 // provisionInput is what `provision` reads before it touches the volume: the repository, the
-// credentials, the tools it runs and the issue's workspace on the volume.
+// credentials, the tools it runs, the issue's workspace on the volume and the git origin the clone
+// reaches (workspace.GitOriginFrom over its environment).
 type provisionInput struct {
 	repository ghrepo.Repository
 	tools      map[string]string
@@ -169,11 +174,14 @@ type provisionInput struct {
 	token      func() (string, error)
 	cacheURL   string
 	cacheToken string
+	origin     workspace.GitOrigin
 }
 
 // provisionInputs is every check `provision` makes before it touches the volume, --repo first,
-// then the cache inputs, the readable provisioning token and the provisioner's tools. It writes
-// nothing, so no refusal of it has a cause on the volume.
+// then the cache inputs, the git origin (workspace.GitBaseURLVariable and the CA bundle's file,
+// workspace.GitOriginCAFileVariable, which must read and not be blank, as the token must:
+// config.ReadSecretPointer), the readable provisioning token and the provisioner's tools. It
+// writes nothing, so no refusal of it has a cause on the volume.
 func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string) (provisionInput, error) {
 	repository, err := ghrepo.Parse("--repo", repo)
 	if err != nil {
@@ -201,6 +209,14 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 			return provisionInput{}, errors.New(repocache.CacheTokenFileEnv + " is not set: a repository cache needs its token")
 		}
 		if inputs.cacheToken, err = config.ReadSecretPointer(repocache.CacheTokenFileEnv, tokenFile); err != nil {
+			return provisionInput{}, err
+		}
+	}
+	if inputs.origin, err = workspace.GitOriginFrom(ws.lookup); err != nil {
+		return provisionInput{}, err
+	}
+	if inputs.origin.CAFile != "" {
+		if _, err := config.ReadSecretPointer(workspace.GitOriginCAFileVariable, inputs.origin.CAFile); err != nil {
 			return provisionInput{}, err
 		}
 	}

@@ -108,8 +108,14 @@ func (h *pauseHarness) pauseOptions(svc PauseService) Options {
 // answers a grant that session minted.
 func (h *harness) controllerSession() string {
 	h.t.Helper()
-	registration := h.registeredController(h.mintedSecret(), controllerSession)
-	recorder := h.controllerSessionGrant(controllerSession, registration.Secret)
+	return h.controllerSessionGrantID(h.registeredController(h.mintedSecret(), controllerSession).Secret)
+}
+
+// controllerSessionGrantID is the id of a grant the session the constant controllerSession names
+// mints with secret, its registration's secret.
+func (h *harness) controllerSessionGrantID(secret string) string {
+	h.t.Helper()
+	recorder := h.controllerSessionGrant(controllerSession, secret)
 	if recorder.Code != http.StatusOK {
 		h.t.Fatalf("the controller session's grant = %d; body %s", recorder.Code, recorder.Body)
 	}
@@ -440,7 +446,7 @@ func TestPauseRoutes(t *testing.T) {
 		controllerClaim, _ := h.launchController()
 
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
-		before, err := h.store.Claims(h.ctx)
+		before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -470,7 +476,7 @@ func TestPauseRoutes(t *testing.T) {
 				t.Fatalf("%s refused %+v, want it to name pause %d", request.name, failure, began.ID)
 			}
 		}
-		after, err := h.store.Claims(h.ctx)
+		after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -509,9 +515,10 @@ func TestPauseRoutes(t *testing.T) {
 		}
 		// set_status, through the controller's grant and through the one `legion issue status`
 		// mints with the operator's token, and `legion status <team>`'s health read.
-		h.statuses.issues["LEGION-213"] = dispatch.Issue{Key: "LEGION-213"}
+		h.statuses.issues["LEGION-213"] = dispatch.Issue{Key: "LEGION-213", LastSeq: 5}
 		for _, grantID := range []string{grant, controllerGrant(t, h.harness).GrantID} {
-			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grantID, Issue: "LEGION-213", Status: "backlog"}, nil)
+			reading := h.statuses.issues["LEGION-213"]
+			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grantID, Issue: "LEGION-213", Status: "backlog", ExpectedSequence: reading.LastSeq}, nil)
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("set_status while paused = %d, want 200; body %s", recorder.Code, recorder.Body)
 			}
@@ -546,7 +553,7 @@ func TestPauseRoutes(t *testing.T) {
 		}
 
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
-		before, err := h.store.Claims(h.ctx)
+		before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -570,7 +577,7 @@ func TestPauseRoutes(t *testing.T) {
 				t.Fatalf("%s of a claim of another project's issue refused %+v, want it to name pause %d", request.name, failure, began.ID)
 			}
 		}
-		after, err := h.store.Claims(h.ctx)
+		after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}

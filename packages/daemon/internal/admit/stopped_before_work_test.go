@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,13 +26,31 @@ func ownersVersion(t *testing.T, key string, version int, text string) intake.Pl
 
 // applyOwnersCall applies fact as the route of an owner's call applies it, and fails unless the
 // workflow took it: no refusal, and spent. Admission runs its pass after it where the pass rule
-// (Admission.Apply) gives one.
+// (Admission.Apply) gives one. A plan given carries the read of the plan in force register_plan
+// makes before its fact (asRead).
 func applyOwnersCall(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, admission.engine, admission)
+	result, err := applyRankedFact(t, context.Background(), pool, "api", id, asRead(t, pool, fact), admission.engine, admission)
 	if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
 		t.Fatalf("apply %s = %+v (%v), want it taken", id, result, err)
 	}
+}
+
+// asRead is fact, where it is a plan given that carries no read of the plan in force
+// (intake.PlanGiven.Held), with the read register_plan makes before its fact (api's heldAt): the
+// version in force at its generation where it names a document. The tasks of every plan these
+// tests give name no part, parent or owner, so the read of their blocks holds none, and the version
+// is the whole of it.
+func asRead(t *testing.T, pool *pgxpool.Pool, fact intake.Fact) intake.Fact {
+	t.Helper()
+	given, ok := fact.(intake.PlanGiven)
+	if !ok || given.Held.ArtifactID != "" {
+		return fact
+	}
+	if stored := storedPlanAt(t, pool, given.Issue, given.Generation); stored != nil && stored.Version.ArtifactID != "" {
+		given.Held = intake.HeldPlan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
+	}
+	return given
 }
 
 // taskOf is the one task of key's plan at generation 1, which the test fails without.
@@ -64,10 +83,10 @@ func stopWaitingTask(t *testing.T, pool *pgxpool.Pool, admission *Admission, key
 	applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, key, 1, "Build the widget."))
 	applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: key, Task: "a", By: architectClaim(t, pathsRoot), Generation: 1})
 	got, task := issue(t, pool, key), taskOf(t, pool, key)
-	if got.Phase != phase.Held || got.Hold == nil || *got.Hold != (record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}) ||
+	if got.Phase != phase.Held || !reflect.DeepEqual(got.Hold, &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(fixedNow)}) ||
 		task.State != record.TaskStopped || task.Place != (record.TaskPlace{}) {
-		t.Fatalf("the premise: %s stands in %s (hold %+v), its task a %s at %+v, want it held from admitted for task a, stopped at no act",
-			key, got.Phase, got.Hold, task.State, task.Place)
+		t.Fatalf("the premise: %s stands in %s (hold %+v), its task a %s at %+v, want it held from admitted for task a since %s, stopped at no act",
+			key, got.Phase, got.Hold, task.State, task.Place, fixedNow)
 	}
 	if starts := workerStarts(t, pool, key); len(starts) != 0 {
 		t.Fatalf("the premise: the worker starts of %s = %v, want none before its first step", key, starts)
@@ -118,6 +137,7 @@ func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) 
 // is stopped at its first step, and a later version that changes it starts it again there at once,
 // its pass raised, as a stopped task restarts.
 func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) {
+	t.Parallel()
 	const blocker = "LEGION-BLOCKER"
 	openGate := intake.GateRegistered{Issue: pathsRoot, ArtifactID: "artifact-root", Version: 1, ApprovedVersion: 1,
 		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}}

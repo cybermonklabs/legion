@@ -38,8 +38,6 @@ test("the headless schema ranks link before the other marks", async () => {
   }
 });
 
-/** Each character of `doc` that is not white space, with the marks over it but the link's, in
- *  document order. */
 function markedCharacters(doc: ProseMirrorNode): string[] {
   const read: string[] = [];
   doc.descendants((node) => {
@@ -58,8 +56,6 @@ function markedCharacters(doc: ProseMirrorNode): string[] {
   return read;
 }
 
-// With `link` ranked first, a link that opens a run under emphasis and strong takes both inside it,
-// and the run goes on after it on its own.
 test("the headless engine writes a link that opens a bold and italic run back as the same words", async () => {
   const { parseMarkdown, serializeMarkdown } = await createHeadlessProof();
   for (const written of [

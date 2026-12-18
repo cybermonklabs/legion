@@ -46,10 +46,15 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTask
 		// which records none.
 		arm func(r *pauseRig, issue record.Issue, implementer supervise.Claim) int64
 	}{
-		{name: "the release", arm: func(r *pauseRig, issue record.Issue, implementer supervise.Claim) int64 {
+		{name: "the release", arm: func(r *pauseRig, _ record.Issue, implementer supervise.Claim) int64 {
 			r.putClaim(implementer)
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 				now: time.Now, log: quietLogger()}
+			// The issue as the release's teardown reads it, with its running step.
+			issue, err := runner.issue(r.ctx, pauseIssue)
+			if err != nil {
+				r.t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
+			}
 			if err := runner.armBackstops(r.ctx, issue); err != nil {
 				r.t.Fatalf("arm the backstops of %s's release: %v", pauseIssue, err)
 			}
@@ -133,11 +138,9 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTask
 		} {
 			t.Run(writer.name+"/"+c.name, func(t *testing.T) {
 				r := newPauseRig(t, claim.RoleImplementer)
-				if _, err := r.pool.Exec(r.ctx, `update issues set generation = $2 where key = $1`, pauseIssue,
-					int64(c.generation)); err != nil {
-					t.Fatalf("move %s to run %d: %v", pauseIssue, c.generation, err)
-				}
-				issue := record.Issue{Key: pauseIssue, Tree: pauseIssue, Phase: phase.Implementing, Generation: c.generation}
+				issue := podIssueRecord()
+				issue.Generation = c.generation
+				putOutboxIssue(t, r.pool, r.pauses.records, issue)
 				implementer := r.claim(claim.RoleImplementer, supervise.StateSuspended)
 				implementer.Generation, implementer.ServingGeneration = c.generation, c.servingGeneration
 				implementer.ServedEntry = 0

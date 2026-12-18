@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"log/slog"
 	"strings"
 	"testing"
@@ -14,6 +13,7 @@ import (
 // oidc.IssuerRefusal refuses the first two at boot; the line holds whatever it is given. A plain
 // issuer is named as written.
 func TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	const token = "madeUpIssuerToken0123456789"
 	for shape, issuer := range map[string]string{
 		"a token in the query":         "https://oidc.example/id/CLUSTER?token=" + token,
@@ -21,7 +21,7 @@ func TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 		"an encoded token in the path": "https://oidc.example/id/%6D" + token,
 	} {
 		t.Run(shape, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			logServiceTokens(bootConfig{OIDCIssuer: issuer, OIDCAudience: "dispatch"})
 			if strings.Contains(logged.String(), token[:10]) || !strings.Contains(logged.String(), "audience=dispatch") {
@@ -29,7 +29,7 @@ func TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 			}
 		})
 	}
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	logServiceTokens(bootConfig{OIDCIssuer: "https://oidc.example/id/CLUSTER", OIDCAudience: "dispatch"})
 	if !strings.Contains(logged.String(), "issuer=https://oidc.example/id/CLUSTER") {

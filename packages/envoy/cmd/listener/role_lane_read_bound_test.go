@@ -62,7 +62,7 @@ func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *te
 		t.Fatalf("claim role %s for %s: %v", role, holder, err)
 	}
 	setRegistryRoleKV(t, harness.registry, slowReadKV{KeyValue: registryRoleKV(t, harness.registry), ctx: t.Context(), clock: clk, delay: claimDelay})
-	swapSessionBucket(t, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+	swapSessionBucket(t, nil, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 		return slowReadKV{KeyValue: kv, ctx: t.Context(), clock: clk, delay: sessionDelay}
 	})
 	forwards := make(chan string, 4)

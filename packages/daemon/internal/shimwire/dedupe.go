@@ -50,7 +50,9 @@ type Dedupe struct {
 //
 // Everything that is not a prompt carrying a deliveryId is forwarded untouched — including a
 // prompt from a daemon that predates the dedupe (worker-shim.ts:347-351). The frames the shim
-// answers itself, shutdown and adopt-working-copy, are handled before this and never reach it.
+// answers itself — shutdown, adopt-working-copy, workspace-work, start-at-branch,
+// agent-secrets-enrollment, agent-secrets-token and model_totals — are handled before this and
+// never reach it.
 func (d *Dedupe) DaemonFrame(frame Frame) (forward bool, replies []Frame) {
 	prompt, ok := frame.(Prompt)
 	if !ok || prompt.ID == "" || prompt.DeliveryID == "" {

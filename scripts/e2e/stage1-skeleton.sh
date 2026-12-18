@@ -3,9 +3,11 @@
 # /readyz and GET /legion/v1/state, registers itself, survives a restart against the same store
 # with its first boot time intact, refuses a wrong Postgres password at once by the host and never
 # by the password, and opens its store behind a proxy that resets its first two connections, by
-# trying again 1 s and then 2 s later. Every step is fatal — no `|| true` outside the cleanup a
-# trap must never fail on — and the run leaves no container, no daemon, no proxy, and nothing in
-# the real state home.
+# trying again 1 s and then 2 s later. A second `legion start` of its project on the same
+# database, while it serves, waits on the project's hold and does not serve, and boots once the
+# first daemon has stopped, which frees the hold. Every step is fatal — no `|| true` outside the
+# cleanup a trap must never fail on — and the run leaves no container, no daemon, no proxy, and
+# nothing in the real state home.
 #
 # Everything it takes is this run's own: its work directory, its container name, its project keys
 # and its ports. Two runs on one box (a CI job and a devbox session, or two sessions) do not
@@ -19,17 +21,21 @@
 set -euo pipefail
 
 pid=
-# lib/rig.sh's start_kept and keep_port set these: each daemon's pid, copied to pid on each start,
-# and its port keeper's.
+# lib/rig.sh's start_kept and keep_port set these: each daemon's pid, copied to pid on each start
+# (step 4's second daemon's once the first has stopped, which leaves second_daemon_pid empty), and
+# its port keeper's.
 daemon_pid=
 daemon_keeper_pid=
 retry_daemon_pid=
 retry_keeper_pid=
+second_daemon_pid=
+second_keeper_pid=
 # Step 2's: the port its keeper holds (keep_port), and the proxy it puts in front of Postgres, with
 # the port that proxy serves on (read_port_file).
 retry_port=
 proxy_pid=
 proxy_port=
+second_port=
 ok=
 container=legion-e2e-pg-$$
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e.XXXXXXXX")
@@ -47,6 +53,8 @@ cleanup() {
   if [ -n "${proxy_pid:-}" ]; then kill -TERM "$proxy_pid" 2>/dev/null || true; fi
   if [ -n "${daemon_keeper_pid:-}" ]; then kill -TERM "$daemon_keeper_pid" 2>/dev/null || true; fi
   if [ -n "${retry_keeper_pid:-}" ]; then kill -TERM "$retry_keeper_pid" 2>/dev/null || true; fi
+  if [ -n "${second_daemon_pid:-}" ]; then kill -TERM "$second_daemon_pid" 2>/dev/null || true; fi
+  if [ -n "${second_keeper_pid:-}" ]; then kill -TERM "$second_keeper_pid" 2>/dev/null || true; fi
   docker rm -f -v "$container" >/dev/null 2>&1 || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work"
@@ -151,14 +159,17 @@ readyz_200() {
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
 # A devbox's first tmux can be a wrapper script or a mise shim. mise runs it from the daemon's
-# working directory, under the daemon's tmux environment, which moves the XDG directories under the
-# state directory; this run's own HOME (pane_home, below) has the same effect. From a working
+# working directory, under this run's own HOME (pane_home, below) and its own XDG_STATE_HOME
+# (below), where mise holds no trust record of the operator's configs. From a working
 # directory under the operator's real HOME, mise then finds that HOME's config as a parent
 # directory's config with no trust record, so it exits 1. The daemon's boot scrubs its private tmux
 # server's environment (`tmux show-environment`) and reads that exit as a failure, not as no
 # server, so boot refuses.
-# So when the first tmux is a script or mise itself, the run's PATH, and so the daemon's, starts
-# with the real binary (lib/rig.sh, real_bin_path), which fails loudly when mise cannot name it.
+# So when the first tmux is a script or mise itself, the run's PATH starts with the real binary
+# (lib/rig.sh, real_bin_path): the one mise names, else, where mise pins no tmux, the first real
+# tmux on PATH; any other failure of mise, and no real tmux, fail loudly. Each daemon's PATH then
+# starts with its own launcher directory (legion_path, below), and that real binary stands right
+# behind it.
 # CI's tmux is the runner's apt binary, which this leaves alone. mise reads which configs are
 # trusted under XDG_STATE_HOME, so this runs before the run moves that.
 first_tmux=$(command -v tmux || true)
@@ -210,7 +221,7 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
 fi
 
 # The Postgres both paths name, read once from the DSN with urllib.parse, so no step reads
-# $pgport, which CI never sets (its service is localhost:5432, ci-job-daemon-go.yaml). The host
+# $pgport, which CI never sets (its service is localhost:5432, ci.yaml's test-x86_64). The host
 # comes back twice: bare, for the proxy's socket.create_connection (step 2), and in the address,
 # host:port, that step 1's DSN writes and its grep reads, with a host that holds a colon in
 # brackets, since urlsplit's hostname drops an IPv6 host's brackets and the daemon's refusal names
@@ -242,16 +253,21 @@ wrong_login="$pg_user:hunter2"
 # the Envoy entry's file to a manifest of that name) — says why anything else should never have
 # run. The gate's contract probe reads the pi-legion manifest where Oh My Pi finds it under the
 # pane's HOME and default profile: the daemon runs with HOME=$work/home and neither profile
-# variable, and the manifest there is the checkout's name and version with the `legion` block a
-# pack writes (lib/pack-plugin.sh), since the checkout's own manifest declares no contract: its
-# daemonApiVersion is the one scripts/daemon-contract.sh prints for the working tree, so it
-# declares the contract this checkout's daemon requires. The gate also asks the load probe for
+# variable. The stub manifest uses the checkout's name, version and computed contract. It has
+# no skill files: the probe below stands in for skill discovery, not an installed plugin.
+# The gate also asks the load probe for
 # the task agents and skills the role prompts name (LEGION_PROMPT_AGENTS, LEGION_PROMPT_SKILLS)
 # and whether each of those agents' models resolves (LEGION_AGENT_MODELS), and the stub answers
 # that they all resolve.
 (umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
 cat >"$work/omp" <<'EOF'
 #!/bin/sh
+# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
+if [ "$1" = --help ]; then
+  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
+  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
+  exit 0
+fi
 if [ "$1" = models ]; then
   echo LEGION_PLUGIN_LOADED=yes >&2
   echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2
@@ -271,7 +287,7 @@ export LEGION_OMP_PATH="$work/omp"
 plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
 mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
 contract=$(bash "$root/scripts/daemon-contract.sh")
-jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract | {name, version, legion}' \
+jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
   "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
 jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
 # PATH is handed over by value, as the other e2e scripts hand theirs to the services they start
@@ -280,7 +296,13 @@ jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/
 # python3 shim, in a mise-activated environment, put that environment's PATH in front of the
 # entries put first, so the daemon held-port.py starts would find that environment's tmux before
 # the real one put first above.
-pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$PATH")
+# Each daemon's PATH leads with the launcher directory under that daemon's own state directory,
+# which boot holds every tmux daemon's PATH to (legion_path, lib/rig.sh): the directory is the
+# daemon's to write at its first boot, and nothing here makes it. Step 2's daemon and step 4's
+# second daemon each have a state directory of their own, so each has a PATH of its own.
+pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
+retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
+second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
 
 # Beyond what boot needs, the file plants what the state's `settings` must show and must not
 # (LEGION-791): a review_round_cap the default would not answer, a github_apps block whose
@@ -403,7 +425,7 @@ s#^port: .*#port: $retry_port#
 s#^postgres_dsn: .*#postgres_dsn: postgres://$pg_login@127.0.0.1:$proxy_port/$pg_database?sslmode=disable#
 s#^state_dir: .*#state_dir: $work/retry-state#
 EOF
-start_kept retry_daemon retry_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" "$work/legion" start --config "$work/retry.yaml"
+start_kept retry_daemon retry_keeper LEGION_LISTEN_FD -- "${retry_home[@]}" "$work/legion" start --config "$work/retry.yaml"
 pid=$retry_daemon_pid
 # The two helpers read the daemon's port from $port; the assignment before each call names this
 # daemon's for that call alone.
@@ -421,7 +443,6 @@ stop_daemon SIGTERM
 kill -TERM "$proxy_pid"
 wait "$proxy_pid"
 proxy_pid=
-# The daemon's keeper is the step's own too, and exits 0 on SIGTERM (lib/held-port.py keep).
 kill -TERM "$retry_keeper_pid"
 wait "$retry_keeper_pid"
 retry_keeper_pid=
@@ -439,7 +460,7 @@ wait_healthz
 # part from this one.
 readyz_200
 held_by_daemon_and_keeper
-"$work/legion" state --json --port "$port" >"$work/state1.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state1.json"
 jq -e --arg p "$project" \
   '.daemon.project == $p and .daemon.boots == 1 and .admission.cap == 4 and (.issues | length) == 0' \
   "$work/state1.json" || {
@@ -493,14 +514,14 @@ jq -e '.settings.review_round_cap == 5
 }
 # The configured P0 bound (INFRA-5636, C3): `legion state`'s `P0:` line names 3 as the bound in
 # force and in legion.yaml with none set while the daemon runs, and `legion project set-p0-bound
-# --bound 0` is refused by the daemon: it exits 1, not a CLI usage exit 2, with the daemon's 400 on
-# stderr, and the same set on the operator route is answered 400 INVALID_P0_BOUND below. Stage 1's
+# --bound 0` is refused by the daemon: it exits 1, not a CLI usage exit 2, with the daemon's
+# `400 Bad Request (INVALID_P0_BOUND)` on stderr. Stage 1's
 # daemon has no dispatch_url, so it runs no workflow and refuses every valid live change
 # P0_BOUND_UNAVAILABLE, and a bound of no whole number from 1 to 2147483647 INVALID_P0_BOUND first;
 # this step proves the configured bound and the floor of 1 on the real binary, so it reads the part
 # of the `P0:` line that names the bound and no count before it, and no words of the refusal's.
 want_p0_bound="P0 bound 3 in force, 3 in legion.yaml; none set while the daemon runs"
-p0_state=$("$work/legion" state --port "$port") || fail "legion state --port $port exited $?, want 0"
+p0_state=$("$work/legion" state --port "$port" --operator-token-file "$work/operator-token") || fail "legion state --port $port exited $?, want 0"
 p0_line=$(grep '^P0: ' <<<"$p0_state" || true)
 case "$p0_line" in
 *"$want_p0_bound"*) ;;
@@ -511,18 +532,8 @@ p0_rc=0
   --bound 0 --reason "stage 1 floor check" >"$work/p0-bound-out.log" 2>"$work/p0-bound-err.log" || p0_rc=$?
 [ "$p0_rc" = 1 ] ||
   fail "legion project set-p0-bound --bound 0 exited $p0_rc, want 1 (stderr: $(cat "$work/p0-bound-err.log"))"
-grep -q '400' "$work/p0-bound-err.log" ||
-  fail "legion project set-p0-bound --bound 0 stderr did not name the daemon's 400: $(cat "$work/p0-bound-err.log")"
-# The CLI prints the refusal's sentence without its code; read the code off the same operator route
-# with the bearer in a 0600 curl config file, never on curl's command line.
-(umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$(<"$work/operator-token")" >"$work/p0-bound-curl.cfg")
-p0_http=$(curl -sS -K "$work/p0-bound-curl.cfg" -o "$work/p0-bound-refusal.json" -w '%{http_code}' \
-  -H 'Content-Type: application/json' -X POST \
-  -d '{"bound":0,"reason":"stage 1 floor check"}' \
-  "http://127.0.0.1:$port/legion/v1/operator/project/p0-bound")
-if [ "$p0_http" != 400 ] || ! jq -e '.code == "INVALID_P0_BOUND"' "$work/p0-bound-refusal.json" >/dev/null; then
-  fail "POST /legion/v1/operator/project/p0-bound with bound 0 answered $p0_http $(cat "$work/p0-bound-refusal.json"), want 400 INVALID_P0_BOUND"
-fi
+grep -qF 'the daemon answered 400 Bad Request (INVALID_P0_BOUND): ' "$work/p0-bound-err.log" ||
+  fail "legion project set-p0-bound --bound 0 stderr did not name the daemon's 400 INVALID_P0_BOUND: $(cat "$work/p0-bound-err.log")"
 "$work/legion" legions --json |
   jq -e --arg p "$project" --argjson port "$port" 'map(select(.team == $p and .port == $port)) | length == 1' || {
   echo "the legions registry does not carry exactly one entry for $project on $port"
@@ -539,7 +550,7 @@ wait_healthz " after restart"
 # to the /healthz above as the first boot's would have been.
 readyz_200 " after restart"
 held_by_daemon_and_keeper " after restart"
-"$work/legion" state --json --port "$port" >"$work/state2.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state2.json"
 jq -e '.daemon.boots == 2' "$work/state2.json" || {
   echo "the restart did not record a second boot"
   exit 1
@@ -548,8 +559,84 @@ jq -e '.daemon.boots == 2' "$work/state2.json" || {
   echo "firstBootAt changed across the restart: the store is not the same one"
   exit 1
 }
-"$work/legion" stop --config "$work/legion.yaml"
+
+# 4. a second `legion start` of the project, while the restarted daemon (A) serves, waits on the
+#    project's hold and does not serve, and boots once A has stopped, which frees the hold. The
+#    second daemon (B) names A's project and A's postgres_dsn, with a state directory, a port and
+#    a keeper of its own, and an XDG_STATE_HOME of its own: under A's, the per-host legions
+#    registry would refuse B as already running before its store opened (cmd/legion's
+#    registry.Claim), and B would never reach the hold. B's boot tries the hold, then again 1, 2
+#    and 4 s later and every 5 s from then on, and logs each refusal, which names the holder's pid,
+#    as a wait of the boot probe `project lock`; A lets the hold go before it exits, so B takes it
+#    at its next try.
+keep_port second_keeper second_port
+mkdir -p "$work/second-state" "$work/second-xdg"
+# sed takes its script on stdin, as step 2's does.
+sed -f /dev/stdin "$work/legion.yaml" >"$work/second.yaml" <<EOF
+s#^port: .*#port: $second_port#
+s#^state_dir: .*#state_dir: $work/second-state#
+EOF
+start_kept second_daemon second_keeper LEGION_LISTEN_FD -- "${second_home[@]}" XDG_STATE_HOME="$work/second-xdg" \
+  "$work/legion" start --config "$work/second.yaml"
+# second_waited HOLDER succeeds once B's log holds a wait of the boot probe `project lock` whose
+# detail, the refusal's text (internal/store's ProjectHeldError), says another live daemon holds
+# project $project and names HOLDER as that daemon's pid. B logs JSON lines, as step 2 reads them.
+second_waited() {
+  jq -Rne --arg p "$project" --arg holder "$1" '[inputs | fromjson? | objects
+    | select(.msg == "boot probe failed transiently; waiting to run it again" and .probe == "project lock"
+      and ((.detail // "") | startswith("project \($p) is held by another live daemon on this database: ")
+        and contains(", pid \($holder), host ")))] | length > 0' "$work/logs/second_daemon.log"
+}
+second_took() {
+  jq -Rne --arg p "$project" --argjson pid "$1" --arg msg "legion daemon took its project's hold" \
+    '[inputs | fromjson? | objects | select(.msg == $msg and .project == $p and .pid == $pid)] | length > 0' \
+    "$work/logs/second_daemon.log"
+}
+# await_second PID SECONDS WHAT COMMAND... polls COMMAND every half second for SECONDS of wall time
+# while the second daemon, PID, runs, and fails naming WHAT, which the daemon's log was to hold,
+# when the time is up, or naming the log the moment the daemon exits. It is not lib/rig.sh's
+# await_start: a failure exits inside the helper, so the EXIT trap runs where the helper's locals
+# hide this script's variables of the same names, and await_start's local `pid` would have the
+# cleanup stop the second daemon in place of the first, which it would leave running.
+await_second() {
+  local waited_pid=$1 limit=$2 what=$3 began=$SECONDS
+  shift 3
+  until "$@" >/dev/null 2>&1; do
+    kill -0 "$waited_pid" 2>/dev/null ||
+      fail "the second daemon exited before its log held $what; see $work/logs/second_daemon.log"
+    ((SECONDS - began < limit)) ||
+      fail "timed out after ${limit}s waiting for the second daemon's log to hold $what"
+    sleep 0.5
+  done
+}
+await_second "$second_daemon_pid" 30 \
+  "a wait for project $project's hold naming the first daemon's pid $daemon_pid" second_waited "$daemon_pid"
+# B waits and does not serve: it still runs, and a request to its kept port queues unanswered (the
+# keeper's socket listens and no process accepts), so curl's time limit is the answer.
+kill -0 "$second_daemon_pid" 2>/dev/null ||
+  fail "the second daemon exited while the first (pid $daemon_pid) held project $project; see $work/logs/second_daemon.log"
+if curl -fs --max-time 2 "http://127.0.0.1:$second_port/healthz" >/dev/null; then
+  fail "the second daemon answered /healthz on port $second_port while the first (pid $daemon_pid) held project $project"
+fi
+kill -TERM "$pid"
+stop_daemon SIGTERM
+# B is the daemon from here: the helpers read $pid and $port, and the cleanup stops it by $pid.
+pid=$second_daemon_pid
+second_daemon_pid=
+port=$second_port
+await_second "$pid" 30 "its take of project $project's hold once the first daemon stopped" second_took "$pid"
+wait_healthz " on the second daemon's port once the first stopped"
+readyz_200 " on the second daemon's port once the first stopped"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state3.json"
+jq -e --arg p "$project" '.daemon.project == $p and .daemon.boots == 3' "$work/state3.json" ||
+  fail "the second daemon's state is not project $project's third boot, one more than the restart's"
+# legion stop finds the daemon in the legions registry of the XDG_STATE_HOME it runs under: B's.
+XDG_STATE_HOME="$work/second-xdg" "$work/legion" stop --config "$work/second.yaml"
 stop_daemon "legion stop"
+# B's keeper is the step's own, as step 2's is, and exits 0 on SIGTERM.
+kill -TERM "$second_keeper_pid"
+wait "$second_keeper_pid"
+second_keeper_pid=
 
 ok=1
 echo "stage 1 e2e: PASS"

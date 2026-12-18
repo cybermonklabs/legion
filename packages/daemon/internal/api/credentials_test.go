@@ -18,7 +18,7 @@ type tokenSource struct{}
 
 // Token leases the role's App: the implement App is legion-implementer[bot], the review App
 // legion-reviewer[bot].
-func (tokenSource) Token(_ context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
+func (tokenSource) Token(_ context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
 	name := "legion-implementer[bot]"
 	if role == appauth.Review {
 		name = "legion-reviewer[bot]"
@@ -27,8 +27,8 @@ func (tokenSource) Token(_ context.Context, role appauth.AppRole, _ string) (app
 }
 
 // ReadToken is Token's lease with "-read" appended to the token text.
-func (s tokenSource) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
-	lease, err := s.Token(ctx, role, "")
+func (s tokenSource) ReadToken(ctx context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
+	lease, err := s.Token(ctx, role, "", []string{"legion"})
 	lease.Token += "-read"
 	return lease, err
 }
@@ -102,7 +102,7 @@ func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
 				}
 			}
 			refused(t, mint(), http.StatusForbidden, "INVALID_SESSION_SECRET")
-			refused(t, h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo"}, nil),
+			refused(t, h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo", ExpectedSequence: 7}, nil),
 				http.StatusForbidden, "GRANT_REVOKED")
 			if stored := h.stored(token); len(stored.CapabilityHash) != 0 {
 				t.Fatalf("stored claim after %s keeps capability hash %x", exit, stored.CapabilityHash)

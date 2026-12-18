@@ -25,7 +25,6 @@ const procNetTCP6Fixture = `  sl  local_address                         remote_a
    0: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000007 00:00000000 00000000     0        0 18764 1 0000000000000000 100 0 0 10 0
 `
 
-// snmpFixture is /proc/net/snmp's Ip and Tcp lines as a Linux kernel writes them.
 func snmpFixture(active, passive int64) string {
 	return "Ip: Forwarding DefaultTTL InReceives InHdrErrors\nIp: 1 64 914122 0\n" +
 		"Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens AttemptFails EstabResets CurrEstab InSegs OutSegs RetransSegs InErrs OutRsts InCsumErrors\n" +
@@ -33,10 +32,6 @@ func snmpFixture(active, passive int64) string {
 		"Udp: InDatagrams NoPorts\nUdp: 10 0\n"
 }
 
-// TestListenQueuesReadsTheListenLineOfThePort: the LISTEN socket on the port gives rx_queue and
-// tx_queue; the accepted connection on the same local port, whose rx_queue is unread bytes, and the
-// other listener are not counted; a port with no LISTEN socket is not found; tcp6's longer address
-// is read by its last colon; a line too short to be a socket is an error.
 func TestListenQueuesReadsTheListenLineOfThePort(t *testing.T) {
 	for _, c := range []struct {
 		text      string
@@ -75,8 +70,6 @@ func TestSnmpOpensReadsTheTcpCounters(t *testing.T) {
 	}
 }
 
-// acceptFixture is a sampler over files of its own in dir: /proc/net/tcp, /proc/net/snmp,
-// somaxconn 1024 and the kernel's version line.
 func acceptFixture(t *testing.T, version string) (*acceptSampler, func(tcp string, active, passive int64)) {
 	t.Helper()
 	dir := t.TempDir()
@@ -96,14 +89,10 @@ func acceptFixture(t *testing.T, version string) (*acceptSampler, func(tcp strin
 	}
 }
 
-// withBacklog is procNetTCPFixture with rx connections waiting on 10101.
 func withBacklog(rx int) string {
 	return strings.Replace(procNetTCPFixture, "0A 00000000:00000083", fmt.Sprintf("0A 00000000:%08X", rx), 1)
 }
 
-// TestAcceptSamplerSummarizesTheWindow: one reading a second, the warm-up's left out of the
-// summary: the window's highest backlog against somaxconn's limit, the readings above half of it,
-// and the most ActiveOpens in one second, a burst of 3,540 after a quiet second of 30.
 func TestAcceptSamplerSummarizesTheWindow(t *testing.T) {
 	a, set := acceptFixture(t, "Linux version 6.1.0-28-cloud-amd64 (debian-kernel@lists.debian.org)\n")
 	at := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)

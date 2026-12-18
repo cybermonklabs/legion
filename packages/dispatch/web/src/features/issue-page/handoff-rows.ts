@@ -11,20 +11,13 @@
  * here gives `JSON.stringify` a list or an object.
  */
 
-/** What a row holds: words the session wrote (`prose`), a number, a boolean or null as its JSON
- *  text (`value`), or a list or an object as the body was parsed to (`json`). */
 type HandoffRowValue =
   | { readonly shape: "prose" | "value"; readonly text: string }
   | { readonly shape: "json"; readonly value: object };
 
-/** One row of a handoff's opened fields: a top-level field of its body, or one entry of its
- *  `proof` list. */
 export type HandoffRow = {
-  /** The top-level field the row comes from: its own name, or `proof` for a proof entry. */
   readonly field: string;
-  /** Which entry of the `proof` list the row is, counted from 1, or undefined for a field. */
   readonly entry: number | undefined;
-  /** The field's name, or `proof <n>` for the nth proof entry. */
   readonly label: string;
   /** The JSON Pointer (RFC 6901) of the row's value in the body, which keys the server's reading
    *  of its text in the handoff's `field_trees`: `/summary` for a field, `/proof/0` for the first
@@ -32,16 +25,12 @@ export type HandoffRow = {
   readonly path: string;
 } & HandoffRowValue;
 
-/** What a row of `value` holds. */
 function rowValue(value: unknown): HandoffRowValue {
   if (typeof value === "string") return { shape: "prose", text: value };
   if (value !== null && typeof value === "object") return { shape: "json", value };
   return { shape: "value", text: JSON.stringify(value) };
 }
 
-/** The rows a handoff's body expands to, in the order its session wrote the fields, with a
- *  `proof` list split into one row per entry. Undefined when the body is not a JSON object,
- *  which the history then draws as the text it is. */
 export function handoffRows(body: string): HandoffRow[] | undefined {
   let parsed: unknown;
   try {
@@ -72,13 +61,9 @@ export function handoffRows(body: string): HandoffRow[] | undefined {
   return rows;
 }
 
-/** A list or an object `jsonText` is inside. */
 interface OpenValue {
-  /** The object's keys, or undefined for a list. */
   readonly keys: readonly string[] | undefined;
-  /** The list's items, or the object's values in the order of its keys. */
   readonly members: readonly unknown[];
-  /** How many of them are written. */
   written: number;
 }
 
@@ -102,8 +87,6 @@ export function jsonText(value: unknown): string {
     } else {
       text += JSON.stringify(next);
     }
-    // Each list and object whose members are all written is closed; the next member to write is
-    // the first one left of the innermost still open.
     let inside = open.at(-1);
     while (inside !== undefined && inside.written === inside.members.length) {
       text += inside.keys === undefined ? "]" : "}";

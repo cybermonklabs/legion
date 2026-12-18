@@ -65,15 +65,20 @@ func (s *server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*c
 
 // relayBrokerResponse writes the broker's answer as /api/v1 relays it: its raw JSON body on
 // success, its exact status and body for a *cipher.Error (the browser must see the broker's own
-// status and code, e.g. 409 RECORD_TERMINAL — /api/v1 never re-wraps it), and a call the broker
-// never answered as writeBrokerUnanswered answers it. /api/v2 writes a broker's success body
-// through it too, and a refusal through relayBrokerRefusalV2 (v2_credentials.go), which writes it
-// under the code the call declares.
+// status and code, e.g. 409 RECORD_TERMINAL — /api/v1 never re-wraps it), with a 503's
+// Retry-After as the broker wrote it (cipher.Error.RetryAfter), as relayBrokerRefusalV2 relays
+// it, so a page does not ask again sooner than the broker asked, and a call the broker never
+// answered as writeBrokerUnanswered answers it, with no Retry-After. /api/v2 writes a broker's
+// success body through it too, and a refusal through relayBrokerRefusalV2 (v2_credentials.go),
+// which writes it under the code the call declares.
 func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMessage, err error) {
 	if err != nil {
 		var brokerErr *cipher.Error
 		if errors.As(err, &brokerErr) {
 			w.Header().Set("Content-Type", "application/json")
+			if brokerErr.Status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
+				w.Header().Set("Retry-After", brokerErr.RetryAfter)
+			}
 			w.WriteHeader(brokerErr.Status)
 			_, _ = w.Write(brokerErr.Body)
 			return
@@ -202,6 +207,13 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 
 // --- POST .../{id}/approve, .../{id}/deny, .../machine-lookup ---
 
+// brokerApproverAtBrowser reads the human caller resolved by the route's scope gate.
+// The incoming browser header is never used to decide who made the request.
+func brokerApproverAtBrowser(r *http.Request) bool {
+	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	return caller.human
+}
+
 // approveCredentialRecord and denyCredentialRecord decide a machine login, whose decision carries
 // the code the person typed. A secret request is decided on the broker's own page alone: the broker
 // answers either route for one 403 DECIDE_ON_BROKER_PAGE with its approve_url, relayed verbatim like
@@ -220,7 +232,7 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	body, err := client.Approve(r.Context(), r.PathValue("id"), decision)
+	body, err := client.Approve(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
 	relayBrokerResponse(w, r, body, err)
 }
 
@@ -238,7 +250,7 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := client.Deny(r.Context(), r.PathValue("id"), decision)
+	body, err := client.Deny(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
 	relayBrokerResponse(w, r, body, err)
 }
 
@@ -256,7 +268,7 @@ func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	body, err := client.MachineLookup(r.Context(), relayBody)
+	body, err := client.MachineLookup(r.Context(), relayBody, brokerApproverAtBrowser(r))
 	relayBrokerResponse(w, r, body, err)
 }
 

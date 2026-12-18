@@ -20,13 +20,15 @@ import (
 
 // Env is what every tool of one report reads.
 type Env struct {
-	Repo       string        // the repository the report reads its commits from
-	HeadRoot   string        // the head's tree, an absolute path: Repo when the head is checked out there, else the report's own worktree of the head
-	BaseRoot   string        // the base worktree, an absolute path; "" when the report made none
-	Base, Head string        // commit SHAs
-	Temp       string        // a per-run directory, an absolute path
-	Cache      string        // the directory tools install into (DefaultCache)
-	Deadline   time.Duration // per tool and side; 0 is DefaultDeadline
+	Repo       string
+	HeadRoot   string
+	BaseRoot   string
+	Base, Head string
+	Temp       string
+	Cache      string
+	Deadline   time.Duration
+	// Deadlines is the deadline of each tool it names, in place of Deadline.
+	Deadlines map[string]time.Duration
 
 	// Classes is the census class of each of paths at side ("base" or "head"), read for the whole
 	// batch in one git process; a path git cannot classify has no class (""). Every reader of a
@@ -48,17 +50,17 @@ func (e Env) Config(name string) (string, error) {
 // Side is one side of the change as a tool reads it. A tool uses Root as it is: as a docker
 // mount, or as the root that its tool's absolute paths are read against.
 type Side struct {
-	Name  string   // "base" or "head"
-	Root  string   // an absolute path of a tree holding at least Files at their repository paths
-	Files []string // this side's changed files of the tool's classes, repository-relative
+	Name  string
+	Root  string
+	Files []string
 }
 
 // Plan is what both sides of a tool read.
 type Plan struct {
-	Pin    string   // the version each side's Result.Version must equal
-	Units  []string // what both sides read: package directories, tsconfig paths; nil for a per-file tool
-	Whole  bool     // a trigger file changed
-	Unread []string // changed files no unit holds, so the tool reads them on neither side
+	Pin    string
+	Units  []string
+	Whole  bool
+	Unread []string
 }
 
 // Result is what a tool read and found on one side.
@@ -66,7 +68,7 @@ type Result struct {
 	Version  string
 	Inputs   int // files, packages, programs or modules the tool read on this side
 	Findings []diag.Finding
-	Unread   []string // changed files of this side the tool ran past without reading
+	Unread   []string
 }
 
 // Unreadable is the error a tool's Run returns when the tool could not read its input.
@@ -80,7 +82,7 @@ type Tool interface {
 	Name() string
 	// Triggers lists base names (path.Match patterns) whose change selects the tool and sets Plan.Whole.
 	Triggers() []string
-	Configs() []string // repository-relative configuration files read from the base
+	Configs() []string
 	Plan(ctx context.Context, env Env, base, head []string, whole bool) (Plan, error)
 	Run(ctx context.Context, env Env, side Side, plan Plan) (Result, error) // a side with no input is never called
 }
@@ -88,19 +90,21 @@ type Tool interface {
 // Row is one tool's line of the report.
 type Row struct {
 	Tool, Version string
-	Status        string // "ran", "PARTIAL", "not applicable", "skipped", "FAILED"
+	Status        string
 	Reason        string
 	Inputs        [2]int // base, head
 	Delta         diag.Delta
-	Dropped       int      // findings on a path outside the tool's classes
-	ConfigNew     []string // configuration files the base lacks, read from the head
-	Deleted       []string // changed paths the head deletes; the summary marks a Fixed finding on one "(file deleted)"
-	Unread        []string // for PARTIAL: the changed files the tool did not read, sorted
+	Dropped       int
+	ConfigNew     []string
+	Deleted       []string
+	Unread        []string
 	Elapsed       time.Duration
 }
 
 // The statuses of a Row. PARTIAL is a tool that ran and read some of the change but not all of
-// it: its counts are what it read, Unread names the rest, and it is not clean.
+// it: its counts are what it read, Unread names the rest, and it is not clean. The report writes
+// no skipped row, since a selected tool its job limits keep from running is FAILED; a stored
+// report that package runs reads can still hold one.
 const (
 	StatusRan           = "ran"
 	StatusPartial       = "PARTIAL"
@@ -109,21 +113,37 @@ const (
 	StatusFailed        = "FAILED"
 )
 
-// abandonAfter is how long Execute waits, once a side's deadline has passed, for a Run that does
-// not return on its context, before it reports the side FAILED without it.
+// CleanupAfterContext is the longest a tool's Run may spend, once its context has ended, on
+// cleanup it must finish before it returns. A tool that cleans up after its context ends bounds
+// that cleanup by this constant.
+const CleanupAfterContext = time.Minute
+
+// abandonAfter is how long within waits, once the caller's context has ended (the report's own
+// deadline), for a call that has not returned, before it reports the call failed without it. The
+// report must still write its files inside its harness's bound, so this wait stays short.
 var abandonAfter = 10 * time.Second
+
+// sideAbandonAfter is how long within waits, once a side's own deadline has passed while the
+// caller's context still runs, for a call that has not returned. It is long enough for a Run that
+// returns on its context after its cleanup (CleanupAfterContext) to reach within with its own
+// error and its tails.
+var sideAbandonAfter = CleanupAfterContext + 15*time.Second
 
 // Execute runs one tool over a change, in order. (1) Select; with no file and no trigger, the row
 // is "not applicable" and names the classes and triggers that would select the tool. (2) Each of
-// the tool's Configs through env.ConfigSource, then Plan under env.Deadline, which names the pin.
-// (3) Run on each side that holds input (files, plan units or a whole-tree plan) under
-// env.Deadline: the head in env.HeadRoot, the base in env.BaseRoot or, where that is "" and the
-// tool reads only its files, in <env.Temp>/<tool>-base holding the base's copy of each. (4) Drop
-// each finding on a path whose class at its side is not one of the tool's, and count it. (5) Fill
-// each empty anchor from the side's file. (6) Compare the sides through the change's renames.
-// Each failure is a FAILED row with its reason, and Execute stops at the first. env.Deadline of 0
-// is DefaultDeadline; a side the deadline ends is FAILED "did not end within <deadline>", and one
-// that ctx ends is FAILED with ctx's cause (context.WithTimeoutCause names the report's deadline).
+// the tool's Configs through env.ConfigSource, then Plan under the tool's deadline, which names
+// the pin. (3) Run on each side that holds input (files, plan units or a whole-tree plan) under
+// the tool's deadline: the head in env.HeadRoot, the base in env.BaseRoot or, where that is "" and
+// the tool reads only its files, in <env.Temp>/<tool>-base holding the base's copy of each. (4)
+// Drop each finding on a path whose class at its side is not one of the tool's, and count it. (5)
+// Fill each empty anchor from the side's file. (6) Compare the sides through the change's renames.
+// Each failure is a FAILED row with its reason, and Execute stops at the first. The tool's
+// deadline is env.Deadlines[t.Name()] where that names the tool, else env.Deadline, and one of 0
+// is DefaultDeadline. The Plan or a side that the deadline or ctx ends is FAILED with ctx's cause
+// once ctx has ended by the time within answers, whichever ended it (context.WithTimeoutCause
+// names the report's deadline), and FAILED "did not end within <deadline>" when only its own
+// deadline ended it. Either reason goes on with the error that the Plan or the Run returned, where
+// that error says more than the context's own (within).
 func Execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	start := time.Now()
 	row := execute(ctx, t, env, changes)
@@ -137,9 +157,17 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Status, row.Reason, row.Delta = StatusFailed, reason, diag.Delta{}
 		return row
 	}
+	// cause is err, or the report's own cause once ctx has ended: a read the report's context
+	// stopped (a git process it killed) fails with that context's error, which names no cause.
+	cause := func(err error) error {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return err
+	}
 	baseFiles, headFiles, whole, err := Select(t, env, changes)
 	if err != nil {
-		return failed(err.Error())
+		return failed(cause(err).Error())
 	}
 	if len(baseFiles) == 0 && len(headFiles) == 0 && !whole {
 		row.Status, row.Reason = StatusNotApplicable, notSelected(t)
@@ -149,13 +177,16 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	for _, name := range t.Configs() {
 		_, headCopy, err := env.ConfigSource(name)
 		if err != nil {
-			return failed(err.Error())
+			return failed(cause(err).Error())
 		}
 		if headCopy {
 			row.ConfigNew = append(row.ConfigNew, name)
 		}
 	}
-	deadline := env.Deadline
+	deadline, ok := env.Deadlines[t.Name()]
+	if !ok {
+		deadline = env.Deadline
+	}
 	if deadline <= 0 {
 		deadline = DefaultDeadline
 	}
@@ -177,7 +208,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 			continue
 		}
 		if side.Root, err = root(ctx, env, t.Name(), side, plan, whole); err != nil {
-			return failed(side.Name + ": " + err.Error())
+			return failed(side.Name + ": " + cause(err).Error())
 		}
 		res, err := within(ctx, deadline, func(ctx context.Context) (Result, error) {
 			return t.Run(ctx, env, side, plan)
@@ -204,7 +235,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Inputs[i] = res.Inputs
 		kept, err := keep(env, t.Name(), side.Name, res.Findings)
 		if err != nil {
-			return failed(side.Name + ": " + err.Error())
+			return failed(side.Name + ": " + cause(err).Error())
 		}
 		row.Dropped += len(res.Findings) - len(kept)
 		if err := anchor(side.Root, kept); err != nil {
@@ -222,9 +253,15 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	return row
 }
 
-// within runs call under a deadline of its own. A call the deadline ends is the error "did not end
-// within <deadline>"; one the caller's context ends is that context's cause; and one that does not
-// return on its context is left behind abandonAfter after the context ended.
+// within runs call under a deadline of its own. The error of a call that the deadline or the
+// caller's context ends is the caller's context's cause once that context has ended by the time
+// within answers, whichever ended the call, and "did not end within <deadline>" when only the
+// call's own deadline ended it. Once the deadline has passed, within waits up to sideAbandonAfter
+// for the call to return; once the caller's context has ended, before or during that wait, it
+// waits up to abandonAfter from then. A call that has not returned by the first of these is left
+// behind. Where the call returns in that wait an error whose text is not the context's own error
+// or cause (a tool's command names itself, its directory and its standard error), the error goes
+// on with that text, as in "did not end within <deadline>: <the call's error>".
 func within[T any](ctx context.Context, deadline time.Duration, call func(context.Context) (T, error)) (T, error) {
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -237,22 +274,43 @@ func within[T any](ctx context.Context, deadline time.Duration, call func(contex
 		value, err := call(callCtx)
 		done <- answer{value, err}
 	}()
+	var a answer
 	select {
-	case a := <-done:
+	case a = <-done:
 		if a.err == nil || callCtx.Err() == nil {
 			return a.value, a.err
 		}
 	case <-callCtx.Done():
+		side := time.NewTimer(sideAbandonAfter)
+		defer side.Stop()
 		select {
-		case <-done:
-		case <-time.After(abandonAfter):
+		case a = <-done:
+		case <-side.C:
+		case <-ctx.Done():
+			caller := time.NewTimer(abandonAfter)
+			defer caller.Stop()
+			select {
+			case a = <-done:
+			case <-side.C:
+			case <-caller.C:
+			}
 		}
 	}
 	var zero T
+	var failure error
 	if ctx.Err() != nil {
-		return zero, context.Cause(ctx)
+		failure = context.Cause(ctx)
+	} else {
+		failure = fmt.Errorf("did not end within %v", deadline)
 	}
-	return zero, fmt.Errorf("did not end within %v", deadline)
+	if a.err == nil {
+		return zero, failure
+	}
+	said := reason(a.err)
+	if said == callCtx.Err().Error() || said == context.Cause(callCtx).Error() {
+		return zero, failure
+	}
+	return zero, fmt.Errorf("%w: %s", failure, said)
 }
 
 // reason is a failure's text for the row: an Unreadable's own reason, else the error's text.

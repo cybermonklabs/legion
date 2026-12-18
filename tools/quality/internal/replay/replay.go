@@ -1,6 +1,6 @@
-// Package replay runs the lint job's two stops, the census stop and the ShellCheck error gate, over
-// the pull requests that merged into a branch in a window of time, so a stop's cost is measured
-// before it is turned on.
+// Package replay runs the two stops, the census stop (//.github/scripts:quality_class_census) and
+// the ShellCheck error gate (//.github/scripts:shellcheck_changed), over the pull requests that
+// merged into a branch in a window of time, so a stop's cost is measured before it is turned on.
 package replay
 
 import (
@@ -29,10 +29,11 @@ import (
 // whose container runs one process for each file.
 type ShellCheck func(ctx context.Context, dir string, files []string) ([]diag.Finding, error)
 
-// The stop runs ShellCheck as the lint job's gate does: shellCheckBatch files to a call, each call
-// one container that runs one process per file, since one process holds the memory of every file
-// it read; shellCheckParallel calls at once; and a file of shellCheckAloneBytes or more in a call
-// of its own with no other call beside it, since one such file can take gigabytes alone.
+// The stop batches ShellCheck as the gate (.github/scripts/shellcheck-changed.sh) does:
+// shellCheckBatch files to a call, each call one container that runs one process per file, since
+// one process holds the memory of every file it read, and a file of shellCheckAloneBytes or more
+// in a call of its own with no other call beside it, since one such file can take gigabytes alone.
+// It runs shellCheckParallel calls at once.
 const (
 	shellCheckBatch      = 32
 	shellCheckParallel   = 4
@@ -53,12 +54,12 @@ type Options struct {
 
 // Refusal is one pull request a stop refuses.
 type Refusal struct {
-	PullRequest int // 0 when the commit's subject names none
+	PullRequest int
 	Commit      string
-	Paths       []string // the census stop: the added paths with no class
+	Paths       []string
 	Errors      []string // the ShellCheck stop: each new error, "path:line SCcode message"
 	New         int
-	Present     int // errors the parent's copy already held
+	Present     int
 }
 
 // Result is what a replay read and refused.

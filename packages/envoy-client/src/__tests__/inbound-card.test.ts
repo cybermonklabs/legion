@@ -108,7 +108,9 @@ describe("readInboundCard", () => {
     expect(lineOf(text, read?.words?.line)).toBe('  message: "The review is done: two findings."');
   });
 
-  test("reads no words from a structured message", () => {
+  // A structured message names no words, and the card hands back the object its sender sent, with
+  // the summary the card writes beside it, for a host that reads a notice's fields.
+  test("reads no words from a structured message, and hands back its object", () => {
     const read = readInboundCard(
       card({ source_session: sender, payload: JSON.stringify({ step: 3, done: false }) })
     );
@@ -119,7 +121,24 @@ describe("readInboundCard", () => {
       from: sender,
       note: undefined,
       words: undefined,
+      structured: { step: 3, done: false },
+      summary: "message",
     });
+  });
+
+  // A sender that gave no summary reads back as the word the card writes for it, `unknown`, so a
+  // host that keys on the summary meets that word, not an empty field.
+  test("reads the summary of a structured message whose sender gave none as unknown", () => {
+    const read = readInboundCard(
+      card({
+        source_session: sender,
+        payload: JSON.stringify({ step: 3 }),
+        payload_summary: undefined,
+      })
+    );
+
+    expect(read?.structured).toEqual({ step: 3 });
+    expect(read?.summary).toBe("unknown");
   });
 
   // An empty `message` is no words: a host that drew it would draw a message with nothing in it.
@@ -160,6 +179,57 @@ describe("readInboundCard", () => {
     );
   });
 
+  // The card's `dispatch` block records who wrote the event and the issue it is on, as the
+  // renderer took them off the event at delivery: a session by its id and the title it stamped.
+  test("reads a Dispatch event's actor and the issue it is on", () => {
+    const direct = readInboundCard(dispatchMessage("Hi."));
+    expect(direct?.dispatchActor).toEqual({ id: "alice", kind: "user" });
+    expect(direct?.dispatchOwner).toBeUndefined();
+
+    const actor = {
+      id: sender,
+      kind: "session",
+      origin: { cwd: "/work", session_title: "Architect" },
+    };
+    const onIssue = readInboundCard(
+      card({
+        source: "dispatch",
+        source_session: sender,
+        payload: JSON.stringify({
+          event: {
+            actor,
+            issue_key: "ACME-1",
+            payload: {
+              author: actor,
+              body: "Ship the fix.",
+              created_at: "2026-11-22T13:30:50Z",
+              deliveries: [],
+              id: "55555555-5555-4555-8555-555555555555",
+              in_reply_to: null,
+              issue_key: "ACME-1",
+              target: `session:${reader}`,
+            },
+            type: "message.created",
+          },
+          delivery: { attempt: 1, mode: "steer" },
+        }),
+      })
+    );
+    expect(onIssue?.words?.text).toBe("Ship the fix.");
+    expect(onIssue?.dispatchActor).toEqual({
+      id: sender,
+      kind: "session",
+      origin: { session_title: "Architect" },
+    });
+    expect(onIssue?.dispatchOwner).toBe("ACME-1");
+  });
+
+  test("reads no Dispatch actor from a card that brings no Dispatch event", () => {
+    const read = readInboundCard(card({ source_session: sender, payload_summary: "Hi." }));
+    expect(read?.dispatchActor).toBeUndefined();
+    expect(read?.dispatchOwner).toBeUndefined();
+  });
+
   test("reads the body of the contract's targeted delivery fixture", () => {
     const payload = readFileSync(
       new URL("../../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
@@ -190,6 +260,8 @@ describe("readInboundCard", () => {
     expect(read).toEqual({
       bodyNote: undefined,
       dispatch: true,
+      dispatchActor: { id: "alice", kind: "user" },
+      dispatchOwner: "ACME-1",
       from: "dispatch",
       note: undefined,
       words: undefined,

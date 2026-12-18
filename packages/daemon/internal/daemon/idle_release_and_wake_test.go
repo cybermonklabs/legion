@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -35,6 +36,7 @@ const (
 	idleRigBackstop   = "backstop"
 	idleRigKeepNone   = "keeps-nothing"
 	idleRigSubscribed = "subscribed-topic"
+	idleRigStopped    = "stopped-topic"
 	idleRigStuck      = "stuck-resume"
 	idleRigRestart    = "daemon-restart"
 	idleRigHeldStop   = "held-stop"
@@ -67,6 +69,9 @@ const (
 // a topic of this test's own invention would answer 400 here rather than reach the session.
 const idleRigSubscribedTopic = "notifications.team.idlerig-watched"
 
+// idleRigStoppedTopic is followed only by the pod whose interest row the rig stops.
+const idleRigStoppedTopic = "notifications.team.idlerig-stopped"
+
 // idleRigSender is the session every message of this test is sent from.
 const idleRigSender = "idle-rig-sender"
 
@@ -84,7 +89,7 @@ const idleRigSender = "idle-rig-sender"
 func TestIdleReleaseAndWake(t *testing.T) {
 	t.Parallel()
 	// The rig is given every plan that sets a field a role process reads as it starts (idleRigPlan):
-	// the topic the subscribed pod's session takes, as `envoy_subscribe` does, and how each
+	// the topics the two subscribed pods' sessions take, as `envoy_subscribe` does, and how each
 	// just-released pod's process ends. The held-stop pod's session stops as a session whose
 	// plugin still has work on its way out does: it deletes its session record at its SIGTERM and
 	// exits idleRigStopDelay later. The stuck pod's plan is left alone until its own subtest,
@@ -93,6 +98,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	endsAsReleased := idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
 	rig := newIdleWakeRig(t, map[string]idleRigPlan{
 		idleRigSubscribed:         {TakeTurn: true, Topics: []string{idleRigSubscribedTopic}},
+		idleRigStopped:            {TakeTurn: true, Topics: []string{idleRigStoppedTopic}},
 		idleRigJustReleasedAgent:  endsAsReleased,
 		idleRigJustReleasedRole:   endsAsReleased,
 		idleRigJustReleasedRouted: endsAsReleased,
@@ -103,7 +109,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigKeepNone, idleRigSubscribed, idleRigStuck, idleRigRestart, idleRigLapsed, idleRigFreed,
 		idleRigJustReleasedAgent, idleRigJustReleasedRole, idleRigJustReleasedRouted, idleRigJustReleasedOutbox,
 		idleRigHeldStop, idleRigRetroAfterClose, idleRigClosedTree, idleRigExpiredTree, idleRigPastLinger,
-		idleRigPastLingerChild)
+		idleRigPastLingerChild, idleRigStopped)
 
 	held := rig.issue(idleRigHeldStop)
 	rig.quiet()
@@ -339,42 +345,18 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigRetryPublish(t, rig, issue, "keeps nothing", "keep-none-1")
 	})
 
-	t.Run("AnEventOnASubscribedTopicDoesNotWakeThePod", func(t *testing.T) {
-		issue := rig.issue(idleRigSubscribed)
-		token := rig.token(issue)
-		before := rig.pods.starts(issue.pod)
-		status, body := rig.listener.publish(map[string]any{
-			"topic": idleRigSubscribedTopic, "message": "an event on a topic the session took",
-			"source": "agent", "source_session": idleRigSender, "idempotency_key": "subscribed-1",
-		})
-		if status != http.StatusOK && status != http.StatusAccepted {
-			t.Fatalf("the topic publish answered %d %s, want it taken", status, body)
-		}
-		// The listener reports a wake only for a role topic no live session holds and for an
-		// agent subject nothing can place; a topic a session took with envoy_subscribe is neither,
-		// so the pod stays released and its role waits for the backstop instead. The released
-		// session's interest record still names the topic, since its process removed only its
-		// session's record as it stopped, so the listener's fanout finds that session, has no
-		// session record to deliver through, and gives the delivery up without a wake report
-		// (fanoutDelivery).
-		idleRigSettle(t, 8*time.Second, func() {
-			state := rig.api.claim(token)
-			if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
-				t.Fatalf("%s is %s (suspended by %q) after an event on its subscribed topic, want it still released",
-					issue.key, state.State, state.SuspendedBy)
-			}
-			if rig.kube.pod(issue.pod) {
-				t.Fatalf("a pod came back for %s after an event on its subscribed topic", issue.key)
-			}
-		})
-		if started := rig.pods.starts(issue.pod); started != before {
-			t.Errorf("%s's pod started %d times, want the %d it had: a subscribed topic wakes nothing", issue.key, started, before)
-		}
-		for _, resume := range rig.releaseRecords(rig.issue(idleRigDelivery)).Resumes {
-			if resume.Issue == issue.key {
-				t.Errorf("a resume of %s was recorded (%s): a subscribed topic wakes nothing", issue.key, resume.Kind)
-			}
-		}
+	t.Run("AnEventOnASubscribedTopicWakesThePodAndReachesIt", func(t *testing.T) {
+		// The release stopped the process without removing its interest row. The listener
+		// finds the session gone and reports the wake for the topic it still follows.
+		rig.awaitFollowedTopicWake(t, rig.issue(idleRigSubscribed), idleRigSubscribedTopic,
+			"an event on a topic the session took", "subscribed-1")
+	})
+
+	t.Run("AnEventOnATopicAStoppedSessionKeptWakesThePodAndReachesIt", func(t *testing.T) {
+		issue := rig.issue(idleRigStopped)
+		rig.stopTopicInterest(t, issue)
+		rig.awaitFollowedTopicWake(t, issue, idleRigStoppedTopic,
+			"an event on a topic the stopped row kept", "stopped-topic-1")
 	})
 
 	t.Run("AResumeWithNoFirstTurnAfterTenMinutesIsWarnedAndRecordedStuck", func(t *testing.T) {
@@ -474,6 +456,16 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		issue := rig.issue(idleRigRestart)
 		token := string(rig.token(issue))
 		session := rig.session(issue)
+		beforeResumes := idleRigReplayResumeCount(t, rig, issue)
+		stream, err := rig.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			t.Fatalf("read the listener's notification stream: %v", err)
+		}
+		streamInfo, err := stream.Info(context.Background())
+		if err != nil {
+			t.Fatalf("read the listener's notification stream position: %v", err)
+		}
+		beforeWake := streamInfo.State.LastSeq
 		rig.stopDaemon()
 		status, body := rig.listener.publish(map[string]any{
 			"topic": notify.RoleTopicPrefix + token, "message": "sent while the daemon was down",
@@ -485,8 +477,10 @@ func TestIdleReleaseAndWake(t *testing.T) {
 			"source": "agent", "source_session": idleRigSender, "idempotency_key": "restart-agent-1",
 		})
 		idleRigStoredForGone(t, status, body)
+		replaySeq := idleRigReplayWakeReports(t, rig, beforeWake, token, session)
 		rig.restart()
 		rig.awaitResumed(issue, 2)
+		idleRigAwaitWakeAck(t, rig, replaySeq)
 		// The two wakes the listener reported while the daemon was down reach it on its durable
 		// consumer once it is back, and the first of them resumes the claim: a wake acts only on
 		// a claim that is still released (workflow's wakeReleased), so the pod comes back once
@@ -521,9 +515,26 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		// its sender has no second attempt to make.
 		idleRigDeliveredOnce(t, rig, issue, "sent while the daemon was down")
 		idleRigDeliveredOnce(t, rig, issue, "sent to the session while the daemon was down")
+		if resumes := idleRigReplayResumeCount(t, rig, issue); resumes != beforeResumes+1 {
+			t.Fatalf("the replayed wakes left %d resume records for %s, want %d", resumes, issue.key, beforeResumes+1)
+		}
+		seen := rig.agents.role(issue.key, string(issue.role))
+		if seen.Registered != 2 || seen.Session != session {
+			t.Fatalf("the replayed wakes registered role %s %d times in session %q, want two registrations in %q",
+				issue.key, seen.Registered, seen.Session, session)
+		}
 	})
 
 	rig.kube.requireServed(t)
+}
+
+func idleRigReplayResumeCount(t *testing.T, rig *idleWakeRig, issue idleRigIssue) int {
+	t.Helper()
+	var count int
+	if err := rig.pool.QueryRow(context.Background(), `select count(*) from pod_resumes where project = $1 and issue = $2`, rig.project, issue.key).Scan(&count); err != nil {
+		t.Fatalf("count resume records for %s: %v", issue.key, err)
+	}
+	return count
 }
 
 // idleRigWakePreamble is the sentence every wake's task opens with (workflow.WakeTask).
@@ -861,6 +872,89 @@ func idleRigSendDuringTheStop(t *testing.T, rig *idleWakeRig, issue idleRigIssue
 	return sent
 }
 
+// stopTopicInterest writes what the listener's reaper would write after its 15-minute
+// allowance, which the rig cannot shorten. The row keeps the registration's directory and time.
+func (r *idleWakeRig) stopTopicInterest(t *testing.T, issue idleRigIssue) {
+	t.Helper()
+	ctx := r.listener.ctx
+	session := r.session(issue)
+	bucket, err := r.js.KeyValue(ctx, "envoy_interests")
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	live, err := bucket.Get(ctx, session)
+	if err != nil {
+		t.Fatalf("read the interest row of %s: %v", session, err)
+	}
+	var row struct {
+		Session   json.RawMessage `json:"session_id"`
+		Dir       json.RawMessage `json:"dir"`
+		UpdatedAt json.RawMessage `json:"updated_at"`
+	}
+	if err := json.Unmarshal(live.Value(), &row); err != nil {
+		t.Fatalf("decode the interest row of %s: %v", session, err)
+	}
+	stopped := fmt.Sprintf(`{"session_id":%s,"machine_id":"","dir":%s,"topics":[%q],"updated_at":%s,"stopped":true}`,
+		row.Session, row.Dir, idleRigStoppedTopic, row.UpdatedAt)
+	if _, err := bucket.Update(ctx, session, []byte(stopped), live.Revision()); err != nil {
+		t.Fatalf("stop the interest row of %s: %v", session, err)
+	}
+
+	// Do not publish through a live row the listener has not yet replaced in memory.
+	// A listener of the release before this one refuses the stopped row (500, "is unreadable"),
+	// so that answer also lets the negative control reach the wake assertion.
+	idleRigEventually(t, "the listener reading the stopped interest row of "+session, func() bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.listener.url+"/v1/interests/"+session, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false
+		}
+		defer response.Body.Close()
+		switch response.StatusCode {
+		case http.StatusOK:
+			var row struct {
+				Stopped   bool   `json:"stopped"`
+				MachineID string `json:"machine_id"`
+			}
+			return json.NewDecoder(response.Body).Decode(&row) == nil && row.Stopped && row.MachineID == ""
+		case http.StatusInternalServerError:
+			body, err := io.ReadAll(response.Body)
+			return err == nil && strings.Contains(string(body), "is unreadable")
+		default:
+			return false
+		}
+	})
+}
+
+// awaitFollowedTopicWake publishes one event and checks the recorded resume, the task and
+// delivery to the session's own consumer. The delivery check can cause a later agent wake.
+func (r *idleWakeRig) awaitFollowedTopicWake(t *testing.T, issue idleRigIssue, topic, message, key string) {
+	t.Helper()
+	status, body := r.listener.publish(map[string]any{
+		"topic": topic, "message": message,
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": key,
+	})
+	if status != http.StatusOK && status != http.StatusAccepted {
+		t.Fatalf("the topic publish answered %d %s, want it taken", status, body)
+	}
+	r.awaitResumed(issue, 2)
+	r.awaitTask(issue, "The wake is a message published on a topic your session follows (`"+topic+"`)")
+	idleRigDeliveredOnce(t, r, issue, message)
+	var followed int
+	resumes := r.resumesOf(issue)
+	for _, resume := range resumes {
+		if resume.Kind == "followed_topic" {
+			followed++
+		}
+	}
+	if followed != 1 {
+		t.Errorf("the resumes of %s are %+v, want exactly one of kind followed_topic", issue.key, resumes)
+	}
+}
+
 // idleRigDeliveredOnce holds the once-ness R3 items 3 and 4 ask of a sender whose message the
 // wake brought a session back for: the one attempt the listener accepted reaches the woken
 // session exactly once, and stays at one.
@@ -930,11 +1024,11 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 // idleRigSettle runs check now and again for the whole of within, so a test that must see
 // nothing happen watches for it rather than reading once and moving on. Its span is the watch
 // itself, where every other wait of the row has no span of its own: it has one caller, the
-// subscribed topic, whose claim is that nothing was woken. The listener decides whether to raise a
-// wake report inside the publish this follows, so what the span covers is the daemon's own pass
-// over the reports it raised — and a publish that raised none leaves nothing positive to wait
-// for. Every other wait of the row is for something that does happen, and gives up only at the
-// test binary's deadline less testwait's margin (idleRigWaiting).
+// backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
+// wake tick of the span reads that backstop due and passes over it, and a pass that wakes
+// nothing leaves nothing positive to wait for. Every other wait of the row is for something that
+// does happen, and gives up only at the test binary's deadline less testwait's margin
+// (idleRigWaiting).
 func idleRigSettle(t *testing.T, within time.Duration, check func()) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -1255,7 +1349,7 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 func (r *idleWakeRig) markRunStarted(issue idleRigIssue) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.MarkRunStarted(ctx, tx, issue.key, 1, issue.tree, time.Now().Add(-time.Hour).UTC())
+		return r.records.MarkRunStarted(ctx, tx, issue.key, 1, issue.tree, time.Now().Add(-time.Hour).UTC(), true)
 	}); err != nil {
 		r.t.Fatalf("mark the run of %s started: %v", issue.key, err)
 	}
@@ -1263,7 +1357,7 @@ func (r *idleWakeRig) markRunStarted(issue idleRigIssue) {
 
 // person is a person's move of issue to status on the Dispatch dashboard, as Dispatch's event of
 // it reaches the daemon (child_adoption_live_test.go's publishIssueBy): the board shows the
-// status first, and the event carries the issue's next sequence.
+// status first and stores the event, which carries the issue's next sequence.
 func (r *idleWakeRig) person(issue idleRigIssue, status string) {
 	r.t.Helper()
 	var seq int64
@@ -1280,18 +1374,14 @@ func (r *idleWakeRig) person(issue idleRigIssue, status string) {
 	if issue.tree != issue.key {
 		parent = issue.tree
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": seq, "issue_key": issue.key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
+	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.updated", map[string]any{
+		"issue_key": issue.key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": issue.key, "status": status, "title": "An idle pod", "parent": parent, "rank": "U",
 			"labels": liveDispatchLabels(parent == nil), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 		},
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event: %v", err)
-	}
-	r.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", issue.key, status, seq), string(payload))
 }
 
 // startArchitect starts the root architect of issue, a tree root of the rig, as admission's
@@ -1375,4 +1465,60 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 		return len(resumes) == 1 && resumes[0].Kind == pods.WakeBackstop
 	})
 	rig.kube.requireServed(t)
+}
+
+// idleRigReplayWakeReports identifies the role report and the agent report stored while the daemon
+// is down: the role message's one report, marked kept once its copy was stored, and the agent
+// message's report, so the replay check can wait for their actual consumption.
+func idleRigReplayWakeReports(t *testing.T, rig *idleWakeRig, after uint64, token, session string) uint64 {
+	t.Helper()
+	stream, err := rig.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("read the listener's notification stream: %v", err)
+	}
+	var last uint64
+	idleRigEventually(t, "the role and agent wake reports stored during the restart", func() bool {
+		info, err := stream.Info(context.Background())
+		if err != nil {
+			return false
+		}
+		var keptRole, agent bool
+		var maxSeq uint64
+		for seq := after + 1; seq <= info.State.LastSeq; seq++ {
+			message, err := stream.GetMsg(context.Background(), seq)
+			if err != nil || message.Subject != "notifications.legion.wake" {
+				continue
+			}
+			wake, ok := decodeWakeReport(message.Data)
+			if !ok {
+				continue
+			}
+			matched := false
+			if wake.Kind == "role_message" && wake.Role == token && wake.Kept {
+				matched, keptRole = true, true
+			}
+			if wake.Kind == "agent_message" && wake.Session == session {
+				matched, agent = true, true
+			}
+			if matched && seq > maxSeq {
+				maxSeq = seq
+			}
+		}
+		if !keptRole || !agent {
+			return false
+		}
+		last = maxSeq
+		return true
+	})
+	return last
+}
+
+func idleRigAwaitWakeAck(t *testing.T, rig *idleWakeRig, sequence uint64) {
+	t.Helper()
+	if sequence == 0 {
+		t.Fatal("no replay wake reports were observed")
+	}
+	idleRigEventually(t, "the daemon to acknowledge the replayed wake reports", func() bool {
+		return wakeAcked(context.Background(), rig.js, rig.cfg.Project, sequence)
+	})
 }

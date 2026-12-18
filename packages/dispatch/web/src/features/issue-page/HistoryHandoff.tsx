@@ -12,15 +12,13 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { ScrollingText } from "../../components/ScrollingText";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import {
-  pageInkText,
-  pageMarkBg,
-  pageMutedText,
-  pageQuietText,
-  pageRowAct,
-} from "../../theme/classes";
+import { pageMarkBg, pageRowAct } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";
 import { type HandoffBodyLoader, handoffBodyQuery } from "./handoff-body-loader";
@@ -192,7 +190,11 @@ function HandoffFields({
   // after (`handoffBodyQuery`): this query never reads it itself.
   const held = useQuery({ ...handoffBodyQuery(handoffId), staleTime: Number.POSITIVE_INFINITY });
   const body = held.data;
-  // What an answer brought is drawn: the loader's wait for the ids it left starts there.
+  // Once an answer's body or failure is drawn, start the loader's wait for the ids it left. The
+  // wait can end before `IntersectionObserver` reports a heavy commit's layout. Before sending
+  // the ids left, the loader's pure `eligibleLeft` filter checks their current layout
+  // (`handoff-band.ts`). The observer alone sets band membership; a layout-excluded id stays
+  // waiting, so a later scroll can request it without another observer report.
   useEffect(() => {
     if (body !== undefined || failures > 0) loader?.drawn();
   }, [body, failures, loader]);
@@ -262,9 +264,11 @@ function HandoffFields({
         {...authorText}
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={body.body}
           surface="issue-page-history-handoff-body"
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
+          wholeText
         />
       </div>
     );
@@ -298,11 +302,13 @@ function HandoffFields({
               {row.shape === "prose" ? (
                 <div className="min-w-0 [overflow-wrap:anywhere]" data-node-words="">
                   <MarkdownBody
+                    taskComments={WHOLE_TEXT}
                     markdown={row.text}
                     surface="issue-page-history-handoff-body"
                     tree={
                       trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined
                     }
+                    wholeText
                   />
                 </div>
               ) : row.shape === "json" ? (
@@ -328,9 +334,14 @@ function HandoffFields({
  *  drawn by `HandoffData` in the box that bounds an entry's open height (`handoffBox`), and an
  *  empty one as None, which needs no box. */
 const TopLevelData = memo(function TopLevelData({ value }: { value: object }): ReactNode {
-  if (Object.keys(value).length === 0) return <NoValue />;
+  const box = useRef<HTMLDivElement>(null);
+  const empty = Object.keys(value).length === 0;
+  // Once its data runs past its 16 rem the box scrolls, and every engine makes a box that scrolls
+  // and holds no control a Tab stop of its own: it is named for what it holds while it does.
+  useNamedScrollers(box, { enabled: !empty, name: CONTROL_LABELS.handoff_data, selfOnly: true });
+  if (empty) return <NoValue />;
   return (
-    <div className={handoffBox}>
+    <div className={handoffBox} ref={box}>
       <HandoffData level={1} value={value} />
     </div>
   );
@@ -360,7 +371,11 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
     return <NoValue />;
   }
   if (value !== null && typeof value === "object" && level > HANDOFF_DATA_LEVELS) {
-    return <pre className={handoffJsonBox}>{jsonText(value)}</pre>;
+    return (
+      <ScrollingText className={handoffJsonBox} name={CONTROL_LABELS.handoff_data_text}>
+        {jsonText(value)}
+      </ScrollingText>
+    );
   }
   if (Array.isArray(value)) {
     return (

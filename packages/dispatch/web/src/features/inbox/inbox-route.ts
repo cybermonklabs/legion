@@ -1,5 +1,6 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 
+import { INBOX_PATH } from "../../app-route-paths";
 import {
   addressPath,
   choiceParam,
@@ -8,14 +9,17 @@ import {
   textParam,
   useAddressNavigate,
   useAddressParams,
+  useNavigationState,
+  usePageAddress,
 } from "../../lib/page-address";
+import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
-  INBOX_FILTER_FIELDS,
+  INBOX_ANSWERED_BY,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
   INBOX_SHOWS,
   INBOX_SORTS,
-  type InboxFilterField,
+  type InboxAnsweredBy,
   type InboxGroupBy,
   type InboxSort,
 } from "../refs/routes";
@@ -48,16 +52,29 @@ export interface InboxRoute {
    *  array is the cleared filter, every question; a value is a person's lowercase email or the
    *  literal `unassigned`. */
   assignees?: readonly string[];
-  /** `?show=dismissed`, the View menu's **Show** switch on **Dismissed**: what the reader has
-   *  dismissed out of their Inbox, newest dismissal first. Absent is the Inbox itself, every
-   *  undismissed row, read or not. */
-  show?: "dismissed";
+  /** `?show=done`, the Done control in the Inbox's head: the threads the reader dismissed out of
+   *  their Inbox and the asks they answered or replied to, newest handled first. Absent is the
+   *  Inbox itself, every undismissed row, read or not. An older `?show=dismissed`, the View
+   *  menu's Dismissed of before, reads as Done and is written back as `?show=done`. */
+  show?: "done";
+  /** `?answered_by=`, Done's own narrowing (`INBOX_ANSWERED_BY`), a comma list; absent with
+   *  nothing chosen, and outside Done, where it narrows nothing. */
+  answeredBy?: readonly InboxAnsweredBy[];
   sort?: InboxSort;
   group?: InboxGroupBy;
   /** The chosen values of each filter field, one comma list per field in the address. A field
    *  with nothing chosen is absent, never an empty array. */
   filters?: Partial<Record<InboxFilterField, readonly string[]>>;
 }
+
+/** An agent narrowing or Done leaves no section switch. */
+function allowsSection(route: InboxRoute): boolean {
+  return route.agent === undefined && route.show !== "done";
+}
+
+/** The word `?show=` carried for the View menu's Dismissed, whose threads Done holds now: an
+ *  older link or bookmark of it opens Done. */
+const SHOW_DISMISSED = "dismissed";
 
 /** `?agent=`, `?item=`, `?q=`, and each filter field's comma list as written. */
 const TEXT = textParam();
@@ -69,10 +86,15 @@ const GROUP = choiceParam(INBOX_GROUP_BYS, "priority");
 /** `?assignee=`, repeated, and every occurrence of a filter field as the address holds it. */
 const REPEATED = repeatedParam();
 
+/** The types `type=reply` reads as: `reply` is no type the Filter offers, but a saved address can
+ *  carry it for the comment threads and the issue message threads. */
+const REPLY_TYPES = ["comment", "message"] as const;
+
 /**
  * One filter field's chosen values. Each `?<field>=` is a comma list, and a field the address
  * names more than once is read as all of its lists. A value is trimmed, and a repeat is dropped,
- * as is a word outside the field's vocabulary (`INBOX_FILTER_VOCABULARY`).
+ * as is a word outside the field's vocabulary (`INBOX_FILTER_VOCABULARY`), but `type=reply`,
+ * which reads as Comment and Message (`REPLY_TYPES`).
  *
  * `commaListParam` would read only the first of those lists. So the occurrences are read with
  * `repeatedParam`, and the joined list is written with `textParam` and split back here on every
@@ -84,10 +106,12 @@ function chosenValues(params: URLSearchParams, field: InboxFilterField): string[
   const chosen: string[] = [];
   for (const list of REPEATED.read(params, field)) {
     for (const part of list.split(",")) {
-      const value = part.trim();
-      if (value === "" || chosen.includes(value)) continue;
-      if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
-      chosen.push(value);
+      const word = part.trim();
+      for (const value of field === "type" && word === "reply" ? REPLY_TYPES : [word]) {
+        if (value === "" || chosen.includes(value)) continue;
+        if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
+        chosen.push(value);
+      }
     }
   }
   return chosen;
@@ -115,10 +139,9 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (item !== "") {
     route.item = item;
   }
+  // `section` beside an agent narrowing or Dismissed is read as none: no switch stands beside
+  // either, and `useInboxRoute` writes the address back without it.
   const section = SECTION.read(params, "section");
-  if (section !== "") {
-    route.section = section;
-  }
   // Neither trimmed nor cut: a reader mid-word has a trailing space that is part of what they
   // typed, and the box rewrites no address a link arrived with.
   const q = TEXT.read(params, "q");
@@ -141,9 +164,20 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (assignees.length > 0 || everyone) {
     route.assignees = assignees;
   }
-  const show = SHOW.read(params, "show");
+  const show = params.get("show") === SHOW_DISMISSED ? "done" : SHOW.read(params, "show");
   if (show !== "inbox") {
     route.show = show;
+    const answeredBy: InboxAnsweredBy[] = [];
+    for (const list of REPEATED.read(params, "answered_by")) {
+      for (const part of list.split(",")) {
+        const value = INBOX_ANSWERED_BY.find((word) => word === part.trim());
+        if (value !== undefined && !answeredBy.includes(value)) answeredBy.push(value);
+      }
+    }
+    if (answeredBy.length > 0) route.answeredBy = answeredBy;
+  }
+  if (section !== "" && allowsSection(route)) {
+    route.section = section;
   }
   const sort = SORT.read(params, "sort");
   if (sort !== "newest") {
@@ -176,19 +210,22 @@ export function buildInboxPath(route: InboxRoute = {}): string {
   const query = copyAddress();
   TEXT.write(query, "agent", route.agent ?? "");
   TEXT.write(query, "item", route.item ?? "");
-  SECTION.write(query, "section", route.section ?? "");
+  if (allowsSection(route)) {
+    SECTION.write(query, "section", route.section ?? "");
+  }
   TEXT.write(query, "q", route.q ?? "");
   if (route.assignees !== undefined) {
     const cleared = route.assignees.length === 0;
     REPEATED.write(query, "assignee", cleared ? [EVERYONE_FILTER_VALUE] : route.assignees);
   }
   SHOW.write(query, "show", route.show ?? "inbox");
+  TEXT.write(query, "answered_by", route.show === "done" ? (route.answeredBy ?? []).join(",") : "");
   SORT.write(query, "sort", route.sort ?? "newest");
   GROUP.write(query, "group", route.group ?? "priority");
   for (const field of INBOX_FILTER_FIELDS) {
     TEXT.write(query, field, (route.filters?.[field] ?? []).join(","));
   }
-  return addressPath("/", query);
+  return addressPath(INBOX_PATH, query);
 }
 
 /**
@@ -199,17 +236,32 @@ export function buildInboxPath(route: InboxRoute = {}): string {
  * address points at is `/`, whichever of the page's addresses the reader arrived on. The write
  * replaces the history entry, and carries `state` into it where the caller keeps something of
  * its own there (the open row's, `pane-selection.ts`).
+ *
+ * An Inbox address that holds both an agent and `section` - the Agents page's Needs you link
+ * before it named the agent alone, kept in a bookmark or a history - is read as the agent
+ * narrowing alone (`inboxRouteOf`), and written back without `section`, replacing its entry, so
+ * no history entry holds an address the Inbox does not draw. The same holds for Done, and for
+ * Done under its older word, `?show=dismissed`.
+ * Only the Inbox's own address is rewritten: a page the drawer peeks over keeps its own.
  */
 export function useInboxRoute(): readonly [
   InboxRoute,
   (next: InboxRoute, state?: unknown) => void,
 ] {
   const params = useAddressParams();
+  const { pathname } = usePageAddress();
+  const state = useNavigationState();
   const go = useAddressNavigate();
   const route = useMemo(() => inboxRouteOf(params), [params]);
   const setRoute = useCallback(
     (next: InboxRoute, state?: unknown) => go(buildInboxPath(next), { state }),
     [go]
   );
+  const stale =
+    pathname === "/" &&
+    ((!allowsSection(route) && params.has("section")) || params.get("show") === SHOW_DISMISSED);
+  useEffect(() => {
+    if (stale) go(buildInboxPath(route), { state });
+  }, [go, route, stale, state]);
   return [route, setRoute] as const;
 }

@@ -126,7 +126,6 @@ once_only() {
         every=1
         ;;
       'Warning: Failed to load `'*'-aliases.'*)
-        # name is what stands between the backtick and the first `-aliases.`.
         name=${plain#'Warning: Failed to load `'}
         name=${name%%-aliases.*}
         case "$name" in
@@ -135,7 +134,6 @@ once_only() {
         esac
         ;;
       'Warning: Deprecated '*' config: '*)
-        # name is what stands between `Deprecated ` and the first ` config: `.
         name=${plain#'Warning: Deprecated '}
         name=${name%%' config: '*}
         case "$name" in
@@ -282,7 +280,6 @@ occurrences() {
   done
 }
 
-# occur <entry> adds an entry to occ, and its level to dc or df.
 occur() {
   occ="$occ $1"
   case "$1" in
@@ -500,7 +497,6 @@ fi
 occurrences "$@"
 
 if [ "$final" = push ]; then
-  # What jj expanded to reach the push, if anything.
   how="jj's $word $next"
   [ -z "$via" ] || how="jj's $word $next (jj runs this command as \`jj $word $next\` through ${via#, })"
 
@@ -602,7 +598,6 @@ if [ "$final" = push ]; then
 else
   before=$dd
 fi
-# The line, as text that `eval "set -- …"` reads back: each of the caller's words by its position.
 argv='' k=0
 while [ "$k" -lt "$#" ]; do
   k=$((k + 1))
@@ -612,8 +607,6 @@ while [ "$k" -lt "$#" ]; do
 done
 [ "$before" -gt 0 ] || argv="$argv$last"
 eval "set -- $argv"
-# A line read as a `jj git push` goes to legion jj, with the git wrapper in front of it as run puts
-# it there; a `jj gerrit upload`, and a line jj may still expand, run the real jj here.
 if [ "$final" = push ] && [ "$word" = git ]; then
   exec "$legion" jj --real "$real" -- "$force" --config-file=/dev/null "$@"
 fi

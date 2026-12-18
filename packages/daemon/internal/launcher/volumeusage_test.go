@@ -24,7 +24,7 @@ const (
 // formula under test would pass for any formula.
 const (
 	measuredPercent          = 9.258112 // used over used plus available
-	measuredPercentOverTotal = 9.255151 // the wrong formula: used over the volume's total blocks
+	measuredPercentOverTotal = 9.255151
 )
 
 // Percent is used over used plus available, the fraction df computes, and the negative control

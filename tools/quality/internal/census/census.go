@@ -82,9 +82,9 @@ func checkAttr(ctx context.Context, repo string, config []string, source string,
 // Census is every tracked path's class at once.
 type Census struct {
 	Tracked      int
-	Counts       map[string]int      // paths of each class of Table
-	Unclassified []string            // paths with no class
-	Unknown      map[string][]string // a value Table does not hold, to the paths that carry it
+	Counts       map[string]int
+	Unclassified []string
+	Unknown      map[string][]string
 }
 
 // Check classifies every path git ls-files lists in repo, by the work tree's attributes.

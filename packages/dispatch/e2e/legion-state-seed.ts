@@ -22,30 +22,23 @@ const READ_AHEAD = "interval '1 hour'";
 export interface LegionAdmissionSeed {
   /** The waiting line in its order: an issue's place is its index plus one. */
   readonly waiting?: readonly string[];
-  /** The issues each blocker link holds, with the issues it waits on. */
   readonly blocked?: readonly { readonly issue: string; readonly blockedBy: readonly string[] }[];
 }
 
-/** One issue's Legion state, as the daemon reported it. */
 export interface LegionStateSeed {
   /** Whether the issue's project names a daemon. False writes no setting, so the issue's read
    *  answers `configured` false whatever else this holds; the project must name none yet. True
    *  where left out. */
   readonly configured?: boolean;
-  /** The issue's phase, or null for an issue the daemon does not record. */
   readonly phase: string | null;
-  /** The admission slot the issue holds, or null (left out) for none. */
   readonly slot?: number | null;
   /** What the issue waits on from a person, the daemon's object as it stores it, in its own
    *  names (`kind`, `ask`, `artifactId`, `gateVersion`, `since`, `answeredAt`, `answeredBy`), or
    *  null (left out) for none. A member is written as given, markup and negative numbers
    *  included. */
   readonly waitingOn?: Readonly<Record<string, unknown>> | null;
-  /** Each role with a claim on the issue, and its claim's state. */
   readonly claims?: Readonly<Record<string, string>>;
-  /** The project's admission block, or null (left out) for none. */
   readonly admission?: LegionAdmissionSeed | null;
-  /** How the read went: a good read (left out), or a failed one with the daemon's error. */
   readonly read?: { readonly ok: true } | { readonly ok: false; readonly error: string };
 }
 

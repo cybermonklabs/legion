@@ -10,38 +10,37 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   pageFailedText,
   pageFocusedRow,
   pageFoldedHalo,
-  pageGuideLineBg,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageMutedText,
   pageOwnWordsRule,
   pagePathRing,
   pagePathRingFolded,
   pagePointRing,
   pagePointRingFolded,
-  pageQuietText,
   pageRowAct,
   pageRowActs,
   pageRowOption,
   pageStateText,
   pageWordsText,
 } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
 import { usePlainHeadline } from "../refs/plain-text";
+import { citedPostName, citesPost } from "../refs/post-citation";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
@@ -56,7 +55,7 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
-import { documentWord } from "./node-row-chip";
+import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
@@ -75,6 +74,7 @@ import {
   nodeStateWord,
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
+import { rowDepthGuides } from "./row-depth-guides";
 import { titleReading } from "./statement-rules";
 
 /**
@@ -164,8 +164,9 @@ export function NodeRow({
    *  every other row. */
   current?: PointMark;
   /** The document this row's node is a block of, which its body writes against: a decision's
-   *  Keep and Change are writes on the decisions document (R7). Undefined for a node that is
-   *  no block of a document of this issue. */
+   *  Keep and Change are writes on the document its `decision` block stands in, the spec or
+   *  another of the issue's (R7). Undefined for a node that is no block of a document of this
+   *  issue. */
   document?: Artifact;
   /** Whether the row carries `data-editable`, for a view that lets the reader edit its words in
    *  place and draws such a row its own way: part I's outline passes it, and its styles draw the
@@ -303,6 +304,7 @@ export function NodeRow({
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
+      data-issue-comment-result={node.type === "comment" ? node.source?.id : undefined}
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -319,19 +321,7 @@ export function NodeRow({
       // gives the focus back to the row as it closes (decision 396).
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
-      {/* One faint guide per level above the row, each at the middle of that level's bullet
-          (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
-          wide on a phone). The rows stand one under another, so a level's guides join into one
-          line down its whole branch. */}
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
+      {rowDepthGuides(depth)}
       <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
         <Bullet
           collapsed={collapsed}
@@ -497,7 +487,7 @@ export const NODE_ROW_LAYOUT = {
   /** The box the row's parts stand in (the prototype's `.card`). Below 768 px the words stand
    *  6 px past the bullet's column, as the prototype's do (the architect's ruling on this part's
    *  pull request). Not named `card`: `text-on-background.test.ts` reads that name as
-   *  `classes.ts`'s `card` ground, which a row is not drawn on. */
+   *  `shell-classes.ts`'s `card` ground, which a row is not drawn on. */
   box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1",
   /** The words' column, and everything the row draws under them. */
   content: "col-start-2 row-start-1 min-w-0",
@@ -596,7 +586,7 @@ function belowWhatStays(element: HTMLElement, below: number): void {
   const stays = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
   if (!Number.isFinite(stays)) return;
   const top = element.getBoundingClientRect().top;
-  if (top < stays) window.scrollBy({ top: top - stays - below });
+  if (top < stays) moveTheScroll(element, top - stays - below);
 }
 
 /** The kinds of node the page draws no tag for: what somebody said, which is the conversation's
@@ -622,6 +612,12 @@ function toneOf(node: Pick<TreeNode, "statement" | "type">, author: AuthorKind):
       return author === "person" ? "person" : "agent";
     case "decision":
       return "decision";
+    // A reading is an agent's reading of a person's answer, inside the ask or the decision it
+    // reads, and always an agent's words: it takes an agent's quiet grey, never the colour of the
+    // question or the decision it reads, so it never reads as the person's decision itself (R9).
+    case "reading":
+      return "agent";
+    case "plan_role":
     case "plan_task":
       return "step";
     case "requirement":
@@ -762,7 +758,7 @@ export function RowMargin({
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
   const time = node.at === undefined ? "" : shortDay(node.at);
   const authored = author.kind !== "unknown";
-  const agentText = useAgentText();
+  const agentText = useAgentText(node, context);
   if (node.child !== undefined) {
     // A child issue's tag is its key, a link to its own page; its row names no author, no time
     // and no state, which its facts after its title say (ruling 5, the prototype's `.kr`).
@@ -921,11 +917,13 @@ export function NodeOptions({
             <span className="min-w-0 break-words">
               <span {...authorText}>
                 <MarkdownBody
+                  taskComments={WHOLE_TEXT}
                   markdown={option.label}
                   source={node.source}
                   surface="ask-option-text"
                   tree={option.labelTree}
                   variant="inline"
+                  wholeText
                 />
               </span>
               {body && option.description !== undefined ? (
@@ -933,11 +931,13 @@ export function NodeOptions({
                   <span {...pageChrome}> — </span>
                   <span {...authorText}>
                     <MarkdownBody
+                      taskComments={WHOLE_TEXT}
                       markdown={option.description}
                       source={node.source}
                       surface="ask-option-text"
                       tree={option.descriptionTree}
                       variant="inline"
+                      wholeText
                     />
                   </span>
                 </span>
@@ -1106,18 +1106,18 @@ export function RowActs({
  * What they wrote is drawn as the row draws its node's words (`RowText`): by the renderer, from
  * the server's reading of it, and where the read sent none from the page's own parse of it. What
  * they chose is drawn by the renderer from the reading of each option's name the answer carries,
- * as the Answers page draws it (the reading list's `answers-chosen-options`).
+ * as Done's record of the reader's answers draws it (the reading list's `answers-chosen-options`).
  */
 export function AskAnswer({
   answerer,
-  focused = false,
+  focused,
   node,
   own,
   tabStops = false,
 }: {
   answerer: string;
   /** Whether the row holds the focus (`RowText`'s `focused`). */
-  focused?: boolean;
+  focused: boolean;
   node: TreeNode;
   own: boolean;
   /** Whether a link in the answer keeps its place in the tab order (`NodeRow`'s `tabStops`). */
@@ -1188,11 +1188,13 @@ function AnswerChoices({
           {...authorText}
         >
           <MarkdownBody
+            taskComments={WHOLE_TEXT}
             markdown={option}
             source={source}
             surface="answers-chosen-options"
             tree={answer.selectedTrees?.[index]}
             variant="inline"
+            wholeText
           />
         </li>
       ))}
@@ -1217,7 +1219,7 @@ export function NodeEdges({
   return (
     <>
       {node.alsoUnder.map((chip) => (
-        <Chip
+        <NodeReference
           chip={chip}
           issue={issue}
           key={`also:${chip.ref}`}
@@ -1226,7 +1228,13 @@ export function NodeEdges({
         />
       ))}
       {node.chips.map((chip) => (
-        <Chip chip={chip} issue={issue} key={chip.ref} label={chip.label} tabStops={tabStops} />
+        <NodeReference
+          chip={chip}
+          issue={issue}
+          key={chip.ref}
+          label={chip.label}
+          tabStops={tabStops}
+        />
       ))}
       {node.gaps.map((gap) => (
         <span data-gap="" data-gap-kind={gap} key={gap} {...pageChrome}>
@@ -1264,14 +1272,20 @@ export function NodeEdges({
  * all at once" (`useIssueTree.ts`) - which the projection's own answer says
  * (`MarkdownHeadline.named`): a chip draws no address.
  *
- * A comment's or a message's chip names a post its author deleted by the deleted line without
- * its time, in the deleted line's italic, as a link to the post does (`RefLink`), the actor named
- * as the row names it (`DeletedLine`), where the published name holds it as no registry knows
- * it, so such a chip reads nothing; and a post its author edited by its words cut to the chip's
- * length, then ` · edited` (`EditedMark`), drawn after the cut, so no cut takes the mark
- * (deleted-post R2 and R3).
+ * A post - a comment, an ask, a part of an ask, a message, or a block of a comment or a message -
+ * is named by its citation, as the row names it (`row-references.ts`'s `rowReferenceNames`), from
+ * what the page's read answered of it (`KnownReferences.cited`), its author and the actor of its
+ * delete named as the row names an author (`AgentText.author`), where the published name names
+ * them as no registry knows them; a block of one is named by its line, as every block. A post
+ * its author deleted reads as its citation and then the deleted line without its time, all in the
+ * deleted line's italic, as a link to the post does (`RefLink`), each part cut to the chip's
+ * length on its own, so no cut of the citation takes the deleted line; and a post its author
+ * edited by its citation cut to the chip's length, then ` · edited` (`EditedMark`), drawn after
+ * the cut, so no cut takes the mark. A document's chip names a document its delete marked by the
+ * same deleted line alone, in place of the page's word for a document, so a link to it says who
+ * deleted it.
  */
-function Chip({
+function NodeReference({
   chip,
   issue,
   label,
@@ -1289,44 +1303,73 @@ function Chip({
   const ambiguous = chip.ambiguous === true;
   const gone = chip.gone && !ambiguous;
   const target = parseNodeReference(chip.ref);
+  // A block by its first block of words, the line the store projected from the reading the page
+  // published for it, which the chip carries: such a chip waits on that line and reads nothing.
+  const { cited, lines } = useKnownReferences();
+  const blockLine = !ambiguous && !gone && namesBlockByLine(target, chip.reading);
+  const line = blockLine ? lines.get(chip.ref) : undefined;
+  // A post by its citation, its actors named by the page's rule as its row names them, and a
+  // deleted one's deleted line beside it. Each is cut on its own by the chip's word rule, never by
+  // a block's first-line rule: a citation names a post and is no block's prose.
+  const { author } = useAgentText(chip, cited.get(chip.ref), ambiguous, gone, blockLine);
+  const actors = { author, label: author };
+  const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
+  const citation =
+    ambiguous ||
+    gone ||
+    blockLine ||
+    chip.reading === undefined ||
+    target === undefined ||
+    !citesPost(target)
+      ? undefined
+      : citedPostName(target, cited.get(chip.ref), actors);
   // A whole document by the page's word for it, which the chip's reading carries (`chipWord`),
   // and where it carries none, the word the page's rule gives it by its address and the issue
   // the node's record is on: that issue's spec as the Spec, and another issue's as a document.
+  // A document its delete marked is drawn by its deleted line instead, which says why it opens
+  // no text, and which no citation goes before, since a document has none.
   const anyDocument = ambiguous ? undefined : documentWord(target, issue);
-  const word = anyDocument === undefined ? undefined : (chip.reading?.chipWord ?? anyDocument);
-  // A block by its first block of words, the line the store projected from the reading the page
-  // published for it, which the chip carries: such a chip waits on that line and reads nothing.
-  const { lines } = useKnownReferences();
-  const blockLine = !ambiguous && !gone && namesBlockByLine(target, chip.reading);
-  const line = blockLine ? lines.get(chip.ref) : undefined;
-  // A deleted comment or message by its deleted line, named from the delete as its row names
-  // the actor; a block of one is gone, and the model names it by nothing.
-  const agentText = useAgentText();
-  const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
-  const deletedLine =
-    ambiguous || gone || deleted === null || chip.reading === undefined
+  const deletedDocument =
+    anyDocument !== undefined &&
+    citation === undefined &&
+    !gone &&
+    deleted !== null &&
+    chip.reading !== undefined;
+  const word =
+    anyDocument === undefined || deletedDocument
       ? undefined
-      : deletedLineText(deleted, { label: agentText.author });
+      : (chip.reading?.chipWord ?? anyDocument);
+  const deletedLine =
+    deleted === null || (citation === undefined && !deletedDocument)
+      ? undefined
+      : chipWords(deletedLineText(deleted, actors));
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
   const { reads, text } = usePlainHeadline(
-    ambiguous || gone || word !== undefined || blockLine || deletedLine !== undefined
+    ambiguous ||
+      gone ||
+      word !== undefined ||
+      blockLine ||
+      citation !== undefined ||
+      deletedLine !== undefined
       ? undefined
       : address,
     undefined,
-    { issue, surface: "node-row-chip" }
+    { issue, surface: "node-row-chip", taskComments: WHOLE_TEXT }
   );
   // Named only where the projection wrote its target's name in place of the address, which a
   // chip never draws (`MarkdownHeadline.named`).
   const named = text !== undefined && text.named.length > 0;
   const name =
-    deletedLine !== undefined
-      ? chipName(target, deletedLine)
-      : line !== undefined
-        ? chipName(target, line)
-        : text !== undefined && named
-          ? chipName(target, text.text)
-          : "";
+    citation !== undefined
+      ? chipWords(citation)
+      : deletedLine !== undefined
+        ? deletedLine
+        : line !== undefined
+          ? chipName(target, line)
+          : text !== undefined && named
+            ? chipName(target, text.text)
+            : "";
   const words = ambiguous ? chip.ref : (word ?? name);
   if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
@@ -1345,10 +1388,26 @@ function Chip({
   const shown =
     ambiguous || word !== undefined ? (
       words
-    ) : deletedLine !== undefined ? (
+    ) : deletedLine !== undefined && citation === undefined ? (
+      // A document its delete marked, which no citation names: its deleted line alone.
       <span className="italic" data-post-deleted="" {...pageChrome}>
         {opening}
-        {name === opening ? null : <span {...authorText}>{name.slice(opening.length)}</span>}
+        {deletedLine === opening ? null : (
+          <span {...authorText}>{deletedLine.slice(opening.length)}</span>
+        )}
+      </span>
+    ) : deletedLine !== undefined ? (
+      // Each part is held whole on its own line and the space between them may break, so in a
+      // narrow row the deleted line moves to the next line inside the chip (the layout rule's
+      // point 2, `web/src/AGENTS.md`).
+      <span className="italic whitespace-normal" data-post-deleted="" {...pageChrome}>
+        <span className="whitespace-nowrap" {...authorText}>{`${name} ·`}</span>{" "}
+        <span className="whitespace-nowrap">
+          {opening}
+          {deletedLine === opening ? null : (
+            <span {...authorText}>{deletedLine.slice(opening.length)}</span>
+          )}
+        </span>
       </span>
     ) : (
       <>

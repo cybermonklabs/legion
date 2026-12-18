@@ -1,3 +1,4 @@
+/** @stack real asserts drawn titles inside the live editor */
 import {
   answerAsk,
   createAsk,
@@ -7,10 +8,12 @@ import {
   listMyAnswers,
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
+import { DONE } from "./inbox-pane";
 import {
   ANCHOR,
   answeredQuestionPreview,
   collapsedMarginThread,
+  expectIssueReference,
   inboxReplyTurn,
   openInboxReplies,
   openMarginThread,
@@ -21,23 +24,24 @@ import {
   type Target,
   type TargetKind,
 } from "./reference-surfaces";
+import { readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * What a `dispatch://` reference reads as, everywhere a person meets one: the title of what it
- * names. A bare address and a link whose text is its own address — the form a document stores an
- * autolink in — both read as the target's title in the live editor, in a past version of the
- * same document, in a rendered comment, in that comment's reply where the Inbox draws it, and
- * in a one-line preview; a link whose text its author wrote keeps those words; and an
- * address whose target does not exist reads as the address, since there is no title to read it
- * as.
+ * What a `dispatch://` reference reads as, everywhere a person meets one: the name of what it
+ * names - for an issue its status mark and its key, its title in its accessible name, a
+ * document's title, and a post's citation, its issue's key, its kind and its author. A bare
+ * address and a link whose text is its own address — the form a document stores an autolink in —
+ * both read so in the live editor, in a past version of the same document, in a rendered comment,
+ * in that comment's reply where the Inbox draws it, and in a one-line preview; a link whose text
+ * its author wrote keeps those words; and an address whose target does not exist reads as the
+ * address, since there is no name to read it as.
  *
- * The one-line preview is read on the Answers page, whose row is a record and so draws live
- * links. The Replies page carried it until
- * INFRA-450 deleted that page, and the Inbox that took its rows draws a thread whole with live
- * links rather than a preview of it, so the preview a reader still meets is an answered ask's
- * question (`answeredQuestionPreview`).
+ * The one-line preview is read on an answered ask's row in Done, which is a record and so draws
+ * live links. The Replies page carried it until INFRA-450 deleted that page, and the Inbox that
+ * took its rows draws a thread whole with live links rather than a preview of it, so the preview
+ * a reader still meets is an answered ask's question (`answeredQuestionPreview`).
  */
 
 // Each row seeds the shared world, writes a second version of the host's spec, an anchored
@@ -67,7 +71,7 @@ interface Written {
   readonly thread: string;
   /** The reply holding the text, which is the turn the Inbox row draws it in. */
   readonly reply: string;
-  /** The answered ask whose question holds the text, which is its Answers row's id. */
+  /** The answered ask whose question holds the text, which is its row's id in Done. */
   readonly ask: string;
 }
 
@@ -96,7 +100,7 @@ function forms(kind: TargetKind, target: Target): readonly string[] {
  * version; then an anchored comment writing the bare and self-addressed forms and the missing
  * addresses; then, per form and per missing address, a thread whose reply is that text alone -
  * which the Inbox lists as a Reply row - and an ask whose question is that same text, answered
- * by the reader so the Answers page draws its one-line preview.
+ * by the reader so its row in Done draws its one-line preview.
  */
 async function seedTitles(): Promise<Seeded> {
   const world = await seedReferenceWorld();
@@ -162,8 +166,8 @@ async function seedTitles(): Promise<Seeded> {
       { body: text, reply_to: root.id },
       referenceAgent
     );
-    // The ask is the session's, the answer the reader's: that is what puts a row on their
-    // Answers page, and the row's preview is the question the session wrote.
+    // The ask is the session's, the answer the reader's: that is what puts a row in their Done,
+    // and the row's preview is the question the session wrote.
     const ask = await createAsk(
       world.host.key,
       { options: [{ label: "Yes" }, { label: "No" }], question: text },
@@ -172,7 +176,7 @@ async function seedTitles(): Promise<Seeded> {
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
     written.set(text, { ask: ask.id, reply: reply.id, thread: root.id });
   }
-  // Each answered ask is one row of alice's Answers page, under the question the session wrote.
+  // Each answered ask is one row of alice's Done, under the question the session wrote.
   const answers = await listMyAnswers({ limit: 50 });
   expect(new Map((answers.rows ?? []).map((row) => [row.ask_id, row.question]))).toEqual(
     new Map([...written].map(([text, where]) => [where.ask, text]))
@@ -187,14 +191,39 @@ async function paragraph(scope: Locator, label: string): Promise<Locator> {
   return found;
 }
 
-/** Checks that a document view draws the bare and the self-addressed reference to `target` as
- *  its title: one title per paragraph, carrying the address, with the stored text hidden. */
-async function expectDrawnTitles(scope: Locator, kind: TargetKind, target: Target): Promise<void> {
+/** Checks that `references`, `count` of them, each read as the world's target of `kind`: an
+ *  issue as its status mark and its key, named by its key, its status's words and its title, and
+ *  any other kind as its name, a document's title and a post's citation. */
+async function expectReadAs(
+  references: Locator,
+  count: number,
+  world: ReferenceWorld,
+  kind: TargetKind
+): Promise<void> {
+  await expect(references).toHaveCount(count);
+  // The count above waits until all of them are drawn, so one read of the list holds every one.
+  for (const reference of await references.all()) {
+    if (kind === "Issue") {
+      await expectIssueReference(reference, world.target);
+    } else {
+      await expect(reference).toHaveText(world.targets[kind].name);
+    }
+  }
+}
+
+/** Checks that a document view draws the bare and the self-addressed reference to `kind`'s
+ *  target as the target reads (`expectReadAs`): one per paragraph, carrying the address, with the
+ *  stored text hidden. */
+async function expectDrawnTitles(
+  scope: Locator,
+  world: ReferenceWorld,
+  kind: TargetKind
+): Promise<void> {
   for (const form of ["bare", "linked"]) {
     const line = await paragraph(scope, `${kind} ${form}`);
     const title = line.locator("a.dispatch-reference");
-    await expect(title).toHaveText(target.title);
-    await expect(title).toHaveAttribute("data-dispatch-href", target.address);
+    await expectReadAs(title, 1, world, kind);
+    await expect(title).toHaveAttribute("data-dispatch-href", world.targets[kind].address);
     await expect(title).toBeVisible();
     await expect(line.locator(".dispatch-reference-text")).toHaveCount(1);
     await expect(line.locator(".dispatch-reference-text")).toBeHidden();
@@ -205,16 +234,21 @@ async function expectDrawnTitles(scope: Locator, kind: TargetKind, target: Targe
  *  navigation that makes the reads. */
 function missingAnswered(page: Page, seeded: Seeded): Promise<unknown> {
   return Promise.all(
-    seeded.missing.map(({ path }) =>
-      page.waitForResponse(
-        (response) => new URL(response.url()).pathname === path && response.status() === 404
-      )
-    )
+    seeded.missing.map(({ path }) => readAnswered(page, (read) => read.pathname === path, 404))
   );
 }
 
 for (const kind of KINDS) {
-  test(`a bare address and a link whose text is its own address to the ${kind.toLowerCase()} read as its title in the live editor, a past version, a comment, its reply on the Inbox and a one-line preview`, async ({
+  // A document's name is its title; a question's and a comment's is its citation.
+  const reads =
+    kind === "Issue"
+      ? "its status mark and its key"
+      : kind === "Document"
+        ? "its title"
+        : "its name";
+  // SLOW(>=2s): the seeded world, a second version, an anchored comment, ten threads and ten
+  // answered asks, then six surfaces over four page loads.
+  test(`a bare address and a link whose text is its own address to the ${kind.toLowerCase()} read as ${reads} in the live editor, a past version, a comment, its reply on the Inbox and a one-line preview`, async ({
     browser,
   }, testInfo) => {
     const seeded = await seedTitles();
@@ -224,20 +258,19 @@ for (const kind of KINDS) {
     try {
       const page = await context.newPage();
       await openSpec(page, world.host.key, ANCHOR);
-      await expectDrawnTitles(documentEditor(page), kind, target);
+      await expectDrawnTitles(documentEditor(page), world, kind);
 
       // The comment's one-line preview, on its collapsed card, and the comment itself: both
-      // read each of the two forms as the title.
+      // read each of the two forms as the target reads.
       const collapsed = await collapsedMarginThread(page, testInfo.project.name, seeded.comment);
-      await expect(collapsed.locator(`[data-dispatch-ref="${target.address}"]`)).toHaveText([
-        target.title,
-        target.title,
-      ]);
+      await expectReadAs(
+        collapsed.locator(`[data-dispatch-ref="${target.address}"]`),
+        2,
+        world,
+        kind
+      );
       const card = await openMarginThread(page, testInfo.project.name, seeded.comment);
-      await expect(card.locator(`a[data-dispatch-ref="${target.address}"]`)).toHaveText([
-        target.title,
-        target.title,
-      ]);
+      await expectReadAs(card.locator(`a[data-dispatch-ref="${target.address}"]`), 2, world, kind);
 
       // The past version: the same document, read-only, before the second version was written.
       await page.goto(`/issues/${world.host.key}/artifacts/spec?v=2`);
@@ -247,29 +280,32 @@ for (const kind of KINDS) {
         "false"
       );
       await expect(past).not.toContainText("A second version.");
-      await expectDrawnTitles(past, kind, target);
+      await expectDrawnTitles(past, world, kind);
 
       // The reply itself, where a reader meets it on the Inbox: in the drawer a Reply row is the
       // card that draws its thread whole, with live links (`refresh-freshness.e2e.ts` reads the
-      // same row), so each form is a link reading as the title.
+      // same row), so each form is a link reading as the target reads.
       await openInboxReplies(page);
       for (const text of [target.address, `[${target.address}](${target.address})`]) {
         const where = seeded.written.get(text);
         const turn = inboxReplyTurn(page, where?.thread ?? "", where?.reply ?? "");
-        await expect(turn.locator(`a[data-dispatch-ref="${target.address}"]`)).toHaveText(
-          target.title
+        await expectReadAs(
+          turn.locator(`a[data-dispatch-ref="${target.address}"]`),
+          1,
+          world,
+          kind
         );
       }
 
-      // The one-line preview the Answers page carries now that the Replies page is gone. The
-      // row is a record a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so
-      // its references are live links, where a preview inside a control - the collapsed card
-      // above - draws them as spans.
-      await page.goto("/answers");
+      // The one-line preview an answered ask's row in Done carries now that the Replies page is
+      // gone. The row is a record a reader reads (`DISPATCH_READING_SURFACES`'s
+      // `answers-subject`), so its references are live links, where a preview inside a control -
+      // the collapsed card above - draws them as spans.
+      await page.goto(DONE);
       for (const text of [target.address, `[${target.address}](${target.address})`]) {
         const preview = answeredQuestionPreview(page, seeded.written.get(text)?.ask ?? "");
         const link = preview.locator(`a[data-dispatch-ref="${target.address}"]`);
-        await expect(link).toHaveText(target.title);
+        await expectReadAs(link, 1, world, kind);
         await expect(link).toHaveAttribute("href", /^\//u);
       }
     } finally {
@@ -278,17 +314,21 @@ for (const kind of KINDS) {
   });
 }
 
-/** Checks, once every target the document names has drawn its title (so each read has
- *  answered), that a worded link shows its author's words and no title, and that an address
- *  whose target is missing shows as written. */
+/** Checks, once every target the document names has drawn (so each read has answered), that a
+ *  worded link shows its author's words alone, with no status mark, and that an address whose
+ *  target is missing shows as written. */
 async function expectWordsAndAddresses(scope: Locator, seeded: Seeded): Promise<void> {
   for (const kind of KINDS) {
     const bare = await paragraph(scope, `${kind} bare`);
-    await expect(bare.locator("a.dispatch-reference")).toHaveText(seeded.world.targets[kind].title);
+    await expectReadAs(bare.locator("a.dispatch-reference"), 1, seeded.world, kind);
     const worded = await paragraph(scope, `${kind} worded`);
-    await expect(
-      worded.getByRole("link", { exact: true, name: `the ${kind.toLowerCase()} in my words` })
-    ).toBeVisible();
+    const words = worded.getByRole("link", {
+      exact: true,
+      name: `the ${kind.toLowerCase()} in my words`,
+    });
+    await expect(words).toBeVisible();
+    // The document editor draws a worded link as its author's words alone.
+    await expect(words.locator("svg[data-status-glyph]")).toHaveCount(0);
     await expect(worded.locator("a.dispatch-reference")).toHaveCount(0);
   }
   for (const { address, label } of seeded.missing) {
@@ -298,6 +338,8 @@ async function expectWordsAndAddresses(scope: Locator, seeded: Seeded): Promise<
   }
 }
 
+// SLOW(>=2s): the seeded world, a second version, an anchored comment, ten threads and ten
+// answered asks, then six surfaces over four page loads.
 // @pr: The reference-title family's one row on the lane: an author's own wording is kept, and an address with no target reads as written.
 test("a link its author worded keeps its words in the document, and an address whose target is missing reads as written @pr", async ({
   browser,
@@ -314,21 +356,25 @@ test("a link its author worded keeps its words in the document, and an address w
 
     // The comment's one-line preview, on its collapsed card, and the comment itself: each missing
     // address is its words with no link (R8), beside a present target in the same comment that
-    // still reads as its title and, in the comment itself, links.
+    // still reads as its status mark and its key and, in the comment itself, links.
     const present = world.targets.Issue;
     const collapsed = await collapsedMarginThread(page, testInfo.project.name, seeded.comment);
-    await expect(collapsed.locator(`[data-dispatch-ref="${present.address}"]`)).toHaveText([
-      present.title,
-      present.title,
-    ]);
+    await expectReadAs(
+      collapsed.locator(`[data-dispatch-ref="${present.address}"]`),
+      2,
+      world,
+      "Issue"
+    );
     for (const { address } of seeded.missing) {
       await expectWordsWithNoLink(collapsed, address);
     }
     const card = await openMarginThread(page, testInfo.project.name, seeded.comment);
-    await expect(card.locator(`a[data-dispatch-ref="${present.address}"]`)).toHaveText([
-      present.title,
-      present.title,
-    ]);
+    await expectReadAs(
+      card.locator(`a[data-dispatch-ref="${present.address}"]`),
+      2,
+      world,
+      "Issue"
+    );
     for (const { address } of seeded.missing) {
       await expectWordsWithNoLink(card, address);
     }
@@ -337,11 +383,14 @@ test("a link its author worded keeps its words in the document, and an address w
     // words with no link, while a reply naming a present target links.
     await openInboxReplies(page);
     const presentReply = seeded.written.get(present.address);
-    await expect(
+    await expectReadAs(
       inboxReplyTurn(page, presentReply?.thread ?? "", presentReply?.reply ?? "").locator(
         `a[data-dispatch-ref="${present.address}"]`
-      )
-    ).toHaveText(present.title);
+      ),
+      1,
+      world,
+      "Issue"
+    );
     for (const { address } of seeded.missing) {
       const where = seeded.written.get(address);
       await expectWordsWithNoLink(
@@ -357,9 +406,9 @@ test("a link its author worded keeps its words in the document, and an address w
 
     // The same preview for an address whose target is missing: it reads as written, since
     // there is no title to read it as.
-    const answersAnswered = missingAnswered(page, seeded);
-    await page.goto("/answers");
-    await answersAnswered;
+    const doneAnswered = missingAnswered(page, seeded);
+    await page.goto(DONE);
+    await doneAnswered;
     for (const { address } of seeded.missing) {
       const preview = answeredQuestionPreview(page, seeded.written.get(address)?.ask ?? "");
       await expectWordsWithNoLink(preview, address);

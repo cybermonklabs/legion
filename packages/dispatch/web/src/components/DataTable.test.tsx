@@ -12,7 +12,7 @@ import { type ReactNode, useState } from "react";
 import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests__/list-picks";
-import { endWindowScroll } from "../__tests__/scroll-box";
+import { endWindowScroll, watchScrolls } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymapScope } from "../features/shell/keymap";
 import { selectedCardBg } from "../theme/classes";
@@ -1274,15 +1274,16 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
     scrollHeight: { value: 60 + 60 * LINE_PX },
   });
   const drawRow = spyOn(box, "scrollTo").mockImplementation(() => {});
-  const correct = spyOn(box, "scrollBy").mockImplementation(
-    (options?: ScrollToOptions | number, y?: number) => {
-      box.scrollTop += (typeof options === "number" ? y : options?.top) ?? 0;
-    }
-  );
+  // The box's own moves, in order: the hand-off's correction writes the box's `scrollTop`
+  // through the call that records it as the page's own move (`moveTheBox`, `readers-place.ts`).
+  const moves: number[] = [];
+  const stopWatching = watchScrolls(({ element, how, with: args }) => {
+    if (element === box && how === "scrollTop") moves.push(Number(args[0]));
+  });
   const focus = spyOn(HTMLElement.prototype, "focus");
   restores.push(() => {
     drawRow.mockRestore();
-    correct.mockRestore();
+    stopWatching();
     focus.mockRestore();
   });
   expect(screen.queryByRole("button", { name: "Roll back d54" })).not.toBeInTheDocument();
@@ -1295,8 +1296,46 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
   const target = screen.getByRole("button", { name: "Roll back d54" });
   expect(target).toHaveFocus();
   expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-  expect<readonly unknown[]>(correct.mock.calls).toEqual([[{ top: 43 }]]);
+  // The reader's scroll to 1,560, then the correction that brings the control whole: 43 px.
+  expect(moves).toEqual([1560, 1603]);
   expect(target.getBoundingClientRect().bottom).toBe(600);
   await endWindowScroll();
   expect(box.scrollTop).toBe(1603);
+});
+
+// `j` onto a row the box has not drawn scrolls the box to it and focuses it once the virtualizer
+// draws it, a render or more on. A reader who acts before then - a press in another field, and
+// words typed there - has put the focus where they want it, and the row drawn after that would
+// take the focus and the rest of their words. Here the scroll that draws the row comes once the
+// reader has typed, as a loaded machine's scroll comes.
+test("a reader who moves to another field before j's undrawn row is drawn keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  linesTall();
+  draw(
+    <KeymapProvider>
+      <Scope />
+      <Deploys pageSize={100} pager={null} rowHeight={LINE_PX} rows={manyDeploys(60)} />
+      <input aria-label="Elsewhere" />
+    </KeymapProvider>
+  );
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  const box = screen.getByTestId("deploys-scroll");
+  // The virtualizer's own scroll to the row, which happy-dom answers with no scroll event: the
+  // case scrolls the box itself once the reader has typed.
+  const scrollTo = spyOn(box, "scrollTo").mockImplementation(() => {});
+  restores.push(() => scrollTo.mockRestore());
+  const last = listed(table).at(-1);
+  expect(listed(table).length, "the box drew every row, so none is left undrawn").toBeLessThan(60);
+  const next = Number(last?.slice(1)) + 1;
+  act(() => table.querySelector<HTMLElement>(`[data-deploy-row="${last}"]`)?.focus());
+  await user.keyboard("j");
+  expect(listed(table), "the box drew j's row at once").not.toContain(`d${next}`);
+  const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+  await user.click(elsewhere);
+  await user.keyboard("ab");
+  scrollBoxTo(box, (next - 1) * LINE_PX);
+  await endWindowScroll();
+  expect(listed(table), "the scroll drew no row of j's").toContain(`d${next}`);
+  expect(document.activeElement, "j's row took the focus from the other field").toBe(elsewhere);
+  expect(elsewhere.value).toBe("ab");
 });

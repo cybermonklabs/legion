@@ -60,20 +60,24 @@ type launchers struct {
 	// records the pod with that volume (Options.KeptPodStart). A launchers built without it records
 	// no pod.
 	keptStart runtime.KeptPodStart
-	// guardKilled takes a launcher's report of one process ended in an issue pod into the daemon's
-	// fact path (Options.MemoryGuardKilled), and controllerKilled one ended in the controller's pod
-	// (Options.ControllerMemoryGuardKilled): in a pod of either kind, one the memory guard ended in
+	// memoryKills queues a launcher's reports of processes ended in issue pods and the
+	// controller's pod for their respective receivers (Options.MemoryGuardKilled and
+	// Options.ControllerMemoryGuardKilled): in either kind, one the memory guard ended in
 	// gVisor, or one the pod's own kernel stopped in a microVM, with the report's Cause
 	// (shimwire.MemoryKillCauseKernel, or shimwire.MemoryKillCauseKernelProtected for a process
 	// that runs a role's session or the controller's). A launchers built without the one a report
 	// needs reads the frame, logs that no receiver took it, and drops it (memoryKilled).
-	guardKilled      runtime.MemoryGuardKilled
-	controllerKilled runtime.ControllerMemoryGuardKilled
+	memoryKills memoryKillQueues
 	// volume takes a cache trimmer's sweep report into the daemon's fact path
 	// (Options.VolumeReported). A launchers built without it reads the frame, logs that no
 	// receiver took it, and drops it (volumeReported).
 	volume runtime.VolumeReported
-	log    *slog.Logger
+	// reported is told the claim of each launcher whose state frame has just been read
+	// (Runtime.launcherReported), so the watch evaluates that claim at once: a frame that reports
+	// the recorded generation's exit is that claim's process gone, which the next probe would
+	// otherwise be the first to read. A launchers built without it tells no one.
+	reported func(token claim.Token)
+	log      *slog.Logger
 }
 
 type launcherSession struct {
@@ -95,8 +99,10 @@ type launcherSession struct {
 	resumesBySession bool
 	// readsWorkspace is whether this launcher's hello said it answers the workspace read on its
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
-	// its connection on that frame, so the daemon asks only one that said so (workspaceReader).
+	// its connection on that frame, so the daemon asks only one that said so (podLaunchers).
 	readsWorkspace bool
+	// credentialWait is whether the hello said this launcher can wait for projected gh files.
+	credentialWait bool
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -116,7 +122,7 @@ type launcherSession struct {
 func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, log *slog.Logger) *launchers {
 	return &launchers{sessions: map[claim.Token]*launcherSession{}, leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
-		keptStart: keptStart, guardKilled: guardKilled, controllerKilled: controllerKilled, volume: volume, log: log}
+		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
 }
 
 // accept registers a launcher connection of the pod of issue, whose Sandbox owns the issue's kept
@@ -127,7 +133,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -167,6 +173,9 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 				close(s.ready)
 			}
 			s.mu.Unlock()
+			if s.owner.reported != nil {
+				s.owner.reported(s.token)
+			}
 		case shimwire.LauncherStartResult:
 			s.mu.Lock()
 			if value.OK && (s.state.LastExit == nil || s.state.LastExit.Generation < value.RunningGeneration) &&
@@ -269,16 +278,19 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	return !session.closed && session.resumesBySession
 }
 
-// workspaceReader is a connected, ready launcher session of issue's pod podUID whose hello said it
-// reads the issue workspace (launcherSession.readsWorkspace), and nil where there is none. Every
-// role of a pod has a launcher connection of its own, and each of them reads the one workspace the
-// pod's roles share, so any of them answers the same; the one whose token sorts first is asked, so
-// two reads of one pod go to the same launcher while it stays connected.
-func (d *launchers) workspaceReader(issue, podUID string) *launcherSession {
+// podLaunchers reads, in one pass, the connected, ready launcher sessions of issue's pod podUID
+// for a read of its workspace. reader is the one to ask, nil where no such session said it reads
+// a workspace (launcherSession.readsWorkspace). Every role of a pod has a launcher connection of
+// its own, and each of them reads the one workspace the pod's roles share, so any of them answers
+// the same; the one whose token sorts first is asked, so two reads of one pod go to the same
+// launcher while it stays connected. silent is the token of each such session whose hello said
+// nothing of the read, in token order. A launcher of another pod, a closed one and one that has
+// not sent its first state are in neither.
+func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession, silent []claim.Token) {
 	d.mu.Lock()
 	candidates := make([]*launcherSession, 0, len(d.sessions))
 	for _, session := range d.sessions {
-		if session.issue == issue && session.podUID == podUID && session.readsWorkspace {
+		if session.issue == issue && session.podUID == podUID {
 			candidates = append(candidates, session)
 		}
 	}
@@ -293,26 +305,35 @@ func (d *launchers) workspaceReader(issue, podUID string) *launcherSession {
 		}
 		select {
 		case <-session.ready:
-			return session
 		default:
+			continue
+		}
+		switch {
+		case !session.readsWorkspace:
+			silent = append(silent, session.token)
+		case reader == nil:
+			reader = session
 		}
 	}
-	return nil
+	return reader, silent
 }
 
 var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
 
 // PodWorkspaceWork has the launcher of issue's pod read whether the issue workspace holds work that
 // no branch or tag on origin holds, where no role process runs to read through
-// (runtime.PodWorkspaceReader, R6 of #5285). The pod is the one the runtime holds
+// (runtime.PodWorkspaceReader), leaving out mergedHeads and their ancestors. The pod is the one the
+// runtime holds
 // for the issue now (IssuePod); the launcher is a connected one of that pod whose hello said it
-// reads a workspace (launchers.workspaceReader). The read is bounded by Options.SlowCommandTimeout
+// reads a workspace (launchers.podLaunchers). The read is bounded by Options.SlowCommandTimeout
 // and one API call's time for the frame each way. The answer names the pod read
 // (runtime.WorkspaceWork.PodUID), and so does the error of a read once it has chosen
-// the pod. A pod the runtime cannot name or holds none of, a pod with no such launcher, a
-// connection that closes before the answer and a launcher that refuses are each an error, which
-// the caller reads as a read that could not be made, never as no work.
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string) (runtime.WorkspaceWork, error) {
+// the pod. A pod whose connected, ready launchers all said nothing of reading a workspace has no
+// reader (*runtime.NoWorkspaceReaderError). A pod the runtime cannot name or holds none of, a pod
+// with no connected, ready launcher, a connection that closes before the answer and a launcher
+// that refuses are each an ordinary error, which the caller reads as a read that could not be
+// made, never as no work.
+func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	pod, read := r.IssuePod(issue)
 	switch {
 	case !read:
@@ -320,19 +341,68 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string) (runtime.W
 	case pod == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
 	}
-	return r.launcherWorkspaceWork(ctx, issue, pod)
+	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads, mergedHeads)
 }
 
 // launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose: every
-// answer, an error's included, names pod.
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string) (runtime.WorkspaceWork, error) {
-	none := runtime.WorkspaceWork{PodUID: pod}
-	session := r.launchers.workspaceReader(issue, pod)
+// answer, an error's included, names pod. It reads through the pod's reading launcher
+// (launchers.podLaunchers, launcherRead), and a pod with none is noLauncherRead's answer for it,
+// with no evidence of a shim and no shim left unasked.
+func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
-		return none, fmt.Errorf("read %s's workspace: no launcher of pod %s that reads a workspace is connected", issue, pod)
+		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
+	return r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads)
+}
+
+// noLauncherRead is the answer for issue's pod pod where no launcher of the pod reads a workspace
+// (launchers.podLaunchers), given what the read learnt of the pod: silent, the token of each
+// connected, ready launcher of pod that said nothing of reading a workspace; shims, the evidence of
+// each shim that refused the read by its frame; and unasked, the claim of each other role whose
+// recorded process is in pod and whose shim could not be asked (podRoleConns), in token order:
+//
+//   - where no launcher of pod is connected and ready, the runtime cannot tell yet whether the pod
+//     has a reader: an ordinary error, which names shims;
+//   - where no shim refused and a shim was left unasked, the runtime cannot tell yet whether the
+//     pod's shims read: an ordinary error, which names unasked;
+//   - otherwise each connected, ready launcher of pod said nothing of reading a workspace, and
+//     either a shim of pod refused the read by its frame or no shim was left unasked. All roles of
+//     a pod run one image, so one shim's refusal speaks for each of them. The pod has no reader: a
+//     *runtime.NoWorkspaceReaderError whose evidence is shims and a sentence for each launcher, and
+//     which says whether a shim refused (ShimRefused) or none was asked.
+func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
+	switch {
+	case len(silent) == 0:
+		err := fmt.Errorf("read %s's workspace: no launcher of pod %s is connected and ready, so the daemon cannot tell yet if the pod has a reader", issue, pod)
+		if len(shims) > 0 {
+			err = fmt.Errorf("%w: %s", err, strings.Join(shims, "; "))
+		}
+		return err
+	case len(shims) == 0 && len(unasked) > 0:
+		names := make([]string, 0, len(unasked))
+		for _, token := range unasked {
+			names = append(names, string(token))
+		}
+		return fmt.Errorf("read %s's workspace: no launcher of pod %s reads a workspace, and the shim of %s in that pod could not be asked, so the daemon cannot tell yet if the pod has a reader",
+			issue, pod, strings.Join(names, ", "))
+	}
+	evidence := slices.Clone(shims)
+	for _, token := range silent {
+		evidence = append(evidence, fmt.Sprintf("launcher %s of pod %s did not say in its hello that it reads a workspace", token, pod))
+	}
+	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence, ShimRefused: len(shims) > 0}
+}
+
+// launcherRead sends the read of issue's workspace to session, the reading launcher of pod
+// (launchers.podLaunchers), in a frame that carries mergedHeads (shimwire.WorkspaceWork.MergedHeads),
+// which the launcher's read leaves out with their ancestors, and allHeads, the scope. A frame the
+// wire refuses, more heads than shimwire.MaxWorkspaceWorkMergedHeads or a head that is not a commit
+// id among them, is the read's error and is not sent. Every answer, an error's included, names pod.
+func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	none := runtime.WorkspaceWork{PodUID: pod}
 	id := rand.Text()
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(r.slowCommandTimeout.Milliseconds())}
+	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(r.slowCommandTimeout.Milliseconds()), AllHeads: allHeads, MergedHeads: mergedHeads}
 	if err := frame.Validate(); err != nil {
 		return none, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
@@ -352,6 +422,9 @@ func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string) 
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
 	case refused != "":
 		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
+	}
+	if allHeads && !result.AllHeads {
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work.PodUID = pod
 	return work, nil
@@ -689,8 +762,10 @@ func (d *launchers) earlierRestoreReport(s *launcherSession, report shimwire.Lau
 // launcher reported it on the connection of the role whose process it was
 // (shimwire.LauncherMemoryKill). The launcher sends it unasked, and only on a connection whose
 // acknowledgement carried guard settings (a gVisor pod's launcher) or KernelKills (a microVM
-// pod's), which is a daemon that knows the frame and its cause. The report goes on whole, its
-// cause included, which chooses the note the role is told (workflow's memoryGuardKill).
+// pod's), which is a daemon that knows the frame and its cause, and a report of the role's own
+// agent the guard ended (shimwire.MemoryKillCauseGuardAgent) only where it carried AgentKills too.
+// The report goes on whole, its cause included, which chooses the note the role is told (workflow's
+// memoryGuardKill); no cause the frame's own rule takes is filtered here.
 //
 // The issue, the role and the pod the kill is credited to are the session's own, as the hello's
 // authentication bound them (launcherCredential), and never anything the frame says: a launcher
@@ -709,10 +784,10 @@ func (d *launchers) earlierRestoreReport(s *launcherSession, report shimwire.Lau
 // launcher a redial a second later (ServeLauncher's `default: return`) over a frame the daemon
 // could not have used anyway, and the launcher's other frames would go with it.
 //
-// It runs on the launcher's own frame loop rather than in a goroutine of its own, under a bounded
-// context of its own (apiTimeout): two reports of one launcher reach the fact path in the order
-// the guard made them, and the cost is the launcher's other frames waiting behind one fact's
-// transaction.
+// Valid reports with a receiver enter a queue of this runtime, not of this connection. One worker
+// per launcher token applies them in receipt order, retrying failed calls under bounded contexts
+// until success, shutdown or 24 hours from arrival. Reconnects leave that queue in place, and the
+// frame loop keeps serving while a receiver waits.
 func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMemoryKill) {
 	if err := report.Validate(); err != nil {
 		d.log.Warn("launcher memory guard: the pod's launcher sent a kill report the daemon cannot apply, which is dropped; the connection stays open",
@@ -720,7 +795,7 @@ func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMem
 		return
 	}
 	controller := s.issue == ""
-	if (controller && d.controllerKilled == nil) || (!controller && d.guardKilled == nil) {
+	if (controller && d.memoryKills.controllerKilled == nil) || (!controller && d.memoryKills.guardKilled == nil) {
 		// A runtime built with no receiver for a pod kind drops every report of every pod of that
 		// kind, and nothing else shows it: nobody is told why the process is gone. So the drop
 		// names the line that sets the receiver.
@@ -733,18 +808,7 @@ func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMem
 			"issue", s.issue, "launcher", s.token, "pod", s.podUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
-	defer cancel()
-	var err error
-	if controller {
-		err = d.controllerKilled(ctx, s.token, s.podUID, report)
-	} else {
-		err = d.guardKilled(ctx, s.issue, s.token, s.podUID, report)
-	}
-	if err != nil {
-		d.log.Warn("launcher memory guard: the pod's launcher reported a kill the daemon could not record, which is dropped",
-			"issue", s.issue, "launcher", s.token, "pod", s.podUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID, "error", err)
-	}
+	d.memoryKills.enqueue(s.issue, s.token, s.podUID, report)
 }
 
 // volumeReported hands the daemon one sweep of the pod's volume as that pod's cache trimmer
@@ -776,11 +840,10 @@ func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMem
 // and it would not have the report sent again: nothing acknowledges this frame, and a launcher
 // holds a report only where its send failed (internal/launcher's deliver).
 //
-// It runs on the launcher's own frame loop rather than in a goroutine of its own, as
-// memoryKilled does and under the same bounded context: two reports of one launcher then
-// reach the fact path in the order the trimmer made them, which is what the notice bounds count
-// episodes by, and the cost is the one memoryKilled already accepts — the launcher's other
-// frames wait behind one row's write.
+// It runs on the launcher's own frame loop under a bounded context: two volume reports of one
+// launcher reach the fact path in the order the trimmer made them, which is what the notice bounds
+// count episodes by. Unlike memory kill reports, volume reports are not retried, and the
+// launcher's other frames wait behind this row's write.
 func (d *launchers) volumeReported(s *launcherSession, report shimwire.LauncherVolumeReport) {
 	if err := report.Validate(); err != nil {
 		d.log.Warn("launcher volume: the pod's cache trimmer sent a report the daemon refuses, which is dropped; the connection stays open",
@@ -885,43 +948,58 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 	return nil
 }
 
-// launcherBound reports whether pod is one whose launchers this runtime bound: the Secret of every
-// role of l's pod, its launcher roles, exists, is the Sandbox's, binds pod by uid, and records its
+// The two reasons launcherBound gives a pod it does not hold bound, which a launch whose pod an
+// update round covers tells the daemon as what its replacement took (relaunch's took).
+const (
+	unboundLaunchers = "the pod's launchers are not bound to it"
+	unboundTemplate  = "the pod's stored template names no role's launcher, so the launch cannot tell what the pod carries"
+)
+
+// launcherBound is "" where pod is one whose launchers this runtime bound: the Secret of every
+// role the pod was built with (templateRoles: a pod is judged by its own roles, never by a role the
+// deployment defined after it) exists, is the Sandbox's, binds pod by uid, and records its
 // gh bundle's default owner (GitHubDefaultKey, empty for a controller whose project has no GitHub
 // owner), which every role of one pod shares and l takes as its gitHubDefault, every agent's
-// GH_CONFIG_DIR. A running pod an older runtime made (one worker container, no launchers, or one
-// gh directory where a bundle now stands) or one whose binding never landed is replaced rather than
-// trusted. A pod the Agent Sandbox controller recreated outside a launch is bound once one of its
-// launchers says hello with its role's current token (bindAtHello), so a launch after that hello
-// keeps it. Any other failure to read a Secret, such as the client's timeout, or a throttled request
-// or a server error the launch's deadline for it outlasted (resend), proves nothing about the pod:
-// it is returned, so only the launch that read it fails, and the caller stops that role's previous
-// process (runtime.Runtime's Spawn and Resume); the pod and every other role running in it are left
-// as they are. Each Secret it finds bound to pod, holding a launcher token, is held as its role's
-// credential (cacheLauncherCredential), so the launcher a kept pod's launch waits for is not
-// refused for a read of its own that failed earlier (credentialRetry).
-func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (bool, error) {
-	for _, role := range l.roles {
+// GH_CONFIG_DIR. Otherwise it is why not: unboundTemplate where the stored template names no role
+// (a template no launcher of this layout wrote, which no role's Secret can be read for), and
+// unboundLaunchers for any other pod. A running pod an older runtime made (one worker container,
+// no launchers, or one gh directory where a bundle now stands) or one whose binding never landed
+// is replaced rather than trusted. A pod the Agent Sandbox controller recreated outside a launch is
+// bound once one of its launchers says hello with its role's current token (bindAtHello), so a
+// launch after that hello keeps it. Any other failure to read a Secret, such as the client's
+// timeout, or a throttled request or a server error the launch's deadline for it outlasted
+// (resend), proves nothing about the pod: it is returned, so only the launch that read it fails,
+// and the caller stops that role's previous process (runtime.Runtime's Spawn and Resume); the pod
+// and every other role running in it are left as they are. Each Secret it finds bound to pod,
+// holding a launcher token, is held as its role's credential (cacheLauncherCredential), so the
+// launcher a kept pod's launch waits for is not refused for a read of its own that failed earlier
+// (credentialRetry).
+func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (string, error) {
+	roles := templateRoles(s)
+	if len(roles) == 0 {
+		return unboundTemplate, nil
+	}
+	for _, role := range roles {
 		name := roleSecretName(s.Name, role)
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case apierrors.IsNotFound(err):
-			return false, nil
+			return unboundLaunchers, nil
 		case err != nil:
-			return false, fmt.Errorf("read launcher secret %s: %w", name, err)
+			return "", fmt.Errorf("read launcher secret %s: %w", name, err)
 		case !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != string(pod.UID):
-			return false, nil
+			return unboundLaunchers, nil
 		}
 		recorded, ok := secret.Data[GitHubDefaultKey]
 		if !ok {
-			return false, nil
+			return unboundLaunchers, nil
 		}
 		l.gitHubDefault = string(recorded)
 		if len(secret.Data[LauncherTokenFile]) > 0 {
 			r.cacheLauncherCredential(s, secret)
 		}
 	}
-	return true, nil
+	return "", nil
 }
 
 // launcherCommand is the start command a role's launcher receives for one generation: the shim's
@@ -1007,18 +1085,19 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
-	claudeDir := ""
+	slot := l.slot()
+	claudeDir, stateHome := "", roleStateHome(slot)
 	if l.runsClaude() {
-		claudeDir = claudeConfigDir(l.spec.Role)
+		claudeDir = claudeConfigDir(slot)
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	agentArgv := startArgv(roleStateHome(l.spec.Role), l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
+	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
-		ResumeFile: l.spec.ResumeSessionFile,
+		ResumeFile: l.spec.ResumeSessionFile, GitHubCredential: l.gitHubCredential,
 	}
 	if !l.spec.ResumeByAgent {
 		command.ResumeSession = l.spec.ResumeSession

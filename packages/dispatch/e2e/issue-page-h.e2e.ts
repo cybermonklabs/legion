@@ -1,5 +1,7 @@
+/** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
+ *  writes each control's value through Dispatch and reads it back after a reload */
 import AxeBuilder from "@axe-core/playwright";
-import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
+import { dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
@@ -7,6 +9,7 @@ import {
   referencedByControlName,
 } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   MARGIN_SECTION_ORDER,
   PROPERTY_LABELS,
@@ -19,17 +22,27 @@ import {
   ROLE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
-import { priorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
-import { buildDispatchReference, buildIssuePath } from "../web/src/features/refs/routes";
+import {
+  priorityTriggerName,
+  savingPriorityTriggerName,
+} from "../web/src/features/priorities/IssuePriorityLine";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";
 import {
+  createComment,
+  createIssue,
   createPriority,
+  createProject,
   getIssue,
   getIssueLegion,
+  getMyState,
   patchIssue,
+  putIssueState,
   putProjectDefaultRepository,
 } from "./api";
-import { nextFrames } from "./frames";
+import { listOf } from "./filters";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
   filterRow,
@@ -52,6 +65,7 @@ import {
   LEGION_PROJECT,
   legionBlock,
   legionLine,
+  liveUpdateTakesTheParentLink,
   marginSection,
   marginSectionDisclosure,
   marginSlot,
@@ -73,9 +87,16 @@ import {
   TWENTY_LABELS,
   UNPINNED_COMMENT,
 } from "./issue-page-h";
+import { withIssuePage } from "./issue-page-option";
+import { assigneeTrigger } from "./issue-page-p";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
+import { safariPress } from "./safari-press";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
+import { asUser } from "./users";
 
 /**
  * Details' properties and pins: the rows of the three sections and their controls, the one Add
@@ -85,7 +106,8 @@ import { assertWhole } from "./unclipped";
  */
 
 /** Development's rows, in the order the section is to draw them, as ONE holds them: ONE's spec
- *  holds a task list, so its last row is `PROPERTY_LABELS.tasks`. */
+ *  holds a task list, so its last row is `PROPERTY_LABELS.tasks`. Due date is drawn whether the
+ *  issue has a day or none, directly before Blocked by. */
 const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.status,
   PROPERTY_LABELS.priority,
@@ -93,6 +115,7 @@ const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.labels,
   PROPERTY_LABELS.advances,
   PROPERTY_LABELS.parent,
+  PROPERTY_LABELS.due_date,
   PROPERTY_LABELS.blocked_by,
   PROPERTY_LABELS.blocks,
   PROPERTY_LABELS.repository,
@@ -104,11 +127,15 @@ const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.tasks,
 ];
 
+/** The due date the row of every property gives ONE. */
+const ONE_DUE_DATE = "2026-12-03";
+
 /** The tags `e2e/accessibility.e2e.ts` holds the dashboard to. */
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
-/** The page's words the labels control and the Repository row's text control are named from
- *  inside `NoTooltips` (`labelsControlName`, `repoTextControlName`). */
+/** The page's words the labels control and the Repository and Due date rows' text controls are
+ *  named from inside `NoTooltips` (`labelsControlName`, `repoTextControlName`,
+ *  `dueDateTextControlName`). */
 const CONTROL_NAME_WORDS = { ANSWER_LINES, CONTROL_LABELS };
 
 /** The page's ink, the grey of a link's underline, as the prototype's `.lnk` draws them, and
@@ -521,9 +548,13 @@ test("every property with a value is visible in Details at every width @phone", 
     // the box below is measured with a list that holds an option. ONE names it as its own, and
     // this row reads no other issue's repository.
     await putProjectDefaultRepository(PROJECT, REPOSITORY);
+    // ONE's due date, the one property of ONE the shared seed leaves without a value, so the
+    // Due date row draws a day and Add has nothing of ONE to list.
+    await patchIssue(one, { due_date: ONE_DUE_DATE });
     const desktopProject = test.info().project.name !== "iphone";
     // ONE as Dispatch reads it, which the readings below take who opened it from.
     const oneRead = await getIssue(one);
+    expect(oneRead.due_date, `${one} holds no due date`).toBe(ONE_DUE_DATE);
     const opener = oneRead.created_by?.id;
     expect(opener, `${one} names no one who opened it`).toBeDefined();
 
@@ -664,8 +695,15 @@ test("every property with a value is visible in Details at every width @phone", 
         exact: true,
         name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: CONTROL_NAME_WORDS }),
       });
+      // The row draws the due date as text too: a button whose press opens the date box, named by
+      // the day it shows and what it sets.
+      const dueDate = detailsRow(page, PROPERTY_LABELS.due_date).getByRole("button", {
+        exact: true,
+        name: dueDateTextControlName(one, { dueDate: ONE_DUE_DATE, words: CONTROL_NAME_WORDS }),
+      });
       const values: readonly (readonly [string, Locator])[] = [
         ["the repository", repository],
+        ["the due date", dueDate],
         ["the pull request", pullRequest],
         [
           "the other link",
@@ -727,6 +765,10 @@ test("every property with a value is visible in Details at every width @phone", 
         repository,
         `the Repository row does not draw ${REPOSITORY} at ${width} px`
       ).toHaveText(REPOSITORY);
+      await expect(
+        dueDate,
+        `the Due date row does not draw ${ONE_DUE_DATE} at ${width} px`
+      ).toHaveText(ONE_DUE_DATE);
       // Enter on the text opens the box in its place, with the focus and the repository in it;
       // Escape draws the text again with the focus on it, so the next width starts from the
       // same row.
@@ -810,7 +852,7 @@ test("every property with a value is visible in Details at every width @phone", 
           pullRequest,
         ]);
       }
-      // Each of ONE's eight properties the add control would list has a value.
+      // Each of ONE's nine properties the add control would list has a value.
       await expect(addControl(page), `ONE draws the add control at ${width} px`).toHaveCount(0);
       await closeDetails(page);
     }
@@ -1139,6 +1181,77 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
   });
 });
 
+// Details' history holds no control Add reaches; mutating inside history must not trigger
+// synchronous checkVisibility() layout passes, while mutating a property control outside history
+// still triggers Add's observer.
+test("Add skips checkVisibility when mutations stay inside Details' history @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const history = page.getByTestId("issue-history");
+    await expect(history).toBeVisible();
+    await expect(history.getByText(ANSWER_LINES.loading_history)).toHaveCount(0);
+    await expect(addControl(page)).toBeVisible();
+    await nextFrames(page);
+
+    const result = await page.evaluate(async () => {
+      const historyEl = document.querySelector('[data-testid="issue-history"]');
+      const heading = historyEl?.querySelector("h2");
+      const labelsBtn = document.querySelector<HTMLElement>(
+        'button[aria-label^="Add a label to "]'
+      );
+      if (
+        !(historyEl instanceof HTMLElement) ||
+        !(heading instanceof HTMLElement) ||
+        labelsBtn === null
+      ) {
+        throw new Error("Expected history heading and Labels control in Details");
+      }
+      const orig = Element.prototype.checkVisibility;
+      let calls = 0;
+      Element.prototype.checkVisibility = function checkVisibilitySpy(
+        options?: CheckVisibilityOptions
+      ) {
+        calls += 1;
+        return orig.call(this, options);
+      };
+      const waitTwoFrames = () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+      try {
+        const span = document.createElement("span");
+        heading.append(span);
+        span.setAttribute("aria-label", "hydrated ref");
+        span.setAttribute("class", "italic");
+        await waitTwoFrames();
+        span.remove();
+        await waitTwoFrames();
+        const historyCalls = calls;
+
+        labelsBtn.setAttribute("aria-disabled", "true");
+        await waitTwoFrames();
+        const outsideCalls = calls - historyCalls;
+        labelsBtn.removeAttribute("aria-disabled");
+        await waitTwoFrames();
+        return { historyCalls, outsideCalls };
+      } finally {
+        Element.prototype.checkVisibility = orig;
+      }
+    });
+    expect(result.historyCalls, "history mutation triggered checkVisibility").toBe(0);
+    expect(
+      result.outsideCalls,
+      "outside control mutation did not trigger checkVisibility"
+    ).toBeGreaterThan(0);
+  });
+});
+
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, and a load to read back each write.
 test("each control in Details saves and reads back", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
@@ -1223,32 +1336,53 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       "TWO resolves to no repository, but its Repository row does not read None"
     ).toHaveText(CONTROL_LABELS.none);
     await addControl(page).click();
-    // Add lists Assignee only where the header draws the assignee's control, which the menu
-    // focuses, and only while TWO has no assignee: an issue someone is assigned to has a value for
-    // it, and Add lists no property that has one. The header is read once it is drawn.
+    // Add lists each property TWO has no value for, in `IssueAddMenu`'s order, and Assignee among
+    // them: TWO has no assignee, and the header draws the assignee's control, which Add's Assignee
+    // presses. Both facts are read as a reader and Dispatch give them, never through the lookup
+    // Add makes itself: the control by its role and the name a reader hears (`assigneeTrigger`),
+    // and TWO's assignee as Dispatch reads it. An Add that cannot find the control fails on its
+    // menu, not on a guard of this row. The header is read once its heading is drawn.
     const twoStored = await getIssue(two);
     await expect(
       issuePage(page).getByRole("heading", { level: 1, name: twoStored.title })
     ).toBeVisible();
-    // One read is the header's answer here: the assignee's control waits on no read, so a header
-    // that draws it draws it in the commit that drew the heading awaited above.
-    const assigneeControls = await page
-      .locator(`[aria-label="${assigneeControlName(two)}"]`)
-      .count();
-    const listsAssignee = assigneeControls > 0 && twoStored.assignee === null;
+    const assignee = assigneeTrigger(page, two);
+    await expect(assignee, "the header draws no assignee control for TWO").toBeVisible();
+    expect(twoStored.assignee, "TWO has an assignee, so Add would list none").toBeNull();
     await expect(
       openMenu(page).getByRole("menuitem"),
       "the Add menu lists other than TWO's empty fields, in `IssueAddMenu`'s order"
     ).toHaveText([
       PROPERTY_LABELS.parent,
-      ...(listsAssignee ? [PROPERTY_LABELS.assignee] : []),
+      PROPERTY_LABELS.assignee,
       PROPERTY_LABELS.labels,
       PROPERTY_LABELS.route,
+      PROPERTY_LABELS.due_date,
       PROPERTY_LABELS.blocked_by,
       PROPERTY_LABELS.repository,
       PROPERTY_LABELS.components,
       PROPERTY_LABELS.advances,
     ]);
+    // Add's Assignee closes Details, which covers the header's control on a phone, and two frames
+    // on presses that control, which opens its list. Escape closes the list, picks nothing and
+    // hands the focus back to the control.
+    await openMenu(page)
+      .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.assignee })
+      .click();
+    await expect(
+      listOf(assignee),
+      "Add's Assignee opened no list of the header's assignee control"
+    ).toBeVisible();
+    await expect(
+      assignee,
+      "the header's assignee control does not say its list is open"
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(marginShell(page), "Add's Assignee left Details open").toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(listOf(assignee)).toHaveCount(0);
+    // Reloaded: closing Details would refocus the assignee's trigger, whose search takes Shift+M.
+    await reopen(two);
+    await addControl(page).click();
     await openMenu(page)
       .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.parent })
       .click();
@@ -1481,6 +1615,13 @@ function priorityLine(page: Page): Locator {
  *  of the line, and found there by its name, which no other control of the page carries. */
 function priorityPicker(page: Page): Locator {
   return page.getByRole("listbox", { name: "Priorities options" });
+}
+
+/** The line's picker trigger in `scope` while a write of the line and the reads after it hold it:
+ *  it then says "Saving priorities…" in place of its words, and is named by them, in either place
+ *  the line stands (`savingPriorityTriggerName`). */
+function heldPriorityTrigger(scope: Locator, key: string): Locator {
+  return scope.getByRole("button", { name: savingPriorityTriggerName(key, CONTROL_NAME_WORDS) });
 }
 
 /**
@@ -1717,7 +1858,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       await issue.landed;
       await readHeld(page, issue);
       await expect(
-        trigger,
+        heldPriorityTrigger(advances, one),
         "the picker's trigger lost the focus as its write landed"
       ).toBeFocused();
       await page.keyboard.press("Enter");
@@ -1729,7 +1870,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       );
       await expectPressRefused(
         page,
-        trigger,
+        heldPriorityTrigger(advances, one),
         "after a second Enter between the added priority landing and the new read"
       );
       await issue.releaseReads();
@@ -1782,6 +1923,9 @@ test.describe("the shared controls of Details keep the focus while their write l
     });
   });
 
+  // SLOW(>=2s): it seeds 25 issues, 20 documents and an imported component model, signs in with
+  // the new page on and loads the issue once, then holds the Blocked by save while it is out and
+  // the issue's read after it, waiting out the page's frames at each of three focus readings.
   test("Details' Blocked by Cancel keeps the focus in its row while the save is out, and the save sends one write", async ({
     browser,
   }) => {
@@ -1790,13 +1934,16 @@ test.describe("the shared controls of Details keep the focus while their write l
       const { three, two } = seeded.keys;
       await gotoIssue(page, `/issues/${two}/conversation`);
       await openDetails(page);
+      // The hold goes on before the edit starts: reads pass through it until the write it holds
+      // goes on to Dispatch, and a route installed the moment before the Enter that sends the
+      // write can let that write reach Dispatch unheld.
+      const issue = await holdIssue(page, two, true);
       const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
       const open = row.getByRole("button", { name: blockedByControlName(two, 0) });
       await open.focus();
       await page.keyboard.press("Enter");
       await expect(row.getByLabel(`Issues ${two} waits on`, { exact: true })).toBeFocused();
       await page.keyboard.type(three);
-      const issue = await holdIssue(page, two, true);
       // The box's Enter sends the list, so Save never held the focus as the save went out.
       await page.keyboard.press("Enter");
       await issue.writeOut;
@@ -1824,6 +1971,146 @@ test.describe("the shared controls of Details keep the focus while their write l
   });
 });
 
+// The blocked-by editor's Save and Cancel are held while its save is out, never disabled, so the
+// save keeps the focus in the editor until it lands, and the editor hands that focus back to the
+// row's control as it closes (the two rows above). A focus on the page's body as it lands says
+// only that a control went, not who took it. Here the reader moves to ONE's parent's link while
+// the save is out, and the parent is then cleared in Dispatch: the page reads ONE again through
+// its live feed, the link goes, and the focus falls to the body, where the save landing leaves
+// it, scrolling nothing. An editor that took any focus on the body as it closed for the save's
+// own would move it to the row's Edit. The body is read again two frames later, so a late move
+// fails the row too. `@webkit` for Safari's press, which the `webkit` project lists, as the row
+// below: the editor takes the focus that press walks to for the press's own, and this row shows,
+// in WebKit too, that it takes none a live update left on the body.
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, one load of ONE, and a save held open
+// across a write made in Dispatch, which the page reads through its live feed.
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { one, parent, three, two } = seeded.keys;
+    await gotoIssue(page, `/issues/${one}/conversation`);
+    await openDetails(page);
+    const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
+    await row.getByRole("button", { name: blockedByControlName(one, 1) }).focus();
+    await page.keyboard.press("Enter");
+    const box = row.getByLabel(`Issues ${one} waits on`, { exact: true });
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue(three);
+    await page.keyboard.press("End");
+    await page.keyboard.type(` ${two}`);
+    const issue = await holdIssue(page, one, true);
+    // The box's Enter sends the list, and the focus stays in the box as the save goes out.
+    await page.keyboard.press("Enter");
+    await issue.writeOut;
+
+    // While the save is out the reader moves to the parent's link, and the parent is cleared.
+    await liveUpdateTakesTheParentLink(page, one, parent);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    issue.releaseWrite();
+    await issue.landed;
+    // The save's answer is drawn as it lands: the editor closes, and ONE waits on TWO too.
+    await expect(box, "the save landed and its editor is still open").toHaveCount(0);
+    await expect(row.getByRole("link", { exact: true, name: two })).toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the save landed");
+  });
+});
+
+/** Where Safari's press of `button` puts the focus (`safariPress`): on the closest element above
+ *  the button with a `tabindex`, named `Details` where that is `details` and by its tag where it
+ *  is another, and on the page's `body` where no element above the button has one. */
+async function safariPressFocus(button: Locator, details: Locator): Promise<string> {
+  const detailsBox = await details.elementHandle();
+  return button.evaluate((element, box) => {
+    const walked = element.parentElement?.closest("[tabindex]") ?? null;
+    if (walked === null) return "body";
+    return walked === box ? "Details" : walked.tagName.toLowerCase();
+  }, detailsBox);
+}
+
+// Safari focuses no button a pointer press lands on: the press takes the focus out of the
+// editor's box to the first element above the button that takes a mouse focus, and to the page's
+// body where there is none. At 1440 px Details stands in the margin beside the page's main
+// element, and nothing above the editor takes one, so the press leaves the focus on the body; on
+// a phone Details is a sheet (`role="dialog"`, `tabindex="-1"`), so the press puts the focus on
+// the sheet. Either way the focus is outside the editor as it closes under a press of Cancel, or
+// of Save whose save then lands. Either press is still the reader's own act, and the editor hands
+// the focus back to the row's control as it closes, as it does for a keyboard press, in every
+// engine. Playwright's WebKit on Linux focuses the button pressed, so each press is made as Safari
+// makes it (`safariPress`), and before each press of Cancel or Save the row asserts where the
+// press puts the focus at that width, which `safariPress` checks the focus was on as its click
+// began. `@webkit` for Safari's press, which the `webkit` project lists: the press is the row's
+// own, so the row fails in every engine where the editor hands on only a focus inside it, and at
+// 390 px where it hands on only one inside it or on the body.
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, and at each of two widths a load of TWO
+// and two pressed rounds of the editor, one of them a save written and read back.
+test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Safari makes it, hands the focus back to the row's control at 1440 px and at 390 px @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { one, three, two } = seeded.keys;
+    // Each width's Save adds one issue to the list TWO waits on: THREE at 1440 px, where TWO
+    // waits on none yet, and then ONE after it. Safari's press leaves the focus on the page's
+    // body at 1440 px and puts it on Details' sheet at 390 px (`safariPressFocus`).
+    const rounds = [
+      { added: three, typed: three, waitsOn: 0, walksTo: "body", width: 1440 },
+      { added: one, typed: ` ${one}`, waitsOn: 1, walksTo: "Details", width: 390 },
+    ];
+    for (const { added, typed, waitsOn, walksTo, width } of rounds) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, `/issues/${two}/conversation`);
+      // Below 768 px this opens Details as the phone's sheet.
+      await openDetails(page);
+      const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
+      const box = row.getByLabel(`Issues ${two} waits on`, { exact: true });
+      const control = row.getByRole("button", { name: blockedByControlName(two, waitsOn) });
+
+      // Cancel, pressed with the pointer.
+      await safariPress(control);
+      await expect(box).toBeFocused();
+      const cancel = row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel });
+      expect(
+        await safariPressFocus(cancel, marginShell(page)),
+        `at ${width} px Safari's press of Cancel puts the focus elsewhere than the row reads it`
+      ).toBe(walksTo);
+      await safariPress(cancel);
+      await expect(
+        box,
+        `at ${width} px Cancel was pressed and the editor is still open`
+      ).toHaveCount(0);
+      await expect(
+        control,
+        `at ${width} px a pointer press of Cancel closed the editor and the focus did not go back to the row's control`
+      ).toBeFocused();
+
+      // Save, pressed with the pointer, whose save lands: TWO then waits on one issue more, and
+      // the row's control is named for that many.
+      await safariPress(control);
+      await expect(box).toBeFocused();
+      await page.keyboard.press("End");
+      await page.keyboard.type(typed);
+      const save = row.getByRole("button", { exact: true, name: CONTROL_LABELS.save_blocked_by });
+      expect(
+        await safariPressFocus(save, marginShell(page)),
+        `at ${width} px Safari's press of Save puts the focus elsewhere than the row reads it`
+      ).toBe(walksTo);
+      await safariPress(save);
+      await expect(box, `at ${width} px the save landed and its editor is still open`).toHaveCount(
+        0
+      );
+      await expect(row.getByRole("link", { exact: true, name: added })).toBeVisible();
+      await expect(
+        row.getByRole("button", { name: blockedByControlName(two, waitsOn + 1) }),
+        `at ${width} px a pointer press of Save closed the editor as its save landed and the focus did not go back to the row's control`
+      ).toBeFocused();
+    }
+  });
+});
+
 // Details draws the priority's line in one of two places: beside Add while the issue advances
 // none, and in the Advances row once it advances one. The first priority added and the last one
 // removed move the line from one place to the other, and a focus the line still holds when it
@@ -1847,11 +2134,14 @@ test("Details' Add a priority on an issue that advances none keeps the focus in 
     await togglePriority(page, addPriority, PRIORITY_TITLE, true);
     await issue.landed;
     await readHeld(page, issue);
-    await expect(addPriority, "the add control lost the focus as its write landed").toBeFocused();
+    await expect(
+      heldPriorityTrigger(priorityLine(page), three),
+      "the add control lost the focus as its write landed"
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await expectPressRefused(
       page,
-      addPriority,
+      heldPriorityTrigger(priorityLine(page), three),
       "after a second Enter between the added priority landing and the new read"
     );
     await issue.releaseReads();
@@ -1888,11 +2178,14 @@ test("Details' priority picker's removal of an issue's last priority keeps the f
     await togglePriority(page, trigger, PRIORITY_TITLE, false);
     await issue.landed;
     await readHeld(page, issue);
-    await expect(trigger, "the picker's trigger lost the focus as its write landed").toBeFocused();
+    await expect(
+      heldPriorityTrigger(priorityLine(page), one),
+      "the picker's trigger lost the focus as its write landed"
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await expectPressRefused(
       page,
-      trigger,
+      heldPriorityTrigger(priorityLine(page), one),
       "after a second Enter between the removal landing and the new read"
     );
     await issue.releaseReads();
@@ -2311,6 +2604,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
   await phase(browser, seedLegionBlock, async (page, seeded) => {
     const { one } = seeded.keys;
     const live = await routeLiveLegion(page);
+    /** The round trip over the page's routed sockets that ends each absence window, routed before
+     *  the page opens, as `live` is. */
+    const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
@@ -2319,12 +2615,27 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     });
     const traffic = watchRequests(page);
     const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
+    /** An absence window (`spendPageClock`), and then the socket round trip, which comes back only
+     *  once every frame the page sent before the round-trip socket opened has reached `live`
+     *  (`routeSocketRoundTrips`). */
+    const spendAbsenceWindow = async (): Promise<void> => {
+      await spendPageClock(
+        page,
+        2_000,
+        () => traffic.settled(),
+        true,
+        "a read the page sent in the window never ended"
+      );
+      await socketRoundTrip();
+    };
+    await page.clock.install();
     await gotoIssue(page, `/issues/${one}/spec`);
     await expect
       .poll(() => traffic.settled(), { message: "the load's reads never ended" })
       .toBe(true);
-    // An absence window: the claim is that nothing subscribes in it, so it is spent, not polled.
-    await page.waitForTimeout(2_000);
+    // An absence window: the claim is that nothing subscribes in it, so it is spent on the page's
+    // clock, not polled for a subscription.
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state").toBe(0);
     expect(legionReads, "Details shut read the issue's Legion state").toEqual([]);
 
@@ -2350,8 +2661,161 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
       })
       .toBe(1);
     // An absence window after the close: nothing may subscribe again while Details stays shut.
-    await page.waitForTimeout(2_000);
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state again").toBe(1);
     expect(legionReads).toEqual([]);
   });
+});
+
+// WebKit: "A focused control taken away, itself or with a parent" in e2e/README.md (Firefox fires no `focusout` either, so the row runs in WebKit alone); see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): Seeds 21 pins and waits for another device's unpin to replace the focused row with the held-back pin; see the module doc of `components/focus-place.ts`.
+test("an Unpin in Details' Pinned that another device takes away, with no press of the reader's, gives the focus to no other pin's Unpin @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "PINS", name: "Pins" });
+      const issue = await createIssue({ project: "PINS", title: "Twenty-one pins" });
+      const markers: string[] = [];
+      for (let n = 1; n <= 21; n += 1) {
+        const made = await createComment(issue.key, { body: `Pinned comment ${n}.` });
+        markers.push(`pinned_items:comment:${made.id}`);
+      }
+      const state = (await getMyState("alice"))[issue.key];
+      await putIssueState(
+        issue.key,
+        { dismissed: [...(state?.dismissed ?? []), ...markers], seq: (state?.seq ?? 0) + 1 },
+        { login: "alice" }
+      );
+      return { key: issue.key, markers };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}`);
+      await openDetails(page);
+      const pins = pinsList(page);
+      const rows = pins.locator("li[data-pin]");
+      await expect(rows).toHaveCount(20);
+      const drawn = await rows.evaluateAll((items) =>
+        items.map((item) => item.getAttribute("data-pin") ?? "")
+      );
+      const held = seeded.markers
+        .map((marker) => marker.slice("pinned_items:".length))
+        .filter((pin) => !drawn.includes(pin));
+      expect(held, "the first page did not hold back exactly one pin").toHaveLength(1);
+      const reader = drawn[1] ?? "";
+      const next = held[0] ?? "";
+      const readerRow = pins.locator(`li[data-pin="${reader}"]`);
+      const unpin = readerRow.getByRole("button", { exact: true, name: CONTROL_LABELS.unpin });
+      await unpin.focus();
+      await expect(unpin).toBeFocused();
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      const now = (await getMyState("alice"))[seeded.key];
+      await putIssueState(
+        seeded.key,
+        {
+          dismissed: (now?.dismissed ?? []).filter((marker) => marker !== `pinned_items:${reader}`),
+          seq: (now?.seq ?? 0) + 1,
+        },
+        { login: "alice" }
+      );
+      await expect(readerRow).toHaveCount(0);
+      await expect(pins.locator(`li[data-pin="${next}"]`)).toHaveCount(1);
+      await expectStillOnBody(
+        page,
+        offsets,
+        before,
+        "another device unpinned the pin whose Unpin held the focus"
+      );
+    }
+  );
+});
+
+// @webkit: Exercises "Delayed margin disclosures" in README.md's Playwright configuration.
+// Holds Details' comments through a Close and a Tab, then reads the closed drawer and focus;
+// see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): seeds an anchored comment, holds its read through a reader act, then waits for the load to settle.
+test("a marked card that reaches Details after the reader's first act leaves Details closed and preserves the focus @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({
+    project: "CORE",
+    spec: ":::requirement{#r1}\nThe list merges routes by last activity.\n:::\n",
+    title: "A card that lands late",
+  });
+  const comment = await createComment(key, {
+    anchor: { artifact: "spec", quote: "merges routes by last activity" },
+    body: "A card beside the spec's words.",
+  });
+  const alice = await asUser(browser, "alice");
+  const released = Promise.withResolvers<void>();
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const traffic = watchApiRequests(page);
+    const commentsRead = `/api/v1/issues/${key}/comments`;
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === commentsRead,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await released.promise;
+        }
+        await route.continue();
+      }
+    );
+    await gotoIssue(page, `${presetPath(key, "spec")}?mark=${comment.id}`);
+    await expect.poll(() => held, { message: "the comments read was not held" }).toBeGreaterThan(0);
+    await expect(marginShell(page)).toHaveAttribute("aria-label", CONTROL_LABELS.details);
+    await nextFrames(page);
+    const initiallyOpen = await settledValue("Details while its comments read is held", () =>
+      marginShell(page).isVisible()
+    );
+    if (initiallyOpen) await closeDetails(page);
+    await expect(marginShell(page), "the reader left Details open").toBeHidden();
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Tab");
+    const placed = page.getByRole("link", { exact: true, name: "Dispatch" });
+    await expect(placed, "Tab did not reach the rail's Dispatch link").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    const answered = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === commentsRead && response.request().method() === "GET"
+    );
+    released.resolve();
+    const response = await answered;
+    expect(response.ok(), `the comments read answered ${response.status()}`).toBe(true);
+    const comments: unknown = await response.json();
+    if (Array.isArray(comments)) {
+      expect(comments).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: comment.id })])
+      );
+    } else {
+      expect(comments).toEqual(
+        expect.objectContaining({
+          threads: expect.arrayContaining([
+            expect.objectContaining({ comment: expect.objectContaining({ id: comment.id }) }),
+          ]),
+        })
+      );
+    }
+    await expectLoadSettled(traffic);
+    await nextFrames(page);
+    await expect(placed, "the late card took the reader's focus").toBeFocused();
+    await expect(marginShell(page), "the late card reopened Details").toBeHidden();
+    await nextFrames(page);
+    await expect(placed, "the late card took the focus a frame later").toBeFocused();
+    expect(await offsets(), "the late card scrolled the page").toEqual(before);
+  } finally {
+    released.resolve();
+    await alice.close();
+  }
 });

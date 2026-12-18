@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // actingSession is the session an agent names when it acts for its person, and actingTokenName
@@ -139,9 +141,11 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	requirePersonActor(t, "the review's", review.Actor, "alice")
 	requireActingToken(t, "the review's", review.Actor.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 
+	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
+	// past the run on that clock, and no gap between it and the test process's can make it passed.
 	snoozed := agentRequest(t, handler, http.MethodPut,
 		"/api/v1/me/asks/"+named+"/snooze?session="+actingSession,
-		map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, token.Token)
+		map[string]any{"snoozed_until": databaseNow(t, database.Pool).Add(pastTheRun).UTC().Format(time.RFC3339)}, token.Token)
 	if snoozed.Code != http.StatusOK {
 		t.Fatalf("snooze with a personal token: status=%d body=%s", snoozed.Code, snoozed.Body.String())
 	}
@@ -338,6 +342,10 @@ func TestABodyActorNamingAnotherSessionThanTheCredentialProvedIsRefused(t *testi
 	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != "ACTOR_SESSION_MISMATCH" {
 		t.Fatalf("answer naming another session: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
 	}
+	refusal := decodeBody[refusalAnswer](t, refused)
+	if !strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, brokerTestSession) {
+		t.Fatalf("refusal = %+v, want a pointer to whoami without naming %s", refusal, brokerTestSession)
+	}
 
 	agreed := openAskAs(t, rig.handler, key, "session-asking", "The same session?")
 	answered := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+agreed+"/answer", token, map[string]any{
@@ -401,7 +409,7 @@ func TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem(t *t
 	if mine.Code != http.StatusOK {
 		t.Fatalf("read my answers: status=%d body=%s", mine.Code, mine.Body.String())
 	}
-	rows := decodeBody[model.MyAnswersResponse](t, mine).Rows
+	rows := decodeBody[displaymodel.MyAnswersResponse](t, mine).Rows
 	if len(rows) != 2 || rows[0].Answer == nil || rows[1].Answer == nil {
 		t.Fatalf("my answers = %+v, want both answers", rows)
 	}
@@ -459,7 +467,7 @@ func TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccep
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
 
@@ -533,7 +541,7 @@ func TestACommentUnderAPersonalTokenIsStillTheSessionsOwnWrite(t *testing.T) {
 // Dispatch relays names the token's owner as the approver, which the broker takes on Dispatch's
 // word (credential_requests.go).
 func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		session string
@@ -548,9 +556,10 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			broker := newFakeBrokerRig(t)
-			handler := newCredentialTestHandler(t, broker.server.URL)
+			logged, logger := serverLog()
+			handler, _, _ := newTestServer(t, testServerOptions{agentSecretsURL: broker.server.URL, logger: logger})
 			token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
-			logged := captureLog(t)
+			before := len(accessLines(t, logged))
 
 			target := "/api/v1/credential-requests/rec1/approve"
 			if test.session != "" {
@@ -563,7 +572,7 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 			if want := `{"approver":"alice","code":"123456"}`; broker.lastBody != want {
 				t.Fatalf("the approve sent the secrets broker %s, want %s: the token's owner is the approver", broker.lastBody, want)
 			}
-			lines := accessLines(t, logged)
+			lines := accessLines(t, logged)[before:]
 			if len(lines) != 1 {
 				t.Fatalf("the approve wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 			}
@@ -587,18 +596,19 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	t.Parallel()
 	for _, credential := range []struct {
-		name string
+		name    string
+		approve bool
 		// holding readies the credential on rig and answers what sending an ask's answer under it
 		// answers: the ask's id and the answer's body.
 		holding func(t *testing.T, rig *brokerTokenRig) func(askID string, body map[string]any) *httptest.ResponseRecorder
 	}{
-		{"a personal token narrowed to person", func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+		{"a personal token narrowed to person", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
 			narrow := mintPersonalToken(t, rig.handler, brokerTestPerson, "planner", []string{model.ScopePerson})
 			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
 				return answerAsToken(t, rig.handler, askID, narrow.Token, actingSession, body)
 			}
 		}},
-		{"a broker-issued token acting for its person", func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+		{"a broker-issued token acting for its person", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
 			caller := newBrokerCaller(t)
 			const token = "a-dev-box-token-that-would-answer-an-approval"
 			rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
@@ -607,10 +617,28 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 				return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", token, body))
 			}
 		}},
-		{"a broker-issued token acting for its person, on /api/v2", func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+		{"a broker-issued token acting for its person, on /api/v2", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
 			caller := newBrokerCaller(t)
 			const token = "a-dev-box-token-that-would-answer-an-approval-on-v2"
 			rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
+				body["state"], body["expected_edited_at"] = "answered", nil
+				return rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/asks/"+askID+"/state", token, body))
+			}
+		}},
+		{"a confirmed box sign-in, on /api/v1", true, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+			caller := newBrokerCaller(t)
+			const token = "confirmed-box-answer-v1"
+			rig.broker.Says(token, signInApproveAnswer(caller.jkt))
+			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
+				body["expected_edited_at"] = nil
+				return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", token, body))
+			}
+		}},
+		{"a confirmed box sign-in, on /api/v2", true, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+			caller := newBrokerCaller(t)
+			const token = "confirmed-box-answer-v2"
+			rig.broker.Says(token, signInApproveAnswer(caller.jkt))
 			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
 				body["state"], body["expected_edited_at"] = "answered", nil
 				return rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/asks/"+askID+"/state", token, body))
@@ -634,6 +662,15 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 			}](t, requested).Ask.ID
 
 			refused := answer(approvalAsk, map[string]any{"selected": []string{docs.ApprovalOptionApprove}})
+			if credential.approve {
+				if refused.Code != http.StatusOK {
+					t.Fatalf("answer an approval ask with the confirmed box sign-in: status=%d body=%s, want 200", refused.Code, refused.Body.String())
+				}
+				if got := storedAskAnswer(t, rig.database, approvalAsk); !slices.Equal(got.Selected, []string{docs.ApprovalOptionApprove}) {
+					t.Fatalf("stored approval ask answer = %+v, want the approve option", got)
+				}
+				return
+			}
 			if refused.Code != http.StatusForbidden {
 				t.Fatalf("answer an approval ask without approve: status=%d body=%s, want 403", refused.Code, refused.Body.String())
 			}

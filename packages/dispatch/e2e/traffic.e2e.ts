@@ -1,4 +1,5 @@
-/** `watchApiRequests` (e2e/traffic.ts) counts a request in flight until the frame that sent it
+/** @stack real
+ *  `watchApiRequests` (e2e/traffic.ts) counts a request in flight until the frame that sent it
  *  commits a new document. Chromium reports no end to a write its document let finish as it went
  *  (`keepalive`) once that document is gone, so a load after such a write never went quiet under
  *  the rule that waited for `requestfinished` or `requestfailed` alone (CI run 45987603643,

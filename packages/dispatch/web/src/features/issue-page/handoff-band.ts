@@ -17,22 +17,16 @@ import { HandoffBodyLoader } from "./handoff-body-loader";
  * at once.
  */
 class HandoffBand {
-  /** The handoff whose place each element watched is. */
   readonly #watched = new Map<Element, string>();
-  /** The places watched that stand in the band. */
   readonly #near = new Set<Element>();
   #observer: IntersectionObserver | undefined;
   #root: Element | null = null;
   #scrolls: AbortController | undefined;
-  /** Whether the observer has reported since it began to watch. */
   #reported = false;
-  /** Whether the band is to be told at the end of the task. */
   #telling = false;
   #loader: HandoffBodyLoader | undefined;
-  /** The history's landing, with the handoff it names, once it has landed. */
   #landing: { readonly first: string | undefined } | undefined;
 
-  /** Watches `element`, the place of handoff `id`'s open fields, until the answer is called. */
   readonly watch = (id: string, element: Element): (() => void) => {
     this.#watched.set(element, id);
     this.#observer?.observe(element);
@@ -43,8 +37,6 @@ class HandoffBand {
     };
   };
 
-  /** Watches the band in the view of `root`, the box Details scrolls in, or of the document's
-   *  window where the history scrolls in no box of its own, until `stop`. */
   observeIn(root: Element | null): void {
     if (this.#observer !== undefined && root === this.#root) return;
     this.stop();
@@ -87,37 +79,60 @@ class HandoffBand {
     this.#reported = false;
   }
 
-  /** Tells `loader`, the loader of the period Details is open, the band and the landing from
-   *  now on; `undefined` while Details is shut. */
   use(loader: HandoffBodyLoader | undefined): void {
     this.#loader = loader;
     this.#tell();
     if (this.#landing !== undefined) loader?.landed(this.#landing.first);
   }
 
-  /** The history has landed, on the handoff `first` where its address names one. */
   landed(first?: string): void {
     if (this.#landing !== undefined) return;
     this.#landing = { first };
     this.#loader?.landed(first);
   }
 
-  /** Tells the loader the band at the end of this task, in the order drawn. */
+  /** Filters this re-request by one screen of current layout, without changing the observer's
+   *  band or telling the loader. A stalled render can leave the observer's report behind the
+   *  layout. This height-based filter is not `NEAR_BAND`'s percentage geometry: an excluded id
+   *  stays in the band for a later request. Unmeasurable and edge-touching entries stay
+   *  eligible. */
+  eligibleLeft(ids: readonly string[]): readonly string[] {
+    const view =
+      this.#root === null
+        ? { bottom: window.innerHeight, top: 0 }
+        : this.#root.getBoundingClientRect();
+    const screen = view.bottom - view.top;
+    if (screen <= 0) return ids;
+    const bandTop = view.top - screen;
+    const bandBottom = view.bottom + screen;
+    const eligible = new Set(ids);
+    for (const element of this.#near) {
+      const id = this.#watched.get(element);
+      if (id === undefined || !eligible.has(id)) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.height === 0 && rect.width === 0) continue;
+      if (rect.top > bandBottom || rect.bottom < bandTop) eligible.delete(id);
+    }
+    return [...eligible];
+  }
+
+  #orderedBand(): string[] {
+    const near = [...this.#near].sort((one, other) =>
+      one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+    );
+    return near.flatMap((element) => this.#watched.get(element) ?? []);
+  }
+
   #tell(): void {
     if (!this.#reported || this.#telling) return;
     this.#telling = true;
     queueMicrotask(() => {
       this.#telling = false;
-      const near = [...this.#near].sort((one, other) =>
-        one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
-      );
-      this.#loader?.band(near.flatMap((element) => this.#watched.get(element) ?? []));
+      this.#loader?.band(this.#orderedBand());
     });
   }
 }
 
-/** What a handoff of the history reads of its body's read: the loader of the period Details is
- *  open, the last one's while it is shut, and the band its place is watched in. */
 export interface HandoffBodyReads {
   readonly loader: HandoffBodyLoader | undefined;
   readonly watch: HandoffBand["watch"];
@@ -145,7 +160,7 @@ export function useHandoffBodies(
   const [loader, setLoader] = useState<HandoffBodyLoader | undefined>(undefined);
   useEffect(() => {
     if (!open) return;
-    const made = new HandoffBodyLoader(issueKey, client);
+    const made = new HandoffBodyLoader(issueKey, client, (ids) => band.eligibleLeft(ids));
     setLoader(made);
     band.use(made);
     return () => {

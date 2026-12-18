@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -131,7 +132,7 @@ type offerFixture struct {
 	database     *store.Store
 	deps         Deps
 	host         string   // the issue of the asking project the question is asked on
-	hostArtifact string   // that issue's primary document, where a decision block is added
+	hostArtifact string   // that issue's primary document, where an ask block is added
 	owner        string   // the issue of the other project holding the answered questions
 	offered      []string // those questions, the nearest the check's text first
 }
@@ -145,7 +146,11 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t)})
+	// The held clock holds the check's relative bounds, which never fire on it. Its meaning
+	// deadline is a moment counted from the check's start on the held clock's Now, which reads the
+	// wall clock, so meaningVerdictBound sets it at the shared wait's give-up rather than at
+	// production's three seconds, which a loaded runner can spend before the check arms it.
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t), clock: clocktest.Held()})
 	_, _, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, asking)
 	createSuggestionProject(t, handler, other)
 	owner := createSearchIssue(t, handler, other, "Backlog runbook", "What to do when the backlog grows.")
@@ -242,7 +247,7 @@ func TestSuggestionOffersOfAnAskOnAProjectDocumentAreRecorded(t *testing.T) {
 		askID, document, fixture.offered[0], rows[0])
 }
 
-// A new decision block offers the answered question of the other project and records no row of
+// A new ask block offers the answered question of the other project and records no row of
 // it: the table keys a row of the role by the ask it was offered on, and such a check holds the
 // document block's own id and no ask id (persistSuggestions).
 func TestSuggestionOffersOfANewDecisionBlockReachNoRow(t *testing.T) {
@@ -256,7 +261,7 @@ func TestSuggestionOffersOfANewDecisionBlockReachNoRow(t *testing.T) {
 		t.Fatalf("decision_block_checks = %+v (present %t), want one with its suggestions", checks, present)
 	}
 	if ids := crossProjectItemIDs(checks[0].Suggestions.OtherProjects); !slices.Equal(ids, fixture.offered) {
-		t.Fatalf("the decision block offered %v, want %v: the case measures a check that had an offer to record",
+		t.Fatalf("the ask block offered %v, want %v: the case measures a check that had an offer to record",
 			ids, fixture.offered)
 	}
 
@@ -268,7 +273,7 @@ func TestSuggestionOffersOfANewDecisionBlockReachNoRow(t *testing.T) {
 	if len(blocks) != 0 {
 		t.Fatalf("write_suggestions holds %v of the role with no ask, want the block's offer recorded nowhere", blocks)
 	}
-	t.Logf("measured: the decision block offered %s and left write_suggestions at %d row(s) of the role other_project, "+
+	t.Logf("measured: the ask block offered %s and left write_suggestions at %d row(s) of the role other_project, "+
 		"each of them an ask create's", fixture.offered[0], len(after))
 }
 
@@ -300,7 +305,9 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XSWEEP", "XSWEEPO", 1)
 	srv := directServer(fixture.deps)
-	from := time.Now().Add(-time.Minute)
+	// The report's window is read off the clock that stamps the offer row, the database's: from
+	// before the ask that offers it to after the sweep.
+	from := databaseNow(t, fixture.database.Pool)
 
 	_, askID := askTheQuestion(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
 	recorded := readOfferRows(t, fixture.database, "source_ask_id = $1 and role = 'other_project'", askID)
@@ -316,7 +323,7 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 		t.Fatalf("after the sweep the row is %v, want it swept, still ignored and with no detail", swept)
 	}
 
-	to := time.Now().Add(time.Minute)
+	to := databaseNow(t, fixture.database.Pool)
 	stamp := func(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
 	report, body := getRelatedChecks(t, fixture.handler, url.Values{
 		"project": {"XSWEEP"}, "from": {stamp(from)}, "to": {stamp(to)},
@@ -341,7 +348,7 @@ func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing
 		t.Fatalf("recorded %v, want the one offered question", recorded)
 	}
 	// The citation must postdate the row, by the clock that stamps both: the database's.
-	testwait.UntilPolling(t, 5*time.Millisecond, fmt.Sprintf("the database's clock to pass the offer row's created_at %s (its clock)", recorded[0].CreatedAt), func() (time.Time, bool) {
+	testwait.Until(t, fmt.Sprintf("the database's clock to pass the offer row's created_at %s (its clock)", recorded[0].CreatedAt), func() (time.Time, bool) {
 		var now time.Time
 		if err := fixture.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
 			t.Fatalf("read the database's clock: %v", err)

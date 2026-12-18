@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The review event decides the round, and the reviewer's handoff records its findings
@@ -53,7 +54,7 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			review := func() {
 				t.Helper()
-				if _, err := intake.ApplyFact(ctx, pool, "github", "review", intake.PullRequestReview{
+				if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "github", "review", intake.PullRequestReview{
 					Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp, Body: roundReviewBody(t, pool, "ses-reviewer", "the review", headOne),
 					SubmittedAt: reviewTestedAt}, engine); err != nil {
 					t.Fatalf("apply the review: %v", err)
@@ -61,7 +62,7 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 			}
 			complete := func() {
 				t.Helper()
-				result, err := intake.ApplyFact(ctx, pool, "api", "reviewer-handoff", intake.HandoffComplete{Generation: 1,
+				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "reviewer-handoff", intake.HandoffComplete{Generation: 1,
 					Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}, engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("the reviewer's completion = %+v, %v; want it recorded", result.Refusal, err)
@@ -169,9 +170,9 @@ func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) 
 		t.Fatalf("after the approval of a behind head the issue is in %s, want reviewing: GitHub would not merge the head", got)
 	}
 	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "approved head "+headOne+" on pull request #42") ||
-		!strings.Contains(told[0].Reason, "GitHub reports that head behind") || told[0].Topic != "" {
-		t.Fatalf("review-stuck notices %+v, want one naming the pull request, the head and behind, with no role topic", told)
+	if len(told) != 1 || !strings.Contains(told[0].Reason, headOne) || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
+		!strings.Contains(told[0].Reason, string(record.MergeStateBehind)) || told[0].Topic != "" {
+		t.Fatalf("review-stuck notices %+v, want one naming the head, the pull request and behind, with no role topic", told)
 	}
 
 	if result := apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
@@ -223,9 +224,9 @@ func TestAnApprovalOnADraftHeadGitHubLaterReportsCleanMovesOnAndTellsOnce(t *tes
 		t.Fatalf("after GitHub reported the head a draft the issue is in %s, want reviewing: GitHub would not merge the head", got)
 	}
 	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "approved head "+headOne+" on pull request #42") ||
-		!strings.Contains(told[0].Reason, "GitHub reports that head draft") {
-		t.Fatalf("review-stuck notices %+v, want one naming the pull request, the head and draft", told)
+	if len(told) != 1 || !strings.Contains(told[0].Reason, headOne) || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
+		!strings.Contains(told[0].Reason, string(record.MergeStateDraft)) {
+		t.Fatalf("review-stuck notices %+v, want one naming the head, the pull request and draft", told)
 	}
 	stuck := []record.RoleMessage{{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer),
 		Body: "The round you approved is stuck: " + told[0].Reason + "."}}
@@ -478,6 +479,10 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 			Snapshot: "settled", CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1}}, Failing: []string{}, Cancelled: []string{}}, want: true},
 		{name: "a review", fact: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "commented", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "a note"}, want: true},
+		{name: "GitHub marks the task's own pull request draft", fact: intake.PullRequestDraft{Repo: "sjawhar/legion", Number: 42,
+			HeadSHA: headOne, Draft: true}, want: true},
+		{name: "GitHub marks a pull request ready", fact: intake.PullRequestDraft{Repo: "sjawhar/legion", Number: 42,
+			HeadSHA: headOne}, want: true},
 		{name: "a push to the base", fact: intake.BasePush{Repo: "sjawhar/legion", Branch: "main", After: "base-2"}, want: true},
 		{name: "a reopen", fact: intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
 			HeadSHA: headOne, Reopened: true, UpdatedAt: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)}, want: true},
@@ -502,9 +507,13 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 			var asked []string
 			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3,
 				Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
-				Clock:               func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
-				ReadMergeState:      func(issue string) { asked = append(asked, issue) },
-				ReadBaseMergeStates: func(_, _ string, issues []string) { asked = append(asked, issues...) }}, nil)
+				Clock:          func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
+				ReadMergeState: func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) },
+				ReadBaseMergeStates: func(_, _ string, reads []BaseRead) {
+					for _, read := range reads {
+						asked = append(asked, prName(read.Repo, read.Number))
+					}
+				}}, nil)
 
 			applyFacts(t, pool, engine)("fact", tc.fact)
 			if got := len(asked) > 0; got != tc.want {
@@ -522,8 +531,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 // classify.ChecksConcludedOnHead), which is what that run says.
 func seedMergeStateRound(t *testing.T, pool *pgxpool.Pool, state record.MergeState) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, reviewRoot(), phase.Reviewing)
 	pr := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{},
 		CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}},
@@ -718,8 +726,7 @@ func TestAnApprovalEndsTheRoundWhateverCISays(t *testing.T) {
 // names none failing: the round reads none of it either way (dispatch://INFRA-714/spec R1).
 func seedReviewUndecided(t *testing.T, pool *pgxpool.Pool, head string) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, reviewRoot(), phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: head, CheckedHead: head, Failing: []string{},
 		CheckRuns: []record.AttemptRun{{Name: "lint", ID: 1}}})
@@ -743,8 +750,22 @@ func seedReviewOf(t *testing.T, pool *pgxpool.Pool, head, verdict string) {
 // them, and in a red one each failed.
 func seedReviewReporting(t *testing.T, pool *pgxpool.Pool, head, verdict string, checks ...string) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, reviewRoot(), phase.Reviewing)
+	seedReviewHead(t, pool, head, verdict, checks...)
+}
+
+// reviewRoot is the record these review tests seed, a root at generation 1 whose
+// Dispatch status is needs_review.
+func reviewRoot() record.Issue {
+	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}
+}
+
+// seedReviewHead is what seedReviewReporting seeds beside the issue: its pull request's head at
+// head with the settlement verdict names on it, reporting the checks named, and its reviewer's
+// round not yet completed. A test whose run has plan rows of its own seeds the issue on them first.
+func seedReviewHead(t *testing.T, pool *pgxpool.Pool, head, verdict string, checks ...string) {
+	t.Helper()
 	pr := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: head}
 	if verdict != "" {
@@ -927,7 +948,7 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 					fact = intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 						Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
 				}
-				result, err := intake.ApplyFact(ctx, pool, "test", fmt.Sprintf("%d-%s", i, step), fact, engine)
+				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("%d-%s", i, step), fact, engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("%s = %+v, %v", step, result.Refusal, err)
 				}
@@ -960,7 +981,7 @@ func TestACommentLeavesTheRoundsRequestForChanges(t *testing.T) {
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "commented", CommitID: headOne, Body: "one more thought"},
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 	} {
-		if result, err := intake.ApplyFact(ctx, pool, "test", fmt.Sprintf("step-%d", i), fact, engine); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("step-%d", i), fact, engine); err != nil || result.Refusal != nil {
 			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
 		}
 	}
@@ -990,13 +1011,13 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	for i, fact := range []intake.Fact{
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2},
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2},
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2},
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2},
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("round 2", headOne)},
 	} {
-		if result, err := intake.ApplyFact(ctx, pool, "test", fmt.Sprintf("step-%d", i), fact, engine); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("step-%d", i), fact, engine); err != nil || result.Refusal != nil {
 			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
 		}
 		switch got := issuePhase(t, pool); {
@@ -1024,7 +1045,7 @@ func TestAReviewOutsideReviewingRecordsNoRound(t *testing.T) {
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("", headOne)},
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 	} {
-		if result, err := intake.ApplyFact(ctx, pool, "test", fmt.Sprintf("step-%d", i), fact, engine); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("step-%d", i), fact, engine); err != nil || result.Refusal != nil {
 			t.Fatalf("step %d = %+v, %v", i, result.Refusal, err)
 		}
 	}
@@ -1032,7 +1053,7 @@ func TestAReviewOutsideReviewingRecordsNoRound(t *testing.T) {
 		t.Fatalf("the issue is in %s, want accepting", got)
 	}
 	before := implementerRounds(t, pool)
-	if _, err := intake.ApplyFact(ctx, pool, "test", "late", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12,
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", "late", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12,
 		State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("too late", headOne)}, engine); err != nil {
 		t.Fatalf("apply the late review: %v", err)
 	}
@@ -1076,7 +1097,7 @@ func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
 						t.Fatalf("before the review the issue is in %s, want held", got)
 					}
 				}
-				result, err := intake.ApplyFact(ctx, pool, "test", fmt.Sprintf("held-%d", i), fact, engine)
+				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("held-%d", i), fact, engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
 				}
@@ -1105,7 +1126,7 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: reviewBody("redelivered", headOne)},
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 	} {
-		result, err := intake.ApplyFact(ctx, pool, "test", fmt.Sprintf("reopen-%d", i), fact, engine)
+		result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("reopen-%d", i), fact, engine)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
 		}
@@ -1140,7 +1161,7 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: reviewBody("the review", headOne)},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 			} {
-				result, err := intake.ApplyFact(ctx, pool, "test", fmt.Sprintf("early-%d", i), fact, engine)
+				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "test", fmt.Sprintf("early-%d", i), fact, engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
 				}
@@ -1215,9 +1236,9 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
 			pool := migratedPool(t)
-			role := phase.RoleFor(tc.from)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-				Phase: tc.from, Generation: 1, Status: tc.status, Rank: "U"})
+			role := recordtest.LineRole(tc.from)
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+				Phase: tc.from, Generation: 1, Status: tc.status, Rank: "U"}, tc.from)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -1677,39 +1698,72 @@ func reviewStuckNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 	return notices
 }
 
-// reviewClaim is LEGION-208's reviewer claim as the daemon names it, the token claim.NewToken
-// spells for the issue's project, key and role (the workflow's reviewerToken): the claim the
+// reviewClaim is LEGION-208's reviewer claim as the daemon names it here, the reviewer role's own
+// token claim.NewToken spells for the issue's project, key and role: the claim of the worker on the
+// reviewer's step where no plan row names another (the workflow's reviewersClaim), the claim the
 // fixtures record the reviewer's session on, and the claim each of the reviewer's completions
 // carries, as the claim a reviewer's agent completes under does.
 const reviewClaim claim.Token = "legion-legion-legion-208-reviewer"
 
 // seedRoundOneRows seeds LEGION-208's implementer and reviewer rows as a first review round holds
-// them. The implementer's row names the claim its completion carried. The reviewer's row holds the
-// entry the round's start raised, with its task, raised before any review of the round
-// (record.PhaseRow.Entry, EntryTask and EntryRaisedAt), as every round's row does: only a review
-// submitted after that entry moves the commit the reviewer read (workflow's review). It names no
-// claim yet: the reviewer submits its review before it completes, and only a completion writes a
-// row's claim (record.PhaseRow.Claim, which the engine's completion handler writes). The reviewer's
-// claim is recorded as the daemon records it, under the token the daemon names it by
-// (reviewClaim) and with the session its agent registered, the session reviewBody's footer names.
+// them. The implementer's row names the claim its completion carried, the implementer's own (the
+// claim of the run its step ran, seedAt). The reviewer stands on the entry the round's start
+// raised, with its task, raised before any review of the round, on the run that start opened
+// (roundEntryOnOpenRun, record.RunEntry and record.Run.StartedAt), as every round's entry does:
+// only a review submitted after that entry moves the commit the reviewer read (workflow's review).
+// Where the issue stands short of reviewing, so no run of the reviewer's is open, the entry is
+// raised on a run of its step that starts and ends at once (seedEntry), and the issue stands where
+// it stood. Its row names no claim yet: the reviewer submits its review before it completes, and
+// only a completion writes a row's claim (record.PhaseRow.Claim, which the engine's completion
+// handler writes). The reviewer's claim is recorded as the daemon records it, under the token the
+// daemon names it by (reviewClaim) and with the session its agent registered, the session
+// reviewBody's footer names.
 func seedRoundOneRows(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Entry: 1,
-		EntryTask: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42.", EntryRaisedAt: seededRaisedAt})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer})
+	roundOne := record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42."}
+	if !roundEntryOnOpenRun(t, pool, "LEGION-208", claim.RoleReviewer, roundOne, seededRaisedAt) {
+		seedEntry(t, pool, "LEGION-208", claim.RoleReviewer, roundOne, seededRaisedAt)
+	}
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 }
 
-// seedClaimSession records the claim's session identity for byReviewer's ClaimSession read.
-// It proves no started step: that needs the phases row's EntryTask. A row already seeded takes
-// the given session, so separate claim and session fixtures do not collide.
+// roundEntryOnOpenRun writes entry, raised at raised, on role's open run of key at its generation,
+// as the start that opened that run writes them (record.RunStart's Entry and StartedAt, and the
+// moment of the record it keeps), and answers whether role works such a run. The run keeps its
+// count, and so the id of its record, where a second start of its place (seedEntry) would end it
+// and count the next.
+func roundEntryOnOpenRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, entry record.RunEntry, raised time.Time) bool {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update step_starts set entry = $3, entry_task = $4, given_task = $5, started_at = $6,
+			record = jsonb_set(record, '{started_at}', to_jsonb($6::timestamptz))
+		where issue = $1 and role = $2 and run = 'open' and generation = (select generation from issues where key = $1)`,
+		key, string(role), entry.Entry, entry.Task, entry.Given, raised)
+	if err != nil || tag.RowsAffected() > 1 {
+		t.Fatalf("write entry %d on the %s's open run of %s: %d rows, %v", entry.Entry, role, key, tag.RowsAffected(), err)
+	}
+	return tag.RowsAffected() == 1
+}
+
+// seedClaimSession records the reviewer claim's session identity for byReviewer's ClaimSession
+// read (seedClaimSessionAs).
 func seedClaimSession(t *testing.T, pool *pgxpool.Pool, token claim.Token, session string) {
+	t.Helper()
+	seedClaimSessionAs(t, pool, token, claim.RoleReviewer, session)
+}
+
+// seedClaimSessionAs records the claim token, of role, with its session identity. A claim's
+// recorded role is its agent's own role (pods.AgentRoleSQL), so role is the role of the agent's
+// first step. It proves no started step: that needs the entry's task on the role's run. A row
+// already seeded takes the given session, so separate claim and session fixtures do not collide.
+func seedClaimSessionAs(t *testing.T, pool *pgxpool.Pool, token claim.Token, role claim.Role, session string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'LEGION', 'LEGION-208', 'LEGION-208', 'reviewer', 1, $2, '', 'working', 0, 0, 0, 0)
+		values ($1, 'LEGION', 'LEGION-208', 'LEGION-208', $3, 1, $2, '', 'working', 0, 0, 0, 0)
 		on conflict (token) do update set session = excluded.session`,
-		string(token), session); err != nil {
+		string(token), session, string(role)); err != nil {
 		t.Fatalf("seed the claim's session: %v", err)
 	}
 }
@@ -2216,10 +2270,16 @@ func TestANewRoundInheritsNoRefusal(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
 	}
-	apply("implementer", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim",
-		Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
-	apply("tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
-		Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2})
+	if result := apply("implementer", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
+		Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2}); result.Refusal != nil {
+		t.Fatalf("round 2's implementer was refused: %+v", result.Refusal)
+	}
+	assertPhase(t, pool, phase.Testing)
+	if result := apply("tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
+		Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2}); result.Refusal != nil {
+		t.Fatalf("round 2's tester was refused: %+v", result.Refusal)
+	}
+	assertPhase(t, pool, phase.Reviewing)
 	if got := reviewerDecision(t, pool); got != nil {
 		t.Fatalf("round 2's reviewer row holds %+v, want nothing: the round's entry cleared round 1's decision and its refusal", got)
 	}
@@ -2353,6 +2413,106 @@ func TestARepeatAMoveLetsGoIsWarnedByName(t *testing.T) {
 			if !strings.Contains(warned[0], want) {
 				t.Fatalf("the warning %q does not name %s, want the repeat let go named", warned[0], want)
 			}
+		}
+	}
+}
+
+// keyedReviewClaim is the claim of an agent that started as LEGION-208's tester and works its
+// reviewer's step: its claim is the tester role's token while it works that step.
+const keyedReviewClaim claim.Token = "legion-legion-legion-208-tester"
+
+// Where the open run of the reviewer's step names another claim (RoleWorker), the reviewer is that
+// claim, and the round is judged by the session the claims record holds for it (workflow's
+// reviewersClaim), never by the session of the reviewer role's own token. The reviewer role's own
+// token holds a session of its own here too (seedRoundOneRows), as a claim an earlier run of the
+// issue could leave, so a read of the wrong claim finds a session and judges by it: only the review
+// of the claim on the step decides the round and records the head it read, and a review from the
+// session of the reviewer role's own token is set aside, the line naming the session of the claim
+// on the step as the reviewer's. The issue's plan is today's line as one task, a, standing at the
+// reviewer's step, whose start wrote its run under the claim (seedStepRun) and its row: the issue is
+// seeded on that plan before the review's pull request and rows (seedReviewHead).
+func TestTheClaimOnTheReviewersStepDecidesTheRoundByTheSessionOfItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		session  string
+		decides  bool
+		want     phase.Phase
+		reviewed string
+	}{
+		{name: "a request for changes from the claim on the step", session: "ses-key-a", decides: true, want: phase.Implementing, reviewed: headOne},
+		{name: "a request for changes from the session of the reviewer role's own token", session: "ses-reviewer", want: phase.Reviewing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, reviewRoot())
+			seedStepRun(t, pool, "LEGION-208", 1, []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 4, keyedReviewClaim)
+			seedReviewHead(t, pool, headOne, "green", "ci")
+			row := reviewerRow(t, pool)
+			row.StepTask, row.StepPlace, row.Claim = "a", 4, keyedReviewClaim
+			seedPhase(t, pool, row)
+			seedClaimSession(t, pool, keyedReviewClaim, "ses-key-a")
+			var logs bytes.Buffer
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
+			apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne, Author: testReviewApp,
+				Body:        roundReviewBody(t, pool, tc.session, "the review", headOne),
+				SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
+			if got := issuePhase(t, pool); got != tc.want {
+				t.Fatalf("after the review from %s the issue is in %s, want %s: the reviewer is the claim %s, whose session is ses-key-a",
+					tc.session, got, tc.want, keyedReviewClaim)
+			}
+			got := reviewerRow(t, pool)
+			switch {
+			case !tc.decides && got.Decision != nil:
+				t.Fatalf("the round's decision = %+v, want none: only ses-key-a, the session of the claim on the reviewer's step, decides", got.Decision)
+			case tc.decides && (got.Decision == nil || got.Decision.Head != headOne):
+				t.Fatalf("the round's decision = %+v, want the request for changes of the claim on the step at %s", got.Decision, headOne)
+			}
+			if got.ReviewedHead != tc.reviewed {
+				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", got.ReviewedHead, tc.reviewed)
+			}
+			// A review set aside names, in the fields of its line, the session it was judged by and
+			// the claim that session is read for: the claim on the reviewer's step.
+			if !tc.decides && (!strings.Contains(logs.String(), "reviewer_session=ses-key-a") ||
+				!strings.Contains(logs.String(), "reviewer_claim="+string(keyedReviewClaim))) {
+				t.Fatalf("logs = %s, want the set-aside review's line to name ses-key-a and %s as the reviewer's session and claim", logs.String(), keyedReviewClaim)
+			}
+		})
+	}
+}
+
+func TestASettlementOfAnUnrecordedHeadAsksAMergeStateRead(t *testing.T) {
+	t.Parallel()
+	for _, at := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging} {
+		for _, head := range []string{headOne, headTwo} {
+			t.Run(string(at)+"/"+head, func(t *testing.T) {
+				pool := migratedPool(t)
+				seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main",
+					GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Phase: at,
+					Generation: 1, Status: "in_progress", Rank: "U"})
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
+					Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headOne})
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+				var asked []PullRequestKey
+				engine := New(record.NewStore(), Config{Project: "LEGION", Repositories: testRepositories,
+					ReadMergeState: func(pr PullRequestKey) { asked = append(asked, pr) }}, nil)
+				// Boot through the existing fixture before counting this settlement's commit hook.
+				bootBefore(t, pool, engine)
+				asked = nil
+				applyFacts(t, pool, engine)("checks-at-"+head, intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42,
+					HeadSHA: head, Generation: 1, Snapshot: "settled", Failing: []string{}, Cancelled: []string{},
+					CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1, Head: head, Conclusion: record.RunSucceeded}}})
+				want := 0
+				if head != headOne {
+					want = 1
+				}
+				if len(asked) != want {
+					t.Fatalf("a settlement of %s in %s asked for %v, want %d reads", head, at, asked, want)
+				}
+				if want == 1 && (asked[0].Repo != "sjawhar/legion" || asked[0].Number != 42) {
+					t.Fatalf("the settlement asked for %+v, want sjawhar/legion#42", asked[0])
+				}
+			})
 		}
 	}
 }

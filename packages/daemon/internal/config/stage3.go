@@ -2,11 +2,13 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -137,31 +139,20 @@ func projectField(key string, project Project) string {
 	return memberField("projects", key, project.place)
 }
 
-// defaultStepWords is `default_steps` for a project that names none, as the file would write it:
-// today's line up to the owner's acceptance. With the retro and the merge Legion runs after
-// them, that is today's seven phases. It is the one definition of the default steps.
-var defaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
-
-// unsetDefaultSteps is defaultStepWords read as steps, once.
-var unsetDefaultSteps = func() []plan.Step {
-	steps, err := plan.ParseSteps(strings.Join(defaultStepWords, " "))
-	if err != nil {
-		panic("config: the default steps are outside the plan's grammar: " + err.Error())
-	}
-	return steps
-}()
-
 // RunsByDefault is the project's default steps: the steps a task whose plan block names neither
 // steps nor a sub-owner runs, and the steps of the one task `default` of an issue whose owner
 // gives no plan or whose experiment's group takes none. They are `default_steps`, or today's line
-// up to the owner's acceptance for a project that names none, and for a Project the loader never
-// read, so a configuration built without the field runs today's line rather than no step. The
-// answer is the caller's own.
+// up to the owner's acceptance for a project that names none (plan.DefaultSteps, the one
+// definition of the default steps): the planner, implementer, tester, reviewer and owner's
+// acceptance, one step after another, after which a new run merges, with the retro beside the
+// merge and no retro phase. A Project the loader never read runs them too, so a configuration
+// built without the field runs the default steps rather than no step. The answer is the caller's
+// own.
 func (p Project) RunsByDefault() []plan.Step {
 	if p.DefaultSteps != nil {
 		return slices.Clone(p.DefaultSteps)
 	}
-	return slices.Clone(unsetDefaultSteps)
+	return plan.DefaultSteps()
 }
 
 // ProductionCheckOff is the one word of `production_check` that takes the check away, which the
@@ -192,12 +183,21 @@ type GitHubApp struct {
 	Installations     map[string]string
 }
 
-// GitHubApps holds the two App identities Legion needs: the implement App acts for the implementer
-// and the merger, the review App for every other role, so a review never comes from the account
-// that wrote the change.
+// GitHubApps holds the App identities Legion's roles work as: the implement App acts for the
+// implementer, the merger, each role of the deployment whose github_app is implement and each role
+// of an issue's plan of the type implementation, the review App for every other role. With two
+// Apps, Legion's reviewer never reviews as the account that wrote the change.
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
+	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a project's switch to one App:
+	// Review is Implement, whole. The loader takes it only where the file leaves review out or
+	// names the implement App's app_id, credential and installations there. With a key each role's
+	// token holds its own permission set; an App on token_command gives every role what its
+	// command's profile releases, which the daemon does not narrow to the role's set. The boot
+	// reads the App's login and installations once for both roles (daemon's appLoginsAtBoot and
+	// proveAppKeys). False, the default, changes nothing.
+	OneAppForBothRoles bool
 }
 
 // missingDispatchTokenFile is the one refusal of a Dispatch URL without its bearer, in the daemon's
@@ -387,19 +387,20 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar, a role or role:key. An entry is split at white space as plan.ParseSteps splits a
-// plan's steps (strings.Fields), so white space around a step is no part of it (`"implementer "`
-// is the step implementer). The entry is read here and never handed to plan.ParseSteps, whose own
-// refusal quotes the word: a token pasted where a step goes is no word of the grammar. A step
-// whose role and key fit the role grammar (roleWordShape) fits the plan's word for each (plan's
-// nameWord), so the entry is the one step it names. The loader then holds the list to the checks
-// a plan of the one task `default` with those steps passes against Legion's own roles
-// (plan.Refusals), so the steps a task with none runs are steps this release carries out. A list
-// that is no list of non-empty strings, or that names no step, is refused naming the key
-// (readStrings, then the empty list); an entry of white space alone, one of more than one step, or
-// one whose role or key is no word of the role grammar, is refused by its place alone, with the
-// grammar (roleEntryAt); and a list plan.Refusals refuses is refused naming the key, then every
-// reason plan.Refusals gives, joined.
+// plan's grammar (plan.ParseSteps), a role or role:key, or two or more such steps joined by `+`
+// (plan.StepWords), which run together (plan.Step.Together). An entry is split at white space as
+// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
+// of it (`"implementer "` is the step implementer), and a `+` with white space beside it is no
+// join. A list that is no list of non-empty strings, or that names no step, is refused naming the
+// key (readStrings, then the empty list); an entry of white space alone, one of more than one
+// word, or one with a role or key that is no word of the role grammar (roleWordShape), a `+` that
+// joins no two steps among them, is refused by its place alone (roleEntryAt): a token pasted where
+// a step goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the
+// entry is never handed to it.
+// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
+// the entry is the steps it names. It judges nothing else of the steps: the roles and types they
+// may name are the deployment's (`roles`, `role_types`), read in any order beside this key, so
+// checkDeploymentRoleKeys judges them, and their joins, once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -412,25 +413,24 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	for index, word := range words {
 		fields := strings.Fields(word)
 		if len(fields) != 1 {
-			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+			return nil, roleEntryAt(key, index, defaultStepEntry)
 		}
-		role, stepKey, keyed := strings.Cut(fields[0], ":")
-		if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
-			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+		for at, part := range plan.StepWords(fields[0]) {
+			role, stepKey, keyed := strings.Cut(part, ":")
+			if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
+				return nil, roleEntryAt(key, index, defaultStepEntry)
+			}
+			steps = append(steps, plan.Step{Role: role, Key: stepKey, Together: at > 0})
 		}
-		steps = append(steps, plan.Step{Role: role, Key: stepKey})
-	}
-	task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-	refusals := plan.Refusals(task, plan.Deployment{Roles: plan.BuiltinRoles()})
-	if len(refusals) > 0 {
-		reasons := make([]string, len(refusals))
-		for i, refusal := range refusals {
-			reasons[i] = refusal.Reason
-		}
-		return nil, fmt.Errorf("%s: %s", key, strings.Join(reasons, " "))
 	}
 	return steps, nil
 }
+
+// defaultStepEntry is what an entry of `default_steps` is in this release, as the refusal of one
+// outside the role grammar says it (roleEntryAt): one step. The reader takes steps joined by `+`
+// only so that checkDefaultSteps refuses each join in the plan's own words (plan.Supported), so
+// this refusal names no join while that check refuses every one.
+const defaultStepEntry = "an entry is one step, a role or role:key, each"
 
 // readSlackChannels is a project's `slack_channels`: Slack channel ids, each named once. An empty
 // list is no channel, as an absent key is. An entry that is no channel id is named as written only
@@ -520,6 +520,12 @@ func readGates(value *yaml.Node, key string) (*Gates, error) {
 // A step named twice is refused rather than collapsed, as a repeated merge rule is
 // (readPathPatterns): one gate record is kept for each step, so the second name is either a
 // mistake or an order the daemon cannot keep.
+//
+// The `decisions` step is refused by name (removedDecisionsStep), since a file written for a
+// release that gated it means a step that is gone rather than a word nobody ever meant: the
+// refusal says where a person's decisions are now and which step to gate for them. It is refused
+// because it is not one of record.DesignSteps, the list every step is checked against, and the
+// name only chooses the words.
 func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) {
 	names := record.StepWords()
 	refusal := fmt.Errorf("%s must be a list of %s, or 'root-issues' for the single step 'spec', or 'off' for no step", key, names)
@@ -542,6 +548,10 @@ func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) 
 		}
 		step := record.DesignStep(entry.Value)
 		if !step.Valid() {
+			if entry.Value == removedDecisionsStep {
+				return nil, fmt.Errorf("%s[%d] names the 'decisions' step, which is gone: decisions are nodes of the spec, "+
+					"so gate 'spec' to have a person approve them; %s[%d] must be %s", key, index, key, index, names)
+			}
 			return nil, fmt.Errorf("%s[%d] must be %s", key, index, names)
 		}
 		if slices.Contains(steps, step) {
@@ -552,28 +562,59 @@ func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) 
 	return steps, nil
 }
 
+// removedDecisionsStep is the `gates.design` step an earlier release gated on the root issue's
+// decisions document, which is gone: a person's decisions are nodes of the spec, and the spec
+// step's approval covers them (readDesignSteps).
+const removedDecisionsStep = "decisions"
+
 func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", key)
 	}
-	roles, err := describedMembers(value, key, "github_apps")
+	members, err := describedMembers(value, key, "github_apps")
 	if err != nil {
 		return nil, err
 	}
-	for _, role := range []string{"implement", "review"} {
-		if roles[role] == nil {
-			return nil, fmt.Errorf("%s.%s is required", key, role)
-		}
-	}
-	implement, err := readGitHubApp(roles["implement"], key+".implement")
+	oneApp, err := readBool(members["one_app_for_both_roles"], key+".one_app_for_both_roles")
 	if err != nil {
 		return nil, err
 	}
-	review, err := readGitHubApp(roles["review"], key+".review")
+	switched := oneApp != nil && *oneApp
+	if members["implement"] == nil {
+		return nil, fmt.Errorf("%s.implement is required", key)
+	}
+	if members["review"] == nil && !switched {
+		return nil, fmt.Errorf("%s.review is required", key)
+	}
+	implement, err := readGitHubApp(members["implement"], key+".implement")
 	if err != nil {
 		return nil, err
 	}
-	return &GitHubApps{Implement: implement, Review: review}, nil
+	if members["review"] == nil {
+		return &GitHubApps{Implement: implement, Review: implement, OneAppForBothRoles: true}, nil
+	}
+	review, err := readGitHubApp(members["review"], key+".review")
+	if err != nil {
+		return nil, err
+	}
+	if !switched {
+		return &GitHubApps{Implement: implement, Review: review}, nil
+	}
+	// The setting says one App runs both roles, so a review block that names another App, or the
+	// one App by another credential or other installations, is a file that says two things: the
+	// daemon would read and mint the one App by two credentials whose reach can differ. The loader
+	// refuses it, so `legion config check` refuses it too.
+	if reviewID, implementID := strings.TrimSpace(review.AppID), strings.TrimSpace(implement.AppID); reviewID != implementID {
+		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names App %s and %s.implement App %s: the setting runs one App in both roles",
+			key, key, reviewID, key, implementID)
+	}
+	if review.PrivateKey != implement.PrivateKey || review.PrivateKeyCommand != implement.PrivateKeyCommand ||
+		review.PrivateKeySecret != implement.PrivateKeySecret || review.TokenCommand != implement.TokenCommand ||
+		!maps.Equal(review.Installations, implement.Installations) {
+		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names a credential or installations %s.implement does not: the setting runs one App in both roles by the implement App's credential, so leave %s.review out",
+			key, key, key, key)
+	}
+	return &GitHubApps{Implement: implement, Review: implement, OneAppForBothRoles: true}, nil
 }
 
 func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
@@ -666,16 +707,21 @@ func readPositiveInteger(value *yaml.Node, key string, max int) (*int, error) {
 // private_key_command runs with the daemon environment; private_key_secret deliberately drops only
 // SECRETSD_SESSION_TOKEN_FILE so a key grant remains attached to the daemon's launcher terminal.
 // An App on token_command has no key to resolve: the token manager runs its command per lease.
+// Under one_app_for_both_roles the review role is the implement App (readGitHubApps), so its key
+// is resolved once, and a command that waits on a person's grant runs once.
 func ResolveGitHubApps(apps GitHubApps) (GitHubApps, error) {
 	implement, err := resolveGitHubApp(apps.Implement, "github_apps.implement")
 	if err != nil {
 		return GitHubApps{}, err
 	}
-	review, err := resolveGitHubApp(apps.Review, "github_apps.review")
-	if err != nil {
-		return GitHubApps{}, err
+	review := implement
+	if !apps.OneAppForBothRoles {
+		if review, err = resolveGitHubApp(apps.Review, "github_apps.review"); err != nil {
+			return GitHubApps{}, err
+		}
 	}
-	return GitHubApps{Implement: implement, Review: review}, nil
+	apps.Implement, apps.Review = implement, review
+	return apps, nil
 }
 
 func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
@@ -1005,6 +1051,32 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 	if file.DispatchTokenTransitionFile != nil {
 		cfg.DispatchTokenTransitionFile = underConfig(*file.DispatchTokenTransitionFile, configDir)
 	}
+	return nil
+}
+
+// resolveControllerOnlyExchange settles `controller_only_exchange` into its effective value,
+// refusing each misuse with a message that names the keys. resolve runs it after
+// resolveDispatchTokenBroker, since beside the global broker every role already trades its own
+// credential: the setting is then taken, and changes nothing. Without the broker no issue pod
+// carries the exchange identity, so none can trade for a listener credential, and the Envoy
+// bearer's file stays required.
+func resolveControllerOnlyExchange(file fileConfig, cfg *Config) error {
+	if file.ControllerOnlyExchange == nil || !*file.ControllerOnlyExchange {
+		return nil
+	}
+	switch k := file.Kubernetes; {
+	case k == nil:
+		return errors.New("controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange")
+	case k.Pod.ControllerServiceAccount == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account: the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, and without that key the controller's pod runs as the issue pods' own")
+	case k.Pod.ControllerServiceAccount == cmp.Or(k.Pod.ServiceAccount, defaultServiceAccount):
+		return errors.New("controller_only_exchange needs runtime.kubernetes.pod.controller_service_account to differ from runtime.kubernetes.pod.service_account, the account the issue pods run as (the namespace's default while it is unset): the broker tells the controller's trade from an issue pod's by the ServiceAccount each pod runs as, so one account would put the controller and the issue pods on one broker entry")
+	case k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "":
+		return errors.New("controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience: the setting gives that audience's projected token to the controller's pod alone and names no audience of its own")
+	case file.EnvoyTokenFile == nil && !cfg.DispatchTokenBroker:
+		return errors.New("controller_only_exchange needs envoy_token_file unless dispatch_token_broker is true: the setting gives runtime.kubernetes.agent_secrets.exchange_audience's identity to the controller's pod alone, so every issue pod receives the Envoy bearer")
+	}
+	cfg.ControllerOnlyExchange = !cfg.DispatchTokenBroker
 	return nil
 }
 

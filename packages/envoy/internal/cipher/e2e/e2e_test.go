@@ -41,17 +41,20 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/clientcredentials"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -67,7 +70,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -215,10 +217,6 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	// verifies one in production.
 	issuer := oidctest.New(t)
 	issuerKey := issuer.PublishKey(t, "signing-key")
-	accountTokens, err := oidc.New(context.Background(), issuer.URL(), dispatchAudience)
-	if err != nil {
-		t.Fatalf("oidc.New: %v", err)
-	}
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
 	mach := &machine.Service{
 		Store: st, Enroll: enr, Policy: current,
@@ -227,10 +225,10 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	}
 
 	api.Register(mux, api.Deps{
-		PublicURL:     srv.URL,
-		APIAccounts:   map[string]api.Account{dispatchAccount: ciphertest.Caller(t, "dispatch")},
-		AccountTokens: enroll.K8sPodVerifier{Verifier: accountTokens},
-		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
+		PublicURL:   srv.URL,
+		APIAccounts: map[identity.Account]api.Account{ciphertest.ClusterAccount(t, dispatchAccount): ciphertest.Caller(t, "dispatch")},
+		Callers:     ciphertest.ClusterCallers(t, issuer.URL(), dispatchAudience),
+		Enroll:      enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,
@@ -471,6 +469,35 @@ func (s *e2eServer) deviceLogin(t *testing.T, key *ecdsa.PrivateKey, person, hos
 	return da
 }
 
+// deviceToken is one token request for da's device code (RFC 8628 section 3.4), sent and read by
+// x/oauth2 itself: clientcredentials' token source posts the device-code grant (its grant_type
+// overridden through EndpointParams, which that package allows), the scope and, as
+// AuthStyleInParams puts it, the client_id, through the DPoP client ctx carries, and reads the
+// answer with the reader each tick of DeviceAccessToken's poll uses. A status outside 200-299, a
+// body naming an error, or one with no access_token fails t, and the token keeps the body's fields
+// as its extras and dates its expiry from expires_in.
+// It exists because the step approves the code before it asks for the token, so
+// DeviceAccessToken's poll would only wait out its first interval, a real second on a ticker no
+// clock of Envoy's reaches; what the step proves is the broker's answer to a real device-code
+// grant, which this request still asks for.
+func deviceToken(ctx context.Context, t *testing.T, config *oauth2.Config, da *oauth2.DeviceAuthResponse) *oauth2.Token {
+	t.Helper()
+	tok, err := (&clientcredentials.Config{
+		ClientID:  config.ClientID,
+		TokenURL:  config.Endpoint.TokenURL,
+		Scopes:    config.Scopes,
+		AuthStyle: config.Endpoint.AuthStyle,
+		EndpointParams: url.Values{
+			"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
+			"device_code": {da.DeviceCode},
+		},
+	}).Token(ctx)
+	if err != nil {
+		t.Fatalf("POST /v1/oauth/token (device code): %v", err)
+	}
+	return tok
+}
+
 // --- the test ---
 
 func TestEndToEnd(t *testing.T) {
@@ -486,9 +513,9 @@ func TestEndToEnd(t *testing.T) {
 
 	// Step 1: machine login through the device grant (device authorization -> user code -> UI
 	// lookup by code -> approve by the operator's login with the code -> credential id -> the
-	// machine's token poll and a refresh, each naming that credential), then prove the enrollment
-	// routes accept a launcher proof ("lid") signed by the machine's own key by creating the box
-	// enrollment the later steps reuse.
+	// machine's device-code token request and a refresh, each naming that credential), then prove
+	// the enrollment routes accept a launcher proof ("lid") signed by the machine's own key by
+	// creating the box enrollment the later steps reuse.
 	t.Run("1_MachineLoginMintsCredentialAcceptedByEnrollmentRoutes", func(t *testing.T) {
 		machineKey := ciphertest.NewSigningKey(t)
 		da := ts.deviceLogin(t, machineKey, testApprover, "e2e-agents")
@@ -518,13 +545,7 @@ func TestEndToEnd(t *testing.T) {
 		launcherCredentialID := *approved.CredentialID
 
 		config, ctx := ts.deviceClient(machineKey)
-		// x/oauth2's own poll interval between token requests, which no clock of Envoy's
-		// reaches: the code is already approved, so the first poll is the only one.
-		da.Interval = 1
-		tok, err := config.DeviceAccessToken(ctx, da)
-		if err != nil {
-			t.Fatalf("POST /v1/oauth/token (device code): %v", err)
-		}
+		tok := deviceToken(ctx, t, config, da)
 		if got, _ := tok.Extra("credential_id").(string); got != launcherCredentialID || tok.RefreshToken == "" {
 			t.Fatalf("token = credential_id %v, refresh token %t; want %s and a refresh token", tok.Extra("credential_id"), tok.RefreshToken != "", launcherCredentialID)
 		}
@@ -801,24 +822,38 @@ func TestEndToEnd(t *testing.T) {
 	})
 }
 
-// awaitStatus moves the policy's reload clock to its next tick, which reloads the policy and so
-// applies a tag edit, and asks for name from a fresh session until the create route answers status
-// (and, for an error, code). The move goes a second past the tick: the reload takes its bound
-// (reloadInterval) at the moment it took the tick, so that bound falls due a second after the
-// next tick rather than with it. awaitStatus returns once that next tick is armed, which the
-// ticker does only after the reload has returned and released its bound, so the next call's move
-// fires that tick and never the bound of a reload still running.
+// awaitStatus moves the policy's reload clock a second past its next tick, which reloads the
+// policy and so applies a tag edit, and asks for name from a fresh session until the create route
+// answers status (and, for an error, code). It returns only once that reload has returned, so the
+// next call's move fires the next tick and never the bound of a reload still running.
+//
+// The reload loop (policy.NewCurrentOn) is the one code that arms on the reload clock, and each
+// reload arms it twice: its bound (reloadInterval, a deadline context), then, once it has
+// cancelled that bound, the next tick (clock.Ticker.Next). A wait for a timer at the next tick
+// alone does not tell the two apart: the reload arms its bound when it reads the fake, which may
+// still stand at the tick (clocktest's package doc), and the bound then falls due with the next
+// tick. So awaitStatus waits until the clock has seen both arms and holds one timer: once Next has
+// armed, the bound is cancelled, so that one timer is the next tick and the reload has returned.
+// It reads no deadline into that timer: Next reads the fake for its wait and arms it with Reset
+// under a second hold of the fake's lock, so a reload whose Next read the fake inside the move's
+// gap, and whose Reset came after the move went on, arms the next tick from the move's target, a
+// second after the grid's moment. The next call reads the tick wherever Next put it.
 func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code string) {
 	t.Helper()
 	enrollmentID, key := s.loginAndEnroll(t, testApprover, "e2e-reload-"+uuid.NewString()[:8])
 	tick := s.reloads.AwaitArmed(t, "the policy's next reload tick", 1)
+	// The loop waits on the tick, so it arms nothing between this reading and the move.
+	armed := s.reloads.Arms()
 	s.reloads.Set(tick[0].Add(time.Second))
 	testwait.Until(t, fmt.Sprintf("POST /v1/requests (%s) to answer %d %s once the reload has run", name, status, code), func() (string, bool) {
 		got, body := s.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": signAgentSecretRequest(t, key, s.URL, "reload", name), "session_id": nil})
 		return fmt.Sprintf("%d %s", got, body), got == status && (code == "" || decode[wireError](t, body).Code == code)
 	})
-	s.reloads.AwaitArmedAt(t, "the policy's reload tick after this one, once the reload has returned", tick[0].Add(reloadInterval))
+	what := fmt.Sprintf("the reload to arm its bound and then the next tick (the reload clock's arm count at %d or more, from %d before the move), and to hold the tick alone", armed+2, armed)
+	s.reloads.AwaitArmedWhere(t, what, func(pending []time.Time) bool {
+		return s.reloads.Arms() >= armed+2 && len(pending) == 1
+	})
 }
 
 // pendingListsFor answers whether GET /v1/pending?approver=<person> lists recordID, with the

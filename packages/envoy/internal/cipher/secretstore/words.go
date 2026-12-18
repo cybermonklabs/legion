@@ -8,15 +8,11 @@ import "fmt"
 // changes how a failure reads and never which reads fail: the broker's store and the CLI's answer
 // the same secrets.
 type Words interface {
-	// Failed is err, the failure of the call what names (the call and its resource).
 	Failed(what string, err error) error
-	// Missing is err, the store's answer that it holds no such secret or version, as ErrNotFound
-	// to errors.Is.
 	Missing(err error) error
 	// NotText is the refusal of the value at what, which is not requirement ("a non-empty
 	// string"), as ErrValueNotText to errors.Is. Neither wording quotes the value.
 	NotText(what, requirement string) error
-	// OfSecret is err, the failure reading the secret id while listing.
 	OfSecret(id string, err error) error
 }
 

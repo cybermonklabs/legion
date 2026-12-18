@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -124,6 +125,14 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/controller", Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
+			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				project, _ := tour.architectureSource(t)
@@ -170,6 +179,25 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				returned := seedLegionIssue(t, tour.database, project, 1, "Returned issue holding a slot", "b", nil, "")
+				starting := seedLegionIssue(t, tour.database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
+				return tourRequest{
+					Path: map[string]string{"key": project},
+					Body: deliveryRankRequest{
+						Returned: []string{returned},
+						Starting: []string{starting},
+						Holding:  []string{returned},
+						Waiting:  []string{starting},
+					},
+					As: alice,
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Status: http.StatusOK,
 			Setup:   onProject(nil, map[string]any{"title": "Astrolabe calibration", "text": "The tour searches for its words."}),
 			Missing: projectMissing,
@@ -200,18 +228,27 @@ func projectsTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NearCopyCheckNotFound}},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/repositories", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				project, _ := tour.repository(t)
-				return tourRequest{Query: url.Values{"project": {project, tour.project(t)}}, As: alice}
-			},
-		},
-		{
 			// GitHub answers 404 for a repository it does not show the App, which is {installed:
 			// false} and no 404 of Dispatch's (ruling A), so the step names no missing object.
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"owner": "tour", "repo": "not-installed"}, As: alice}
+			},
+		},
+		{
+			// The tour's server runs no conflict worker, so a valid request answers 200 read=false,
+			// and an unknown repository keeps that answer rather than 404 (ruling A).
+			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/forward-merge", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"owner": "tour", "repo": "widgets"},
+					Query: url.Values{
+						"base": {"main"},
+						"from": {"1111111111111111111111111111111111111111"},
+						"to":   {"2222222222222222222222222222222222222222"},
+					},
+					As: alice,
+				}
 			},
 		},
 		{
@@ -279,7 +316,7 @@ const tourInstallation = 77
 
 // architectureRepo tells the tour's GitHub to answer a repository of its own as one the App reads
 // with Contents: read and whose main branch exists, which is what a save of an architecture source
-// proves (checkArchitectureSource), answering it as owner/name. Its commits and its tree GitHub
+// proves (checkSourceAccess), answering it as owner/name. Its commits and its tree GitHub
 // does not answer, so a sync of it fails, and records the failure on its row.
 func (tour *routeTour) architectureRepo(t *testing.T) string {
 	t.Helper()
@@ -535,7 +572,7 @@ func TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone(t *testing.T) {
 		{"a page of one", url.Values{"limit": {"1"}}, "", "1", []string{"by_project", "count"}, []string{"by_priority", "count"}},
 	} {
 		answer := read(want.query)
-		var items []model.PriorityRow
+		var items []displaymodel.PriorityRow
 		if err := json.Unmarshal(answer["items"], &items); err != nil {
 			t.Fatalf("%s: read the items %s: %v", want.name, answer["items"], err)
 		}

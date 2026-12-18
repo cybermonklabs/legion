@@ -13,6 +13,7 @@ import (
 )
 
 func TestLaunchFailuresRunOutIntoFailed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.observe(runtime.Gone)
@@ -40,6 +41,7 @@ func TestLaunchFailuresRunOutIntoFailed(t *testing.T) {
 // the launch failure limit, where the workflow holds its issue, instead of relaunched for ever. Its
 // task stays pending, for the retry to send.
 func TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit(t *testing.T) {
+	t.Parallel()
 	for name, beforeDeath := range map[string]func(*harness){
 		"dies in each turn of its task": func(h *harness) {
 			h.must(StreamTurnStart{Claim: testToken})
@@ -93,6 +95,7 @@ func TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit(t *testing.T) {
 // it never had under that task. The negative control is a record kept only where a death was
 // counted: the third row's claim then comes back from the sweep's second report carrying one.
 func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 	for _, row := range []struct {
 		name string
@@ -175,6 +178,7 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 // raises, and no step of this window writes the claim after it — the refusal keeps the claim
 // exactly as it stands, and a parked relaunch writes nothing until its turn.
 func TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -229,6 +233,7 @@ func TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt(t *testing.T) {
 // the death that process dies next is read as a death already charged and charged nothing,
 // which is a crash loop the deaths limit no longer bounds (Claim.DeathCharged).
 func TestAReportThatFindsTheProcessRunningClearsTheStoredCharge(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 
@@ -266,6 +271,7 @@ func TestAReportThatFindsTheProcessRunningClearsTheStoredCharge(t *testing.T) {
 // report then reads the death as one already charged, every death costs a launch failure alone,
 // the deaths budget stays at zero, and the claim relaunches for ever.
 func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -317,6 +323,7 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 // death at the limit — the one the plugin's cap never reaches — fails the claim instead, with
 // the task kept.
 func TestAWorkerThatEndsItselfForAStallIsRelaunchedToItsCapAndFailedAtTheDeathLimit(t *testing.T) {
+	t.Parallel()
 	// stallExitCap is the plugin's STALL_EXIT_CAP: how often the ladder's third step ends the
 	// worker's process before it ends nothing further and tells its owner instead.
 	const stallExitCap = 2
@@ -368,6 +375,7 @@ func TestAWorkerThatEndsItselfForAStallIsRelaunchedToItsCapAndFailedAtTheDeathLi
 // holds: Deaths counts only deaths after ready, so a boot death after earlier deaths with work is
 // charged once, to LaunchFailures, and does not bring the claim nearer the deaths limit.
 func TestADeathBeforeReadyIsALaunchFailureNotADeath(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -386,6 +394,7 @@ func TestADeathBeforeReadyIsALaunchFailureNotADeath(t *testing.T) {
 // re-send is refused busy and leaves the interrupted task still waiting, and its end clears the
 // deaths all the same (dispatch://INFRA-714 R6).
 func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -410,6 +419,7 @@ func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 // the claim's next round starts its count afresh. (An operator's forced stop does not end the task:
 // it goes back interrupted for the operator's resume.)
 func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "round one", Phase: "implementing", Generation: 5})
@@ -441,6 +451,7 @@ func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
 // re-sent task after the death that interrupted it is relaunched every time: a pod lost now and
 // then to its node is not a broken agent.
 func TestACompletedTurnAfterEachDeathKeepsTheClaimRelaunching(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	for range 2 * testLimits().LaunchFailures {
@@ -459,6 +470,7 @@ func TestACompletedTurnAfterEachDeathKeepsTheClaimRelaunching(t *testing.T) {
 // drained, a pod evicted) is relaunched each time: with no work outstanding its deaths strand
 // nothing, so they are not counted against it.
 func TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDies(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	for range 2 * testLimits().LaunchFailures {
@@ -472,6 +484,7 @@ func TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDies(t *testing
 // A claim that fails on a process it still records — found dead, the budget spent — has that
 // process suspended, so nothing of it keeps holding a node until its tree closes.
 func TestAFailedClaimSuspendsTheProcessItStillRecords(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	var dead runtime.Locator
@@ -490,6 +503,7 @@ func TestAFailedClaimSuspendsTheProcessItStillRecords(t *testing.T) {
 // A suspension that fails there is logged and the claim fails anyway: it is never left in the state
 // it was in, relaunching nothing and waiting on a process nobody watches.
 func TestAFailedClaimWhoseSuspendFailsStillFails(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.rt.FailSuspend(errBoom)
@@ -507,6 +521,7 @@ func TestAFailedClaimWhoseSuspendFailsStillFails(t *testing.T) {
 }
 
 func TestASpawnTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
 
@@ -527,6 +542,7 @@ func TestASpawnTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
 // leaves the claim launching at the same generation with no process recorded, for the next boot
 // to launch again, saying so in the log.
 func TestASpawnCutShortByItsContextIsChargedNothing(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	gated := &gatedSpawn{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
@@ -574,6 +590,7 @@ func TestASpawnCutShortByItsContextIsChargedNothing(t *testing.T) {
 }
 
 func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
 
@@ -599,6 +616,7 @@ const testLaunchBackoff = 2 * time.Second
 // twice it. That holds for a launch the runtime refuses, which the launch tries again itself, and
 // for a process that dies before its agent is ready, which relaunches after its charge.
 func TestChargedLaunchFailuresAreSpacedByTheBackoff(t *testing.T) {
+	t.Parallel()
 	for name, fail := range map[string]func(*harness){
 		"a launch the runtime refuses": func(h *harness) {
 			h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
@@ -639,6 +657,7 @@ func TestChargedLaunchFailuresAreSpacedByTheBackoff(t *testing.T) {
 // wait forgives nothing: the claim is stored launching, with the charge, for the next boot to
 // launch again.
 func TestAChargeOutlivesADaemonStopDuringTheBackoff(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
 	stopping, stop := context.WithCancel(h.ctx)
@@ -662,6 +681,7 @@ func TestAChargeOutlivesADaemonStopDuringTheBackoff(t *testing.T) {
 }
 
 func TestALaunchWhoseSpecCannotBeBuiltIsALaunchFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.specs.err = errBoom
 
@@ -674,7 +694,34 @@ func TestALaunchWhoseSpecCannotBeBuiltIsALaunchFailure(t *testing.T) {
 	h.wantCalls("Spawn", 0)
 }
 
+// A spec that waits for what it reads (ErrLaunchWaits: a reviewer's GitHub read that got no
+// answer, or a head the store has not recorded yet) starts nothing and charges nothing, where the
+// refusal above is charged at every try until the claim fails: the claim stays launching with the
+// wait on it, and the same launch is tried again at the probe interval and starts once the read
+// answers.
+func TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.specs.err = errors.Join(errors.New("GitHub answered pull request #42 at another head than the record's"), ErrLaunchWaits)
+
+	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, ErrLaunchWaits) {
+		t.Fatalf("spawn whose spec waits = %v, want the spec's wait", err)
+	}
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Spawn", 0)
+	if c := h.claim(); !strings.Contains(c.LastStartFailure, "another head than the record's") {
+		t.Errorf("the waiting claim records %q as its last start failure, want the spec's wait", c.LastStartFailure)
+	}
+
+	h.specs.err = nil
+	h.advance(testProbe)
+	h.wantCalls("Spawn", 1)
+	h.wantBudgets(Budgets{})
+}
+
 func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.rt.ScriptResume(fake.SpawnResult{Err: errBoom})
@@ -690,6 +737,7 @@ func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
 // pane and relaunch the same session; the second time the budget runs out, the retirement is
 // terminal.
 func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	retiring := h.locator()
@@ -739,6 +787,7 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 // A retirement whose suspension fails charges nothing; the rotated delivery goes out again at the
 // next sweep, and the next failure retries the retirement.
 func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.rt.FailSuspend(errBoom)
@@ -767,6 +816,7 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 }
 
 func TestAStartedTurnResetsBothPromptBudgets(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -789,6 +839,7 @@ func TestAStartedTurnResetsBothPromptBudgets(t *testing.T) {
 }
 
 func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	h.deps.Limits = Limits{LaunchFailures: 1, PromptFailures: 1, PromptRetires: 1}
 	h.deps.Timeouts = Timeouts{Boot: 7 * testBoot, RegistrationIntervals: 1, RPC: 2 * testRPC, Probe: testProbe, Stop: testStop, LaunchBackoff: testLaunchBackoff}
@@ -809,6 +860,7 @@ func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
 }
 
 func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
+	t.Parallel()
 	for name, mutate := range map[string]func(*Deps){
 		"LaunchFailures":        func(d *Deps) { d.Limits.LaunchFailures = 0 },
 		"PromptFailures":        func(d *Deps) { d.Limits.PromptFailures = 0 },
@@ -834,8 +886,11 @@ func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
 // phase decides it for a worker, and the operator's retry for an architect, which a later start
 // the daemon writes for it also relaunches (a child's next phase start, a re-admission of its
 // tree), and for a phase worker whose own retries do not reach it. Each relaunches the same
-// session with fresh budgets, or a new one once Machine.forgetSession has dropped it.
+// session with fresh budgets, or a new one once Machine.forgetSession has dropped it. The
+// architect's retry reaches the claim as the workflow's start (RequestRetry), which leaves the
+// hour of the claim's failed launches (Claim.LaunchFailureTimes), so it comes after that hour.
 func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		claim Claim
@@ -852,6 +907,9 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 				h.observe(runtime.Gone)
 			}
 			h.wantState(StateFailed)
+			if _, workflow := tc.retry.(RequestRetry); workflow {
+				h.advance(time.Hour)
+			}
 			resumes := len(h.calls("Resume"))
 
 			h.must(tc.retry)
@@ -869,8 +927,11 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 }
 
 // The operator's retry is no route to the daemon's controller, which its keeper retries, so the
-// operator's retry of it is refused, naming that keeper, and changes nothing.
+// operator's retry of it is refused, naming that keeper, and changes nothing. The controller here
+// failed an hour before the retry, so its launches did not fail launch_failure_limit times within
+// the hour, which would admit the operator's retry (TestALaunchThatFailsPastTheLimitWaitsOutTheWindow).
 func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, names string
 		claim       Claim
@@ -884,6 +945,7 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 				h.observe(runtime.Gone)
 			}
 			h.wantState(StateFailed)
+			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())
 
 			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: SuspendedByOperator})
@@ -908,10 +970,14 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 
 // A retry that keeps the recorded session relaunches it, so it hands the runtime the process the
 // claim last ran to wait out — the one its own exit released, or the one it failed on — rather
-// than open a second agent on the session while the first may still be going.
+// than open a second agent on the session while the first may still be going. The retry is the
+// workflow's start (RequestRetry), which leaves the hour of the claim's failed launches
+// (Claim.LaunchFailureTimes), so it comes after that hour.
 func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
+	t.Parallel()
 	wantRetryWaitsOut := func(t *testing.T, h *harness, last runtime.Locator) {
 		t.Helper()
+		h.advance(time.Hour)
 		resumes := len(h.calls("Resume"))
 		h.must(RequestRetry{Claim: testToken})
 		calls := h.wantCalls("Resume", resumes+1)

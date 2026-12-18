@@ -1,6 +1,14 @@
-import { isIdPrefix, itemFromSearch } from "@legion/contracts";
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { notifyManager, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useNavigate } from "react-router-dom";
 
 import { ambiguousItems } from "../../api/client";
@@ -11,8 +19,8 @@ import {
   isItemRoute,
   useItemLanding,
 } from "../issue/useItemLanding";
+import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery, referencesQuery } from "../refs/reference-target";
-import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/routes";
 import { prefixReference } from "../refs/text-references";
 import { type AddressTarget, historyItem, type IssueAddress, pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
@@ -306,6 +314,7 @@ export function useAddressFallback({
   root,
   route,
   search,
+  treeRetry,
 }: {
   readonly address: Pick<IssueAddress, "document" | "documentItem" | "target">;
   readonly issue: IssueDetails;
@@ -316,6 +325,9 @@ export function useAddressFallback({
   readonly root: TreeNode;
   readonly route: IssueRoute;
   readonly search: string;
+  /** A Retry hand-off inherited from a tree read. An independent read of the target cannot
+   *  answer that Retry and ends its permission before a line of its own takes the focus. */
+  readonly treeRetry?: AbortController;
 }): AddressFallback | undefined {
   const item = outlineItemRoute(route, search, address);
   // What this following has seen (`Following`), held from one render to the next, and anew for
@@ -348,12 +360,16 @@ export function useAddressFallback({
   const navigate = useNavigate();
   useEffect(() => {
     if (threadsMessage === undefined || threadsRecord === undefined) return;
-    const state: EntryFocus = { threadEntry: threadsMessage };
-    navigate(buildIssuePath({ key: issue.key, kind: "threads", record: threadsRecord }), {
+    const to = buildIssuePath({ key: issue.key, kind: "threads", record: threadsRecord });
+    const state: EntryFocus = {
+      continuedFrom: { address: to, following },
+      threadEntry: threadsMessage,
+    };
+    navigate(to, {
       replace: true,
       state,
     });
-  }, [issue.key, navigate, threadsMessage, threadsRecord]);
+  }, [following, issue.key, navigate, threadsMessage, threadsRecord]);
   const historyTurn = useMemo(
     () =>
       unheldId === undefined
@@ -376,6 +392,12 @@ export function useAddressFallback({
   const found = before?.found === true || (reveal ?? historyTurn ?? threadsRecord) !== undefined;
   // The issue's own route reads nothing: the landing reads an item only where it falls back.
   const read = found ? undefined : unheld;
+  const readsTarget = read !== undefined;
+  // End the inherited hand-off before descendant focus effects, even where this read's answer
+  // is cached: this target's answer is not the answer of the tree read whose Retry was pressed.
+  useLayoutEffect(() => {
+    if (readsTarget) treeRetry?.abort();
+  }, [readsTarget, treeRetry]);
   const landing = useItemLanding(read ?? { key: route.key, kind: "issue" }, issue);
   const client = useQueryClient();
   const readKey = read === undefined ? undefined : landingReadKey(read);

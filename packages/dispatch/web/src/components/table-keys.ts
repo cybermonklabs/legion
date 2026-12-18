@@ -1,16 +1,15 @@
 import type { Row } from "@tanstack/react-table";
 import { type RefObject, useLayoutEffect, useRef } from "react";
 import { type KeymapScope, useKeymap } from "../features/shell/keymap";
-import { closestMatching } from "../features/shell/roving";
+import { closestMatching, watchFocusLeaving } from "../features/shell/roving";
 import { CONTROL } from "./control-names";
+import { abortOnReaderAct } from "./reader-acts";
 
 /** The attribute a page puts on the element that holds one table's control row, its box and its
  *  pager (the issue table's section), so another table's page-wide keys read a focus anywhere in
  *  it as in that table, not only in its box (`useRowKeymap`'s `moveFrom`). */
 export const TABLE_FRAME_ATTRIBUTE = "data-table-frame";
 
-/** The frame's mark, spread on the element that holds the table's control row, box and pager
- *  (`TABLE_FRAME_ATTRIBUTE`). */
 export const TABLE_FRAME_MARK = { [TABLE_FRAME_ATTRIBUTE]: "" };
 
 /** One key a reader walks the table with, as the page that draws the table names it: the
@@ -24,9 +23,7 @@ export interface RowKeyBinding {
   readonly label: string;
 }
 
-/** What the table's keys are called and where they apply. */
 export interface RowKeymap {
-  /** The scope the bindings are registered in, which the page pushes while it is open. */
   readonly scope: KeymapScope;
   readonly next: RowKeyBinding;
   readonly previous: RowKeyBinding;
@@ -97,13 +94,17 @@ export function useRowKeymap<TData>({
   scrollRef: RefObject<HTMLDivElement | null>;
   scrollToIndex: (index: number) => void;
 }): FocusRow {
-  /** The row and control that take the focus once drawn, with the origin of a nearest-edge hand-off. */
+  /** The row and control that take the focus once drawn, with the origin of a nearest-edge
+   *  hand-off, and the watch of the reader's acts a key's move rides on (`moveFocus`). */
   const pendingFocus = useRef<{
     key: string;
+    cancel: () => void;
     selector?: string;
     from?: number;
     onLand?: (element: HTMLElement) => void;
+    acted?: AbortController;
   } | null>(null);
+  useLayoutEffect(() => () => pendingFocus.current?.cancel(), []);
   // The row in hand: the row of this table that holds the focus, or one of its controls does. A
   // row of another table on the page, under the same attribute, is none of this table's.
   const focusedRow = () => {
@@ -112,12 +113,10 @@ export function useRowKeymap<TData>({
   };
   const rowElement = (key: string) =>
     scrollRef.current?.querySelector<HTMLElement>(`[${rowAttribute}="${CSS.escape(key)}"]`);
-  // Focuses a drawn row or control directly, scrolls an undrawn row in first and focuses it once
-  // it lands, and ignores a key no row of this page holds.
   const focusRow: FocusRow = (key, selector, placement, onLand) => {
+    pendingFocus.current?.cancel();
     const row = rowElement(key);
     if (row) {
-      pendingFocus.current = null;
       const element = selector === undefined ? row : row.querySelector<HTMLElement>(selector);
       if (element !== null) {
         if (placement === "nearest") landNearest(element);
@@ -129,12 +128,23 @@ export function useRowKeymap<TData>({
     const index = displayRows.findIndex(({ row }) => row.id === key && !row.getIsGrouped());
     if (index === -1) return NOTHING_PENDING;
     const from = placement === "nearest" ? scrollRef.current?.scrollTop : undefined;
-    const pending = { from, key, onLand, selector };
+    // The row's pending landing watches its starting focus; see the module doc of `components/focus-place.ts`.
+    const origin = document.activeElement;
+    const pending: NonNullable<typeof pendingFocus.current> = {
+      cancel: (): void => {
+        stopWatching();
+        pending.acted?.abort();
+        if (pendingFocus.current === pending) pendingFocus.current = null;
+      },
+      from,
+      key,
+      onLand,
+      selector,
+    };
+    const stopWatching = watchFocusLeaving((into) => into === origin, pending.cancel);
     pendingFocus.current = pending;
     scrollToIndex(index);
-    return () => {
-      if (pendingFocus.current === pending) pendingFocus.current = null;
-    };
+    return pending.cancel;
   };
   const moveFocus = (direction: 1 | -1) => {
     const leaves = displayRows.filter(({ row }) => !row.getIsGrouped());
@@ -149,14 +159,25 @@ export function useRowKeymap<TData>({
             : leaves.length - 1
           : Math.max(0, Math.min(leaves.length - 1, current + direction))
       ];
-    if (target) focusRow(target.row.id);
+    if (target === undefined) return;
+    focusRow(target.row.id);
+    // A row the virtualizer has not drawn yet takes the focus once it lands, a render or more on.
+    // Any later key, press, wheel or touch ends this key's pending landing (`READER_ACTS`).
+    // The watch rides on this key's pending focus alone: the selection bar's landing, which waits
+    // on the same pending focus (`FocusRow`), keeps its own rule (`SelectionBar.tsx`).
+    const pending = pendingFocus.current;
+    if (pending !== null) pending.acted = abortOnReaderAct(pending.cancel);
   };
   useLayoutEffect(() => {
     const pending = pendingFocus.current;
     if (pending === null) return;
+    if (!displayRows.some(({ row }) => row.id === pending.key && !row.getIsGrouped())) {
+      pending.cancel();
+      return;
+    }
     const row = rowElement(pending.key);
     if (!row) return;
-    pendingFocus.current = null;
+    pending.cancel();
     const element =
       pending.selector === undefined ? row : row.querySelector<HTMLElement>(pending.selector);
     if (element === null) return;
@@ -191,23 +212,27 @@ export function useRowKeymap<TData>({
   useKeymap(keymap.scope, [
     {
       ...keymap.next,
+      effect: "moves the reader",
       palette: false,
       run: () => moveFocus(1),
       when: canMove,
     },
     {
       ...keymap.previous,
+      effect: "moves the reader",
       palette: false,
       run: () => moveFocus(-1),
       when: canMove,
     },
     {
       ...keymap.open,
+      effect: "moves the reader",
       run: openFocusedRow,
       when: () => focusedRow() !== null,
     },
     {
       ...keymap.openOnEnter,
+      effect: "moves the reader",
       palette: false,
       run: openFocusedRow,
       when: () =>
@@ -218,8 +243,9 @@ export function useRowKeymap<TData>({
       : [
           {
             // Selecting walks the list with the row in hand, as the moving keys do, so it is no
-            // palette row.
+            // palette row. It ticks the row where the focus already is.
             ...select,
+            effect: "moves nothing" as const,
             palette: false,
             run: () => {
               const key = focusedRow()?.getAttribute(rowAttribute);

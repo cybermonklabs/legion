@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -112,8 +113,9 @@ func (e *UnavailableError) Error() string {
 // neither is a hook of the act's commit, which may run late, after a later act moved the flag. An
 // act whose outcome the store could not say sets no flag and runs neither; its commit's hook,
 // which runs once the store says it committed, holds it as owed (owed), and the next Refresh runs
-// it once the flag follows the store. A pause or a resume another daemon made is no act of this
-// one: its Refresh moves the flag and runs nothing.
+// it once the flag follows the store. A pause or a resume this daemon's earlier boot made, or one a
+// daemon of an earlier release made during an upgrade (such a daemon takes no project hold), is no
+// act of this one: its Refresh moves the flag and runs nothing.
 type Effects interface {
 	// Paused runs once pause has committed and the flag is set. asked are the claims the pause's
 	// transaction asked to stop; the daemon asks the stop of every other live role of the project
@@ -291,23 +293,23 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
-	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err
 		}
 		made, stops := pause, asked
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			s.logPaused(made, stops, tell)
 			s.owed.pauseCommitted(made, stops)
 		})
 		return nil
 	})
 	if standing := (*store.AlreadyPausedError)(nil); errors.As(err, &standing) {
-		// The refusal read the pause that stands, which another daemon of a rolling restart may
-		// have made since this one's last Refresh, or this daemon's own pause whose outcome the
-		// store could not say: the flag holds it from now. Its owed Effects are the next
-		// Refresh's, which reads the store under the owed acts' lock.
+		// The refusal read the pause that stands, which a daemon of an earlier release may have made
+		// during an upgrade (such a daemon takes no project hold) since this one's last Refresh, or
+		// this daemon's own pause whose outcome the store could not say: the flag holds it from now.
+		// Its owed Effects are the next Refresh's, which reads the store under the owed acts' lock.
 		s.paused.Store(standing.Standing.ID)
 	}
 	if err != nil {
@@ -371,17 +373,17 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 			return err
 		}
 		ended, rows := resumed.Pause, held
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			s.logResumed(ended, rows, tell)
 			s.owed.resumeCommitted(ended)
 		})
 		return nil
 	})
 	if notPaused := (*store.NotPausedError)(nil); errors.As(err, &notPaused) {
-		// The refusal read no open pause, which another daemon may have ended since this one's
-		// last Refresh, or this daemon's own resume whose outcome the store could not say: the
-		// flag reads none from now. Its owed Effects are the next Refresh's, as for a refused
-		// pause.
+		// The refusal read no open pause, which a daemon of an earlier release may have ended during
+		// an upgrade since this one's last Refresh, or this daemon's own resume whose outcome the
+		// store could not say: the flag reads none from now. Its owed Effects are the next
+		// Refresh's, as for a refused pause.
 		s.paused.Store(0)
 	}
 	if err != nil {
@@ -409,10 +411,11 @@ func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow, told
 }
 
 // Load reads the project's open pause and sets the flag from it: the boot calls it before
-// supervision starts, so no launch runs before the flag holds a pause another daemon or an
-// earlier boot made (decision 18). It runs no Effects: the boot has no machine yet, and its own
-// pass asks the stops of the claims it restores (the daemon's askBootStops). It answers that
-// pause, and whether one is open. A failed read leaves the flag as it was.
+// supervision starts, so no launch runs before the flag holds a pause an earlier boot, or a
+// daemon of an earlier release during an upgrade, made (decision 18). It runs no Effects: the
+// boot has no machine yet, and its own pass asks the stops of the claims it restores (the
+// daemon's askBootStops). It answers that pause, and whether one is open. A failed read leaves
+// the flag as it was.
 func (s *Service) Load(ctx context.Context) (store.Pause, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -425,12 +428,13 @@ func (s *Service) Load(ctx context.Context) (store.Pause, bool, error) {
 }
 
 // Refresh reads the project's open pause at each outbox sweep and moves the flag to it, so a pause
-// made or ended through another daemon of a rolling restart reaches this daemon's flag within one
-// sweep (decision 18). It then runs the Effects of this daemon's own acts that the reading makes
-// due (owedEffects.due): those whose commit's hook ran while the act itself returned the store's
-// unknown outcome. A pause or a resume another daemon made moves the flag and runs nothing, as the
-// daemon that made it runs its own Effects and this daemon's machines meet the flag at their next
-// decision. A failed read leaves the flag and the owed acts as they were.
+// made or ended through a daemon of an earlier release during an upgrade, which takes no project
+// hold, reaches this daemon's flag within one sweep (decision 18): no second daemon of this
+// release boots beside a live one. It then runs the Effects of this daemon's own acts that the
+// reading makes due (owedEffects.due): those whose commit's hook ran while the act itself
+// returned the store's unknown outcome. A pause or a resume such a daemon made moves the flag and
+// runs nothing, as the daemon that made it runs its own Effects and this daemon's machines meet
+// the flag at their next decision. A failed read leaves the flag and the owed acts as they were.
 //
 // The owed acts' lock is held from before the read to after due has judged the reading, and a
 // commit's hook takes that lock to record its act. So a hook records its act either before the
@@ -448,7 +452,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 	}
 	pauses, resumes := s.owed.due(open, found)
 	s.owed.mu.Unlock()
-	s.paused.Store(open.ID) // the zero Pause, id 0, while none is open
+	s.paused.Store(open.ID)
 	if s.effects == nil {
 		return nil
 	}
@@ -499,14 +503,26 @@ func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (boo
 }
 
 // StopRow is the `pause_stop` row of one claim the pause asks to stop (decision 4): a supervise row
-// naming the pause, the claim's role, tree and generation, and a reason the stopped claim's log
+// naming the pause, the claim it acts on where that is not its role's own token
+// (record.SuperviseClaimNamed), the role, tree and generation, and a reason the stopped claim's log
 // line carries, keyed as StopKey keys it. The pause's transaction builds its rows with it, and so
 // do the daemon's catch-up after a pause and its boot's pass while paused
 // (store.Store.AskPauseStops, AskLivePauseStops), so every stop of a pause is one row of one
 // shape. A row keyed by the project names the claim's issue in its payload
-// (record.SuperviseRequest.Issue), which the executor reads its claim from.
+// (record.SuperviseRequest.Issue), which the executor reads its claim from. The row names the
+// claim it stops where that claim is not its role's own token (record.SuperviseClaimNamed): two
+// claims of one issue can hold one role (record.Run.Claim), and a row naming none stops the role's own claim
+// (record.SuperviseRequest.ClaimOf).
 func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
-	request := record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role,
+	project, err := claim.ProjectToken(pause.Project)
+	if err != nil {
+		return store.PauseRow{}, err
+	}
+	named, err := record.SuperviseClaimNamed(project, stop.Issue, stop.Role, stop.Claim)
+	if err != nil {
+		return store.PauseRow{}, fmt.Errorf("the claim %s a pause of %s stops: %w", stop.Claim, pause.Project, err)
+	}
+	request := record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role, Claim: named,
 		Generation: stop.Generation, Pause: pause.ID,
 		Reason: fmt.Sprintf("project %s is paused (pause %d): %s", pause.Project, pause.ID, pause.Reason)}
 	key := StopKey(pause, stop.Issue)
@@ -519,7 +535,7 @@ func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, erro
 // StopKey is the outbox key (record.OutboxRow.Issue) of pause's `pause_stop` row of a claim of
 // issue, and so the key of the lifecycle lane that runs it: the issue itself where it is an issue
 // of pause's project, and otherwise the project's own key, a project-level row. The outbox runs
-// only the rows whose key names its own project (record's split_part(issue, '-', 1) scope), so a
+// only the rows whose key names its own project (record's outbox.project scope), so a
 // row keyed by another project's issue would never run, and the resume's delete of the pause's
 // rows that have not run would never find it. Such a claim is one the operator's spawn made
 // under this daemon's project token (api's spawn), which the pause stops as it stops every other.

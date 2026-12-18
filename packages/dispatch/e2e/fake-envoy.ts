@@ -1,6 +1,18 @@
-import { type ExpectsReply, LEGION_ROLES, type LegionRole } from "@legion/contracts";
-import { connect, type KV, StringCodec } from "nats";
+import {
+  type ExpectsReply,
+  NO_LIVE_SESSION,
+  parseRoleToken,
+  ROLE_TOPIC_PREFIX,
+} from "@legion/contracts";
+import { connect, type KV, type NatsConnection, StringCodec } from "nats";
 import type { TmuxPlace } from "../web/src/api/types";
+import {
+  dispatchPostRefusal,
+  keptAnswer,
+  noSourceSessionRefusal,
+  type PublishedMessage,
+  roleHolderRefusal,
+} from "./fake-envoy-publish";
 import { harnessPorts } from "./harness-ports";
 
 interface FakeSession {
@@ -32,6 +44,16 @@ interface SentMessage {
    *  than stored for. Dispatch leaves it out of every send but the live view's model and thinking
    *  switch. */
   readonly connected_only?: boolean;
+}
+
+/** One message the outbox published on a session's agent subject, as this listener read it off
+ *  the bus (`busFrames` below): the subject it came on, the session that subject names - its last
+ *  token - and the envelope it carried, the message's JSON (contracts.Envelope), or its text
+ *  where it is not JSON. */
+interface BusFrame {
+  readonly subject: string;
+  readonly session: string;
+  readonly envelope: unknown;
 }
 
 /** A persisted interest row, served as seeded. `updated_at` is the row's own last write;
@@ -117,61 +139,12 @@ function listRefusal(lists: Exclude<ListsState, "ok">, retryAfterSeconds: number
   );
 }
 
-/** One Legion agent registry entry as the daemon writes it (`packages/envoy/internal/legionagents`
- *  `Entry`). `recorded_at` is the listener's own stamp, defaulted to `started_at` when a seed
- *  leaves it out. */
-interface FakeLegionAgent {
-  readonly session_id: string;
-  readonly legion_project: string;
-  readonly issue: string;
-  readonly role: LegionRole;
-  readonly role_token: string;
-  readonly title: string;
-  readonly harness: "omp" | "claude";
-  readonly started_at: string;
-  readonly recorded_at?: string;
-}
-
-/** How this listener answers the three Legion agent registry reads, which is a question of its
- *  own rather than part of `lists`: the registry is a bucket behind its own routes, and the real
- *  listener serves every other route while it alone is unavailable
- *  (`packages/envoy/cmd/listener/legion_agents.go`, `legionAgentRegistry`). Refusing the list
- *  reads instead would take the sessions and the interests down with it, so nothing could show
- *  what Dispatch does with a registry it cannot read while the rest of the listener answers.
- *  `ok` answers from the seeded entries. `unopened` is the listener whose bucket never opened,
- *  the missing NATS grant being the usual cause: a 503 naming that, with no `Retry-After`.
- *  `unreadable` is a read the open bucket did not answer: a 503 with `Retry-After: 1`
- *  (`writeLegionAgentError`). Dispatch answers `legion_registry: "unavailable"` for either. */
-type RegistryState = "ok" | "unopened" | "unreadable";
-
-const REGISTRY_STATES: readonly RegistryState[] = ["ok", "unopened", "unreadable"];
-
-/** The listener's registry answer for a state other than `ok`, as `listRefusal` is for the list
- *  reads. */
-function registryRefusal(registry: Exclude<RegistryState, "ok">): Response {
-  if (registry === "unopened") {
-    return Response.json(
-      {
-        error:
-          "envoy: the legion agent registry is unavailable: could not open the legion_agents bucket (a missing grant is the usual cause): nats: permissions violation for JetStream API",
-      },
-      { status: 503 }
-    );
-  }
-  return Response.json(
-    {
-      error: "envoy: the legion agent registry did not answer: nats: no responders available",
-    },
-    { headers: { "Retry-After": "1" }, status: 503 }
-  );
-}
-
 /** Every piece of fixture state this listener holds. `PUT /__fixture/reset` replaces it whole, so
  *  a field added here is cleared with the rest without being listed anywhere else; the session
- *  reseed replaces it whole too, so a field that is to outlive a reseed - the Legion agent
- *  registry is one - is carried over by name in that handler. A handler reads its request body
- *  before it touches `state`: a write through a `state` read before that await lands in an object
- *  a reseed may already have dropped. */
+ *  reseed replaces it whole too, so a field that is to outlive a reseed - the persisted interests
+ *  are one - is carried over by name in that handler. A handler reads its request body before it
+ *  touches `state`: a write through a `state` read before that await lands in an object a reseed
+ *  may already have dropped. */
 interface FakeEnvoyState {
   readonly sessions: FakeSession[];
   readonly liveSessions: Set<string>;
@@ -195,12 +168,18 @@ interface FakeEnvoyState {
    *  slow to take it would; an id named by no entry here is answered at once. */
   readonly sendDelays: Map<string, number>;
   interests: FakeInterest[];
-  /** The Legion agent registry's entries, which outlive a session reseed as the real bucket
-   *  outlives a session ending. */
-  legionAgents: FakeLegionAgent[];
-  /** How the three registry reads answer, which a session reseed keeps as it keeps the entries. */
-  legionRegistry: RegistryState;
+  /** The answering flag every Legion project last stated (`project.<legion_project>`); false, as
+   *  for a project that stated none, until a test sets it. While it is set, the role lookup's 404
+   *  of a Legion role token carries `answering: true` and a Legion agent that has gone is handed
+   *  to its daemon (`handsOff`). A session reseed keeps it. */
+  legionAnswering: boolean;
+  /** The seeded sessions that are Legion agents, of a project whose flag is `legionAnswering`:
+   *  the listener's own record of them, which no route of this listener answers. Cleared with the
+   *  session seed. */
+  readonly legionAgents: Set<string>;
   readonly sentMessages: SentMessage[];
+  /** Every publish the publish route took, in order, a refused one included. */
+  readonly publishes: PublishedMessage[];
   /** (idempotency key, recipient) pairs this stand-in has already published, the stream's own
    *  duplicate window for the life of the fixture. Cleared with the session seed. */
   readonly publishedKeys: Set<string>;
@@ -209,17 +188,24 @@ interface FakeEnvoyState {
   /** The `Retry-After` of a refilling answer, `LISTENER_REFILLING_RETRY_AFTER_SECONDS` unless a
    *  test set its own with the list state. */
   listsRetryAfterSeconds: number;
+  /** What the outbox published on the agent subjects since the last reset, oldest first, read
+   *  off the bus (`readBusFrames`). Empty in a listener started with no bus, whose read of them
+   *  is refused. A session reseed keeps them: they are the bus's, and a row that reseeds while it
+   *  waits for a frame would otherwise lose it. */
+  readonly busFrames: BusFrame[];
 }
 
 function emptyState(): FakeEnvoyState {
   return {
+    busFrames: [],
     interests: [],
-    legionAgents: [],
-    legionRegistry: "ok",
+    legionAgents: new Set(),
+    legionAnswering: false,
     lists: "ok",
     listsRetryAfterSeconds: LISTENER_REFILLING_RETRY_AFTER_SECONDS,
     liveSessions: new Set(),
     publishedKeys: new Set(),
+    publishes: [],
     records: new Map(),
     sendDelays: new Map(),
     sendStates: new Map(),
@@ -290,6 +276,32 @@ function sendConnection(sessionID: string): ConnectionState {
   return state.sendStates.get(sessionID) ?? "connected";
 }
 
+/** Whether the listener hands a send to `sessionID` to the session's Legion daemon rather than
+ *  refusing or storing it (handOffToLegion in packages/envoy/cmd/listener/legion_handoff.go): the
+ *  session is a Legion agent's (`legionAgents`), the Legion projects answer (`legionAnswering`),
+ *  and it is gone, with no registry entry - its record is absent, or the listener knows it only by
+ *  its known-session record. An unresponsive session is not gone: it keeps its stored messages.
+ *  The per-session read's 404 says so by the same test (`handoff`, legionHandoff.handsOffSession).
+ */
+function handsOff(sessionID: string): boolean {
+  return (
+    state.legionAnswering &&
+    state.legionAgents.has(sessionID) &&
+    (state.records.get(sessionID) === "absent" || state.stoppedSessions.has(sessionID))
+  );
+}
+
+/** Whether the stream already holds this send. The real listener publishes under a JetStream
+ *  MsgId built from the idempotency key and the recipient, so a repeat of a key the stream already
+ *  holds is suppressed and answered `duplicate`; modelling that here is what lets an e2e see the
+ *  duplicate wording. Records the send's key either way. */
+function streamDuplicate(message: SentMessage): boolean {
+  const streamKey = `${message.idempotency_key}@${message.target_session}`;
+  const duplicate = state.publishedKeys.has(streamKey);
+  state.publishedKeys.add(streamKey);
+  return duplicate;
+}
+
 /** Whether the `include` selector asks for `asked`, as the real listener reads it
  *  (`cmd/listener/api.go` includeUnresponsive): a comma-separated list, and an unknown value is
  *  ignored rather than refused. Both session routes and the role lookup take `unresponsive`, and
@@ -301,94 +313,21 @@ function includes(url: URL, asked: "unresponsive" | "stopped"): boolean {
   return (url.searchParams.get("include") ?? "").split(",").includes(asked);
 }
 
-/** What a Legion agent registry read answers as `live`: the session's own registration state, as
- *  `sessionIsLive` judges it through `session.StateOf`, and never the row's membership of this
- *  listener's session cache, which is what `isLive` above models for the session routes. So a
- *  seeded session this listener's record calls `unresponsive` reads `live: false` here while it
- *  is not gone, and a session the listener holds no record of at all - ended with
- *  `setSessionRecord(id, "absent")`, or never seeded - is never live, nor is one it knows only by
- *  its known-session record (`setSessionStopped`), which holds no registration. */
-function registrationIsLive(sessionID: string): boolean {
-  if (state.records.get(sessionID) === "absent" || state.stoppedSessions.has(sessionID)) {
-    return false;
-  }
-  if (!state.sessions.some((session) => session.session_id === sessionID)) return false;
-  return stateOf(sessionID) === "live";
-}
-
-/** One role token's sessions oldest first, by start, then by when they were recorded, then by
- *  id - the listener's `oldestFirst`. */
-function oldestFirst(left: FakeLegionAgent, right: FakeLegionAgent): number {
-  return (
-    Date.parse(left.started_at) - Date.parse(right.started_at) ||
-    (left.recorded_at ?? left.started_at).localeCompare(right.recorded_at ?? right.started_at) ||
-    left.session_id.localeCompare(right.session_id)
-  );
-}
-
-/** Where a role token sits in the listener's order: its role in workflow order, then the token.
- *  A role no `LEGION_ROLES` names, and a token with no session, sort last rather than ahead of
- *  every real role, which is where `indexOf`'s -1 would put them. */
-function tokenOrder(sessions: readonly FakeLegionAgent[]): [number, string] {
-  const first = sessions[0];
-  if (first === undefined) return [LEGION_ROLES.length, ""];
-  const place = LEGION_ROLES.indexOf(first.role);
-  return [place === -1 ? LEGION_ROLES.length : place, first.role_token];
-}
-
-/** A registry read's answer for `agents`, holding the selected entries: each with `live` from the
- *  session's own registration (`registrationIsLive`) and, within its role token ordered by start,
- *  the session that replaced it and when (`replaced_by`/`replaced_at`, null for the newest), as
- *  the listener derives them at the read (`listenerwire.LegionAgentAnswer`,
- *  `legionagents.succession`). Newest first within a role token; across tokens by role in workflow
- *  order, then by token.
- *
- *  Succession is derived over every entry of each token the registry holds and the selection is
- *  applied after, so the three reads never answer one session two ways: an issue read of a token
- *  whose entries were recorded under two issues would otherwise call its newest entry unreplaced
- *  while the token's own read named its replacement. */
-function legionAnswer(selected: readonly FakeLegionAgent[]): Record<string, unknown>[] {
-  const chosen = new Set(selected.map((agent) => agent.session_id));
-  const tokens = new Set(selected.map((agent) => agent.role_token));
-  const byToken = new Map<string, FakeLegionAgent[]>();
-  for (const agent of state.legionAgents) {
-    if (!tokens.has(agent.role_token)) continue;
-    const token = byToken.get(agent.role_token);
-    if (token === undefined) byToken.set(agent.role_token, [agent]);
-    else token.push(agent);
-  }
-  return [...byToken.values()]
-    .sort((left, right) => {
-      const [leftRole, leftToken] = tokenOrder(left);
-      const [rightRole, rightToken] = tokenOrder(right);
-      return leftRole - rightRole || leftToken.localeCompare(rightToken);
-    })
-    .flatMap((sessions) => {
-      const ordered = [...sessions].sort(oldestFirst);
-      return ordered
-        .flatMap((agent, index) => {
-          if (!chosen.has(agent.session_id)) return [];
-          const next = ordered[index + 1];
-          return [
-            {
-              ...agent,
-              live: registrationIsLive(agent.session_id),
-              recorded_at: agent.recorded_at ?? agent.started_at,
-              replaced_at: next?.started_at ?? null,
-              replaced_by: next?.session_id ?? null,
-            },
-          ];
-        })
-        .reverse();
-    });
-}
-
 /** The live holder of `role`, as this listener's role lookup names it: the first seeded session
  *  that is running and lists the role. */
 function liveHolder(role: string): FakeSession | undefined {
   return state.sessions.find(
     (session) => state.liveSessions.has(session.session_id) && session.roles?.includes(role)
   );
+}
+
+/** Whether `role` is the role token of a Legion agent of an issue,
+ *  `legion-<legion_project>-<issue>-<role>`, the only role whose project's flag the listener's
+ *  role lookup reads (legionHandoff.roleAnswers, legionclaim.CutClaimToken). */
+function isLegionRoleToken(role: string): boolean {
+  const project = /^legion-([a-z0-9]+)-/.exec(role)?.[1];
+  const parsed = project === undefined ? undefined : parseRoleToken(project, role);
+  return parsed !== undefined && "issue" in parsed;
 }
 
 /** The bus the harness's Dispatch server publishes through: DISPATCH_E2E_NATS_URLS, which
@@ -398,6 +337,24 @@ const busServers = (process.env.DISPATCH_E2E_NATS_URLS ?? "")
   .split(",")
   .map((server) => server.trim())
   .filter((server) => server !== "");
+
+/** The answer of each fixture route that needs the bus, on a listener started with none. */
+function noBus(): Response {
+  return Response.json(
+    { error: "this listener has no bus: DISPATCH_E2E_NATS_URLS is unset" },
+    { status: 409 }
+  );
+}
+
+/** This listener's one connection to the bus, which the role buckets and the read of the frames
+ *  (`readBusFrames`) share. Opened at boot where there is a bus, before the listening line the
+ *  harness waits for. */
+let busConnection: Promise<NatsConnection> | undefined;
+
+function connectedBus(): Promise<NatsConnection> {
+  busConnection ??= connect({ servers: busServers });
+  return busConnection;
+}
 
 /** The two buckets of the real listener's that Dispatch's outbox reads itself rather than asking
  *  this listener (packages/envoy/internal/roles, Buckets): the role claims, keyed by role, and the
@@ -410,7 +367,7 @@ let busBuckets: Promise<{ roles: KV; sessions: KV }> | undefined;
 
 function roleBuckets(): Promise<{ roles: KV; sessions: KV }> {
   busBuckets ??= (async () => {
-    const js = (await connect({ servers: busServers })).jetstream();
+    const js = (await connectedBus()).jetstream();
     return {
       roles: await js.views.kv("envoy_roles"),
       sessions: await js.views.kv("envoy_sessions"),
@@ -435,6 +392,44 @@ async function claimedHolder(roles: KV, role: string): Promise<string> {
     : "";
 }
 
+/** The read of what the outbox publishes for each session: one core subscription on every agent
+ *  subject (`notifications.agent.>`, contracts.LegacyAgentSubject), on the connection the role
+ *  buckets use, each message recorded in `state.busFrames` as it arrives, its session the
+ *  subject's last token. It never replies: a stored publish and a role forward are each a
+ *  request the stream answers with its acknowledgement (outbox/role.go, roleForward), and a
+ *  subscriber that answered first would hand the outbox a reply that acknowledges nothing. A
+ *  core subscription sees every publish, a repeat the stream drops by its MsgId included, which
+ *  is the side to be wrong on for a row that counts copies. It is flushed before this listener
+ *  says it is listening, so the bus holds it before the Dispatch server, which the harness starts
+ *  after this listener, can publish anything. */
+async function readBusFrames(): Promise<void> {
+  const connection = await connectedBus();
+  connection.subscribe("notifications.agent.>", {
+    callback: (error, message) => {
+      if (error !== null) {
+        console.error(`fake envoy: the read of the bus's agent subjects ended: ${error.message}`);
+        return;
+      }
+      const text = codec.decode(message.data);
+      let envelope: unknown;
+      try {
+        envelope = JSON.parse(text);
+      } catch {
+        envelope = text;
+      }
+      const { subject } = message;
+      state.busFrames.push({
+        envelope,
+        session: subject.slice(subject.lastIndexOf(".") + 1),
+        subject,
+      });
+    },
+  });
+  await connection.flush();
+}
+
+if (busServers.length > 0) await readBusFrames();
+
 // FAKE_ENVOY_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
 // port bound, which e2e/harness-start.ts reads.
 const server = Bun.serve({
@@ -458,8 +453,14 @@ const server = Bun.serve({
     if (request.method === "GET" && url.pathname.startsWith("/v1/roles/")) {
       const role = decodeURIComponent(url.pathname.slice("/v1/roles/".length));
       const holder = liveHolder(role);
-      if (holder === undefined)
-        return Response.json({ error: `no holder for role ${role}` }, { status: 404 });
+      // The lookup's 404 of a role no live session holds says whether a Legion daemon takes a
+      // send for it (listenerwire.RoleRefusal.Answering, legionHandoff.roleAnswers): true for a
+      // Legion role token while the Legion projects answer, whether or not a session of the role
+      // has run, and left out where it is false. The publish route's 404 never carries it.
+      const answering = state.legionAnswering && isLegionRoleToken(role);
+      // No holder is the real listener's unclaimed refusal, reason and claim revision included:
+      // Dispatch reads a role lookup's 404 as no holder only where its body names a reason.
+      if (holder === undefined) return roleHolderRefusal(role, undefined, { answering });
       const holderState = stateOf(holder.session_id);
       // An unresponsive holder keeps the role: the lookup refuses to answer with it unless the
       // caller asked for that state, and it releases nothing either way, as the real listener's
@@ -467,6 +468,7 @@ const server = Bun.serve({
       if (holderState === "unresponsive" && !includes(url, "unresponsive")) {
         return Response.json(
           {
+            ...(answering ? { answering: true } : {}),
             claim_released: false,
             code: "holder_lapsed",
             error: `role ${role} is held by a session that is not live`,
@@ -504,18 +506,27 @@ const server = Bun.serve({
       }
       const session = state.sessions.find((item) => item.session_id === sessionID);
       const stopped = state.stoppedSessions.has(sessionID);
+      // A session the registry holds no entry for says whether a send to it would now go to its
+      // Legion daemon, by the send's own test (`handsOff`), and leaves `handoff` out where it
+      // would not (listenerwire.NoLiveSessionRefusal.Handoff).
       if (record === "absent" || session === undefined || (stopped && !includes(url, "stopped"))) {
-        return Response.json({ error: `no live session ${sessionID}` }, { status: 404 });
+        return Response.json(
+          {
+            error: `${NO_LIVE_SESSION} ${sessionID}`,
+            ...(handsOff(sessionID) ? { handoff: true } : {}),
+          },
+          { status: 404 }
+        );
       }
       if (stopped) return Response.json(stoppedBody(session));
       const answered = asAnswered(session, Date.now());
       // A session past the live window is the 404 it always was unless the caller asked for it
       // with include=unresponsive, and that refusal keeps the "no live session <id>" prefix
-      // Dispatch classifies on, with the state and the heartbeat added beside it.
+      // (NO_LIVE_SESSION) Dispatch classifies on, with the state and the heartbeat added beside it.
       if (answered.state === "unresponsive" && !includes(url, "unresponsive")) {
         return Response.json(
           {
-            error: `no live session ${sessionID}`,
+            error: `${NO_LIVE_SESSION} ${sessionID}`,
             last_seen: answered.last_seen,
             state: answered.state,
           },
@@ -524,39 +535,6 @@ const server = Bun.serve({
       }
       state.liveSessions.add(sessionID);
       return Response.json(answered);
-    }
-    // The Legion agent registry's three reads (packages/envoy/cmd/listener/api.go,
-    // legionAgentsHandler, legionAgentRoleHandler and legionAgentSessionHandler). A registry
-    // state other than `ok` refuses all three, after the read's own argument check, which is
-    // where the real handlers reach their registry (`serving`).
-    if (request.method === "GET" && url.pathname === "/v1/legion/agents") {
-      const issue = url.searchParams.get("issue");
-      if (issue === null || issue === "") {
-        return Response.json({ error: "issue is required", field: "issue" }, { status: 400 });
-      }
-      if (state.legionRegistry !== "ok") return registryRefusal(state.legionRegistry);
-      return Response.json({
-        entries: legionAnswer(state.legionAgents.filter((agent) => agent.issue === issue)),
-      });
-    }
-    if (request.method === "GET" && url.pathname.startsWith("/v1/legion/agents/roles/")) {
-      const token = decodeURIComponent(url.pathname.slice("/v1/legion/agents/roles/".length));
-      if (state.legionRegistry !== "ok") return registryRefusal(state.legionRegistry);
-      return Response.json({
-        entries: legionAnswer(state.legionAgents.filter((agent) => agent.role_token === token)),
-      });
-    }
-    if (request.method === "GET" && url.pathname.startsWith("/v1/legion/agents/sessions/")) {
-      const sessionID = decodeURIComponent(
-        url.pathname.slice("/v1/legion/agents/sessions/".length)
-      );
-      if (state.legionRegistry !== "ok") return registryRefusal(state.legionRegistry);
-      const agent = state.legionAgents.find((item) => item.session_id === sessionID);
-      if (agent === undefined) {
-        return Response.json({ error: `unknown legion agent ${sessionID}` }, { status: 404 });
-      }
-      const [answer] = legionAnswer([agent]);
-      return Response.json(answer);
     }
     if (request.method === "POST" && url.pathname === "/v1/messages/send") {
       const message = (await request.json()) as SentMessage;
@@ -568,6 +546,23 @@ const server = Bun.serve({
       if (sendStatus === 503) {
         return Response.json({ error: "service starting" }, { status: 503 });
       }
+      // A send to a Legion agent its daemon answers for, once the agent has gone (`handsOff`), is
+      // handed to that daemon ahead of the 404 and of the store for a stopped session, unless it
+      // asked for a running session (sendHandler): answered 200 with the agent's session as
+      // recipient, `recipient_state: "gone"` and no `state` or `last_seen`, since no session took
+      // it and none was probed (handedOffSendResponse).
+      if (
+        sendStatus !== 404 &&
+        message.connected_only !== true &&
+        handsOff(message.target_session)
+      ) {
+        return Response.json({
+          event_id: `envelope-${state.sentMessages.length}`,
+          recipient: message.target_session,
+          recipient_state: "gone",
+          ...(streamDuplicate(message) ? { duplicate: true } : {}),
+        });
+      }
       const seeded = state.sessions.find(
         (session) => session.session_id === message.target_session
       );
@@ -578,7 +573,7 @@ const server = Bun.serve({
         (!known && !isLive(message.target_session))
       ) {
         return Response.json(
-          { error: `no live session ${message.target_session}` },
+          { error: `${NO_LIVE_SESSION} ${message.target_session}` },
           { status: 404 }
         );
       }
@@ -589,12 +584,7 @@ const server = Bun.serve({
       if (connection === "stopped" && message.connected_only === true) {
         return Response.json({ error: "the session is stopped" }, { status: 409 });
       }
-      // The real listener publishes under a JetStream MsgId built from the idempotency key and
-      // the recipient, so a repeat of a key the stream already holds is suppressed and answered
-      // `duplicate`. Modelling that here is what lets an e2e see the duplicate wording.
-      const streamKey = `${message.idempotency_key}@${message.target_session}`;
-      const duplicate = state.publishedKeys.has(streamKey);
-      state.publishedKeys.add(streamKey);
+      const duplicate = streamDuplicate(message);
       // recipient_state is what the recipient's record said when the send was accepted: a
       // session that has missed its heartbeats is still sent to, and its message waits. One known
       // only by its known-session record has no registry entry, so it reads `gone`. `state` is its
@@ -616,21 +606,83 @@ const server = Bun.serve({
           : {}),
       });
     }
+    // The publish route (packages/envoy/cmd/listener/api.go publishHandler, confirmed.go
+    // roleSend) for the one kind of topic Dispatch publishes to, a role's: a live holder of the
+    // role takes the message, answered 200 naming it; a role no live session holds - nobody claims
+    // it, or its holder is unresponsive - keeps it on the role's kept lane for the role's next
+    // holder, answered 202 `kept` with the end of the copy's hour, unless the publish asked
+    // `keep: false`, which keeps nothing and is answered with the role lookup's 404 - unclaimed,
+    // or holder_lapsed naming the holder whose claim stands (roleHolderRefusal; roleSend.noHolder,
+    // roleSend.kept). A publish that names no source session keeps nothing either unless it
+    // delivers a Dispatch post (`dispatch_post`), since no dead letter could report its copy's
+    // end: it is the same 404, its error saying why (noSourceSessionRefusal). A post the route
+    // does not take is refused 400 before anything else is read (dispatchPostRefusal). Every
+    // publish is recorded, a refused one included; a topic other than a role's is refused, since
+    // nothing here publishes to one. This listener hands no role publish to a Legion daemon, as
+    // the real route does, ahead of the keep and the 404, for a role whose newest Legion agent has
+    // gone while its project answers (roleSend.noHolder): its answers are the real route's for a
+    // role publish for which no handoff succeeds.
+    if (request.method === "POST" && url.pathname === "/v1/messages/publish") {
+      const published = (await request.json()) as PublishedMessage;
+      state.publishes.push(published);
+      const postRefusal = dispatchPostRefusal(published);
+      if (postRefusal !== undefined) return postRefusal;
+      if (!published.topic.startsWith(ROLE_TOPIC_PREFIX)) {
+        return Response.json(
+          { error: `this fake listener publishes to role topics alone, not ${published.topic}` },
+          { status: 400 }
+        );
+      }
+      const role = published.topic.slice(ROLE_TOPIC_PREFIX.length);
+      const eventID = `publish-${state.publishes.length}`;
+      const holder = liveHolder(role);
+      const holderState = holder === undefined ? undefined : stateOf(holder.session_id);
+      if (holder !== undefined && holderState === "live") {
+        return Response.json({
+          event_id: eventID,
+          holder: holder.session_id,
+          holder_state: holderState,
+          topic: published.topic,
+        });
+      }
+      const answered = holder === undefined ? undefined : asAnswered(holder, Date.now());
+      if (published.keep === false) {
+        return roleHolderRefusal(role, answered);
+      }
+      if (!published.source_session && published.dispatch_post === undefined) {
+        return noSourceSessionRefusal(role, answered);
+      }
+      return keptAnswer(published, eventID, answered);
+    }
     if (request.method === "PUT" && url.pathname === "/__fixture/reset") {
       state = emptyState();
       return Response.json({ ok: true });
     }
-    // A reseed starts the sessions over (their live set, send statuses, sends and duplicate
-    // window) and keeps the persisted subscriptions, the list answer and the Legion agent
-    // registry - its entries and whether it can be read at all - which a test sets on their own.
+    // What the outbox published on each session's agent subject since the last reset, which this
+    // listener read off the bus (`readBusFrames`), `?session=<id>` narrowing it to one session. A
+    // listener started with no bus has read nothing and never will, which is 409, as the role
+    // claims' routes answer: a row that reads it is a row whose stack has no bus, which is a
+    // failure of that row and never a skip.
+    if (request.method === "GET" && url.pathname === "/__fixture/bus-frames") {
+      if (busServers.length === 0) return noBus();
+      const session = url.searchParams.get("session");
+      return Response.json(
+        session === null
+          ? state.busFrames
+          : state.busFrames.filter((frame) => frame.session === session)
+      );
+    }
+    // A reseed starts the sessions over (their live set, send statuses, sends, publishes and
+    // duplicate window) and keeps the persisted subscriptions, the list answer and what the Legion
+    // projects last stated, which a test sets on their own.
     if (request.method === "PUT" && url.pathname === "/__fixture/sessions") {
       const sessions = (await request.json()) as FakeSession[];
       const ids = sessions.map((session) => session.session_id);
       state = {
         ...emptyState(),
+        busFrames: state.busFrames,
         interests: state.interests,
-        legionAgents: state.legionAgents,
-        legionRegistry: state.legionRegistry,
+        legionAnswering: state.legionAnswering,
         lists: state.lists,
         listsRetryAfterSeconds: state.listsRetryAfterSeconds,
         liveSessions: new Set(ids),
@@ -653,12 +705,7 @@ const server = Bun.serve({
       if (holder === undefined) {
         return Response.json({ error: `no live holder for role ${role}` }, { status: 404 });
       }
-      if (busServers.length === 0) {
-        return Response.json(
-          { error: "this listener has no bus: DISPATCH_E2E_NATS_URLS is unset" },
-          { status: 409 }
-        );
-      }
+      if (busServers.length === 0) return noBus();
       const { roles, sessions } = await roleBuckets();
       const previous = await claimedHolder(roles, role);
       const now = Date.now();
@@ -694,12 +741,7 @@ const server = Bun.serve({
     // this listener's fixture, so neither a reseed nor a reset removes them.
     if (request.method === "DELETE" && url.pathname.startsWith("/__fixture/role-claims/")) {
       const role = decodeURIComponent(url.pathname.slice("/__fixture/role-claims/".length));
-      if (busServers.length === 0) {
-        return Response.json(
-          { error: "this listener has no bus: DISPATCH_E2E_NATS_URLS is unset" },
-          { status: 409 }
-        );
-      }
+      if (busServers.length === 0) return noBus();
       const { roles, sessions } = await roleBuckets();
       const released = await claimedHolder(roles, role);
       if (released !== "") {
@@ -708,25 +750,14 @@ const server = Bun.serve({
       }
       return Response.json({ released, role });
     }
-    // The registry's entries, replaced whole; the daemon is the real bucket's only writer.
-    if (request.method === "PUT" && url.pathname === "/__fixture/legion-agents") {
-      const agents = (await request.json()) as FakeLegionAgent[];
-      state.legionAgents = agents;
-      return Response.json({ ok: true });
-    }
-    // Whether the registry can be read at all, the question the entries are behind: the three
-    // registry reads answer the refusal while this is not `ok`, and every other route serves as
-    // the real listener's do when its bucket is the only one it has lost.
-    if (request.method === "PUT" && url.pathname === "/__fixture/legion-registry") {
-      const body = (await request.json()) as { state?: RegistryState };
-      if (body.state === undefined || !REGISTRY_STATES.includes(body.state)) {
-        return Response.json(
-          { error: "state must be ok, unopened or unreadable" },
-          { status: 400 }
-        );
+    // The answering flag the Legion projects last stated.
+    if (request.method === "PUT" && url.pathname === "/__fixture/legion-answering") {
+      const body = (await request.json()) as { answering?: unknown };
+      if (typeof body.answering !== "boolean") {
+        return Response.json({ error: "answering must be true or false" }, { status: 400 });
       }
-      state.legionRegistry = body.state;
-      return Response.json({ state: state.legionRegistry });
+      state.legionAnswering = body.answering;
+      return Response.json({ answering: state.legionAnswering });
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/lists") {
       const body = (await request.json()) as { retry_after_seconds?: number; state?: ListsState };
@@ -747,6 +778,7 @@ const server = Bun.serve({
     if (request.method === "PATCH" && url.pathname.startsWith("/__fixture/sessions/")) {
       const sessionID = decodeURIComponent(url.pathname.slice("/__fixture/sessions/".length));
       const body = (await request.json()) as {
+        legion_agent?: boolean;
         live?: boolean;
         record?: SessionRecord;
         send_delay_ms?: number;
@@ -758,6 +790,12 @@ const server = Bun.serve({
       };
       if (!state.sessions.some((session) => session.session_id === sessionID)) {
         return Response.json({ error: `unknown fixture session ${sessionID}` }, { status: 404 });
+      }
+      if (body.legion_agent !== undefined) {
+        // A Legion agent's session is one the listener hands a send to its daemon for once it has
+        // gone, while the Legion projects answer (`handsOff`).
+        if (body.legion_agent) state.legionAgents.add(sessionID);
+        else state.legionAgents.delete(sessionID);
       }
       if (body.live !== undefined) {
         if (body.live) state.liveSessions.add(sessionID);
@@ -834,6 +872,7 @@ const server = Bun.serve({
       }
       return Response.json({
         last_seen: state.sessions.find((session) => session.session_id === sessionID)?.last_seen,
+        legion_agent: state.legionAgents.has(sessionID),
         live: state.liveSessions.has(sessionID),
         record: state.records.get(sessionID) ?? "present",
         send_delay_ms: state.sendDelays.get(sessionID) ?? 0,
@@ -846,6 +885,9 @@ const server = Bun.serve({
     }
     if (request.method === "GET" && url.pathname === "/__fixture/sends") {
       return Response.json(state.sentMessages);
+    }
+    if (request.method === "GET" && url.pathname === "/__fixture/publishes") {
+      return Response.json(state.publishes);
     }
     if (request.method === "GET" && url.pathname === "/v1/interests/") {
       if (state.lists !== "ok") return listRefusal(state.lists, state.listsRetryAfterSeconds);

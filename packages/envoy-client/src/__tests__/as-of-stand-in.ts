@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   type Agent,
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -374,9 +376,11 @@ function issueListing(when: When): Answered {
 }
 
 /** `GET /api/v1/search` and `GET /api/v1/search/results`: one ask hit. At a cut its link is left
- *  out, as for an ask whose block's document changed after the cut, its snippet is left out, as
- *  for an ask whose wording a restore changed with no event, and so is the broadened query. */
-function searchResults(when: When): Answered {
+ *  out, as for an ask whose block's document changed after the cut, and its snippet is left out, as
+ *  for an ask whose wording a restore changed with no event. The query's reading is the one every
+ *  answer carries, at a cut too: no operator for this query, and `broadened` false, as Dispatch's
+ *  `model.SearchQueryReading` always sends it. */
+export function searchResults(when: When): Answered {
   const hit = {
     kind: "ask",
     owner: { kind: "issue", key: ISSUE, title: "Native workspace", status: "todo" },
@@ -386,10 +390,9 @@ function searchResults(when: When): Answered {
     href: `/issues/${ISSUE}/ask/${ASK}`,
     ask: { state: "open" },
   };
-  const body = fakeSearchResponse([presentOnly(hit, when, ["href", "snippet"]) as SearchResult]);
   return {
-    body: when.cut === undefined ? body : { ...body, query: { operators: [] } },
-    absent: ["/query/broadened", "/results/*/href", "/results/*/snippet"],
+    body: fakeSearchResponse([presentOnly(hit, when, ["href", "snippet"]) as SearchResult]),
+    absent: ["/results/*/href", "/results/*/snippet"],
   };
 }
 
@@ -719,6 +722,8 @@ export interface StandInOptions {
   /** The cut whoami names, as for a token that carries one, which every answer then answers at;
    *  none when unset. */
   readonly whoamiCut?: string;
+  readonly legionIssue?: string;
+  readonly legacyCheckoutConfig?: boolean;
   /** Whether an answer to a call that sent `as_of` names the cut: false is a Dispatch older than
    *  `as_of`, which ignores the parameter and answers the present. True when unset. */
   readonly acknowledges?: boolean;
@@ -828,6 +833,10 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
       resetAdviceMemory();
       forgetShownPictures(SESSION);
       const stateDir = makeDirectory();
+      if (options.legacyCheckoutConfig) {
+        mkdirSync(join(stateDir, ".opencode"));
+        writeFileSync(join(stateDir, ".opencode", "envoy.json"), "{}");
+      }
       let stdout = "";
       let stderr = "";
       const code = await runDispatchCli(
@@ -839,6 +848,7 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
           DISPATCH_STATE_DIR: stateDir,
           DISPATCH_HOST: "omp",
           DISPATCH_SESSION_ID: SESSION,
+          LEGION_ISSUE: options.legionIssue,
         },
         {
           stdout: (text) => {

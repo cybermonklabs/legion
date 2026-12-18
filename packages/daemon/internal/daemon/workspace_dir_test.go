@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -16,14 +19,14 @@ import (
 // under tmux, for the repository the issue's record names
 // (TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory and
 // TestTheWorkspaceDirIsThePanesStartDirectory hold each runtime's own process to that directory).
-// An issue whose record holds no repository, or one that does not parse, names the branch alone on
-// both runtimes: no launch of such a record reaches the runtime (specs.workerSpawnSpec refuses
-// it). A send to a process whose launch named none is asked of the runtime for the zero
-// Repository, as its launch was: tmux starts such a pane in `<state_dir>/workspaces/<issue>`, and
-// the Sandbox runtime refuses it, so the line names the branch alone there.
+// Every role's task, the reviewer's included, names that same workspace. A task on a branch of its
+// own asks for the name of its working copy, <KEY>.<part>, in place of the key, and gets that
+// name's directory beside the issue's, lower-cased as the issue's is (workspace.Location). If the
+// recorded repository cannot be parsed, or the record holds none, the task names only the branch.
+// For a launch with no repository, tmux supplies a directory and Sandbox does not.
 func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	t.Parallel()
-	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion"}
+	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Phase: phase.Implementing}
 	repo := ghrepo.MustParse("sjawhar/legion")
 	stateDir := t.TempDir()
 	pod, err := sandbox.WorkspaceDir(repo, issue.Key)
@@ -55,8 +58,18 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			if got := dir(issue.Key, repo); got != tc.want || got == "" {
 				t.Fatalf("the engine's workspace of %s = %q, want the runtime's %q", issue.Key, got, tc.want)
 			}
+			for _, working := range []string{"LEGION-208.b", "LEGION-208.b.2"} {
+				if got, want := dir(working, repo), filepath.Join(filepath.Dir(tc.want), strings.ToLower(working)); got != want {
+					t.Fatalf("the engine's workspace of the working copy %s = %q, want %q beside the issue's %q", working, got, want, tc.want)
+				}
+			}
 			if got, want := workflow.WorkingCopy(issue, dir).String(), "Working copy: branch legion/LEGION-208, directory "+tc.want+"."; got != want {
 				t.Fatalf("the working copy line = %q, want %q", got, want)
+			}
+			reviewing := issue
+			reviewing.Phase = phase.Reviewing
+			if got, want := workflow.WorkingCopy(reviewing, dir).String(), "Working copy: branch legion/LEGION-208, directory "+tc.want+"."; got != want {
+				t.Fatalf("the review-phase working copy line = %q, want %q", got, want)
 			}
 			unparsed := issue
 			unparsed.Repo = "not a repository"
@@ -72,6 +85,15 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			engine := workflow.New(nil, cfg, quietLogger())
 			if got, want := engine.WorkingCopyAtSend(branchAlone+rest, issue.Key, ghrepo.Repository{}), tc.unnamed+rest; got != want {
 				t.Fatalf("the task sent to a process whose launch named no repository = %q, want %q", got, want)
+			}
+			sameWorkspace := "Working copy: branch legion/LEGION-208, directory " + tc.want + "." + rest
+			if got := engine.WorkingCopyAtSend(sameWorkspace, issue.Key, repo); got != sameWorkspace {
+				t.Fatalf("the task sent to an existing workspace = %q, want %q", got, sameWorkspace)
+			}
+			wantTaskB := filepath.Join(filepath.Dir(tc.want), "legion-208.b")
+			taskB := "Working copy: branch legion/LEGION-208.b, directory " + wantTaskB + "." + rest
+			if got := engine.WorkingCopyAtSend(taskB, issue.Key, repo); got != taskB {
+				t.Fatalf("a task naming a task's working copy sent to its own workspace = %q, want %q", got, taskB)
 			}
 		})
 	}

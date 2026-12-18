@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -40,9 +39,7 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
-			if _, err := r.pool.Exec(r.ctx, `update issues set phase = $2 where key = $1`, pauseIssue, string(phase.Implementing)); err != nil {
-				t.Fatalf("move %s into implementing: %v", pauseIssue, err)
-			}
+			r.standAt(phase.Implementing)
 			// The worker took entry 1 and holds a task of entry 2 unconfirmed, while its row stands
 			// on entry 3: it is behind its entry.
 			worker := r.claim(claim.RoleImplementer, supervise.StateSuspended)
@@ -54,7 +51,13 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 				now: time.Now, log: quietLogger()}
-			if err := runner.armBackstops(r.ctx, record.Issue{Key: pauseIssue, Tree: pauseIssue, Phase: phase.Implementing, Generation: 1}); err != nil {
+			// The issue as the release's teardown reads it, in implementing at run 1 with its
+			// running step.
+			issue, err := runner.issue(r.ctx, pauseIssue)
+			if err != nil {
+				t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
+			}
+			if err := runner.armBackstops(r.ctx, issue); err != nil {
 				t.Fatalf("arm the backstops of %s's release: %v", pauseIssue, err)
 			}
 			armed := r.count(`select count(*) from pod_wake_backstops where issue = $1 and role = $2 and not fired`,

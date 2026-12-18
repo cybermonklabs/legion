@@ -1,22 +1,38 @@
 import { DELIVERY_CAPABILITIES, type LegionRole, roleToken } from "@legion/contracts";
-import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
+import {
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Response as PlaywrightResponse,
+} from "@playwright/test";
 
-import type { BroadcastCreated, CreateBroadcastInput, TmuxPlace } from "../web/src/api/types";
+import type {
+  BroadcastCreated,
+  CreateBroadcastInput,
+  IssueCollaborators,
+  Message,
+  TmuxPlace,
+} from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import type { AgentGroup } from "../web/src/features/agents/agent-groups";
+import { issueProject } from "../web/src/lib/issue-key";
 import {
   createAgentMessage,
   createAsk,
   createComment,
   createIssue,
+  createMessage,
   createProject,
+  patchIssue,
+  putIssueRoleHolders,
   replyToMessageDelivery,
 } from "./api";
 import { control, controlRow, openFilterPanel } from "./filters";
 import { harnessPorts } from "./harness-ports";
 import { type KeyedWrite, keyedWrite, watchWrites } from "./keyed-writes";
 import { sessionIds } from "./session-ids";
-import { expandedState } from "./settled";
+import { clickExpandedControl, expandedState, setExpanded } from "./settled";
 
 export interface FakeSession {
   session_id: string;
@@ -81,18 +97,39 @@ export function listedSession(sessionID: string, title: string): FakeSession {
   };
 }
 
+/** A session on the machine `box-1`, in `/srv/<id>`, that takes asides and btws and holds no
+ *  role; `fields` replaces any of those. With no `last_seen` the fake Envoy stamps each read's own
+ *  time on it (`asSeen`, `fake-envoy.ts`), so it never ages. */
+export function boxSession(
+  sessionID: string,
+  title: string,
+  fields: Partial<FakeSession> = {}
+): FakeSession {
+  return {
+    capabilities: ["aside", "btw"],
+    dir: `/srv/${sessionID}`,
+    machine_id: "box-1",
+    roles: [],
+    session_id: sessionID,
+    title,
+    ...fields,
+  };
+}
+
 /** One unread reply of the session `sessionID` to the reader, which is what keeps a row for a
- *  session that has since left the registry. */
-export async function seedUnreadReply(sessionID: string): Promise<void> {
+ *  session that has since left the registry. Answers the reply's time, which a read of it names
+ *  (`putAgentState`'s `read_through`). */
+export async function seedUnreadReply(sessionID: string, body = "Done and gone."): Promise<string> {
   const asked = await createAgentMessage(sessionID, {
     body: "How far along?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
+  const reply = (await replyToMessageDelivery(
     asked.id,
-    { attempt: 1, body: "Done and gone." },
+    { attempt: 1, body },
     { id: sessionID, kind: "session" }
-  );
+  )) as Message;
+  return reply.created_at;
 }
 
 /** How the fake listener answers a send to a seeded session until a reseed: `200` takes it. `404`
@@ -229,75 +266,375 @@ export async function pollAgentListEvery(context: BrowserContext, pollMs: number
   }, pollMs);
 }
 
-/** One Legion agent registry entry as the daemon writes it to the listener
- *  (`packages/envoy/internal/legionagents` `Entry`); `role_token` is
- *  `roleToken(legion_project, issue, role)` from `@legion/contracts`. */
-export interface FakeLegionAgent {
-  session_id: string;
-  legion_project: string;
-  issue: string;
-  role: LegionRole;
-  role_token: string;
-  title: string;
-  harness: "omp" | "claude";
-  started_at: string;
-  recorded_at?: string;
+/** How far `spendPageTimeUntil` moves the page's clock at each jump: the longest wait the shared
+ *  retry policy takes before it asks again for a read Dispatch refused as refilling - the
+ *  listener's `Retry-After: 5`, which Dispatch passes on, and up to as much again
+ *  (`queryRetryDelay`, `web/src/api/query-client.ts`) - so one jump fires whichever retry waits. */
+const PAGE_TIME_STEP_MS = 10_000;
+
+/** How long `spendPageTimeUntil` and `holdPageClockWhen` wait between two readings of the page,
+ *  so a reading after the clock moved is taken once what that move started has drawn. */
+const PAGE_READ_INTERVALS = [50, 50, 100, 200, 500];
+
+/** How far ahead of the page's own reading of its clock `holdPageClockWhen` pauses it. `pauseAt`
+ *  takes a time on the page's clock and refuses one the clock has already passed ("Cannot
+ *  fast-forward to the past"), and the clock runs on between that reading and the call, so the
+ *  pause is set a second ahead. */
+const PAGE_HOLD_LEAD_MS = 1_000;
+
+/**
+ * Spends `ms` of the page's own time in one jump, then sets the page's date back to the wall
+ * clock's: the timers the jump fired keep the time they were moved, and only `Date.now()` goes
+ * back. The clock is the page's context's (`page.clock` is its `BrowserContext`'s), so every page
+ * of that context moves with it; a row installs it before the context's first page loads.
+ *
+ * The date goes back because nothing but the page's timers moves with this clock. The server
+ * sends each live socket a heartbeat every 15 s of real time, and the page replaces a socket that
+ * has carried no frame for 45 s by its own date (`LIVE_SOCKET_SILENT_MS`, read by
+ * `replaceIfSilent` in `web/src/api/live-socket.ts`): a date left ahead by a few jumps passes that
+ * between two heartbeats, and the new socket sends every subscription again. And the fake
+ * listener and a row's seeds date what they write by the wall clock, so the page reads a
+ * `last_seen` against the time it was written in.
+ */
+export async function spendPageTime(page: Page, ms: number): Promise<void> {
+  await page.clock.fastForward(ms);
+  await page.clock.setSystemTime(Date.now());
 }
 
-/** One registry entry as the daemon writes it: `omp` harness, the role's own token under the
- *  Legion project, and the title the daemon stamps. A spec that seeds the registry builds its
- *  rows here so the `role_token` a read is checked against is always the one the daemon would
- *  have written for that project, issue and role. */
-export function legionAgentEntry({
-  issue,
-  legionProject,
-  role,
-  sessionId,
-  startedAt,
-}: {
-  issue: string;
-  legionProject: string;
-  role: LegionRole;
-  sessionId: string;
-  startedAt: string;
-}): FakeLegionAgent {
+/**
+ * Spends the page's own time, one `PAGE_TIME_STEP_MS` jump at a time (`spendPageTime`), until
+ * `ready` answers true: how a row waits for a view to say the agent list is refilling, or to stop
+ * saying so, without waiting out the page's timers on the wall clock. A view says so only once
+ * the retry policy's two retries of the refused read are out, and each retry waits on a page
+ * timer armed when the refusal before it comes back over the real network, so no single jump
+ * fires both: a jump fires the retry whose refusal is in, and the pause between two jumps lets
+ * the next refusal come back. A page that polls the agent list every 15 s
+ * (`AGENT_REGISTRY_POLL_MS`) polls as the jumps pass its interval. `message` names what is waited
+ * for, for a failure to say.
+ */
+export async function spendPageTimeUntil(
+  page: Page,
+  ready: () => Promise<boolean>,
+  message: string
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        // The page is read before the clock moves, a poll interval after the last jump, so what
+        // that jump started has drawn: a poll it fired sends a read that has not answered yet
+        // back to loading, and a reading taken straight after the jump could still show the
+        // refusal the page has just let go of.
+        if (await ready()) return true;
+        await spendPageTime(page, PAGE_TIME_STEP_MS);
+        return false;
+      },
+      { intervals: PAGE_READ_INTERVALS, message }
+    )
+    .toBe(true);
+}
+
+/**
+ * Spends the page's own time as `spendPageTimeUntil` does until `ready` answers true, then holds
+ * the page's clock still there: no page timer fires until the row calls `page.clock.resume()`, so
+ * what the view says stays on the page while the row asserts it. A row asserts here what a view
+ * says, and what it does not say, while a read stands refused. A read that holds no data goes
+ * back to loading each time a poll sends it again, until its retries are refused again, and the
+ * view says nothing of the refusal in that time. An assertion that something is absent retries
+ * for the whole expect timeout, so on a running clock it can pass in such a window, whatever the
+ * view says while the refusal stands.
+ *
+ * The pause moves the clock `PAGE_HOLD_LEAD_MS` ahead and fires every page timer that falls due
+ * in that time, and a poll among them sends the read back to loading. So the page is read again a
+ * poll interval after the pause, once what the pause fired has drawn, and if `ready` no longer
+ * answers true the clock runs again and the time is spent until it does.
+ */
+export async function holdPageClockWhen(
+  page: Page,
+  ready: () => Promise<boolean>,
+  message: string
+): Promise<void> {
+  let held = false;
+  await expect
+    .poll(
+      async () => {
+        const shown = await ready();
+        if (held && shown) return true;
+        if (held) {
+          await page.clock.resume();
+          held = false;
+        } else if (shown) {
+          await page.clock.pauseAt((await page.evaluate(() => Date.now())) + PAGE_HOLD_LEAD_MS);
+          held = true;
+        } else {
+          await spendPageTime(page, PAGE_TIME_STEP_MS);
+        }
+        return false;
+      },
+      { intervals: PAGE_READ_INTERVALS, message }
+    )
+    .toBe(true);
+}
+
+/** The role token Dispatch's collaborators view names `role` of `issue` by: the token the Legion
+ *  daemon names its claim of that role by, under a Legion project token that is the issue's
+ *  Dispatch project lower-cased, the daemon's project being a Dispatch project key
+ *  (`legionRoleTokenOf`, packages/envoy/internal/dispatch/api/issue_role_holders.go). A spec that
+ *  gives a live session one of the issue's roles builds its token here, so the token the listener
+ *  lists the session under is the one the view records the role by. */
+export function issueRoleToken(issue: string, role: LegionRole): string {
+  return roleToken(issueProject(issue).toLowerCase(), issue, role);
+}
+
+// The four Legion sessions of a closed issue's role-holder history (`publishRoleHolderHistory`),
+// which the Collaborators tab and Details' people rows both list: a stopped implementer, one live
+// tester, and two reviewer sessions of one role token, the new one replacing the old.
+export const liveTester = "e2e-live-tester";
+export const oldReviewer = "e2e-old-reviewer";
+export const newReviewer = "e2e-new-reviewer";
+export const oldImplementer = "e2e-old-implementer";
+
+/** The bearer options a Legion session of the issue writes with, under the title the daemon
+ *  names it by. Dispatch names a session by the newest title it stamped on a write
+ *  (`delivery.ResolveSessionTitles`), which is how a session the listener has lost keeps its name. */
+export function asLegionSession(sessionId: string, role: LegionRole, issueKey: string) {
   return {
-    harness: "omp",
-    issue,
-    legion_project: legionProject,
-    role,
-    role_token: roleToken(legionProject, issue, role),
-    session_id: sessionId,
-    started_at: startedAt,
-    title: `Legion ${role} · ${issue}`,
+    actor: {
+      id: sessionId,
+      kind: "session" as const,
+      origin: { session_title: `Legion ${role} · ${issueKey}` },
+    },
+    as: "agent" as const,
   };
 }
 
-/** Replaces the fake listener's Legion agent registry, which the three registry reads answer from
- *  with `live`, `replaced_by` and `replaced_at` derived at the read. A session reseed keeps it. */
-export async function setLegionAgents(rows: FakeLegionAgent[]): Promise<void> {
-  await fixtureRequest("/__fixture/legion-agents", "PUT", rows);
+/** The Legion daemon's publications of `issueKey`'s role holders as its claims changed, each the
+ *  issue's whole set: the implementer; the tester once the implementer's claim ended; the old
+ *  reviewer beside the tester; the new reviewer in the old one's place. Each session that stops
+ *  writes once while it holds its role (`asLegionSession`), which stamps the title it is named by
+ *  once the listener has lost it. */
+export async function publishRoleHolderHistory(issueKey: string): Promise<void> {
+  await putIssueRoleHolders(issueKey, [{ role: "implementer", session: oldImplementer }]);
+  await createComment(
+    issueKey,
+    { body: "The fix is in." },
+    asLegionSession(oldImplementer, "implementer", issueKey)
+  );
+  await putIssueRoleHolders(issueKey, [{ role: "tester", session: liveTester }]);
+  await putIssueRoleHolders(issueKey, [
+    { role: "tester", session: liveTester },
+    { role: "reviewer", session: oldReviewer },
+  ]);
+  await createComment(
+    issueKey,
+    { body: "A first review." },
+    asLegionSession(oldReviewer, "reviewer", issueKey)
+  );
+  await putIssueRoleHolders(issueKey, [
+    { role: "tester", session: liveTester },
+    { role: "reviewer", session: newReviewer },
+  ]);
+  await createComment(
+    issueKey,
+    { body: "A second review." },
+    asLegionSession(newReviewer, "reviewer", issueKey)
+  );
 }
 
-/** How the fake listener answers the three Legion agent registry reads, which is its own
- *  question rather than part of `ListsState`: the real listener serves every other route while
- *  the registry's bucket alone is unavailable (`packages/envoy/cmd/listener/legion_agents.go`),
- *  so a row that refused the list reads instead would take the sessions down with the entries.
- *  `ok` answers from the seeded entries; `unopened` is the bucket that never opened (503, no
- *  `Retry-After`) and `unreadable` a read the open bucket did not answer (503, `Retry-After: 1`).
- *  Dispatch answers either with `legion_registry: "unavailable"`, keeping the issue's people and
- *  the sessions its events name. A session reseed keeps the state; `resetFakeEnvoy` puts it back
- *  to `ok`. */
-export type RegistryState = "ok" | "unopened" | "unreadable";
+export interface CollaboratorsFixture {
+  readonly issueKey: string;
+  readonly tokens: Readonly<Record<"implementer" | "reviewer" | "tester", string>>;
+}
 
-export async function setLegionRegistryState(state: RegistryState): Promise<void> {
-  await fixtureRequest("/__fixture/legion-registry", "PUT", { state });
+/** Seeds the shared collaborators fixture: a closed issue assigned to alice, which bob commented
+ *  on and messaged before the close, and the Legion agents its role holders name as the Legion
+ *  daemon published them while it worked the issue (`publishRoleHolderHistory`): a stopped
+ *  implementer, one live tester, and two reviewer sessions of one role token, the new one
+ *  replacing the old. Dispatch builds the Legion agents from those publications alone
+ *  (`issueCollaboratorsOf`, packages/envoy/internal/dispatch/api/issue_collaborators.go) — every
+ *  pair a publication named, in the stored set or in a change's (`issue.role_holders_changed`),
+ *  each started when Dispatch first recorded it, so the implementer the last set leaves out is
+ *  listed too — and each role token from the issue's key, so the live tester's token is the one
+ *  the listener lists it under (`issueRoleToken`). */
+export async function seedCollaboratorsFixture(): Promise<CollaboratorsFixture> {
+  await createProject({ key: "E2E", name: "Collaborators" });
+  const issue = await createIssue({
+    project: "E2E",
+    spec: "The quick brown fox jumps over the lazy dog.",
+    title: "Asked after it closed",
+  });
+  const issueKey = issue.key;
+  await patchIssue(issueKey, { assignee: "alice" });
+  await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
+  await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
+
+  await publishRoleHolderHistory(issueKey);
+  await patchIssue(issueKey, { status: "done" }, { login: "bob" });
+
+  const token = (role: LegionRole) => issueRoleToken(issueKey, role);
+  await setLiveSessions([
+    {
+      capabilities: ["aside", "btw", "steer"],
+      roles: [token("tester")],
+      session_id: liveTester,
+      title: `Legion tester · ${issueKey}`,
+    },
+    { session_id: oldReviewer, title: `Legion reviewer · ${issueKey}` },
+    { session_id: newReviewer, title: `Legion reviewer · ${issueKey}` },
+    { session_id: oldImplementer, title: `Legion implementer · ${issueKey}` },
+  ]);
+  for (const stopped of [oldReviewer, newReviewer, oldImplementer]) {
+    await setSessionRecord(stopped, "absent");
+  }
+  return {
+    issueKey,
+    tokens: {
+      implementer: token("implementer"),
+      reviewer: token("reviewer"),
+      tester: token("tester"),
+    },
+  };
+}
+
+/** The selector for an agent's own row name in the collaborators list: the name `Row` marks
+ *  `data-collaborator` (`CollaboratorsTab.tsx`, `IssueCollaboratorList.tsx`), never one that
+ *  names it as another row's replacement. */
+export function collaboratorRowNameSelector(sessionId: string): string {
+  return `[data-collaborator] [data-agent-name="${sessionId}"]`;
+}
+
+/** Asserts that `response` (the page's `GET /api/v1/issues/<key>/collaborators` read while the
+ *  Envoy listener is unreachable) and `region` (the Collaborators tab panel or Details'
+ *  collaborators panel) carry the shared fixture's four Legion agents in workflow order and each
+ *  role's newest first, with `legion_registry: "ok"`, `replaced_at` equal to the newest reviewer's
+ *  `started_at`, one `data-replaced-by` the new reviewer, and no notice that Legion's record could
+ *  not be read. */
+export async function expectCollaboratorsWhileListenerDown(
+  response: Promise<PlaywrightResponse>,
+  issueKey: string,
+  region: Locator
+): Promise<void> {
+  const answer = await response;
+  expect(answer.status()).toBe(200);
+  const body = (await answer.json()) as IssueCollaborators;
+  const legionEntry = (role: LegionRole, replacedBy: string | null) => ({
+    replaced_by: replacedBy,
+    role,
+    role_token: issueRoleToken(issueKey, role),
+  });
+  expect(body).toMatchObject({
+    agents: [
+      { legion: legionEntry("implementer", null), session_id: oldImplementer },
+      { legion: legionEntry("tester", null), session_id: liveTester },
+      { legion: legionEntry("reviewer", null), session_id: newReviewer },
+      { legion: legionEntry("reviewer", newReviewer), session_id: oldReviewer },
+    ],
+    legion_registry: "ok",
+  });
+  const [, , newest, replaced] = body.agents ?? [];
+  expect(replaced?.legion?.replaced_at).toBe(newest?.legion?.started_at);
+
+  const legion = region.getByRole("region", { name: "Legion agents" });
+  await expect(legion.getByRole("heading", { level: 3 })).toHaveText([
+    "implementer",
+    "tester",
+    "reviewer",
+  ]);
+  const names = legion.locator("[data-collaborator] [data-agent-name]");
+  await expect(names).toHaveCount(4);
+  expect(
+    await names.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-agent-name")))
+  ).toEqual([oldImplementer, liveTester, newReviewer, oldReviewer]);
+  await expect(legion.locator(`[data-replaced-by="${newReviewer}"]`)).toHaveCount(1);
+  await expect(
+    region.getByText("Legion's record of this issue's agents could not be read.")
+  ).toHaveCount(0);
+}
+
+/** Sets the answering flag every Legion project of the fake listener last stated: whether a
+ *  daemon answers for the project's stopped agents. While it is set, the listener's role lookup
+ *  answers its 404 for a Legion role token no live session holds with `answering: true`, so
+ *  Dispatch publishes a message for that role, which the listener keeps for the role's first
+ *  holder. It is false until set; a session reseed keeps it, and `resetFakeEnvoy` puts it back. */
+export async function setLegionAnswering(answering: boolean): Promise<void> {
+  await fixtureRequest("/__fixture/legion-answering", "PUT", { answering });
 }
 
 export async function getSentMessages(): Promise<Record<string, unknown>[]> {
   return (await fixtureRequest("/__fixture/sends", "GET")).json() as Promise<
     Record<string, unknown>[]
   >;
+}
+
+/** Every publish the fake listener's publish route took, in order: a role's topic, the send's own
+ *  fields and `keep`, as Dispatch writes one for a role it keeps a message for. */
+export async function getPublishedMessages(): Promise<Record<string, unknown>[]> {
+  return (await fixtureRequest("/__fixture/publishes", "GET")).json() as Promise<
+    Record<string, unknown>[]
+  >;
+}
+
+/** One message the outbox published on a session's agent subject, as the fake listener read it
+ *  off its stack's bus (`GET /__fixture/bus-frames`, e2e/fake-envoy.ts): the subject, the session
+ *  it names and the envelope it carried. */
+export interface BusFrame {
+  readonly subject: string;
+  readonly session: string;
+  readonly envelope: unknown;
+}
+
+/** The frames the fake listener read off its stack's bus since its last reset, oldest first, for
+ *  `session` alone when one is named. A stack started with no bus has none to read, and the fake
+ *  answers 409: this throws on it, naming the project that runs a bus, so a bus row on such a
+ *  stack fails rather than reading the absence of every frame as nothing sent. */
+export async function getBusFrames(session?: string): Promise<BusFrame[]> {
+  const path = `/__fixture/bus-frames${session === undefined ? "" : `?session=${encodeURIComponent(session)}`}`;
+  const response = await fetch(`http://127.0.0.1:${harnessPorts().fakeEnvoy.port}${path}`);
+  if (response.status === 409) {
+    throw new Error(
+      `GET ${path} answered 409 ${await response.text()}: this row's stack started with no ` +
+        "bus, so nothing the outbox sends can reach it. Run it in `chromium-bus` (`bun run " +
+        "e2e:bus` in packages/dispatch), whose stack starts a JetStream server of its own " +
+        "(e2e/harness-bus.ts)."
+    );
+  }
+  if (!response.ok) {
+    throw new Error(`GET ${path} failed: ${response.status} ${await response.text()}`);
+  }
+  return (await response.json()) as BusFrame[];
+}
+
+/** A frame read as the Dispatch event it carries: the envelope's own `event_id`, and the event its
+ *  `payload` holds, which the outbox writes as that event's JSON in a string (`envelope`,
+ *  packages/envoy/internal/dispatch/outbox/publisher.go) - its id, its type and its payload. A
+ *  frame that carries no event reads with none of them. */
+export interface BusEvent {
+  readonly session: string;
+  /** The envelope's `event_id`, `dispatch-<id>` of the event it carries. */
+  readonly envelopeEventId: unknown;
+  readonly id: unknown;
+  readonly type: unknown;
+  readonly payload: Record<string, unknown> | undefined;
+}
+
+/** `getBusFrames`, each frame read as the event it carries (`BusEvent`). */
+export async function getBusEvents(session?: string): Promise<BusEvent[]> {
+  return (await getBusFrames(session)).map((frame) => {
+    const envelope = (typeof frame.envelope === "object" ? frame.envelope : null) as Record<
+      string,
+      unknown
+    > | null;
+    const event =
+      typeof envelope?.payload === "string"
+        ? (JSON.parse(envelope.payload) as Record<string, unknown>)
+        : undefined;
+    return {
+      envelopeEventId: envelope?.event_id,
+      id: event?.id,
+      payload: event?.payload as Record<string, unknown> | undefined,
+      session: frame.session,
+      type: event?.type,
+    };
+  });
 }
 
 /** Whether a body the page posted is a broadcast's input. */
@@ -514,8 +851,11 @@ export function agentGroupToggle(page: Page, group: AgentGroup): Locator {
 export async function toggleAgentGroup(page: Page, group: AgentGroup): Promise<void> {
   const toggle = agentGroupToggle(page, group);
   const fold = await expandedState(`the ${group} group's heading`, toggle);
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", fold === "open" ? "false" : "true");
+  await clickExpandedControl(
+    `the ${group} group's heading`,
+    toggle,
+    fold === "open" ? "shut" : "open"
+  );
 }
 
 /** The three filters live in the panel the row's one **Filter** trigger opens: opens it unless
@@ -540,7 +880,7 @@ export async function openAgentFilter(
 ): Promise<void> {
   await openAgentFilters(page);
   const trigger = agentFilter(page, filter);
-  if ((await expandedState(`the ${filter} filter`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${filter} filter`, trigger, "open");
 }
 
 /** Ticks or unticks one option of a filter and closes its popover, and the panel the three

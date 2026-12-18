@@ -6,17 +6,10 @@ import {
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import {
-  act,
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for an Escape that ends an IME composition, which user-event has no form for
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -25,7 +18,9 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -50,8 +45,10 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../api/types";
-import { linkText, pageFailedText, pageHeaderControl, pageInkText } from "../../theme/classes";
-import { assigneeControlName } from "../issue/AssigneeControl";
+import { pageFailedText, pageHeaderControl } from "../../theme/classes";
+import { linkText, pageInkText } from "../../theme/shell-classes";
+import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
+import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { conversationItemId, eventItemId, pinnedItemMarker, stateForIssue } from "../issue/pins";
@@ -62,11 +59,13 @@ import {
   addPriorityControlName,
   IssuePriorityLine,
   priorityTriggerName,
+  savingPriorityTriggerName,
 } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -96,22 +95,27 @@ import {
   FilledMarginSlot,
   type MarginDrawer,
   MarginSlotProvider,
+  useMarginDrawerState,
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
+import { framesByHand } from "./outline-fixtures";
 import { MARGIN_SECTION_NAMES, PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
   CONTROL_LABELS,
+  DUE_DATE_REFUSALS,
   issueStatusWord,
   NODE_TYPE_NAMES,
   STATE_LINES,
 } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { DetailsSlot } from "./slots/details";
+import { AppProviders, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { firstUsableIn, usableControl } from "./usable-control";
 import { blockedByRefusal } from "./useIssueBlockedBy";
 import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -203,6 +207,7 @@ function filesRow(): HTMLElement {
 
 /** An open Details drawer, whose `setOpen` and `setPage` do nothing. */
 const OPEN_DRAWER: MarginDrawer = {
+  closedByReader: () => false,
   open: true,
   setOpen: () => undefined,
   setPage: () => undefined,
@@ -244,16 +249,18 @@ function renderDetails(
         <MarginProvider>
           <ReferenceNamesProvider>
             <MarginSlotProvider drawer={inDrawer}>
-              <NoTooltips>
-                <CachedIssue>
-                  {(details, state) => (
-                    <>
-                      {beside?.(details)}
-                      <Details issue={details} state={state} />
-                    </>
-                  )}
-                </CachedIssue>
-              </NoTooltips>
+              <FollowingReaderActsProvider>
+                <NoTooltips>
+                  <CachedIssue>
+                    {(details, state) => (
+                      <>
+                        {beside?.(details)}
+                        <Details issue={details} state={state} />
+                      </>
+                    )}
+                  </CachedIssue>
+                </NoTooltips>
+              </FollowingReaderActsProvider>
             </MarginSlotProvider>
           </ReferenceNamesProvider>
         </MarginProvider>
@@ -979,9 +986,12 @@ test("Escape in the blocked-by box closes its editor and goes no further", async
   }
 });
 
-// An Escape that ends an IME composition gives up what the reader was composing, and the
-// blocked-by editor closed on it, with the list typed into it. The editor leaves that press alone,
-// unmarked, as the page's other editors do, and a plain Escape still closes it.
+// An Escape that ends an IME composition - marked `isComposing`, or sent unmarked with keyCode 229
+// after the composition's end, as Safari sends it (WebKit bug 165004) - gives up what the reader
+// was composing, and the blocked-by editor closed on it, with the list typed into it. The editor
+// leaves the marked press alone, unmarked, as the page's other editors do, and marks Safari's
+// taken, so no enclosing Escape takes it either (`BlockedByControl.tsx`); a plain Escape still
+// closes it.
 test("an Escape that ends an IME composition leaves the blocked-by editor open with its list", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -995,25 +1005,28 @@ test("an Escape that ends an IME composition leaves the blocked-by editor open w
     const keys = await screen.findByLabelText<HTMLInputElement>("Issues CORE-1 waits on");
     await user.click(keys);
     await user.paste("CORE-2");
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(keys, { isComposing: true, key: "Escape" });
-    expect(
-      screen.queryByLabelText("Issues CORE-1 waits on"),
-      "an Escape that ended an IME composition closed the blocked-by editor"
-    ).toBe(keys);
-    expect(keys.value, "an Escape that ended an IME composition threw the typed list away").toBe(
-      "CORE-2"
+    pressAsInputMethod(keys, "Escape", {
+      beforePlain: () => {
+        expect(
+          screen.queryByLabelText("Issues CORE-1 waits on"),
+          "an Escape that ended an IME composition closed the blocked-by editor"
+        ).toBe(keys);
+        expect(
+          keys.value,
+          "an Escape that ended an IME composition threw the typed list away"
+        ).toBe("CORE-2");
+      },
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByLabelText("Issues CORE-1 waits on"),
+        "Escape left the blocked-by editor open"
+      ).not.toBeInTheDocument()
     );
-
-    await user.keyboard("{Escape}");
-    expect(
-      screen.queryByLabelText("Issues CORE-1 waits on"),
-      "Escape left the blocked-by editor open"
-    ).not.toBeInTheDocument();
     expect(
       escapes.taken,
-      "the editor marked the Escape that ended a composition taken, or left a plain one unmarked"
-    ).toEqual([false, true]);
+      "the editor marked an Escape pressed in a composition taken, or left Safari's or a plain one unmarked"
+    ).toEqual([false, true, true]);
   } finally {
     escapes.stop();
     unmount();
@@ -1178,6 +1191,63 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
       "Escape in the blocked-by editor of a closed issue did not give the focus to the first issue it waits on"
     ).toBe(within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-3" }));
   } finally {
+    unmount();
+    restore();
+  }
+});
+
+// The editor's Save and Cancel are held while its save is out, never disabled, so the reader's
+// own save keeps the focus in the editor until it lands, and the editor hands that focus back to
+// the row's control as it closes (the rows above). A focus on the page's body as the save lands
+// says only that a control went, not who took it: here the reader moved to the parent's link
+// while the save was out, and another session cleared the parent, which took the link away. The
+// editor closing as the save lands leaves that focus on the body, as every page of Dispatch
+// leaves a loss no act of the reader's caused, rather than taking it for the save's own.
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, parent: "CORE-2" });
+  const saving = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saving.promise);
+  const { queryClient, unmount } = renderDetails();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-3");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByLabelText("Issues CORE-1 waits on"),
+      "the save left the editor's box without the focus"
+    ).toHaveFocus();
+
+    const parentLink = await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
+      name: "CORE-2",
+    });
+    act(() => parentLink.focus());
+    drawIssue(getIssue, queryClient, { ...issue, parent: null });
+    await waitFor(() => expect(parentLink).not.toBeInTheDocument());
+    expect(document.activeElement, "the parent's link went with the focus elsewhere").toBe(
+      document.body
+    );
+
+    await act(async () => {
+      saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+      await saving.promise;
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+    await settleFocus();
+    expect(
+      document.activeElement,
+      "the save landing took the focus off the page's body a live update had left it on"
+    ).toBe(document.body);
+  } finally {
+    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
     unmount();
     restore();
   }
@@ -3368,9 +3438,9 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
 });
 
 // Outside the new issue page Referenced by is as on every other page: a read that fails after the
-// list answered draws its line over that list, and Retry is disabled while the read it sent is
-// out.
-test("outside Details, Referenced by draws its line over the list it holds, and its Retry is disabled while the read it sent is out", async () => {
+// list answered draws its line over that list, and Retry is held while the read it sent is out,
+// never disabled, as it is in Details.
+test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
@@ -3395,9 +3465,12 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
     getReferences.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(retry);
     await waitFor(() =>
-      expect(retry, "Retry outside Details is not disabled while its read is out").toBeDisabled()
+      expect(retry, "Retry outside Details is not held while its read is out").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
     );
-    expect(retry, "Retry outside Details reads aria-disabled").not.toHaveAttribute("aria-disabled");
+    expect(retry, "Retry outside Details is disabled while its read is out").not.toBeDisabled();
   } finally {
     view.unmount();
     queryClient.clear();
@@ -3468,12 +3541,10 @@ test("closing References or Details takes an open Referenced by list, and its re
   }
 });
 
-// Details' reads of the titles of the issues this one waits on, of what waits on it and the
-// titles of those, of what references it and of the projects, whose gated steps a top-level
-// issue's approvals name and whose default repository the Repository row suggests, are each read
-// again by the events that change them (`api/event-refresh.ts`), so in Details a window focus
-// past the app's 30 s staleness reads none of them again. The reader's state keeps the app's
-// defaults, so its second read shows the focus was handled.
+// Events refresh the blocker titles, Blocks, their titles, the Referenced by list and the
+// project list for Repository. Approval reads the gate from the issue instead. A window focus
+// past the app's 30 s staleness reads none of those lists again. The reader's state keeps the
+// default, so its second read shows that the focus was handled.
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
@@ -3659,7 +3730,7 @@ test("the add control is not drawn on a closed issue, nor when every property ha
     ).not.toBeInTheDocument();
     view.unmount();
 
-    // A value for each of the eight properties the menu lists: the components are the parent's.
+    // A value for each of the nine properties the menu lists: the components are the parent's.
     getIssue.mockResolvedValue({
       ...issue,
       advances: [{ id: "PRI-7", inherited: false }],
@@ -3672,6 +3743,7 @@ test("the add control is not drawn on a closed issue, nor when every property ha
         reason: null,
         inherited_from: "CORE-2",
       },
+      due_date: "2026-12-03",
       labels: ["bug"],
       parent: "CORE-2",
       repo: "acme/widgets",
@@ -3764,6 +3836,7 @@ const orphan: IssueDetails = {
     reason: null,
     inherited_from: "CORE-2",
   },
+  due_date: "2026-12-03",
   labels: ["bug"],
   parent: null,
   repo: "acme/widgets",
@@ -3821,6 +3894,7 @@ test("removing the last label draws Add, whose Labels the row's control now answ
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -3897,6 +3971,7 @@ test("Advances opens the priorities' picker with the focus in its search box, an
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -3984,6 +4059,7 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -4002,7 +4078,11 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
     await user.click(await evalsOption());
     await user.keyboard("{Escape}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
+    // While its write is out the control says so, and is named for it
+    // (`savingPriorityTriggerName`).
+    const control = await screen.findByRole("button", {
+      name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+    });
     // Refused while its write is out, by the rule Add reads (`usableControl`): `disabled`, or
     // `aria-disabled` where the shared control stays focusable while it is busy.
     await waitFor(() =>
@@ -4050,6 +4130,7 @@ const advancesOnly: IssueDetails = {
     reason: null,
     inherited_from: "CORE-2",
   },
+  due_date: "2026-12-03",
   labels: ["bug"],
   parent: "CORE-2",
   repo: "acme/widgets",
@@ -4231,7 +4312,12 @@ test.each(FIRST_ADDED)(
         expect(
           document.activeElement,
           "the add landed, and the line gave the focus back to no add control beside Add"
-        ).toBe(screen.queryByRole("button", { name: addPriorityControlName("CORE-1") }))
+        ).toBe(
+          // Held until the read after its write is drawn, the control is named for its save.
+          screen.queryByRole("button", {
+            name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+          })
+        )
       );
       await act(async () => reread.resolve(readBack));
       const row = await waitFor(() => detailsRow(PROPERTY_LABELS.advances));
@@ -4638,7 +4724,12 @@ test("a refused first priority whose read draws another session's priority leave
       expect(
         document.activeElement,
         "the line gave the focus back to no add control beside Add"
-      ).toBe(screen.queryByRole("button", { name: addPriorityControlName("CORE-1") }))
+      ).toBe(
+        // Held until the read after its write is drawn, the control is named for its save.
+        screen.queryByRole("button", {
+          name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+        })
+      )
     );
     await act(async () =>
       reread.resolve({ ...advancesOnly, advances: [{ id: "PRI-9", inherited: false }] })
@@ -4671,7 +4762,11 @@ test("an event's read of another session's first priority while the reader's is 
   try {
     await addFirstPriority(user);
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+    // Held while the write is out, the control is named for its save
+    // (`savingPriorityTriggerName`).
+    const control = await screen.findByRole("button", {
+      name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+    });
     await waitFor(() => expect(document.activeElement).toBe(control));
     expect(
       control,
@@ -4709,7 +4804,9 @@ test("a refused first priority whose set an event's read draws after the write e
   try {
     await addFirstPriority(user);
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+    // Named for its save until the write and the reads after it have ended
+    // (`savingPriorityTriggerName`), so it is found by its own name once they have.
+    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
     await waitFor(() =>
       expect(
         control,
@@ -4869,6 +4966,83 @@ test("with no checkVisibility, Add still lists a control that takes a press", as
   }
 });
 
+// Details' history holds no control an entry of Add's reaches, and a long one keeps drawing names
+// into its entries while its reads answer. Each read of Add's asks of a control whether it is
+// drawn (`checkVisibility()`), which lays the page out, so a change made inside the history alone
+// reads nothing, and a change of a control outside it is still read.
+test("Add reads no control on a change inside Details' history, and reads one on a change of a control outside it", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  getIssue.mockResolvedValue(advancesOnly);
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+  let visibility: Mock<Element["checkVisibility"]> | undefined;
+  try {
+    await screen.findByRole("link", { name: "CORE-3" });
+    const history = await screen.findByTestId("issue-history");
+    await waitFor(() =>
+      expect(
+        within(history).queryByText(ANSWER_LINES.loading_history),
+        "the history is still reading"
+      ).toBeNull()
+    );
+    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
+    await waitFor(() =>
+      expect(addMenuControl(), "Advances has no value, but Details draws no Add").not.toBeNull()
+    );
+    expect(
+      !history.contains(control) &&
+        (control.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      "the history is not drawn after the control of Advances"
+    ).toBe(true);
+    const heading = history.querySelector("h2");
+    if (heading === null) throw new Error("the history drew no heading");
+    await act(async () => {
+      await nextFrame();
+    });
+
+    visibility = spyOn(Element.prototype, "checkVisibility");
+    // An element drawn into the history, then named, styled and hidden, then taken out: each a
+    // change Add watches for (`WATCHED`), made inside the history.
+    const drawnName = document.createElement("span");
+    await act(async () => {
+      heading.append(drawnName);
+      drawnName.setAttribute("aria-label", "A name the history drew");
+      drawnName.setAttribute("class", "italic");
+      drawnName.setAttribute("aria-hidden", "true");
+    });
+    await act(async () => drawnName.remove());
+    expect(
+      visibility,
+      "a change inside the history alone read the controls Add reaches"
+    ).not.toHaveBeenCalled();
+    expect(addMenuControl(), "a change inside the history took Add away").not.toBeNull();
+
+    await act(async () => control.setAttribute("aria-disabled", "true"));
+    await waitFor(() =>
+      expect(addMenuControl(), "Add lists Advances while its control refuses a press").toBeNull()
+    );
+    await act(async () => control.removeAttribute("aria-disabled"));
+    await waitFor(() =>
+      expect(
+        addMenuControl(),
+        "the control of Advances takes a press again, but Details draws no Add"
+      ).not.toBeNull()
+    );
+    expect(
+      visibility,
+      "Add listed Advances again without asking whether its control is drawn"
+    ).toHaveBeenCalled();
+  } finally {
+    unmount();
+    visibility?.mockRestore();
+    getReferences.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
 /** Details as the shell's drawer draws it: the details slot, whose panel the drawer's `aside`
  *  holds under a box of the sheet's own (`MarginSheet.tsx`'s `SheetBody`, which the phone's
  *  sheet hides while a margin thread is open), the box found by the test id `sheet-body`. */
@@ -4881,7 +5055,9 @@ function renderDetailsDrawer(details: IssueDetails) {
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <div data-testid="sheet-body">
                 <MarginBody />
@@ -4978,62 +5154,134 @@ test("Add lists the same entries while Details is closed as once it is open agai
   }
 });
 
-/** The issue of the two cases below: a value for every property Add lists but the assignee, so
- *  Add's one entry is Assignee. */
-const assigneeOnly: IssueDetails = {
+/** The issue of the three cases below: a value for every property Add lists but the parent and the
+ *  assignee, so Add lists Parent, whose entry it always reaches, and Assignee, which it lists only
+ *  while it finds the header's assignee control. */
+const parentAndAssigneeOnly: IssueDetails = {
   ...advancesOnly,
   advances: [{ id: "PRI-7", inherited: false }],
   assignee: null,
+  parent: null,
 };
 
-/** The page's header, not yet on the page, with the assignee's control as the header draws it:
- *  a select named by `assigneeControlName` (`AssigneeControl.tsx`), which Add focuses rather
- *  than clicks. */
-function assigneeHeader(): { assignee: HTMLSelectElement; header: HTMLElement } {
+/** Draws the page's header after whatever is on the page, in a React root of its own, with the
+ *  assignee's control as the new page's header draws it (`IssuePropertiesRow.tsx`): the real
+ *  `AssigneeControl` of CORE-1 with nobody assigned, inside `NoTooltips`, over a client of its
+ *  own. Its trigger is a single pick's, named through `aria-labelledby` by `assigneeControlName`
+ *  and then the words it shows, and Add presses it rather than focuses it. The header is drawn
+ *  and taken off inside `act`, so each read that Add's observers make of it is inside `act` too.
+ *  Answers what takes it off the page again. A draw that throws takes the header off again
+ *  before it rethrows. */
+async function drawAssigneeHeader(): Promise<() => Promise<void>> {
   const header = document.createElement("div");
   header.setAttribute("data-issue-header", "");
-  const assignee = document.createElement("select");
-  assignee.setAttribute("aria-label", assigneeControlName("CORE-1"));
-  header.append(assignee);
-  return { assignee, header };
+  const root = createRoot(header);
+  try {
+    await act(async () => {
+      document.body.append(header);
+      root.render(
+        <QueryClientProvider client={detailsQueryClient()}>
+          <NoTooltips>
+            <AssigneeControl assignee={null} issueKey="CORE-1" variant="header" />
+          </NoTooltips>
+        </QueryClientProvider>
+      );
+    });
+  } catch (error) {
+    root.unmount();
+    header.remove();
+    throw error;
+  }
+  return async () => {
+    await act(async () => {
+      root.unmount();
+      header.remove();
+    });
+  };
 }
 
 // The assignee's control is the header's, and the header can be drawn after Details. Add then
 // finds no header to watch, so it watches the body for one drawn later, and lists Assignee once
 // a header that draws the assignee's control is on the page, though that is no commit of Add's.
+// Parent's entry reaches no control of the page, so Add is drawn before then with Parent alone.
+// The menu stays open while the header is drawn, and Add is pressed no more: each commit of Add
+// reads the page, so a press after the header would list Assignee with no observer at all, and
+// here only Add's observers, which see the header drawn after it, update the open menu. The
+// header's control is a single pick's trigger, named through `aria-labelledby`, which Add finds
+// by the same words in `CONTROL_NAME_ATTRIBUTE`.
 test("Add lists Assignee once a header drawn after it draws the assignee's control", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  getIssue.mockResolvedValue(assigneeOnly);
-  const { header } = assigneeHeader();
+  getIssue.mockResolvedValue(parentAndAssigneeOnly);
   const view = renderDetails();
+  let removeHeader: (() => Promise<void>) | undefined;
   try {
     await screen.findByRole("link", { name: "CORE-3" });
     await waitFor(() => expect(priorities).toHaveBeenCalled());
-    expect(
-      addMenuControl(),
-      "Add is drawn before any header draws the assignee's control, which its one entry reaches"
-    ).toBeNull();
-    await act(async () => document.body.append(header));
-    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    const add = await screen.findByRole("button", { name: CONTROL_LABELS.add });
+    await user.click(add);
     expect(
       screen.getAllByRole("menuitem").map((entry) => entry.textContent),
-      "Add lists other than Assignee once the header draws the assignee's control"
-    ).toEqual([PROPERTY_LABELS.assignee]);
+      "Add lists other than Parent while no header draws the assignee's control"
+    ).toEqual([PROPERTY_LABELS.parent]);
+    removeHeader = await drawAssigneeHeader();
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("menuitem").map((entry) => entry.textContent),
+        "Add lists no Assignee once the header draws the assignee's control"
+      ).toEqual([PROPERTY_LABELS.parent, PROPERTY_LABELS.assignee])
+    );
   } finally {
-    header.remove();
     view.unmount();
+    await removeHeader?.();
     priorities.mockRestore();
     restore();
   }
 });
 
+/** Details as `renderDetails` draws it, in the shell's own Details drawer, as `app.tsx` holds it
+ *  (`useMarginDrawerState`), which the reader has opened. `held.drawer` is that drawer as its
+ *  last render left it. Answers what unmounts it. */
+function renderInShellDrawer(held: { drawer?: MarginDrawer }): () => void {
+  function ShellDrawer(): ReactNode {
+    const drawer = useMarginDrawerState("CORE-1");
+    held.drawer = drawer;
+    return (
+      <MarginSlotProvider drawer={drawer}>
+        <FollowingReaderActsProvider>
+          <NoTooltips>
+            <CachedIssue>
+              {(details, state) => <Details issue={details} state={state} />}
+            </CachedIssue>
+          </NoTooltips>
+        </FollowingReaderActsProvider>
+      </MarginSlotProvider>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={detailsQueryClient()}>
+        <MarginProvider>
+          <ReferenceNamesProvider>
+            <ShellDrawer />
+          </ReferenceNamesProvider>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  act(() => held.drawer?.setOpen(true, "reader"));
+  return view.unmount;
+}
+
 // The assignee's control is in the header, which the phone's Details sheet covers, so Add's
 // Assignee closes an open Details and reaches the control two frames on, once the drawer has
-// given the focus back as it closes. The header draws that control as a select, and a script's
-// click opens no select's list, so Add puts the focus on it.
-test("Add's Assignee closes an open Details, then puts the focus on the header's assignee select", async () => {
+// given the focus back as it closes. The header draws that control as a single pick's trigger,
+// which Add presses rather than focuses, and its list opens with the focus in the list's text
+// box, which reads who has signed in as the focus reaches it. The close is the reader's own, so
+// an opening of the page's own after it, as an address that opens Details asks one, draws
+// Details over the header no more (`useMarginDrawerState`).
+test("Add's Assignee closes an open Details, then opens the header's assignee list", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
@@ -5043,23 +5291,123 @@ test("Add's Assignee closes an open Details, then puts the focus on the header's
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
-  getIssue.mockResolvedValue(assigneeOnly);
-  const { assignee, header } = assigneeHeader();
-  document.body.append(header);
-  const setOpen = jest.fn((_open: boolean) => undefined);
-  const { unmount } = renderDetails(undefined, { ...OPEN_DRAWER, setOpen });
+  // Open, the assignee's list reads who has signed in.
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice" },
+    { login: "bob" },
+  ]);
+  getIssue.mockResolvedValue(parentAndAssigneeOnly);
+  const held: { drawer?: MarginDrawer } = {};
+  const assignee = assigneeControlName("CORE-1");
+  let removeHeader: (() => Promise<void>) | undefined;
+  let unmount: (() => void) | undefined;
   try {
+    removeHeader = await drawAssigneeHeader();
+    unmount = renderInShellDrawer(held);
+    expect(held.drawer?.open, "the reader's open drew no Details").toBe(true);
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    expect(
+      screen.getAllByRole("menuitem").map((entry) => entry.textContent),
+      "Add lists other than Parent and Assignee while the header draws the assignee's control"
+    ).toEqual([PROPERTY_LABELS.parent, PROPERTY_LABELS.assignee]);
     await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.assignee }));
-    expect(setOpen.mock.calls, "Add's Assignee left Details open over the header").toEqual([
-      [false],
-    ]);
+    expect(held.drawer?.open, "Add's Assignee left Details open over the header").toBe(false);
+    act(() => held.drawer?.setOpen(true, "automatic"));
+    expect(
+      held.drawer?.open,
+      "an opening of the page's own drew Details over the header again after Add's Assignee"
+    ).toBe(false);
     await waitFor(() =>
-      expect(assignee, "Add's Assignee put no focus on the header's select").toHaveFocus()
+      expect(
+        screen.queryByRole("listbox", { name: `${assignee} options` }),
+        "Add's Assignee opened no list of the header's assignee control"
+      ).not.toBeNull()
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: pickNamed(assignee) }),
+        "the header's assignee trigger says its list is shut"
+      ).toHaveAttribute("aria-expanded", "true")
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Search people" }),
+        "Add's Assignee put no focus in the assignee list's text box"
+      ).toHaveFocus()
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("option", { name: "bob" }),
+        "the assignee list offers nobody who has signed in"
+      ).not.toBeNull()
     );
   } finally {
-    header.remove();
-    unmount();
+    unmount?.();
+    await removeHeader?.();
+    listUsers.mockRestore();
+    getReferences.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
+// Add's Assignee presses the header's assignee trigger two frames on, once Details has closed, and
+// its list opens with the focus in the list's text box. A reader who acts in those frames - a press
+// in another field, and words typed there - has put the focus where they want it, and a late frame
+// that opened the list would take the focus from that field and leave the rest of their keys in
+// the list's box. Here both frames are held until the reader has typed, as a loaded machine holds
+// them.
+test("a reader who moves to another field before Add's Assignee reaches the header keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  });
+  // Open, the assignee's list would read who has signed in.
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
+  getIssue.mockResolvedValue(parentAndAssigneeOnly);
+  const assignee = assigneeControlName("CORE-1");
+  const elsewhere = document.createElement("input");
+  elsewhere.setAttribute("aria-label", "Elsewhere");
+  let removeHeader: (() => Promise<void>) | undefined;
+  let unmount: (() => void) | undefined;
+  try {
+    removeHeader = await drawAssigneeHeader();
+    document.body.append(elsewhere);
+    unmount = renderDetails(undefined, OPEN_DRAWER).unmount;
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    const frames = framesByHand();
+    try {
+      await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.assignee }));
+      await user.click(elsewhere);
+      await user.keyboard("ab");
+      // The first frame only asks for the second.
+      await frames.run();
+      await frames.run();
+    } finally {
+      frames.restore();
+    }
+    expect(document.activeElement, "Add's frames took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+    expect(
+      screen.queryByRole("listbox", { name: `${assignee} options` }),
+      "Add's frames opened the header's assignee list"
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: pickNamed(assignee) }),
+      "the header's assignee trigger says its list is open"
+    ).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    elsewhere.remove();
+    unmount?.();
+    await removeHeader?.();
+    listUsers.mockRestore();
     getReferences.mockRestore();
     priorities.mockRestore();
     restore();
@@ -5101,6 +5449,7 @@ test("Add lists Repository on an empty repository row and presses None, which op
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     route: "role:legion-controller-core",
@@ -5206,6 +5555,191 @@ test("Add lists Repository on a row that inherits its repository and presses its
     unmount();
     getReferences.mockRestore();
     priorities.mockRestore();
+    restore();
+  }
+});
+
+/** The name of the text the Due date row draws in its box's place for `day`, or for none. */
+function dueDateTextName(day: string | null): string {
+  return dueDateTextControlName("CORE-1", { dueDate: day, words: CONTROL_NAME_WORDS });
+}
+
+// The due date is a row of Development beside the issues this one waits on: directly before
+// Blocked by, so that Blocked by and Blocks stay together, with a shape for its name as every
+// row of Details has, and the issue's day as its value.
+test("Development draws Due date directly before Blocked by", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, due_date: "2026-12-03" });
+  const { unmount } = renderDetails();
+
+  try {
+    await screen.findByText(PROPERTY_LABELS.due_date, { selector: "[data-page-chrome]" });
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    expect(row.nextElementSibling, "Due date is not drawn directly before Blocked by").toBe(
+      detailsRow(PROPERTY_LABELS.blocked_by)
+    );
+    expect(
+      row.firstElementChild?.querySelector("svg"),
+      "the Due date row draws no shape beside its name"
+    ).not.toBeNull();
+    expect(
+      within(row).getByRole("button", { name: dueDateTextName("2026-12-03") })
+    ).toHaveTextContent("2026-12-03");
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// An issue with no due date has no value for it, so Add lists it; its row reads "None", a button
+// whose press draws the date box in its place. Add presses that "None", which opens the box with
+// the focus in it, rather than drawing a second box.
+test("Add lists Due date on an issue without one and presses None, which opens the box", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  });
+  // A value for every property Add lists but the due date.
+  getIssue.mockResolvedValue({
+    ...advancesOnly,
+    advances: [{ id: "PRI-7", inherited: false }],
+    due_date: null,
+  });
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    await screen.findByRole("link", { name: "CORE-3" });
+    await waitFor(() => expect(priorities).toHaveBeenCalled());
+    const none = within(detailsRow(PROPERTY_LABELS.due_date)).getByRole("button", {
+      name: dueDateTextName(null),
+    });
+    expect(none, "the empty Due date row does not read None").toHaveTextContent(
+      CONTROL_LABELS.none
+    );
+    expect(
+      screen.queryByLabelText(dueDateControlName("CORE-1")),
+      "the empty Due date row draws its box before None is pressed"
+    ).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    expect(
+      screen.getAllByRole("menuitem").map((entry) => entry.textContent),
+      "Add lists other than Due date for an issue with a value for every other property"
+    ).toEqual([PROPERTY_LABELS.due_date]);
+    await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.due_date }));
+    const box = await screen.findByLabelText(dueDateControlName("CORE-1"));
+    await waitFor(() =>
+      expect(box, "the menu's Due date put no focus in the date box").toHaveFocus()
+    );
+    expect(none, "the menu's Due date left None drawn beside the box").not.toBeInTheDocument();
+  } finally {
+    unmount();
+    getReferences.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
+// A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) is said in the row in the
+// page's own sentence, not in Dispatch's message, which names the field by its wire token, and
+// with no Retry, since the same day sent again would be refused again. The row draws the day
+// Dispatch last confirmed, none, again.
+test("a due date Dispatch refuses with DUE_DATE_INPUT is said in the page's words, without Retry", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const reason = 'due_date must be a day written YYYY-MM-DD (got "2026-12-10")';
+  patchIssue.mockImplementationOnce(() =>
+    Promise.reject(new ApiError(400, { code: "DUE_DATE_INPUT", error: reason }))
+  );
+  const { unmount } = renderDetails();
+
+  try {
+    await user.click(await screen.findByRole("button", { name: dueDateTextName(null) }));
+    expect(await screen.findByLabelText(dueDateControlName("CORE-1"))).toHaveFocus();
+    await user.paste("2026-12-10");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt)
+    );
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    const alert = await within(row).findByRole("alert");
+    expect(alert.textContent, "the row does not say the page's sentence for the refusal").toBe(
+      DUE_DATE_REFUSALS.input
+    );
+    expect(alert, "the refusal is not in the page's colour for what failed").toHaveClass(
+      pageFailedText
+    );
+    expect(
+      within(row).queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the refusal offers a Retry Dispatch would refuse again"
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(row).getByRole("button", { name: dueDateTextName(null) })).toHaveTextContent(
+        CONTROL_LABELS.none
+      )
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// Dispatch refuses the due date of a closed issue (`ISSUE_CLOSED`), so a closed issue's row draws
+// its day as text, with no box and nothing that would open one; and a day still out as the issue
+// closes is refused with no Retry, which Dispatch would refuse again.
+test("a closed issue's due date row offers no box and no Retry", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...closedIssue, due_date: "2026-12-03" });
+  let view = renderDetails();
+
+  try {
+    await screen.findByText(PROPERTY_LABELS.due_date, { selector: "[data-page-chrome]" });
+    const closedRow = detailsRow(PROPERTY_LABELS.due_date);
+    expect(closedRow).toHaveTextContent("2026-12-03");
+    expect(within(closedRow).queryByLabelText(dueDateControlName("CORE-1"))).toBeNull();
+    expect(
+      within(closedRow).queryByRole("button"),
+      "a closed issue's Due date row draws a control"
+    ).toBeNull();
+    view.unmount();
+
+    const reason = "CORE-1 is closed; reopen it first";
+    const saving = Promise.withResolvers<Issue>();
+    patchIssue.mockImplementationOnce(() => saving.promise);
+    getIssue.mockResolvedValue(issue);
+    view = renderDetails();
+    await user.click(await screen.findByRole("button", { name: dueDateTextName(null) }));
+    await screen.findByLabelText(dueDateControlName("CORE-1"));
+    await user.paste("2026-12-10");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt)
+    );
+
+    // The issue closes while the write is out, and Dispatch refuses the write for it.
+    drawIssue(getIssue, view.queryClient, closedIssue);
+    saving.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: reason }));
+
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    await waitFor(() =>
+      expect(
+        within(row).queryByRole("alert")?.textContent,
+        "the Due date row does not say why Dispatch refused the day"
+      ).toBe(reason)
+    );
+    expect(
+      within(row).queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the refusal of a due date on a closed issue offers a Retry Dispatch would refuse again"
+    ).not.toBeInTheDocument();
+    expect(within(row).queryByLabelText(dueDateControlName("CORE-1"))).toBeNull();
+  } finally {
+    view.unmount();
     restore();
   }
 });
@@ -5652,7 +6186,9 @@ test("the margin's own cards are drawn only while a document's editor is on the 
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <MarginBody />
             <DocumentEditor />
           </MarginSlotProvider>
@@ -5691,6 +6227,74 @@ test("the margin's own cards are drawn only while a document's editor is on the 
   }
 });
 
+test("Details keeps its parent editor through a preset switch and drawer close while cache and document context stay live", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  const references = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const client = detailsQueryClient();
+  function Drawer(): ReactNode {
+    const { pathname, search } = useLocation();
+    const route = parseIssuePath(pathname, search);
+    const details = useQuery(issueQuery(issue.key)).data;
+    const [open, setOpen] = useState(true);
+    if (route === undefined || details === undefined) return null;
+    return (
+      <MarginSlotProvider
+        drawer={{ closedByReader: () => false, open, setOpen, setPage: () => {} }}
+        drawsSlot
+      >
+        <DetailsSlot issue={details} route={route} />
+        <button onClick={() => setOpen((held) => !held)} type="button">
+          Toggle Details
+        </button>
+        <aside hidden={!open} {...{ [DETAILS_ATTRIBUTE]: "" }}>
+          <MarginBody />
+        </aside>
+        <DocumentEditor />
+      </MarginSlotProvider>
+    );
+  }
+  const view = renderAtBrowserEntry(
+    "/issues/CORE-1/plan",
+    <AppProviders client={client}>
+      <Drawer />
+    </AppProviders>
+  );
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.set_parent }));
+    const editor = await screen.findByLabelText(PROPERTY_LABELS.parent);
+    await user.type(editor, "CORE-9");
+    view.follow("/issues/CORE-1/spec");
+    expect(screen.getByLabelText(PROPERTY_LABELS.parent)).toHaveValue("CORE-9");
+
+    await user.click(screen.getByRole("button", { name: "Toggle Details" }));
+    expect(screen.queryByRole("textbox", { name: PROPERTY_LABELS.parent })).toBeNull();
+    drawIssue(getIssue, client, { ...issue, due_date: "2026-12-03" });
+    await user.click(screen.getByRole("button", { name: "Toggle Details" }));
+    expect(await screen.findByLabelText(PROPERTY_LABELS.parent)).toHaveValue("CORE-9");
+    await within(detailsRow(PROPERTY_LABELS.due_date)).findByText("2026-12-03");
+
+    await user.click(screen.getByRole("button", { name: "Open the document" }));
+    await screen.findByText("A thread anchored in the document");
+    expect(screen.getByLabelText(PROPERTY_LABELS.parent)).toHaveValue("CORE-9");
+    await user.click(screen.getByRole("button", { name: "Close the document" }));
+    await waitFor(() =>
+      expect(screen.queryByText("A thread anchored in the document")).not.toBeInTheDocument()
+    );
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
+    );
+    await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", { name: "CORE-9" });
+  } finally {
+    view.unmount();
+    references.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
 // A control elsewhere on the page that opens Details at one of its rows asks the drawer for that
 // row first: the section that holds the row opens for it as its heading opens it, so the
 // reader's kept choice follows, and a section already open stays open.
@@ -5706,7 +6310,9 @@ test("a request for the Labels row opens a closed Development in the drawer that
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <MarginBody />
             </aside>
@@ -5799,7 +6405,9 @@ function renderWithKeys(details: IssueDetails) {
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              <FollowingReaderActsProvider>
+                <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              </FollowingReaderActsProvider>
               <MarginBody />
             </MarginSlotProvider>
           </MarginProvider>
@@ -5924,7 +6532,9 @@ test("with Details closed, l is on for the labels control, and off while its row
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              <FollowingReaderActsProvider>
+                <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              </FollowingReaderActsProvider>
               {/* Closed, as the drawer draws it (`Margin.tsx`): `hidden`, which a browser draws
                   as `display: none` and happy-dom draws as nothing at all. */}
               <aside hidden style={{ display: "none" }} {...{ [DETAILS_ATTRIBUTE]: "" }}>
@@ -7287,10 +7897,10 @@ test("a pinned comment written in markdown is drawn by its words, without the ma
 });
 
 // R5 and R8 over a pin: its line is its record's one line as the outline draws a node's
-// (`useNodeLine`), so a bare address in the record reads as its target's name - the name the
-// page published for it, an issue's key and then its title - and never as the address. Drawn
-// from the words of the record's reading alone, the line spelled the address out.
-test("a pin's line reads a reference as its target's name", async () => {
+// (`useNodeLine`), so a bare address in the record reads, once the page has named it, as plain
+// text writes an issue reference - its key alone, with no status and no title - and never as the
+// address. Drawn from the words of the record's reading alone, the line spelled the address out.
+test("a pin's line reads an issue reference as its key alone", async () => {
   await warmMarkdownRenderer();
   const id = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
   const address = buildDispatchReference({ key: "CORE-2", kind: "issue" });
@@ -7306,8 +7916,8 @@ test("a pin's line reads a reference as its target's name", async () => {
     await waitFor(() =>
       expect(
         within(pins).getByRole("link").textContent,
-        "the pin does not read its reference as its target's name"
-      ).toBe("Wait on CORE-2 Ship the release first.")
+        "the pin does not read its issue reference as its key alone"
+      ).toBe("Wait on CORE-2 first.")
     );
     expect(within(pins).getByRole("link").textContent).not.toContain("dispatch://");
   } finally {
@@ -8191,20 +8801,21 @@ test.each(TAKEN_AWAY)(
 // on the document that waits on the reader takes them to the header.
 test("a stale approval moves no approval control", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 3,
+    state: "stale",
+    version: 2,
+  };
   const stale: IssueDetails = {
     ...issue,
-    artifacts: [
-      {
-        ...specArtifact,
-        approval: {
-          at: "2026-09-10T00:00:00Z",
-          by: { id: "alice", kind: "user" },
-          latest_version: 3,
-          state: "stale",
-          version: 2,
-        },
-      },
+    approval_gate: [
+      { approval: null, artifact_id: null, step: "criteria" },
+      { approval, artifact_id: specArtifact.id, step: "spec" },
     ],
+    artifacts: [{ ...specArtifact, approval }],
   };
   getIssue.mockResolvedValue(stale);
   const { queryClient, unmount } = renderDetails();
@@ -8216,7 +8827,15 @@ test("a stale approval moves no approval control", async () => {
   try {
     await waitFor(() => expect(pinReads.asks).toHaveBeenCalledWith("CORE-1", "open"));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    await screen.findByTestId("issue-details-approval-steps");
+    const steps = await screen.findByTestId("issue-details-approval-steps");
+    expect(
+      Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
+        step.getAttribute("data-approval-step")
+      )
+    ).toEqual(["criteria", "spec"]);
+    expect(within(steps).getByText("Not requested")).not.toBeNull();
+    // The Repository control still reads the shared project list; Approval takes no second read.
+    expect(api.listProjects).toHaveBeenCalledTimes(1);
     expect(actions().length, "the stale approval moved Details' approval controls").toBeGreaterThan(
       0
     );

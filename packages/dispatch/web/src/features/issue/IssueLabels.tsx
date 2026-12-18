@@ -1,3 +1,4 @@
+import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 
@@ -6,25 +7,19 @@ import type { ExternalLink } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
+import { pageLabelChip, pagePaperBg, surfaceMutedStrongBg } from "../../theme/classes";
 import {
-  pageLabelChip,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceMutedStrongBg,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
 const maxLabels = 20;
-
-/** A GitHub issue link as Dispatch records the source of an issue it imported, its group the
- *  repository's `<owner>/<repo>`. */
-const githubIssueURL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+$/;
 
 function labelKey(label: string): string {
   return label.toLowerCase();
@@ -47,18 +42,30 @@ function includesLabel(labels: readonly string[], label: string): boolean {
 }
 
 /** The key of the issue's own `repo:` label, when it holds one: the label equal to `repo:` and
- *  the `<owner>/<repo>` of one of its GitHub issue links, which Dispatch wrote when it imported
- *  the issue through the default project. The server keeps that label, whatever its length, when
- *  a replacement sends it back, and counts it toward no limit (R14); every other `repo:` label, a
- *  person's or another issue's, is an ordinary label held to 20 labels and 40 characters. */
+ *  the `<owner>/<repo>` of one of its links that is a GitHub issue address exactly as an import
+ *  records it, `githubAddressURL` of what `parseGitHubAddress` reads, which Dispatch wrote when
+ *  it imported the issue through the default project. The server keeps that label, whatever its
+ *  length, when a replacement sends it back, and counts it toward no limit (R14), and it exempts
+ *  that label alone (`ownRepoLabel` in `packages/envoy/internal/dispatch/api/issue_patch.go`),
+ *  so the web reads the link as it does: beside a pull request, or beside an issue address
+ *  spelled another way (`http:`, a trailing slash, a query, a fragment, the host in capitals), a
+ *  `repo:` label is an ordinary label to both. Every such label, and every other `repo:` label, a
+ *  person's or another issue's, is held to 20 labels and 40 characters, so the web counts what
+ *  the server counts, and a save it allows is not refused. The server's pattern also takes links
+ *  no import records, which this refuses, so beside one the web counts a label the server does
+ *  not: the number 0, a number with a leading zero, a number past `Number.MAX_SAFE_INTEGER`, a
+ *  `.` or `..` half, which `new URL` resolves away, and an owner or a name of other characters
+ *  than a GitHub address holds. */
 function ownRepoLabelKey(
   labels: readonly string[],
   externalLinks: readonly ExternalLink[]
 ): string | undefined {
   const repoKeys = new Set(
     externalLinks.flatMap((link) => {
-      const match = githubIssueURL.exec(link.url);
-      return match === null ? [] : [labelKey(`repo:${match[1]}`)];
+      const address = parseGitHubAddress(link.url);
+      return address?.kind === "issue" && githubAddressURL(address) === link.url
+        ? [labelKey(`repo:${address.owner}/${address.name}`)]
+        : [];
     })
   );
   return labels.map(labelKey).find((key) => repoKeys.has(key));
@@ -276,10 +283,6 @@ export function IssueLabels({
           // `setOpenState` is what refuses to reopen until the save has landed, and `aria-disabled`
           // is how the reader is told it is busy without focus being taken away.
           ariaDisabled={saving}
-          // Main's look, which draws no chevron, until a piece of INFRA-3135 converts this page.
-          chevron={false}
-          // Main's keys on the trigger, until a piece of INFRA-3135 converts this page.
-          triggerKeys="page"
           disabled={disabled}
           emptyMessage="No labels yet."
           error={inputError}

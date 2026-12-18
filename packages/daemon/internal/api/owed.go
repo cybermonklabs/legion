@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,22 +25,23 @@ type OwedRequest struct {
 
 // OwedResponse is the body POST /legion/v1/claims/owed answers: whether the claim owes work now,
 // and what that work is called, as a person reads it in a reminder — "the testing phase of
-// LEGION-208", "the production check of LEGION-208", "the retro after the close of LEGION-208".
-// Work is empty exactly when Owes is false, so a reminder renders the phrase it is given and never
-// one of its own.
+// LEGION-208", "the production check of LEGION-208", "the retro beside the merge of LEGION-208",
+// "the retro after the close of LEGION-208". Work is empty exactly when Owes is false, so a
+// reminder renders the phrase it is given and never one of its own.
 //
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
 // the tree root's. It is named for a phase worker whose issue the workflow records, whether or not
-// the claim owes, and left out for an architect, the controller, a failed claim and an issue the
-// workflow does not record. The reminder's architect notice goes to it (`tellArchitect` in
-// packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's notice of a stuck call
-// (packages/pi-legion/src/stall-evidence.ts), so both reach the architect the daemon's own notices
-// of the issue reach, without a read of the daemon's whole state.
+// the claim owes, and left out for an architect, the controller, a failed claim, a retired claim
+// and an issue the workflow does not record. The reminder's architect notice goes to it
+// (`tellArchitect` in packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's
+// notice of a stuck call (packages/pi-legion/src/stall-evidence.ts), so both reach the architect
+// the daemon's own notices of the issue reach, without a read of the daemon's whole state.
 type OwedResponse struct {
 	Owes      bool        `json:"owes"`
 	Work      string      `json:"work"`
 	Architect claim.Token `json:"architect,omitempty"`
+	Wait      *WaitView   `json:"wait,omitempty"`
 }
 
 // claimOwed is a live role's session asking, at the end of its turn, what its claim owes now. It
@@ -48,14 +49,21 @@ type OwedResponse struct {
 // the issue's phase: a process restarted or replaced asks again and reads the same answer, which
 // a reminder state held in the process cannot give (dispatch://INFRA-2746).
 //
-// It authenticates as claims/activity does — a blank field by its name with 400, a claim this
-// daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
-// stale-contract 409 — and holds the session to the one the claim records as well, which activity
-// reads no further than its field. A session the claim does not record gets claim.InvalidSecret
-// too: the answer names the claim's work, and the route tells it to no process but the one whose
-// turn it is for, nor to a caller that cannot prove it holds the claim.
+// It refuses a blank field by its name with 400, an unknown claim or a live claim's wrong secret
+// with claim.InvalidSecret, and a stale plugin with the stale-contract 409. It holds the session
+// to the one the claim records; activity reads the session no further than its field. A session
+// the claim does not record gets claim.InvalidSecret too: the answer names the claim's work, and
+// the route tells it to no process but the one whose turn it is for, nor to a caller that cannot
+// prove it holds the claim. A claim the daemon holds no machine for is read from the store first,
+// so an unknown claim is still refused claim.InvalidSecret, but a store read that fails answers 500
+// where it answered 403; the plugins treat the two alike.
 //
-// A claim the daemon has failed is the one exception, and it is answered that it owes nothing.
+// A retired claim answers its recorded session that it owes nothing without checking the secret,
+// even when the daemon has dropped its machine. An unregistered retired claim answers no such
+// request. A failed claim in memory gives the same answer to its recorded session, or to any
+// session when it records none.
+//
+// The failed claim's answer ends reminders that can no longer reach a running worker.
 // The failure is the daemon's own word that the claim's work is its architect's to decide, and a
 // reminder written into its session reaches nobody who can act on it. A failed claim holds no
 // secret any more (supervise.NormalizeClaim drops the capability of every state that holds none),
@@ -64,21 +72,20 @@ type OwedResponse struct {
 // the reminder reads it as a daemon that could not say what the claim owes (UNREAD_CHECK in
 // packages/pi-shared/src/phase-reminder.ts), where this daemon can. So a claim this daemon holds
 // failed, asked from the session it records, is answered that nothing is owed without the secret:
-// the answer names no work, and that the claim is failed is what the unauthenticated
-// GET /legion/v1/state already serves. That is the answer that ends the reminding of a session
+// the answer names no work or architect. That is the answer that ends the reminding of a session
 // whose provider refuses its turns with a status that cannot clear: the daemon fails the claim on
 // the first such turn, a reminder's own included, which it judges from the turn-outcome report
 // (`POST /legion/v1/claims/turn-outcome`, dispatch://INFRA-4508), and the one delayed reminder
 // each refused turn arms asks this route before it goes. A run of refusals that can clear fails
 // no claim, so its reminders keep their pace.
 //
-// A daemon that reads no issue record, or does not know which role works a phase
-// (Options.Pool, Options.RoleFor), answers 500 rather than "nothing owed": the answer says only
-// what the record says, and an empty answer would give a guess as the record's word. The reminder
-// reads the 500 as a read that failed, which reminds no one and arms no reminder
-// (dispatch://INFRA-2746 R7). A phase worker that owes its phase and goes quiet is sent its task
+// A daemon that reads no issue record (Options.Pool) answers a phase worker 500 rather than
+// "nothing owed": the answer says only what the record says, and an empty answer would give a
+// guess as the record's word. The reminder reads the 500 as a read that failed, which reminds no
+// one and arms no reminder. A phase worker that owes its phase and goes quiet is sent its task
 // again by the daemon's silence sweep (tellSilentPhaseWorkers in internal/daemon/silence.go), not
-// by a reminder.
+// by a reminder. An architect is answered nothing there, as the controller is everywhere: it works
+// no phase, and the retro its owner does (owedBy) is a fact of that record.
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
@@ -88,11 +95,15 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		if failed, held := s.supervisor.Machine(req.ClaimToken); held {
-			if c := failed.Claim(); c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID)) {
-				s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
-				return
-			}
+		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request")
+		if !read {
+			return
+		}
+		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))
+		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)
+		if failed || retired {
+			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
+			return
 		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
@@ -107,31 +118,57 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if s.refuseIfStaleClaim(w, r, c) {
 		return
 	}
-	// The architect and the controller work no phase of their own, so they owe no phase's work
-	// and no look of a check, and no architect above them is named: nothing is read for them.
-	if !isPhaseWorker(c.Role) {
+	// The controller works no phase of its own and does no retro, so it owes no phase's work and
+	// no look of a check, and no architect above it is named: nothing is read for it. An architect
+	// works no phase of its own either, but it owes the retro its owner does (owedBy), which only
+	// the record holds: a daemon that reads no record answers it nothing rather than failing.
+	architect := c.Role == claim.RoleArchitect
+	if (!isPhaseWorker(c.Role) && !architect) || (architect && s.pool == nil) {
 		s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 		return
 	}
-	if s.pool == nil || s.roleFor == nil {
+	if s.pool == nil {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role)
+	var openedAt *time.Time
+	if look := c.ServingCheck(); look.Look > 0 {
+		openedAt = &look.OpenedAt
+	}
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
 		return
 	}
+	// An architect's own answer names no architect above it (OwedResponse.Architect).
 	var owner claim.Token
-	if position.issue != nil {
+	if position.issue != nil && !architect {
 		if owner, err = s.owningArchitect(r.Context(), *position.issue); err != nil {
 			s.logRequestFailure(r, err, "api: the architect that owns a claim could not be read for what it owes", "claim", req.ClaimToken)
 			s.refuse(w, r, http.StatusInternalServerError, "read the architect that owns the claim: "+err.Error())
 			return
 		}
 	}
-	s.writeAnswer(w, r, AnswerOwed, http.StatusOK, owedBy(c, position, owner, s.roleFor))
+	answer := owedBy(c, position, owner)
+	if position.issue != nil && !architect {
+		err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			run, found, err := s.records.RunOfClaim(ctx, tx, c.Issue, position.issue.Generation, c.Token)
+			if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
+				return err
+			}
+			cause, err := record.WaitEndCause(ctx, s.records, tx, *position.issue, run)
+			if err == nil && cause == "" {
+				answer.Wait = WaitViewOf(run)
+			}
+			return err
+		})
+		if err != nil {
+			s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's wait")
+			return
+		}
+	}
+	s.writeAnswer(w, r, AnswerOwed, http.StatusOK, answer)
 }
 
 // owningArchitect is the architect claim that owns a phase worker on issue now (OwedResponse's
@@ -155,9 +192,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 	return owner, err
 }
 
-// owedBy is what claim c owes with its issue's record standing at position, roleFor naming the
-// role that works each phase (phase.RoleFor), and owner the architect that owns c
-// (owningArchitect), which every answer about a recorded issue names, owed or not.
+// owedBy is what claim c owes with its issue's record standing at position, the roles that work
+// the phase its completing task stands in, and owner the architect that owns c. An architect's
+// own answer names no architect above it.
 //
 // The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a
 // completion would have that completion taken by the completion route (answerCompletion), the
@@ -168,6 +205,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // records a completion that arrives after the daemon moved the issue out of the role's phase
 // (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
 //
+// A step is owed only by its stored run's claim. A keyed agent can work a run of another
+// role, and an owner can work an implementer's retro; stepRole reads that immutable run role.
 // The record decides, and not what the claim was handed or remembers. The pending delivery is a
 // copy of the workflow's decision taken when the task was queued, and the process's memory of its
 // turn is a copy taken later still; the record is what the workflow writes in the very transaction
@@ -177,7 +216,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // The claim decides one thing first: whether its turn is on a look of a production check. A claim
 // serving a look the record holds open — the check open, its look open, the look the claim serves
 // being the check's current one of this check instance, and the check the claim's role's — owes
-// that look. Every other claim owes the retro after the close, its phase or nothing, by the rules
+// that look. Every other claim owes a retro of no phase, its phase or nothing, by the rules
 // below, and that includes a claim whose served look the check has left: a phase task leaves the
 // served look in place (supervise's ServingCheck), so a tester that once served a look and holds
 // testing work again, a root reopened in its linger, owes its testing phase, and the completion
@@ -189,13 +228,14 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // look's id, which only that look's task gives, whatever the claim serves (the completion route's
 // checkReport).
 //
-// The retro Legion runs after the issue's close is read the same way, after the look: a claim
-// serving that retro (servedRetroRun, the rule the completion route takes the retro's report on:
-// the retro's task the worker took, or the retro's own turn that was running at the close) owes it
-// while the record holds it open, of the run the claim serves, and the claim is its agent
-// (record.RunRetro.Agent). A done issue runs no phase, so that retro is the whole of what its agent
-// can owe there, beside a look; a retro the record has ended, by its report, its bound or a todo,
-// is owed by nobody, whatever the claim still serves.
+// The retro Legion runs as a task of no phase, after the issue's close or beside its merge, is read
+// the same way, after the look: a claim serving that retro (servedRetroRun, the rule the completion
+// route takes the retro's report on: the retro's task the worker took, or the retro's own turn that
+// was running at the close) owes it while the record holds it open, of the run the claim serves,
+// and the claim is its agent (record.RunRetro.Agent). Its work is named by where the issue stands
+// (record.RetroName). A done issue runs no phase, so that retro is the whole of what its agent can
+// owe there, beside a look; a retro the record has ended, by its report, its bound or a todo, is
+// owed by nobody, whatever the claim still serves.
 //
 // A claim that owes neither a look nor that retro owes its phase while the five terms of R1 all
 // hold, and nothing otherwise. The second term is this function's own but for its last clause;
@@ -211,23 +251,25 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     (supervise.HoldsTask) carries no run, no entry and no look, so a claim that holds it and was
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
-//   - The claim's role works the phase the issue stands on (roleFor), the tree does not linger,
-//     where a completion moves nothing, and the phase is not merging with its pull request
-//     merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished)
-//     while a merged root stands in merging until the rest of its tree leaves. So a role whose
-//     phase has ended owes nothing, whatever it was handed: the issue moved to another role's
-//     phase, to one no role works (awaiting_person, awaiting_children, done, held), or its tree
-//     closed. A merger in merging whose pull request is not merged owes the merge, since the
-//     merger merges.
+//   - The claim's role works the phase the issue stands on (a running step of the role there,
+//     record.Issue.RunningAt, which at step is the role the plan names), the tree does not linger,
+//     where a completion moves nothing, and the phase is not merging with its pull request merged
+//     (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished) until the
+//     merge moves the issue on to verifying (closeMerged), or for good where the merge went into
+//     another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a
+//     role whose phase has ended owes nothing, whatever it was handed: the issue moved to another
+//     role's phase or another step's role, to one no role works (awaiting_person,
+//     awaiting_children, done, held), or its tree closed. A merger in merging whose pull request is
+//     not merged owes the merge, since the merger merges.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
-//     route's entry fence (entryFence) reads the same predicate (record.EntriesDiffer). A claim
-//     behind its entry owes nothing: the route refuses its completion HANDOFF_STALE_ENTRY
-//     wherever behindEntryClause gives a clause, and the daemon sends that entry's task itself
-//     (the delivery it already queued, the owed-entry repair, the silence sweep), so the claim
-//     stands level once a turn confirms that task. The entry read is the one the claim serves, not
-//     the one it was given (supervise.Claim.GivenEntry): a task queued and not yet confirmed
-//     leaves the claim behind for the route.
+//     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).
+//     A claim behind its entry owes nothing: the route refuses its completion
+//     HANDOFF_STALE_ENTRY wherever intake.BehindEntryClause gives a clause, and the daemon sends
+//     that entry's task itself (the delivery it already queued, the owed-entry repair, the
+//     silence sweep), so the claim stands level once a turn confirms that task. The entry read is
+//     the one the claim serves, not the one it was given (supervise.Claim.GivenEntry): a task
+//     queued and not yet confirmed leaves the claim behind for the route.
 //   - The row does not record the claim's completion of that entry (record.PhaseRow.Completed). A
 //     reviewer whose round waits for a review, or a merger whose completion the workflow recorded
 //     without moving the issue, owes nothing, and the daemon sends a level claim no entry's work.
@@ -235,7 +277,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     another role to merge the base forward onto the head the pull request stands at, the pull
 //     request is open, the merge has not landed, the role asked still owes it where the issue
 //     stands, and the ask's hold told this role to stop and to wait for the new head: the
-//     planner, the tester, the reviewer or the merger of the phase the issue stands in, for an ask
+//     planner, the tester, the reviewer or the merger of the phase the issue stands in, or at step
+//     the role of the open run of the pull request's task (record.MergeForwardWorker), for an ask
 //     of the implementer made after implementing, in that phase or carried into it, one that
 //     records no asked role included, and not once the implementer was told the ask is withdrawn.
 //     The completion fence of a merge forward (workflow's mergedForwardRefusal) reads that rule
@@ -248,9 +291,11 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // A prompt of the task Oh My Pi acknowledged and has not answered (supervise's
 // Machine.outstanding) makes a late turn the task's, so the confirmation it gives is what
 // ServingCheck, ServingRetro and claimServes read here. The completion route reads a phase
-// completion's run and entry through claimServes too, and the retro's run through ServingRetro
-// (servedRetroRun), and reads no ServingCheck.
-func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, roleFor func(phase.Phase) claim.Role) OwedResponse {
+// completion's run and entry through claimServes too, the retro's run through ServingRetro
+// (servedRetroRun), and ServingCheck only to refuse, in verifying, a served look's completion that
+// names no check (CHECK_LOOK_NOT_SERVED): a check report itself is held to its look id, never to
+// what the claim serves (checkReport).
+func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
 	issue := position.issue
 	if issue == nil {
 		return OwedResponse{}
@@ -264,17 +309,26 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, r
 	}
 	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
 		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
-			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
+			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}
 		}
 	}
-	if position.lingers || roleFor(issue.Phase) != c.Role {
+	at := position.phase
+	role := position.stepRole(c.Role)
+	if role == claim.RoleArchitect {
 		return nothing
 	}
-	serving, entry, _ := claimServes(c, *issue)
-	if !record.PhaseOwed(serving, issue.Generation, entry, position.entry, position.completed,
-		record.MergeForwardHolds(position.pullRequest, issue.Phase, c.Role),
-		record.MergedInMerging(position.pullRequest, issue.Phase)) {
+	works := issue.RunsAt(at, role)
+	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
+	if position.lingers || !works || notTheStepsWorker {
 		return nothing
 	}
-	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", issue.Phase, issue.Key), Architect: owner}
+	entered := position.roleEntry(role).Entry.Entry
+	serving, entry, _ := position.claimServes(c, role, entered)
+	row := position.roleRow(role)
+	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),
+		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role),
+		record.MergedInMerging(position.pullRequest, at)) {
+		return nothing
+	}
+	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}
 }

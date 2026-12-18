@@ -19,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A room this process holds for a document another process writes follows that write: the write
@@ -525,10 +527,14 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 // settlement commits: a catch-up reading through the pool in that window finds the room past the
 // head, which reads as a replaced history. Its confirmation under the document's lock waits for
 // the settlement, which holds that lock until its commit, and then finds the room at the head;
-// closed instead, the room would lose its readers over this process's own repair.
+// closed instead, the room would lose its readers over this process's own repair. The repair is
+// the answer written into the ask's block for the release before's pages, which settlement makes
+// while another build serves (rollWindowAskAttributes): on a fleet of one build an answer changes
+// no byte of the document, and the settlement after it repairs nothing.
 func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -597,10 +603,12 @@ func waitingAdvisoryLocks(t *testing.T, database *store.Store) int {
 }
 
 // A catch-up whose read fails is tried again, the first time one catchUpRetryInterval later and
-// each time after further out, to catchUpRetryBackoffMax: nothing else comes back for the room, and
-// a read that goes on failing must not be re-run as fast as the lane loops. The reads fail here
-// the way a pool refuses a second connection under a transaction (store.ErrNestedAcquire). Once
-// the reads answer again the wake catches the room up.
+// each time after twice as far out, to catchUpRetryBackoffMax: 2, 4, 8, 16, 32, 60 and 60 s,
+// each wait read off the room's armed retry after the one before it came due, so a wrong first
+// wait or ceiling fails it. Nothing else comes back for the room, and a read that goes on failing
+// must not be re-run as fast as the lane loops. The reads fail here the way a pool refuses a
+// second connection under a transaction (poolguard.ErrNestedAcquire). Once the reads answer again the
+// wake catches the room up.
 func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -609,28 +617,26 @@ func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	catchUps.now = func() time.Time { return now }
 	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, "Bob's paragraph.\n")
 
-	blind, release := store.HoldsConnection(context.Background())
+	blind, release := poolguard.HoldsConnection(context.Background())
 	defer release()
 	catchUps.catchUp(blind, pair.artifactID)
-	if wake := catchUps.wakeIn(); wake != catchUpRetryInterval {
-		t.Fatalf("a failed read is tried again in %s, want %s", wake, catchUpRetryInterval)
+	want := []time.Duration{
+		2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
 	}
-	var wake time.Duration
-	for range 8 {
-		now = now.Add(catchUps.wakeIn())
+	waits := []time.Duration{catchUps.wakeIn()}
+	for len(waits) < len(want) {
+		now = now.Add(waits[len(waits)-1])
 		catchUps.woke(blind)
-		if wake = catchUps.wakeIn(); wake >= catchUpRetryBackoffMax {
-			break
-		}
+		waits = append(waits, catchUps.wakeIn())
 	}
-	if wake != catchUpRetryBackoffMax {
-		t.Fatalf("the backoff settled at %s, want its %s ceiling", wake, catchUpRetryBackoffMax)
+	if !slices.Equal(waits, want) {
+		t.Fatalf("a read that keeps failing is tried again after %v, want %v", waits, want)
 	}
 	if !roomBehind(t, pair.taskA, pair.artifactID) {
 		t.Fatal("task A's room stands at the head, so the retries had nothing to do")
 	}
 
-	now = now.Add(wake)
+	now = now.Add(waits[len(waits)-1])
 	catchUps.woke(context.Background())
 	if roomBehind(t, pair.taskA, pair.artifactID) {
 		t.Fatal("the retry with the reads answering again did not catch task A's room up")
@@ -965,4 +971,74 @@ func paragraphUpdate() []byte {
 		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
 	})
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
+}
+
+// A session runs the catch-up's read on one generic plan for every room and cursor
+// (catchUpStatement), so that plan must read each table it touches through an index: one that
+// scanned doc_updates whole would read every document's history on each catch-up of any room.
+func TestTheGenericPlanOfTheCatchUpReadReadsEachTableThroughAnIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	room := createIssueDocument(t, database, 1, "A paragraph.\n")
+	plan := explaintest.ExplainAfter(t, ctx, database.Pool, []explaintest.Statement{{SQL: "set local enable_seqscan = off"}},
+		explaintest.Statement{SQL: catchUpStatement, Args: []any{room, int64(0)}}, "force_generic_plan", "json")
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("the catch-up's generic plan reads %v, which no index condition keys:\n%s", unkeyed, plan)
+	}
+}
+
+// A session keeps one plan of the catch-up's read only while a plan made for the values a
+// catch-up binds costs no less than the generic plan (catchUpStatement). Priced from the bound
+// cursor, a cursor one row behind the head of a long history would make the custom plan the
+// cheaper, and the session would plan the read again on every catch-up.
+func TestACustomPlanOfTheCatchUpReadCostsWhatItsGenericPlanCosts(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	room := createIssueDocument(t, database, 1, "A paragraph.\n")
+	updates := make([][]byte, 400)
+	for index := range updates {
+		updates[index] = paragraphUpdate()
+	}
+	appendUpdates(t, NewPgVersioned(database), room, updates...)
+	if _, err := database.Pool.Exec(ctx, "analyze doc_updates"); err != nil {
+		t.Fatalf("analyze the stored rows: %v", err)
+	}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "prepare catch_up_cost(uuid, bigint) as "+catchUpStatement); err != nil {
+		t.Fatalf("prepare the catch-up: %v", err)
+	}
+	defer func() { _, _ = conn.Exec(context.WithoutCancel(ctx), "deallocate catch_up_cost") }()
+	through := storedHead(t, database, room) - 1
+	cost := func(mode string) float64 {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
+			t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, fmt.Sprintf("explain (format json) execute catch_up_cost('%s', %d)", room, through)).Scan(&raw); err != nil {
+			t.Fatalf("explain the catch-up under %s: %v", mode, err)
+		}
+		var plans []struct {
+			Plan struct {
+				TotalCost float64 `json:"Total Cost"`
+			}
+		}
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("read the plan under %s: %v\n%s", mode, err, raw)
+		}
+		return plans[0].Plan.TotalCost
+	}
+	if generic, custom := cost("force_generic_plan"), cost("force_custom_plan"); custom != generic {
+		t.Errorf("a custom plan of the catch-up from one row behind the head of %d rows costs %.2f, the generic plan %.2f; want the same cost", len(updates), custom, generic)
+	}
 }

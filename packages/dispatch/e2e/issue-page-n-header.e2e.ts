@@ -1,4 +1,5 @@
-/** the rows write `pull_request_heads` rows into the database and read the issue the server
+/** @stack real
+ *  the rows write `pull_request_heads` rows into the database and read the issue the server
  *  builds from them, and time the header on a copy the server's block index has taken in */
 
 /*
@@ -184,11 +185,14 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
 // `issue-header-labels` measure. The row sums them all over one cold load of Conversation's
 // address, `/issues/<key>/conversation`, the outline, where production's reading of about 1.1 s
 // was measured; the bare address opens Dashboard, a smaller page, on which the merge-base's
-// reading took 17.3 ms (builds Job e2e-rows-p6qk7) against 125.6 ms at Conversation
-// (e2e-rows-5ldfv). The load is of the copy of INFRA-3149, the largest
-// copy `e2e/scale-seed.ts` writes, written alone (`seedLargestScaleCopy`) with 20 labels, signed
-// in as its reader, who never read it: at 1440 px under chromium and at 390 px under iphone, each
-// project seeding a copy of its own. The sum is read at network idle (`expectLoadSettled`) and one
+// reading took 17.3 ms against 125.6 ms at Conversation. The load is of the copy
+// `e2e/scale-seed.ts` writes of the issue with the most parts (`seedLargestScaleCopy`), alone,
+// with 20 labels, signed in as its reader, who never read it: at 1440 px under chromium and at
+// 390 px under iphone, each project seeding a copy of its own. The copy is written as its load
+// reads it: the load lists its 66 documents beyond the spec, the plan and the Verification
+// document by the issue read and reads the blocks of none of them, so they are written small,
+// and its 113 comments go through the API, which indexes each in its own request, so the block
+// index owes the copy nothing. The sum is read at network idle (`expectLoadSettled`) and one
 // second more, and printed; then the line, at rest, holds no chip past its first line or its end,
 // and its count names every chip it leaves out.
 // The row slows Chromium's CPU four times (`Emulation.setCPUThrottlingRate`) from before the
@@ -197,14 +201,14 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
 // 50 ms still proves R21 at full speed. It also widens the gap between this reading and the
 // merge-base's. At full speed on `main`'s page, the merge-base's reading takes 32 to 74 ms,
 // so it does not fail the row every time.
-// SLOW(>=2s): the copy of INFRA-3149 written - 69 documents of 45,738 blocks, 39 files and 113
-// comments - and the block index's drain waited for, then one cold load with the CPU slowed
-// four times.
+// SLOW(>=2s): the scale copy written as its load reads it - 69 documents, 39 files and
+// 113 comments, each kind ten writes at a time - then one cold load with the CPU slowed four
+// times.
 test("the header fits its labels within 50 ms of a load @phone", async ({ browser }) => {
-  // Measured in builds Job e2e-rows-5tkp5 at dd4508e8, with the cold load at Conversation's
-  // address: 1.1 min on chromium and 37.1 s on iphone, each the copy written and the block index
-  // drained, then one cold load; the bound is about three times the longer, for a slow leg.
-  test.setTimeout(200_000);
+  // With the cold load at Conversation's address the row takes 11.3 s on chromium and 11.1 s on
+  // iphone with four workers: the copy written as its load reads it, then one cold load. The
+  // bound is about five times the longer, for a slow leg.
+  test.setTimeout(60_000);
   const viewport = test.info().project.name === "iphone" ? IPHONE_13 : DESKTOP;
   const { copy, reader } = await seedLargestScaleCopy();
   await patchIssue(copy.key, { labels: [...HEADER_LABELS] });
@@ -359,10 +363,27 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
             .filter((entry) => (entry as PerformanceMeasure).detail !== "check").length,
         HEADER_LABELS_MEASURE
       );
-    // The first second after the load, in which the reading and its one re-reading are taken; a
-    // line that has not settled by then keeps reading in every frame, which the next second sees.
-    await page.waitForTimeout(1_000);
-    const readings = await countReadings();
+    // The reading and its one re-reading are taken once the box is drawn and the typeface is in:
+    // the count of readings is read until two reads agree with the labels' box drawn and the
+    // typeface loaded. A line that has not settled by then keeps reading in every frame, which the
+    // next second sees.
+    let readings = -1;
+    await expect
+      .poll(
+        async () => {
+          const drawn = await page.evaluate(
+            () =>
+              document.fonts.status === "loaded" &&
+              document.querySelector('[data-testid="issue-header-labels"]:not(.invisible)') !== null
+          );
+          const now = await countReadings();
+          const agreed = drawn && now === readings;
+          readings = now;
+          return agreed;
+        },
+        { message: "the labels' readings did not hold still with the box drawn and its face in" }
+      )
+      .toBe(true);
     const samples = await page.evaluate(() => {
       const line: {
         chips: string[];
@@ -399,7 +420,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
     });
     expect(
       await countReadings(),
-      "the labels should take no more readings after the first second"
+      "the labels took another reading in the second after their readings held still"
     ).toBe(readings);
     const first = JSON.stringify(samples[0]);
     const changed = samples.find((sample) => JSON.stringify(sample) !== first);
@@ -477,10 +498,7 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
  *  approval request waiting on the reader or with none: part P's limit while a request waits, 9
  *  lines and 280 px (decision 17 of dispatch://INFRA-1196/artifact/part-decisions-md, `headerLimit`
  *  of `e2e/issue-page-p.ts`, which gives 8 lines and 250 px while none waits), applied to both
- *  seeds. Root R13's 6 lines and 180 px hold for a title of at most two lines:
- *  the owner's answer to the root's ask, "Long titles excepted"
- *  (dispatch://INFRA-1196/ask/7c644731-f514-498b-b57a-4e76136ce1a3), which the architect of
- *  INFRA-3940 applied to N's measurement (dispatch://INFRA-3940/comment/a5dd812e-6287-4be1-823a-220f3c1fa097).
+ *  seeds. Root R13's 6 lines and 180 px hold for a title of at most two lines.
  *  This title takes four lines, and with no pull request link the header takes 9 lines and
  *  265.0 px there with a request waiting, 8 lines and 235.0 px with none. A ruling that sets
  *  another limit changes this one line. */
@@ -569,7 +587,9 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     /** The line's parts in the order it draws them: the assignee, the link, the count. */
     const lineParts = () =>
       lineOrder(page, [
-        { name: "assignee", selector: `select[aria-label="${assigneeControlName(seeded.key)}"]` },
+        // The assignee is the shared list's single pick, whose trigger stands right after the
+        // hidden element that names it (`MultiSelect`), as `shortControls` finds it.
+        { name: "assignee", selector: "span[hidden]", words: assigneeControlName(seeded.key) },
         { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
         { name: "count", selector: '[data-testid="issue-whose-turn"]' },
       ]);
