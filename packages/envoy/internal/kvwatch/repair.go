@@ -42,7 +42,8 @@ const (
 const unrepairedDelay = bus.RepairGrace
 
 // readAgainLater ends generation's read without completing it -- its scan timed out, or the stream
-// it read could not be confirmed (completeRead) -- so the cache removes nothing, and the watcher
+// it read could not be confirmed, or its newest record not read or not delivered (completeRead,
+// consume) -- so the cache removes nothing, and the watcher
 // reads the bucket again after rereadDelay, or its re-read backoff's wait (armReread, reread),
 // rather than wait for a Rewatch that nothing would start: the watcher has not ended, so Err stays
 // nil and the listener's self-health rebuild has nothing to rebuild. cause names the re-read in the
@@ -60,7 +61,7 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 // armReread arms the re-read of generation's bucket (reread) after delay, under mu, in place of
 // any armed before. cause names it in the line a failed re-read logs. A watcher with a re-read
 // backoff (WithRereadBackoff) waits by it instead of delay, counts the re-read toward the next
-// one's wait until a read completes (completeRead), and retires the current watcher (retire) unless
+// one's wait until a read completes (finishRead), and retires the current watcher (retire) unless
 // its copy follows the bucket: a scheduled read that failed to start (WithScheduledRead) leaves a
 // copy following, which that watcher still feeds. Its callers have read generation as current under
 // the same lock.
@@ -204,7 +205,7 @@ func (w *Watcher) clearRereadArm() {
 
 // armScheduledRead arms generation's scheduled read (WithScheduledRead), a re-read of its bucket
 // (reread) after the scheduled interval, under mu, in place of any armed before; with no interval
-// it arms nothing. Its one caller is generation's read that completed (completeRead), so the wait
+// it arms nothing. Its one caller is generation's read that completed (finishRead), so the wait
 // counts from the copy's last complete read, and none is armed while a read is under way: the
 // watch that installs the next read clears it. It is armed apart from the re-read a timed-out scan
 // or a recreate arms (scheduledTimer says why).

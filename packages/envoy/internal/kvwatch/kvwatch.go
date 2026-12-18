@@ -492,7 +492,7 @@ func (w *Watcher) Err() error {
 }
 
 // Ready reports whether the cache is ready: the current watcher's read ended (its scan timed out,
-// or the read completed, or it completed nothing and is read again: readEnded) or the
+// or the read completed or completed nothing: readEnded) or the
 // watcher ended on its own, or the first start failed with no watcher current. It is the one-shot
 // release of a startup's warm-up, not whether the copy can be served (Servable).
 func (w *Watcher) Ready() bool {
@@ -563,8 +563,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 		return nil
 	}
 	defer w.watchDone()
-	// The warm-up's cost as the caller waiting on readiness sees it: the stream read and the
-	// watcher's create request are part of it, not just the entries that follow.
+	// The warm-up's cost from the stream read and the watcher's create request to the scan's end,
+	// not just the entries that follow; a read that then waits for its newest record releases
+	// readiness only once that wait ends (readEnded), after the warm-up line.
 	started := time.Now()
 	sent := w.now()
 	state, err := kv.ReadStreamState(run)
@@ -742,8 +743,11 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			// the scan's end -- one that came after its idle wait ended it -- says nothing more.
 			if scanning {
 				scanning = false
-				settle = w.endScan(generation, read, scan, started, false, idle)
+				// A wait the read arms past its scan's end (completeRead) is measured from here,
+				// recorded before the wait is armed, so its first expiry is measured from the
+				// scan's end and never from a time the wait's own arm came after.
 				last = w.now()
+				settle = w.endScan(generation, read, scan, started, false, idle)
 			}
 			continue
 		}
@@ -802,11 +806,11 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 }
 
 // readEnded releases readiness once generation's read has ended, while it is still current: its
-// scan timed out, it completed, or it completed nothing and is read again. A read that waits past
-// its scan's end for its consumer (completeRead's settle) ends only once that wait does, so a
-// caller that writes and then waits for readiness (WaitReady), as a listener's start does, finds
-// a copy the read has completed, or one that is plainly not following, never one a read is still
-// filling.
+// scan timed out, it completed, or it completed nothing - read again, or, for a deleted bucket or a
+// disconnect, left until the bucket returns or the connection does. A read that waits past its
+// scan's end for its consumer (completeRead's settle) ends only once that wait does, so a caller
+// that writes and then waits for readiness (WaitReady), as a listener's start does, finds a copy the
+// read has completed, or one that is plainly not following, never one a read is still filling.
 func (w *Watcher) readEnded(generation uint64) {
 	if w.current(generation) {
 		w.signalReady()
@@ -922,7 +926,8 @@ func (w *Watcher) clearIdleArm() {
 
 // logWarmUp logs the line that says what one read's scan cost: the cache, the bucket, how long it
 // took, the live keys the scan delivered, the delete markers it streamed past to find them, and how
-// it ended, so a restart's own log names what a slow readiness spent. Every read logs
+// it ended, so a restart's own log names what a slow scan spent; it is logged at the scan's end,
+// before any wait for the newest record that readiness also waits for. Every read logs
 // one, so a re-read after a timed-out scan or a recreate is in the log too. The two counts are
 // disjoint, as the role restore line's are: a marker is not a key the cache keeps, and one total of
 // both reads as keys the warm-up failed to apply.

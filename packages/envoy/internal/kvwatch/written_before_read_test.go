@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -106,13 +105,13 @@ type heldRead struct {
 	revision uint64
 }
 
-// heldReadSetup shapes startHeldRead: the cache the watcher feeds, made around the row's seen (nil:
-// the seen itself); what the row does to the seen before the watcher starts, and once
-// written-through is stored, with its revision; the watcher's options beside the timers'; and the
-// JetStream its reads of the bucket's stream go through (nil: the bucket's own).
+// heldReadSetup shapes startHeldRead: the seen the copy is (nil: a new one), the cache the watcher
+// feeds (nil: that seen), what the row does once written-through is stored, with its revision, the
+// watcher's options beside the timers', and the JetStream its reads of the bucket's stream go
+// through (nil: the bucket's own).
 type heldReadSetup struct {
-	cache   func(*seen) kvwatch.Cache
-	before  func(*seen)
+	into    *seen
+	cache   kvwatch.Cache
 	written func(*kvwatch.Watcher, *seen, uint64)
 	options []kvwatch.Option
 	streams jetstream.JetStream
@@ -125,13 +124,13 @@ type heldReadSetup struct {
 func startHeldRead(t *testing.T, kv bus.KeyValue, setup heldReadSetup) *heldRead {
 	t.Helper()
 	putKeys(t, kv, "one")
-	r := &heldRead{held: newCreatedThenWritten(t), into: newSeen(), timers: &pending{}}
-	var cache kvwatch.Cache = r.into
-	if setup.cache != nil {
-		cache = setup.cache(r.into)
+	r := &heldRead{held: newCreatedThenWritten(t), into: setup.into, timers: &pending{}}
+	if r.into == nil {
+		r.into = newSeen()
 	}
-	if setup.before != nil {
-		setup.before(r.into)
+	cache := setup.cache
+	if cache == nil {
+		cache = r.into
 	}
 	options := append([]kvwatch.Option{kvwatch.WithAfterFunc(r.timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(r.timers.idleFunc())},
 		setup.options...)
@@ -173,8 +172,10 @@ func startHeldRead(t *testing.T, kv bus.KeyValue, setup heldReadSetup) *heldRead
 func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
+	into := newSeen()
+	into.holdAt("gone-from-the-bucket", 1)
 	r := startHeldRead(t, kv, heldReadSetup{
-		before: func(into *seen) { into.holdAt("gone-from-the-bucket", 1) },
+		into: into,
 		written: func(w *kvwatch.Watcher, into *seen, revision uint64) {
 			if outcome := into.put(w, "written-through", revision); outcome != kvwatch.Applied {
 				t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
@@ -194,41 +195,46 @@ func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *test
 }
 
 // A read waiting past its scan's end for the record stored after its create completes nothing when
-// its bucket was deleted and created again meanwhile: whether the probe found the recreate first,
-// or the read's own read of the stream, once that record arrives, finds it (finishWaitedRead), or
-// the probe's finding lands after a stream read of the read's own that the server answered from
-// before the recreate (completes, whose reading term the probe cleared; the stand-in answers that
-// read with the stream the read was installed on). A read that completed then would sweep the
-// deleted bucket's copy and serve it as following, releasing WaitComplete, until the re-read
-// installs. The test sends a record of the new bucket after the held one; it is applied only once
-// the held record's handling has run, so by then the cache has seen every completion the held
-// record caused, and the held record itself is in the copy, which shows the read reached the
-// record it waited for.
+// its bucket was deleted and created again meanwhile, in each order the finding can come in:
+//   - the probe found the recreate before the record arrived, and the read, whose right to
+//     complete that took (completes), sends no stream read of its own;
+//   - no probe found it, and the read's own read of the stream, once the record arrives, does
+//     (finishWaitedRead);
+//   - the probe's finding lands inside the read's own stream read, which the server answered
+//     from before the recreate reached it (probeBesideRead): that read finds the stream the read
+//     was installed on, and only the read's lost right (completes's reading term, read again by
+//     finishRead) refuses the completion.
+//
+// A read that completed then would sweep the deleted bucket's copy and serve it as following,
+// releasing WaitComplete, until the re-read installs. The test sends a record of the new bucket
+// after the held one; it is applied only once the held record's handling has run, so by then the
+// cache has seen every completion the held record caused, and the held record itself is in the
+// copy, which shows the read reached the record it waited for.
 func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated(t *testing.T) {
 	t.Parallel()
 	for _, found := range []struct {
 		name string
-		// probe fires the probe once the bucket is recreated; staleRead then has every later read
-		// of the stream answered with the stream the read was installed on.
-		probe, staleRead bool
+		// probe fires the probe once the bucket is recreated, before the record arrives; inside
+		// lands its finding inside the read's own stream read instead.
+		probe, inside bool
 	}{
 		{name: "the probe found the recreate", probe: true},
 		{name: "the read's own stream read finds the recreate"},
-		{name: "the probe's finding lands after the read's own stream read", probe: true, staleRead: true},
+		{name: "the probe's finding lands inside the read's own stream read", inside: true},
 	} {
 		t.Run(found.name, func(t *testing.T) {
 			t.Parallel()
 			conn, kv := bucket(t, testnats.URL(t))
 			sentinelApplied := make(chan struct{})
-			streams := &answeredFrom{JetStream: kv.Streams()}
+			into := newSeen()
+			streams := &probeBesideRead{JetStream: kv.Streams()}
 			r := startHeldRead(t, kv, heldReadSetup{
-				cache: func(into *seen) kvwatch.Cache {
-					return withApply{seen: into, before: func(entry natsgo.KeyValueEntry) {
-						if entry.Key() == "fresh" {
-							close(sentinelApplied)
-						}
-					}}
-				},
+				into: into,
+				cache: withApply{seen: into, before: func(entry natsgo.KeyValueEntry) {
+					if entry.Key() == "fresh" {
+						close(sentinelApplied)
+					}
+				}},
 				streams: streams,
 			})
 			if r.w.Following() {
@@ -236,15 +242,22 @@ func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated
 			}
 			installedOn := streamInfo(t, kv)
 			recreated := recreate(t, conn, "fresh")
+			probe := r.timers.last(t, probeEvery)
 			if found.probe {
-				r.timers.last(t, probeEvery).fire()
+				probe.fire()
 				if r.w.Following() || len(r.timers.armed(rereadNow)) != 1 {
 					t.Fatalf("after the probe found a new stream: Following %v, %d re-reads armed; want not following, one re-read armed",
 						r.w.Following(), len(r.timers.armed(rereadNow)))
 				}
 			}
-			if found.staleRead {
-				streams.stale.Store(installedOn)
+			if found.inside {
+				probed := make(chan struct{})
+				sent := streams.holdNext(t, installedOn, probed)
+				go func() {
+					defer close(probed)
+					probe.fire()
+				}()
+				testwait.Receive(t, "the probe's read of the stream to be sent", sent)
 			}
 			r.held.deliverLater()
 			offer(t, "the held watch to take the record sent after the held one", r.held.inject, jetStreamEntry(t, wrap(t, conn, recreated), "fresh"))
@@ -257,23 +270,66 @@ func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated
 	}
 }
 
-// answeredFrom is a JetStream whose reads of the bucket's stream answer, once the test sets stale,
-// with that info: the stream as a read the server answered before the bucket was recreated found
-// it.
-type answeredFrom struct {
+// probeBesideRead is a JetStream that lands the probe's finding inside the read's own stream read.
+// Once holdNext arms it, the next read of the bucket's stream (the probe's) is held. The read after
+// it (the read's own, before its completion) lets the held one go, waits until the probe has
+// recorded what it found (probed), and is answered with installedOn, the stream the read was
+// installed on, as a read the server answered before the recreate reached it would be. Every
+// other read is the server's, and a held read is let go when the test ends.
+type probeBesideRead struct {
 	jetstream.JetStream
-	stale atomic.Pointer[jetstream.StreamInfo]
+	mu          sync.Mutex
+	step        int
+	installedOn *jetstream.StreamInfo
+	sent, held  chan struct{}
+	letGo       func()
+	probed      <-chan struct{}
 }
 
-func (k *answeredFrom) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+// holdNext arms k, and returns the channel closed once the held read is sent.
+func (k *probeBesideRead) holdNext(t *testing.T, installedOn *jetstream.StreamInfo, probed <-chan struct{}) <-chan struct{} {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	held := make(chan struct{})
+	var once sync.Once
+	k.step, k.installedOn, k.sent, k.held, k.probed = 1, installedOn, make(chan struct{}), held, probed
+	k.letGo = func() { once.Do(func() { close(held) }) }
+	t.Cleanup(k.letGo)
+	return k.sent
+}
+
+func (k *probeBesideRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	k.mu.Lock()
+	step := k.step
+	switch step {
+	case 1:
+		k.step = 2
+		close(k.sent)
+	case 2:
+		k.step = 0
+	}
+	held, letGo, probed, installedOn := k.held, k.letGo, k.probed, k.installedOn
+	k.mu.Unlock()
+	switch step {
+	case 1:
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	case 2:
+		letGo()
+		select {
+		case <-probed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	stream, err := k.JetStream.Stream(ctx, name)
-	if err != nil {
-		return nil, err
+	if err != nil || step != 2 {
+		return stream, err
 	}
-	if info := k.stale.Load(); info != nil {
-		return staleStream{Stream: stream, info: info}, nil
-	}
-	return stream, nil
+	return staleStream{Stream: stream, info: installedOn}, nil
 }
 
 // streamInfo is kv's bucket's stream as the server answers it now.

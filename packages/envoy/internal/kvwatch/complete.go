@@ -24,78 +24,83 @@ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
 	}
 }
 
-// completeRead completes generation's read, whose scan delivered every record. While the read may
-// complete, it first reads the bucket's stream, outside the locks (confirmStream): nats.go's ordered
-// consumer can move onto a bucket recreated during the scan and end the scan with records of two
-// streams, so a read is complete only of the stream it was installed on. Another stream, or none,
-// stops the copy following and completes nothing, and the new bucket is read again; a stream read
-// that fails completes nothing and is read again (readAgainLater), as a timed-out scan is.
+// completeRead completes generation's read, whose scan delivered every record. It first reads the
+// bucket's stream (streamBeforeCompletion): nats.go's ordered consumer can move onto a bucket
+// recreated during the scan and end the scan with records of two streams, so a read is complete
+// only of the stream it was installed on.
 //
-// Then it reads the newest record of its keys the bucket holds (settleFor), which the read must
-// hold before it completes: a record stored after the watch made its consumer, and before the
-// scan's nil, is delivered after that nil, so a read that completed at the nil would follow its
-// bucket without it, and serve a list that leaves out a session another listener registered while
-// this one's read began. When the consumer has not yet delivered that record, completeRead arms the
-// scan's idle wait on idle and returns its sequence, and consume completes the read once its
-// consumer delivers a record at or past it (finishWaitedRead), or reads the bucket again when the
-// consumer delivers nothing for the idle timeout. Otherwise it completes the read now and returns
-// 0. A read of that record that fails completes nothing and is read again.
+// Then the read must hold every record stored before its scan ended: a record stored after the
+// watch made its consumer, and before the scan's nil, is delivered after that nil, so a read that
+// completed at the nil would follow its bucket without it, and serve a list that leaves out a
+// session another listener registered while this one's read began. Where the stream read found no
+// record past what the read applied, it holds them all and completes now. Otherwise it reads the
+// newest record of its keys the bucket holds (settleFor); when the consumer has not yet delivered
+// that record, completeRead arms the scan's idle wait on idle and returns its sequence, and consume
+// completes the read once its consumer delivers a record at or past it (finishWaitedRead), or
+// reads the bucket again when the consumer delivers nothing for the idle timeout. Otherwise it
+// completes the read now and returns 0. A read of that record that fails completes nothing and is
+// read again.
 func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}) uint64 {
-	w.mu.RLock()
-	completes := w.completes(generation)
-	w.mu.RUnlock()
-	if completes {
-		switch w.confirmStream(generation) {
-		case streamReplaced:
-			return 0
-		case streamUnread:
-			w.readAgainLater(generation, unconfirmedCause)
-			return 0
-		case streamSame:
-			// A stopped or replaced generation (streamMoot) needs no read of its newest record:
-			// it completes nothing (finishRead below).
-			settle, err := w.settleFor()
-			if err != nil {
-				w.logger().Warn(w.name+" could not read the newest record of its keys once its scan ended; its cache is read again",
-					slog.String("bucket", w.bucket), slog.String("error", err.Error()))
-				w.readAgainLater(generation, newestUnreadCause)
-				return 0
-			}
-			w.mu.Lock()
-			if w.completes(generation) && settle > w.applied {
-				w.armIdle(w.scanIdle, idle)
-				w.mu.Unlock()
-				return settle
-			}
-			w.mu.Unlock()
+	switch check, lastSeq := w.streamBeforeCompletion(generation); check {
+	case streamReplaced, streamUnread:
+		return 0
+	case streamSame:
+		w.mu.RLock()
+		caughtUp := lastSeq <= w.applied
+		w.mu.RUnlock()
+		if caughtUp {
+			break
 		}
+		settle, err := w.settleFor()
+		if err != nil {
+			w.logger().Warn(w.name+" could not read the newest record of its keys once its scan ended; its cache is read again",
+				slog.String("bucket", w.bucket), slog.String("error", err.Error()))
+			w.readAgainLater(generation, newestUnreadCause)
+			return 0
+		}
+		w.mu.Lock()
+		if w.completes(generation) && settle > w.applied {
+			w.armIdle(w.scanIdle, idle)
+			w.mu.Unlock()
+			return settle
+		}
+		w.mu.Unlock()
 	}
 	w.finishRead(generation, read)
 	return 0
 }
 
 // finishWaitedRead completes generation's read once its consumer has delivered the record the
-// read waited for (completeRead's settle). While the read may still complete, it reads the
-// bucket's stream again first, as completeRead does before it waits: the bucket can have been
-// deleted or created again while the read waited, and a read completes only of the stream it was
-// installed on. Another stream, or none, completes nothing, and the new bucket is read again
-// (confirmStream); a stream read that fails completes nothing and is read again (readAgainLater).
-// A read that may no longer complete - a probe that found the recreate first, a disconnect, a stop
-// - sends no stream read and completes nothing (finishRead).
+// read waited for (completeRead's settle), after reading the bucket's stream again as completeRead
+// does before it waits (streamBeforeCompletion): the bucket can have been deleted or created again
+// while the read waited.
 func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
+	if check, _ := w.streamBeforeCompletion(generation); check == streamReplaced || check == streamUnread {
+		return
+	}
+	w.finishRead(generation, read)
+}
+
+// streamBeforeCompletion reads the bucket's stream before generation's read completes, while the
+// read may still complete (completes), and reports what it found (confirmStreamState), or
+// streamMoot, sending nothing, for a read that may not: one a probe's finding, a disconnect or a
+// stop took that right from, which finishRead then refuses. Another stream, or none, stops the
+// copy following, and a recreated bucket is read again (confirmStream); a stream read that fails
+// arms the re-read (readAgainLater), as a timed-out scan does. Either completes nothing. With
+// streamSame it reports the stream's last sequence that read found, which says whether any record
+// was stored past what the read applied.
+func (w *Watcher) streamBeforeCompletion(generation uint64) (streamCheck, uint64) {
 	w.mu.RLock()
 	completes := w.completes(generation)
 	w.mu.RUnlock()
-	if completes {
-		switch w.confirmStream(generation) {
-		case streamReplaced:
-			return
-		case streamUnread:
-			w.readAgainLater(generation, unconfirmedCause)
-			return
-		}
+	if !completes {
+		return streamMoot, 0
 	}
-	w.finishRead(generation, read)
+	check, lastSeq := w.confirmStreamState(generation)
+	if check == streamUnread {
+		w.readAgainLater(generation, unconfirmedCause)
+	}
+	return check, lastSeq
 }
 
 // settleFor is the stream sequence a read must have applied a record at or past before it
@@ -116,11 +121,12 @@ func (w *Watcher) settleFor() (uint64, error) {
 // applyMu, so no other hook runs between the check and the state write, it checks the read may
 // still complete (completes), has the cache sweep what the read did not find (CompleteRead), and
 // only then records that the copy follows its bucket, so expiry that waits on following resumes
-// only after the sweep. A read whose right to complete a stream read took meanwhile (completes:
-// the bucket recreated or deleted) completes nothing, so the deleted bucket's copy is never swept
-// and served as following; the re-read that stream read armed reads the bucket again. A recreate
-// found, or a disconnect, between the sweep and the state write skips the write: the read did
-// deliver every record of the stream it read, so its sweep stands, and the copy stays not
+// only after the sweep. A read whose right to complete was taken meanwhile completes nothing - a
+// probe that found the bucket recreated or deleted, even after the read's own stream read
+// (streamBeforeCompletion) found it the same - so the deleted bucket's copy is never swept and
+// served as following; a recreated bucket is read again, a deleted one once it is created again. A
+// recreate found, or a disconnect, between the sweep and the state write skips the write: the read
+// did deliver every record of the stream it read, so its sweep stands, and the copy stays not
 // following until the next read. A read that completes arms the generation's scheduled read
 // (WithScheduledRead), so its wait counts from this completion, and starts the re-read backoff
 // again (WithRereadBackoff).
@@ -164,10 +170,12 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 }
 
 // completes reports, under mu, whether generation's read may complete: it is still the current
-// one and still under way (reading), the watcher is not stopped, no terminal error is recorded
-// (its own end, or a recreate Check found), and no disconnect came since its watch began. A stream
-// read that finds the bucket recreated or deleted (confirmStream, stopFollowing) clears reading,
-// and with it the read's right to complete, whoever sent that read: the read itself or the probe.
+// one and still under way (reading), the watcher is not stopped, no terminal error is recorded,
+// and no disconnect came since its watch began. Whatever takes a read's right to complete clears
+// reading: a stream read that finds the bucket recreated or deleted, whoever sent it, the read
+// itself or the probe (confirmStream, stopFollowing), a Check that finds a recreate or a
+// Disconnected (stopFollowing), a re-read armed in its place (readAgainLater) and the watcher's
+// own end (recordEnd); the error and disconnect terms say the same of those last three.
 func (w *Watcher) completes(generation uint64) bool {
 	return generation == w.generation && w.reading && !w.stopped && w.err == nil && w.disconnects == w.readDisconnects
 }
