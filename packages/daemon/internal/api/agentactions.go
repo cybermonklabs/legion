@@ -16,15 +16,15 @@ import (
 // `phaseNotRestarted` came with the claim start entry, and a plugin below that entry is served the
 // body without it (shapeAnswer).
 type AgentActionResponse struct {
-	// State is the claim's state after the request: retired after a stop; launching after a retry
-	// the claim's own machine ran; and still failed or retired after a retry of a phase worker,
-	// whose start the issue's phase queued and runs once that start comes (the 202 answer,
-	// retryStart).
+	// State is the claim's state after the request: queued after a stop, its session ended;
+	// launching after a retry the claim's own machine ran; and still failed or queued after a retry
+	// of a phase worker, whose start the issue's phase queued and runs once that start comes (the
+	// 202 answer, retryStart).
 	State string `json:"state"`
 	// PhaseNotRestarted is what the controller's retry did that the state cannot say, and absent
-	// everywhere else: the retry of a failed or retired phase worker whose phase's start the
+	// everywhere else: the retry of a failed or queued phase worker whose phase's start the
 	// workflow queued behind its issue's admission slot, which the issue does not hold, so the
-	// claim stays failed or retired until the slot comes (slotWait.stays, retryStart). A caller
+	// claim stays failed or queued until the slot comes (slotWait.stays, retryStart). A caller
 	// below claimStartContract is served the answer without it (shapeAnswer).
 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
 }

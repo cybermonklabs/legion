@@ -144,7 +144,7 @@ func (m *Machine) endNow(ctx context.Context) error {
 // letGo cleared it) and the clean stop of its Envoy session once that stop has returned
 // (sessionGone). endNow made the runtime's stop before the record (stopMade), so only the clean
 // stop follows it. Every other end that lets a process go — one over a process found gone, a
-// relaunch the tree's lifecycle refuses, a root's exit — stops it after the record, best effort:
+// relaunch the tree's lifecycle refuses, a root's exit — stops or releases it after the record, best effort:
 // a stop the runtime refuses then is logged at Error and recorded as a process possibly running
 // (stopUnconfirmed), the end stands, and no clean stop follows it (stopRecorded). An end over a
 // process a report found gone holds that clean stop for the record itself, ahead of the runtime's
@@ -159,8 +159,8 @@ func (m *Machine) endNow(ctx context.Context) error {
 func (m *Machine) ended(ctx context.Context, cause string, stops endStops) error {
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
 	after := m.letGo(ctx, cause)
-	if loc != nil {
-		s := processStop{loc: loc, made: stops == stopMade}
+	if loc != nil || stops == releaseAfter {
+		s := processStop{loc: loc, made: stops == stopMade, release: stops == releaseAfter}
 		if stops != stopSent {
 			s.session, s.sessionFile = session, file
 		}
@@ -190,7 +190,7 @@ type endStops int
 
 const (
 	// stopOwed owes both: the decision has stopped nothing and sent nothing, and its stop is best
-	// effort (a relaunch the tree's lifecycle refuses, a root's exit).
+	// effort (a relaunch the tree's lifecycle refuses).
 	stopOwed endStops = iota
 	// stopSent owes the runtime's stop alone: the decision letting the process go sends the clean
 	// stop itself, for a process a report found gone (endOverADeadProcess, ahead of this stop
@@ -199,6 +199,11 @@ const (
 	// stopMade owes the clean stop alone: the decision made the runtime's stop before the record,
 	// and a stop the runtime refused ended the decision there (endNow).
 	stopMade
+	// releaseAfter owes the runtime's release of the claim, in place of the stop, and the clean
+	// stop of its Envoy session once that release has returned: the root's exit, which releases its
+	// claim as a worker's exit does. It is owed whether or not the claim records a process, since a
+	// release ends at the runtime what it holds for a claim that records none (Runtime.Release).
+	releaseAfter
 )
 
 // endOverADeadProcess ends the session of a claim stored working that no process stands behind:

@@ -640,8 +640,8 @@ func TestClaimsDeliverPostsTheTask(t *testing.T) {
 }
 
 // stop posts its request, with no body, to the claim's route, and prints the claim as the request
-// left it. The stop is a worker's: the tree's root claim ends only when its tree closes, and the
-// daemon refuses the operator's stop of it.
+// left it. The daemon stops a worker's claim and the tree's root claim alike: each is released, its
+// session ended and the claim left queued.
 func TestClaimsStopDrivesTheClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -654,8 +654,11 @@ func TestClaimsStopDrivesTheClaim(t *testing.T) {
 	for _, step := range []struct {
 		action, method, want string
 		claim                legionclaim.Token
+		calls                int
 	}{
-		{"stop", "Release", "legion-legion-legion-209-implementer implementer LEGION-209 retired - 1 0 - - - -\n", workerClaim},
+		{"stop", "Release", "legion-legion-legion-209-implementer implementer LEGION-209 queued - 1 0 - - - -\n", workerClaim, 1},
+		// The root registered (d.ready), so its line carries the plugin contract it declared.
+		{"stop", "Release", "legion-legion-legion-208-architect architect LEGION-208 queued - 1 362 - - - -\n", architectClaim, 2},
 	} {
 		out := d.succeed(append(append([]string{step.action}, d.reach()...), "--claim", string(step.claim))...)
 
@@ -667,8 +670,9 @@ func TestClaimsStopDrivesTheClaim(t *testing.T) {
 		if out != step.want {
 			t.Fatalf("%s stdout = %q, want %q", step.action, out, step.want)
 		}
-		if calls := runtimeCallsOf(t, d.runtime, step.method, 1); len(calls) != 1 {
-			t.Fatalf("after %s the runtime saw %v, want one %s", step.action, d.runtime.Methods(), step.method)
+		if calls := runtimeCallsOf(t, d.runtime, step.method, step.calls); len(calls) != step.calls || calls[step.calls-1].Released.Claim != step.claim {
+			t.Fatalf("after %s of %s the runtime saw %v, want %d %s calls, the last of %s",
+				step.action, step.claim, d.runtime.Methods(), step.calls, step.method, step.claim)
 		}
 	}
 }
@@ -1002,13 +1006,6 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(append([]string{"stop"}, d.reach()...), "--claim", "legion-legion-legion-1-tester")
 			},
 			want: "the daemon answered 404 Not Found: no claim legion-legion-legion-1-tester",
-		},
-		{
-			name: "the operator's stop of the tree's root claim",
-			args: func(d *operatorDaemon) []string {
-				return append(append([]string{"stop"}, d.reach()...), "--claim", string(architectClaim))
-			},
-			want: "the daemon answered 409 Conflict: stop refused: the tree's root claim ends only when its tree closes; no workflow issue backs its tree, so legion claims close ends it",
 		},
 		{
 			name: "a spawn the daemon cannot name",

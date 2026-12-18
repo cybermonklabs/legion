@@ -331,6 +331,7 @@ var rebuildFields = map[string]string{
 	"view":                  "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":              "kept: true only inside a runtime call of the decision",
 	"seq":                   "kept: a timer armed before the rebuild stays fenced out by its sequence",
+	"sendHeld":              "kept: a test's hold of a send before its prompt is written, set after NewMachine",
 	"lastSend":              "kept: a later send fences an older attempt after its outcome",
 	"goroutines":            "kept: sends and revocations still running report to it",
 	"registrationEvents":    "kept: Taken callbacks of the registration still running report to it",

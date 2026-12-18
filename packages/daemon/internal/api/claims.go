@@ -311,8 +311,8 @@ func (s *server) capabilityReport(c supervise.Claim, req claim.ReadyRequest) cap
 	}
 }
 
-// exit is the agent reporting its own end: a worker's claim is released and retires, the tree's
-// root claim is suspended until its tree closes, and the reason is logged.
+// exit is the agent reporting its own end: the claim's session ends, the claim is left queued with
+// its session kept and released, a tree root's architect's as a worker's, and the reason is logged.
 func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 	var req claim.ExitRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,

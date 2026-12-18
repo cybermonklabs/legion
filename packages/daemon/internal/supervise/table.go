@@ -3770,9 +3770,10 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 // session kept (end, retire), recording what the released process ended under the stop's own cause
 // (endStopped), so the start that runs it again tells its next process the turn the stop cut off
 // and the background work it ended. A release that fails changes nothing, so the stop can be asked
-// again. The tree's root claim is not released, since its tree ends only with the tree's close and
-// a release could take what the runtime holds for the root issue: its process is stopped and its
-// session ended, as its exit ends it (ended).
+// again. The tree's root architect is released the same way, first and whatever its tree's state,
+// so a person or the controller can stop the architect of a root parked in backlog or of a done
+// root without closing its tree; its session then ends as the root's exit ends it (ended), which
+// also retires its phase's unconfirmed task and stops its Envoy session cleanly.
 func stop(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "stop", ev.(RequestStop).By); err != nil {
 		return err
@@ -3780,11 +3781,8 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	if !m.claim.treeRoot() {
 		return m.end(ctx, endStopped)
 	}
-	if m.claim.Locator == nil {
-		return m.ended(ctx, endStopped, stopOwed)
-	}
-	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
-		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
+	if err := m.release(ctx); err != nil {
+		return err
 	}
 	return m.ended(ctx, endStopped, stopMade)
 }
@@ -3955,19 +3953,17 @@ func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
 
 // exit is the agent reporting its own end. A worker's or sub-architect's claim ends with it and is
 // retired, and released once the retirement is written (retire, releaseOwed). The tree's root
-// claim ends only with its tree, whose close is a stop: its exit ends its session instead, kept
-// and queued (ended), so it stays known to the orphan sweep, which would otherwise take whatever
-// the runtime holds for the tree with it, and its process is stopped once the end is written. The
-// agent has ended either way, so a runtime that cannot release or stop its process once the
-// claim's record is written is logged and the claim moves all the same (stopRecorded): a finished
-// agent's claim never stays live, its secret still authenticating. Neither records what it ended
-// (noEnd), since the exit is the agent's own end of its work. The root's end sends the clean stop
-// of its Envoy session once the runtime's stop has returned, and none for a stop the runtime
-// refused.
+// architect's exit ends its session, kept and queued (ended), which retires its phase's unconfirmed
+// task, and the runtime releases its process once the end is written, as a worker's is released,
+// with the clean stop of its Envoy session after that release (releaseAfter). The agent has ended
+// either way, so a runtime that cannot release its process once the claim's record is written is
+// logged and the claim moves all the same (stopRecorded): a finished agent's claim never stays
+// live, its secret still authenticating. Neither records what it ended (noEnd), since the exit is
+// the agent's own end of its work.
 func exit(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
 	if m.claim.treeRoot() {
-		return m.ended(ctx, noEnd, stopOwed)
+		return m.ended(ctx, noEnd, releaseAfter)
 	}
 	return m.retire(ctx, noEnd, releaseOwed)
 }

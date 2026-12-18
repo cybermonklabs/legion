@@ -189,7 +189,7 @@ func TestTheDaemonsEndOfAClaimThatRunsNothingIsNothing(t *testing.T) {
 }
 
 // The tree root's exit ends its session: the claim is queued with its session kept and its process
-// stopped once the end is written, and nothing is released, since the root ends only with its tree.
+// released once the end is written, as a worker's exit releases its process, and nothing suspended.
 func TestARootsExitEndsItsSessionAndLeavesItQueued(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
@@ -203,8 +203,8 @@ func TestARootsExitEndsItsSessionAndLeavesItQueued(t *testing.T) {
 			got.State, got.Locator, got.Session)
 	}
 	h.m.Wait()
-	h.wantCalls("Suspend", stops+1)
-	h.wantCalls("Release", releases)
+	h.wantCalls("Suspend", stops)
+	h.wantCalls("Release", releases+1)
 }
 
 // A queued claim names no unfinished launch, whatever it records: its session was ended or it never
