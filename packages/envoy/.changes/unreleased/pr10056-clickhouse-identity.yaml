@@ -11,9 +11,12 @@ body: |-
   `_INBOX.`, since the reader takes no inbox prefix. A value of the setting that is not an account
   public key, or that is the public key of `BROKER_NATS_ISSUER_SEED_FILE`'s seed, refuses the
   start, naming the setting and never the value. Changing the setting ends no connection already
-  admitted: each, a leaked JWT's included, lasts until its JWT expires, at most 30 days, or until
-  it connects again; to revoke, change it, then restart the reader's Deployment, whose new
-  connections are refused.
+  admitted, and from then every JWT the old key signed is refused: the reader, once it connects
+  again or restarts, is refused until a JWT the new key signed is in its Secret. To revoke a leaked
+  JWT or the old key, take both steps: set the new key and have the deployment's job that mints the
+  reader's JWTs write one the new key signed at once and restart the reader; then end the old JWT's
+  live connections, which stay open until that JWT expires (at most 30 days) unless the hub's
+  servers restart in turn or each connection is kicked.
   `BROKER_NATS_SERVICES` takes the kind `consumer-age`, a job that reads ClickHouse's durables'
   infos and the two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`.
   A listener whose NATS user holds the session consumers' calls creates `clickhouse-notifications`

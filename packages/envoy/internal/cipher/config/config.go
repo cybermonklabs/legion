@@ -1107,12 +1107,17 @@ type Config struct {
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
 	// the JWT's expiry, at most 30 days after its issue. Changing the setting ends no connection
-	// already admitted: a connection, a leaked JWT's included, lasts until that JWT expires or until
-	// it connects again, as when the hub's servers restart in turn. To revoke, change the setting,
-	// then restart the reader's Deployment, whose new connections the old key's JWT no longer
-	// admits. Any value but an account public key, or the public key of
-	// BROKER_NATS_ISSUER_SEED_FILE's seed, refuses the start, naming the setting and never the value
-	// (ParseNATSClickHouseIssuer, natscallout Start); unset, no JWT is admitted. All unset, or
+	// already admitted, and from then every JWT the old key signed is refused, the reader's
+	// included: once the reader connects again or restarts, it is refused until a JWT the new key
+	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
+	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
+	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
+	// connections, each of which stays open until that JWT expires unless the hub's servers restart
+	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
+	// ended either way connects again and is refused unless it presents a JWT the new key signed.
+	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
+	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
+	// natscallout Start); unset, no JWT is admitted. All unset, or
 	// BROKER_NATS_SERVICES alone holding only edge listeners' entries, the broker runs no auth
 	// service; any other set needs the URLs and the three seed files. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
