@@ -115,12 +115,12 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 // (claims.sign_off_mark_row, sign_off_mark_at, sign_off_mark_entry): a machine writes the whole
 // claim it holds in memory, so a mark written here would undo one made since that machine read the
 // claim, and MarkClaimMessageTx and MarkClaimSignOff alone write them. It clears the message mark
-// as the claim retires. It ends the sign-off mark, nulling its time and keeping its row, as the
-// claim moves into retired and where the claim ended the mark of the row the store holds
-// (supervise's endSignOffMark), never a newer one. A retired claim takes no message mark
-// (MarkClaimMessageTx), but it takes the sign-off mark of the newer start row that brings it back
-// (MarkClaimSignOff), and that start's admission writes the claim still retired (AdmitClaim), so
-// only the move into retired ends it there.
+// as the claim's session ends (the move into queued from another state), as the machine's own end
+// of the session drops it (supervise's retire), and as the move into retired did before the claim
+// words: the start that brings the claim back marks afresh. It ends the sign-off mark, nulling its
+// time and keeping its row, where the claim ended the mark of the row the store holds (supervise's
+// endSignOffMark), never a newer one. The move into over clears the message mark too
+// (20261218160511_claims_over's triggers).
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -705,12 +705,11 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		delivered_rows = (select coalesce(array_agg(distinct delivered order by delivered), '{}'::bigint[])
 			from unnest(claims.delivered_rows || excluded.delivered_rows) as delivered),
 		last_turn_start = excluded.last_turn_start, last_turn_end = excluded.last_turn_end,
-		message_mark_at = case when excluded.state = 'retired' then null else claims.message_mark_at end,
+		message_mark_at = case when excluded.state = 'queued' and claims.state <> 'queued' then null else claims.message_mark_at end,
 		-- The row stays as the tombstone of an ended mark, which no retry of that row marks again
-		-- (markClaimSignOffTx). The time ends on the move into retired, and where the machine ended
-		-- the mark of the row the store still holds ($88): never a newer mark it has not read.
-		sign_off_mark_at = case when excluded.state = 'retired' and claims.state <> 'retired'
-			or claims.sign_off_mark_row = nullif($88::bigint, 0) then null else claims.sign_off_mark_at end,
+		-- (markClaimSignOffTx). The time ends where the machine ended the mark of the row the store
+		-- still holds ($88): never a newer mark it has not read.
+		sign_off_mark_at = case when claims.sign_off_mark_row = nullif($88::bigint, 0) then null else claims.sign_off_mark_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,
 		last_start_failure = excluded.last_start_failure, last_start_failure_at = excluded.last_start_failure_at,
@@ -904,11 +903,21 @@ func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project st
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }
 
-// LiveClaims reads every claim of project that is not retired, with its pending delivery, in token
+// claimLive is the predicate of a live claim of the claims row alias names: one that is not over.
+// A claim is over once it is queued and its issue has left the workflow for good: its status is
+// done, triage or icebox. The store's triggers keep that in the column over at every write of the
+// claim and of its issue's status (20261218160511_claims_over): what the desired state can no
+// longer want of it. A claim of no issue, a claim of an issue in the workflow or in backlog, and a
+// claim that runs or failed are live.
+func claimLive(alias string) string {
+	return `not ` + alias + `.over`
+}
+
+// LiveClaims reads every live claim of project (claimLive), with its pending delivery, in token
 // order, through claims_live: what the minute sweeps and the pod update request act on. It is
 // LiveClaimsTx through a read-only transaction of its own, so it plans with random_page_cost at
 // liveReadPageCost, scoped to the read (liveRead), since under PostgreSQL's default the planner
-// reads the whole table instead once most of the project's claims are retired.
+// reads the whole table instead once most of the project's claims are over.
 func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the live claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return s.LiveClaimsTx(ctx, tx, project)
@@ -919,15 +928,15 @@ func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Cla
 // of tx that it rolls back and releases. tx keeps its own random_page_cost and savepoint nesting.
 func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
 	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
-		return readClaims(ctx, tx, " where c.project = $1 and not c.retired", project)
+		return readClaims(ctx, tx, " where c.project = $1 and not c.over", project)
 	})
 }
 
-// TreeLiveClaims reads every claim of tree in project that is not retired, in token order, through
+// TreeLiveClaims reads every live claim of tree in project (claimLive), in token order, through
 // claims_live: the claims an operator's close of the tree stops.
 func (s *Store) TreeLiveClaims(ctx context.Context, project, tree string) ([]supervise.Claim, error) {
 	return s.readClaimsOnly(ctx, "read the live claims of tree "+tree,
-		" where c.project = $1 and c.tree = $2 and not c.retired", project, tree)
+		" where c.project = $1 and c.tree = $2 and not c.over", project, tree)
 }
 
 // IssueClaims reads every claim of issue in project, in any state, in token order, through
@@ -967,19 +976,19 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 }
 
 // RecordClaimsTx reads, through tx's snapshot, the claims one issue's record is built from: every
-// live claim of project (claims_live) and every claim of the named issues (claims_issue), the
+// live claim of project (claims_live) and every over claim of the named issues (claims_issue), the
 // record's own issue and its tree's members, each claim once, in the order readClaims gives, so
-// the first claim of a role is the one the whole state shows. The live arm holds each live claim
-// of the named issues, so the issues' arm reads their retired claims alone. It plans as LiveClaims
-// does, with random_page_cost at liveReadPageCost in a savepoint of tx that it rolls back and
-// releases (liveRead), so its live arm reads claims_live and tx keeps its own value.
+// the first claim of a role is the one the whole state shows.
+// It plans as LiveClaims does, with random_page_cost at liveReadPageCost in a savepoint of tx
+// that it rolls back and releases (liveRead), so its live arms read their indexes and tx keeps its
+// own value.
 func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]supervise.Claim, error) {
 	if issues == nil {
 		issues = []string{}
 	}
 	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
-		return queryClaims(ctx, tx, "("+claimSelect+" where c.project = $1 and not c.retired) union all ("+
-			claimSelect+" where c.issue = any($2) and c.project = $1 and c.retired) order by token", project, issues)
+		return queryClaims(ctx, tx, "("+claimSelect+" where c.project = $1 and not c.over) union all ("+
+			claimSelect+" where c.issue = any($2) and c.project = $1 and c.over) order by token", project, issues)
 	})
 }
 
@@ -1229,7 +1238,7 @@ func (s *Store) ConfirmLaunch(ctx context.Context, token claim.Token, generation
 // claimMayRun is the stored claim that may still hold a process: one in a state that runs, or one
 // that still records a locator. A queued claim runs nothing: its session ended, or its launch has
 // not begun (a launch is stored launching before its process starts).
-const claimMayRun = `(state not in ('queued', 'failed', 'retired') or locator is not null)`
+const claimMayRun = `(state not in ('queued', 'failed') or locator is not null)`
 
 // StoredClaimMayRun is whether the stored claim of token may still hold a process and was last
 // started no later than row. A stop row that finds no machine for such a claim is a wait: the
@@ -1262,32 +1271,32 @@ func (s *Store) StoredClaimMayRunIn(ctx context.Context, token claim.Token, tree
 	return may, nil
 }
 
-// ClaimUnretired is whether the store holds token's claim in any state but retired: the claims the
-// daemon's orphan sweep knows (knownClaims), read at the moment the runtime decides rather than when
-// the sweep read its claims. A token no claim holds is not unretired.
-func (s *Store) ClaimUnretired(ctx context.Context, token claim.Token) (bool, error) {
-	var unretired bool
+// ClaimLive is whether the store holds token's claim live (claimLive): the claims the daemon's
+// orphan sweep knows (knownClaims), read at the moment the runtime decides rather than when the
+// sweep read its claims. A token no claim holds is not live, and neither is an over claim.
+func (s *Store) ClaimLive(ctx context.Context, token claim.Token) (bool, error) {
+	var live bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select exists (select 1 from claims where token = $1 and state <> 'retired')`,
-			string(token)).Scan(&unretired)
+		return tx.QueryRow(ctx, `select exists (select 1 from claims c where c.token = $1 and `+claimLive("c")+`)`,
+			string(token)).Scan(&live)
 	})
 	if err != nil {
-		return false, fmt.Errorf("read whether claim %s is retired: %w", token, err)
+		return false, fmt.Errorf("read whether claim %s is live: %w", token, err)
 	}
-	return unretired, nil
+	return live, nil
 }
 
 // runsNothingStates is supervise's runs-nothing set (supervise.RunsNothingStates), as the text
 // array a query binds: the store names no state of that set itself.
 func runsNothingStates() []string { return claimStateNames(supervise.RunsNothingStates()) }
 
-// goneStates is supervise's gone set (supervise.GoneStates: failed, retired), as the
-// text array a query binds: the store names no state of that set itself.
+// goneStates is supervise's gone set (supervise.GoneStates), as the text array a query binds: the
+// store names no state of that set itself.
 func goneStates() []string { return claimStateNames(supervise.GoneStates()) }
 
-// launchingStates is supervise's unready set but queued (supervise.UnreadyStates: launch_uncertain,
-// launching, shim_connected, registered), the states of a launch under way, as the text array a
-// query binds: the store names no state of that set itself.
+// launchingStates is supervise's unready set but queued (supervise.UnreadyStates: launching,
+// shim_connected, registered), the states of a launch under way, as the text array a query binds:
+// the store names no state of that set itself.
 func launchingStates() []string {
 	return claimStateNames(slices.DeleteFunc(supervise.UnreadyStates(), func(s supervise.ClaimState) bool {
 		return s == supervise.StateQueued

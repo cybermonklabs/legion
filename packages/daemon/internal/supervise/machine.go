@@ -6387,9 +6387,9 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
 	}
 	m.clearUpdate()
-	// The move into retired ends the message mark and the sign-off mark (the store's PutClaim
-	// clears them with this write): nothing waits for the claim now, and its token's next run is
-	// another run's, which the start that brings it back marks afresh with a newer row.
+	// The end of the session ends the message mark and the sign-off mark (the store's PutClaim
+	// clears the message mark with this write, the move into queued, and ends the sign-off mark the
+	// machine ended): the start that brings the claim back marks afresh with a newer row.
 	m.claim.MessageMarkAt = time.Time{}
 	m.claim.endSignOffMark()
 	if drops {

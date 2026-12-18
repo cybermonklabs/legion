@@ -98,24 +98,24 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 // a mark that does not stand, which moves no wake (the machine moves one only for a mark that
 // stands, Claim.MessageMarked).
 //
-// A retired claim takes no mark, and neither does a token of no claim. Nothing waits for a
-// retired claim and nothing is coming, and its token's next run is another run's: a mark left on
-// it would put that run's first wake in the message queue and call it late for a message Envoy
-// dropped long before (PutClaim clears the mark a claim holds as it retires).
+// A token of no claim takes no mark. An over claim takes one: a retro's wake of a closed tree's
+// root architect starts it again, and its mark puts that start in the message queue. The claim's
+// move into over clears the mark it held (20261218160511_claims_over's triggers), so a mark left
+// from before cannot call that start late for a message Envoy dropped long before.
 //
-// It is the only write of the column but that clear. A machine writes the whole claim it holds in
+// It is the only write of the column. A machine writes the whole claim it holds in
 // memory (PutClaim), so a mark written with the claim would be undone by the next write of a
 // machine that read the claim before the mark was made.
 func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error) {
 	var mark *time.Time
 	err := tx.QueryRow(ctx, `with marked as (
-			update claims set message_mark_at = $2 where token = $1 and state <> 'retired' and (
+			update claims set message_mark_at = $2 where token = $1 and (
 				message_mark_at is null or message_mark_at <= last_turn_start or
 				($2 < message_mark_at and (last_turn_start is null or $2 > last_turn_start)))
 			returning message_mark_at)
 		select message_mark_at from marked
 		union all
-		select message_mark_at from claims where token = $1 and state <> 'retired'
+		select message_mark_at from claims where token = $1
 			and message_mark_at > coalesce(last_turn_start, '-infinity') and not exists (select 1 from marked)`,
 		string(token), at).Scan(&mark)
 	if errors.Is(err, pgx.ErrNoRows) {

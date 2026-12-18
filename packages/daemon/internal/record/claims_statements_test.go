@@ -390,10 +390,13 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
-	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-' || n, 'LEGION-' || n, 'LEGION', 'a finished issue', 'done', 1, 'done', lpad(n::text, 6, '0'), 0
+		from generate_series(1, 2500) as n;
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
-			'retired', 0, 0, 0, 0, now() - interval '2 days' from generate_series(1, 2500) as n;
+			'queued', 0, 0, 0, 0, now() - interval '2 days' from generate_series(1, 2500) as n;
 		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
 		select format('legion-other-other-%s-implementer', n), 'other', 'OTHER-' || n, 'OTHER-' || n, 'implementer', 0, '', '',
@@ -415,7 +418,7 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 		t.Fatalf("RecentClaimIssues sent %d statements that read claims, want one", len(statements))
 	}
 	if !slices.Contains(issues, "LEGION-9000") || slices.Contains(issues, "LEGION-1") {
-		t.Errorf("RecentClaimIssues answered %v, want LEGION-9000, whose one recent claim is under the other token, and no issue whose claims are old and retired", issues)
+		t.Errorf("RecentClaimIssues answered %v, want LEGION-9000, whose one recent claim is under the other token, and no issue whose claims are old and over", issues)
 	}
 }
 
@@ -482,12 +485,21 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
 				('LEGION-701', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'b', 0)`)
 			must(t, err)
-			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "retired", 1, 0)
+			// The legion architect of LEGION-700 is queued, its session ended: it still holds its
+			// role, so it is one of the step agents beside the one the operator spawned under acme.
+			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "queued", 1, 0)
 			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
 			tokens, err := s.StepAgentClaims(ctx, tx, "LEGION-701")
 			must(t, err)
-			if !slices.Equal(tokens, []claim.Token{"legion-acme-legion-700-architect"}) {
-				t.Errorf("StepAgentClaims(LEGION-701) = %v, want the live architect the operator spawned under acme alone", tokens)
+			if want := []claim.Token{"legion-acme-legion-700-architect", "legion-legion-legion-700-architect"}; !slices.Equal(tokens, want) {
+				t.Errorf("StepAgentClaims(LEGION-701) = %v, want the queued architect and the one the operator spawned under acme, %v", tokens, want)
+			}
+			_, err = tx.Exec(ctx, `update issues set status = 'done' where key = 'LEGION-700'`)
+			must(t, err)
+			tokens, err = s.StepAgentClaims(ctx, tx, "LEGION-701")
+			must(t, err)
+			if want := []claim.Token{"legion-acme-legion-700-architect"}; !slices.Equal(tokens, want) {
+				t.Errorf("StepAgentClaims(LEGION-701) with the root done = %v, want the live architect alone, %v: the queued one is over", tokens, want)
 			}
 		})
 	})
@@ -559,14 +571,14 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			}
 			insert(tx, "legion-zeta-legion-610-architect", "zeta", "LEGION-610", "LEGION-610", "", "idle", 9, 90)
 			insert(tx, "legion-beta-legion-610-architect", "beta", "LEGION-610", "LEGION-610", "", "idle", 4, 40)
-			// Two retired architect claims of the reading daemon's own claim project, which a read that
+			// Two over architect claims of the reading daemon's own claim project, which a read that
 			// took them would answer before beta's: one of LEGION-611, another issue of the tree
 			// LEGION-610, and one of LEGION-610 made while it stood in the tree LEGION-608. The fixture
 			// holds no claim of either shape: its keys are LEGION-1 to LEGION-43 and LEGION-1000 up, and
 			// each of its claims stands at generation 0 and entry 0, the answer of a read that finds no
 			// claim.
-			insert(tx, "legion-legion-legion-611-architect", "legion", "LEGION-610", "LEGION-611", "", "retired", 5, 50)
-			insert(tx, "legion-legion-legion-610-architect", "legion", "LEGION-608", "LEGION-610", "", "retired", 6, 60)
+			insert(tx, "legion-legion-legion-611-architect", "legion", "LEGION-610", "LEGION-611", "", "queued", 5, 50)
+			insert(tx, "legion-legion-legion-610-architect", "legion", "LEGION-608", "LEGION-610", "", "queued", 6, 60)
 			launches, err = s.ArchitectLaunches(ctx, tx, "legion", []string{"LEGION-610"})
 			must(t, err)
 			generation, served, err = s.ArchitectServed(ctx, tx, "legion", "LEGION-610")
@@ -582,12 +594,12 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
 				('LEGION-701', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'b', 0)`)
 			must(t, err)
-			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "retired", 1, 0)
+			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "queued", 1, 0)
 			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
 			tokens, err := s.StepAgentClaims(ctx, tx, "LEGION-701")
 			must(t, err)
-			if want := []claim.Token{"legion-acme-legion-700-architect"}; !slices.Equal(tokens, want) {
-				t.Errorf("StepAgentClaims(LEGION-701) = %v, want the live architect the operator spawned under acme alone, %v", tokens, want)
+			if want := []claim.Token{"legion-acme-legion-700-architect", "legion-legion-legion-700-architect"}; !slices.Equal(tokens, want) {
+				t.Errorf("StepAgentClaims(LEGION-701) = %v, want the queued architect and the one the operator spawned under acme, %v", tokens, want)
 			}
 		})
 	})

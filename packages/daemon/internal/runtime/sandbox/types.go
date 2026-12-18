@@ -182,11 +182,12 @@ type Store interface {
 	// lingers after its own close. The orphan sweep keeps a Sandbox whose home is the tree it is
 	// labelled with (sweep); the tree cleanup deletes every Sandbox of the tree it cleans.
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
-	// ClaimUnretired is whether the store holds token's claim in any state but retired: a claim the
-	// daemon's orphan sweep still knows, queued and failed ones included. The sweep reads it under
-	// the controller's pod turn, since the known set it was handed was read before it listed.
-	ClaimUnretired(ctx context.Context, token claim.Token) (bool, error)
-	// IssueClaims is every stored claim of issue in project, in any state: retired claims whose
+	// ClaimLive is whether the store holds token's claim live (store.claimLive): a claim the
+	// daemon's orphan sweep still knows, queued and failed ones included, and never an over claim.
+	// The sweep reads it under the controller's pod turn, since the known set it was handed was
+	// read before it listed.
+	ClaimLive(ctx context.Context, token claim.Token) (bool, error)
+	// IssueClaims is every stored claim of issue in project, in any state: over claims whose
 	// session files can remain on a Sandbox-owned volume until its cleanup reaps it included
 	// (guardSessionVolumeReap).
 	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)

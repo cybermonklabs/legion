@@ -126,7 +126,7 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce(outbox.payload->>'claim',
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
-		and c.state not in ('queued', 'failed', 'retired'))`
+		and c.state not in ('queued', 'failed'))`
 
 // retroHoldsPod is the predicate, over an issue row aliased i, of a pod a retro Legion runs after
 // a close holds (pods.IdleView.RetroHolds, pods.Standing.RetroHolds): a retro after the close of
@@ -238,7 +238,7 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 }
 
 // UnownedPods is every issue of project whose pod no role can use, in key order: one that holds
-// at least one claim, holds no claim whose state is outside ('queued', 'failed', 'retired')
+// at least one claim, holds no claim whose state is outside ('queued', 'failed')
 // — no live claim, that is (pods.IdleClaim.Live) — and whose own row and whose tree root's row both still stand in
 // the workflow, or whose pod an open production check or a retro after a close holds, which the
 // pod gate reads as the workflow's to release too. It is the candidate list of the release of a
@@ -325,7 +325,7 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 // issue that holds at least one claim and no live one (UnownedPods).
 const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 	and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
-		and c.state not in ('queued', 'failed', 'retired'))`
+		and c.state not in ('queued', 'failed'))`
 
 // LeftPods is every child issue of project that has left the workflow while its tree runs on —
 // its phase done and its status one outOfWorkflow names, under a tree root that is in the
