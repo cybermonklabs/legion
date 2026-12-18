@@ -2,12 +2,12 @@ name: Image Publish
 
 # Everything CI publishes into this repository's package, outside ci.yaml: no job of ci.yaml holds
 # `packages: write`. ci.yaml builds no image of a `built:` row of .github/ci-images.yaml: its jobs
-# run each such image at the digest its row pins, and //.github/scripts:check_ci_images_package
-# (rule 10 of .github/scripts/check-ci-images.sh) refuses a tree whose recipe hash differs from the
-# label of the image at that digest, so a recipe change lands only with the digest of an image whose
-# label carries the new recipe hash, which .github/workflows/ci-image-build.yaml writes when this
-# file calls it. ci.yaml's test jobs build the worker image (//packages/daemon:worker_image, on
-# x86-64) with no push.
+# pin digests of the package, and //.github/scripts:check_ci_images_package (rule 10 of
+# .github/scripts/check-ci-images.sh) refuses a tree whose recipe hash differs from the label of the
+# image at a built row's digest, so a recipe change lands only with the row of an image whose label
+# carries the new recipe hash, which .github/workflows/ci-image-build.yaml writes when this file
+# calls it; that change moves each pin that must run the new image. ci.yaml's test jobs build the
+# worker image (//packages/daemon:worker_image, on x86-64) with no push.
 #
 #   ci-images                  copies every row of .github/ci-images.yaml and every tool asset of
 #                              .github/ci-tools.yaml that the package does not hold yet

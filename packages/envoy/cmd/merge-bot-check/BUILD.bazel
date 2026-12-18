@@ -25,6 +25,7 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -56,7 +57,10 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":merge-bot-check_lib"],
-    deps = ["//packages/envoy/internal/dispatch/mergebot"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+    ],
 )
 
 # Shared by the whole-process staging proof.
