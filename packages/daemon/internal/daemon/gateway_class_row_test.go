@@ -297,13 +297,20 @@ func (r *gatewayRowRig) markLines(t *testing.T) []map[string]any {
 type noMarks struct{ runtime.Runtime }
 
 // finishFails is the outbox's store with the next fails finishes of a leased row failing, as a
-// run the daemon's stop cut short leaves its transaction rolled back.
+// run the daemon's stop cut short leaves its transaction rolled back, and the next blocks finishes
+// held until their transaction's context ends, as a statement a locked row or a stalled server
+// holds is.
 type finishFails struct {
 	record.Store
-	fails atomic.Int32
+	fails, blocks atomic.Int32
 }
 
 func (s *finishFails) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	if s.blocks.Add(-1) >= 0 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	s.blocks.Store(0)
 	if s.fails.Add(-1) >= 0 {
 		return errors.New("the daemon stopped before the row's finish committed")
 	}
@@ -569,6 +576,28 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 		rig.drain(t)
 		if label, counter := api.templateMark(name); label != "high" || counter != "1" {
 			t.Fatalf("the pinned follow-up left the template at %q %q, want high at the record's counter 1", label, counter)
+		}
+	})
+
+	t.Run("a row whose finish blocks once still queues its pinned follow-up within the finish's bound", func(t *testing.T) {
+		t.Parallel()
+		rig := newGatewayRowRig(t)
+		failing := &finishFails{Store: rig.runner.records}
+		rig.runner.records = failing
+		seedMarkRecord(t, rig.pool, p0Record(key, record.P0))
+		api := newMarkAPI(t, markedSandbox(name, "uid-8", key, "", ""))
+		rig.runner.marks = markRuntime(t, api, rig.st, rig.logger())
+		rig.queue(t, record.GatewayClass{Issue: key})
+		failing.blocks.Store(1)
+		started := time.Now()
+		rig.drain(t)
+		took := time.Since(started)
+		rows := gatewayRows(t, rig.pool)
+		if len(rows) != 1 || rows[0].target != (record.GatewayClass{Issue: key, SandboxUID: "uid-8"}) || rows[0].leased {
+			t.Fatalf("the run whose first finish blocked left %+v, want its pinned follow-up naming uid-8, unleased", rows)
+		}
+		if took > gatewayClassFinishTry+gatewayClassFinishPause+3*time.Second {
+			t.Fatalf("the run whose first finish blocked took %s, want its blocked try ended at %s and the next one committed", took, gatewayClassFinishTry)
 		}
 	})
 

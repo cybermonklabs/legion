@@ -381,67 +381,108 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		}
 	})
 
-	t.Run("a removal lands after a template write that changed nothing", func(t *testing.T) {
-		t.Parallel()
-		l := newMarkLaunch(t, rootSpec(t), nil)
-		l.record(p0(1))
-		l.run(t)
-		// The Sandbox is suspended outside any launch, keeping the template the launch wrote.
-		object, err := l.g.dyn.Tracker().Get(sandboxGVR, testNamespace, l.name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		suspended := object.(*unstructured.Unstructured).DeepCopy()
-		if err := unstructured.SetNestedField(suspended.Object, modeSuspended, "spec", "operatingMode"); err != nil {
-			t.Fatal(err)
-		}
-		suspended.SetResourceVersion(nextRigVersion())
-		if err := l.g.dyn.Tracker().Update(sandboxGVR, suspended, testNamespace); err != nil {
-			t.Fatal(err)
-		}
-		l.g.eventually("the pod of the suspended Sandbox to go", func() bool { return l.g.pod(l.name) == nil })
-		// The controller stand-in reports the Sandbox Suspended once for each generation, at a new
-		// resourceVersion (reportSuspended), and a report landing between the launch's read and its
-		// fenced write-back of the mark would refuse that write-back, ending the try before any pod
-		// starts: the launch starts only once the report of this generation is in, and is let go
-		// to set Running only once the report of the removal's generation is.
-		l.awaitSuspendedReport(t)
-		uid := string(l.g.sandbox(l.name).UID)
-		// The boot's cleanup row reads no record of the key; the launch reads the P0 record.
-		l.store.blindRows()
-		template := len(l.g.markWrites(l.name)) + 1
-		heldTemplate, heldRemoval := l.g.holdMarkWrite(l.name, template), l.g.holdMarkWrite(l.name, template+1)
-		l.beforeRunning.arm()
-		l.spec = nextGeneration(l.spec, 2)
-		l.start(t)
-		heldTemplate.awaitReached(t)
-		removal := goWriteMark(l.g, l.target(uid))
-		heldRemoval.awaitReached(t)
-		heldTemplate.letGo()
-		l.beforeRunning.awaitReached(t)
-		reads := l.store.launchReadCount()
-		tested := patchTests(patchOps(t, l.g.markWrites(l.name)[template]))["/metadata/resourceVersion"]
-		if now := l.g.sandbox(l.name).ResourceVersion; tested != now {
-			t.Fatalf("the held removal tests the resourceVersion %v and the Sandbox holds %s, want the launch's template write to have changed nothing", tested, now)
-		}
-		heldRemoval.letGo()
-		if got := removal.wait(t); got.Outcome != runtime.GatewayClassWritten {
-			t.Fatalf("the removal answered %+v, want written", got)
-		}
-		if m := markOf(l.g.sandbox(l.name)); m.labelled || m.counted {
-			t.Fatalf("the template after the removal carries %+v, want neither the label nor the counter", m)
-		}
-		l.awaitSuspendedReport(t)
-		l.beforeRunning.letGo()
-		l.finish(t)
-		l.wantPod(t, true)
-		l.wantTemplate(t, true, "1")
-		l.wantNoReadAfter(t, reads)
-		lines := markLines(t, l.logs)
-		if last := lines[len(lines)-1]; last.msg() != markWrittenLine || last.str("value") != gatewayClassHigh || last.str("counter") != "1" {
-			t.Errorf("the last line is %v, want the launch's write-back of its last pass's mark", last)
-		}
-	})
+	// In the second form, a write that moves the Sandbox and changes no spec, as a controller's
+	// status report does, lands between step 3's read and its write-back of the mark, so the
+	// write-back fails its test; the launch reads the Sandbox again and writes the mark back once
+	// more (setLaunchRunning, launchWriteBackTries), and the pod starts with it.
+	for name, moved := range map[string]bool{
+		"a removal lands after a template write that changed nothing":                                              false,
+		"a removal lands after a template write that changed nothing, and the Sandbox moves before the write-back": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newMarkLaunch(t, rootSpec(t), nil)
+			l.record(p0(1))
+			l.run(t)
+			// The Sandbox is suspended outside any launch, keeping the template the launch wrote.
+			object, err := l.g.dyn.Tracker().Get(sandboxGVR, testNamespace, l.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			suspended := object.(*unstructured.Unstructured).DeepCopy()
+			if err := unstructured.SetNestedField(suspended.Object, modeSuspended, "spec", "operatingMode"); err != nil {
+				t.Fatal(err)
+			}
+			suspended.SetResourceVersion(nextRigVersion())
+			if err := l.g.dyn.Tracker().Update(sandboxGVR, suspended, testNamespace); err != nil {
+				t.Fatal(err)
+			}
+			l.g.eventually("the pod of the suspended Sandbox to go", func() bool { return l.g.pod(l.name) == nil })
+			// The controller stand-in reports the Sandbox Suspended once for each generation, at a new
+			// resourceVersion (reportSuspended), and a report landing between the launch's read and its
+			// fenced write-back of the mark would refuse that write-back, ending the try before any pod
+			// starts: the launch starts only once the report of this generation is in, and is let go
+			// to set Running only once the report of the removal's generation is.
+			l.awaitSuspendedReport(t)
+			uid := string(l.g.sandbox(l.name).UID)
+			// The boot's cleanup row reads no record of the key; the launch reads the P0 record.
+			l.store.blindRows()
+			template := len(l.g.markWrites(l.name)) + 1
+			heldTemplate, heldRemoval := l.g.holdMarkWrite(l.name, template), l.g.holdMarkWrite(l.name, template+1)
+			l.beforeRunning.arm()
+			l.spec = nextGeneration(l.spec, 2)
+			l.start(t)
+			heldTemplate.awaitReached(t)
+			removal := goWriteMark(l.g, l.target(uid))
+			heldRemoval.awaitReached(t)
+			heldTemplate.letGo()
+			l.beforeRunning.awaitReached(t)
+			reads := l.store.launchReadCount()
+			tested := patchTests(patchOps(t, l.g.markWrites(l.name)[template]))["/metadata/resourceVersion"]
+			if now := l.g.sandbox(l.name).ResourceVersion; tested != now {
+				t.Fatalf("the held removal tests the resourceVersion %v and the Sandbox holds %s, want the launch's template write to have changed nothing", tested, now)
+			}
+			heldRemoval.letGo()
+			if got := removal.wait(t); got.Outcome != runtime.GatewayClassWritten {
+				t.Fatalf("the removal answered %+v, want written", got)
+			}
+			if m := markOf(l.g.sandbox(l.name)); m.labelled || m.counted {
+				t.Fatalf("the template after the removal carries %+v, want neither the label nor the counter", m)
+			}
+			l.awaitSuspendedReport(t)
+			var heldBack *markHold
+			if moved {
+				heldBack = l.g.holdMarkWrite(l.name, template+3)
+			}
+			l.beforeRunning.letGo()
+			if moved {
+				heldBack.awaitReached(t)
+				object, err := l.g.dyn.Tracker().Get(sandboxGVR, testNamespace, l.name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				status := object.(*unstructured.Unstructured).DeepCopy()
+				annotations := status.GetAnnotations()
+				if annotations == nil {
+					annotations = map[string]string{}
+				}
+				annotations["test.legion.dev/status-report"] = "1"
+				status.SetAnnotations(annotations)
+				status.SetResourceVersion(nextRigVersion())
+				if err := l.g.dyn.Tracker().Update(sandboxGVR, status, testNamespace); err != nil {
+					t.Fatal(err)
+				}
+				heldBack.letGo()
+			}
+			l.finish(t)
+			l.wantPod(t, true)
+			l.wantTemplate(t, true, "1")
+			l.wantNoReadAfter(t, reads)
+			lines := markLines(t, l.logs)
+			if last := lines[len(lines)-1]; last.msg() != markWrittenLine || last.str("value") != gatewayClassHigh || last.str("counter") != "1" {
+				t.Errorf("the last line is %v, want the launch's write-back of its last pass's mark", last)
+			}
+			refused := 0
+			for _, line := range lines {
+				if line.msg() == markRefusedLine {
+					refused++
+				}
+			}
+			if want := map[bool]int{false: 0, true: 1}[moved]; refused != want {
+				t.Errorf("the launch logged %d refused writes of the mark, want %d: %v", refused, want, lines)
+			}
+		})
+	}
 
 	for name, nth := range map[string]int{"its first read of the record fails": 1, "its second read of the record fails": 2} {
 		t.Run("a launch whose "+name, func(t *testing.T) {
@@ -466,8 +507,8 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 // the record no more, logs Kubernetes' answer, and calls its refused-mark callback once with its
 // target and the uid of the Sandbox it wrote: the refusal of step 1's template, of step 2's patch,
 // of step 3's write-back after a removal took the last pass's mark off, and that write-back failing
-// its test because another write landed first; and the same two first rows for the controller's
-// launch, whose target is the controller.
+// its test because another write landed first, each of its launchWriteBackTries write-backs; and
+// the same two first rows for the controller's launch, whose target is the controller.
 func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 	t.Parallel()
 	// The refusal is read here once: the answers below are given on the launch's goroutine, where a
@@ -478,14 +519,15 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		controller bool
-		// pick chooses the patch answer answers, the first of its kind; at is the hold before it,
-		// where move runs.
-		pick   func(body string) bool
-		answer func(t *testing.T, g *rig, a k8stesting.Action) (bool, error)
-		at     string
-		move   func(t *testing.T, l *markLaunch)
-		reads  int
-		code   float64
+		// pick chooses the patch answer answers, the first answers of its kind (one where it is
+		// 0); at is the hold before it, where move runs.
+		pick    func(body string) bool
+		answer  func(t *testing.T, g *rig, a k8stesting.Action) (bool, error)
+		answers int
+		at      string
+		move    func(t *testing.T, l *markLaunch)
+		reads   int
+		code    float64
 	}{
 		"an issue's step 1": {pick: templatePatched, answer: forbidden, reads: 1, code: 403},
 		"an issue's step 2": {pick: markPatched, answer: forbidden, at: "after the template", reads: 2, code: 403, move: func(t *testing.T, l *markLaunch) {
@@ -494,9 +536,12 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 		"an issue's write-back before Running": {pick: markPatched, answer: forbidden, at: "before Running", reads: 2, code: 403, move: func(t *testing.T, l *markLaunch) {
 			l.g.setTemplateMark(t, l.name, "", "")
 		}},
-		"an issue's write-back, another write landing first": {pick: markPatched, at: "before Running", reads: 2, code: 422,
+		"an issue's write-back, another write landing first": {pick: markPatched, answers: launchWriteBackTries, at: "before Running", reads: 2, code: 422,
 			answer: func(t *testing.T, g *rig, _ k8stesting.Action) (bool, error) {
-				if err := g.writeTemplateMark(SandboxName(rootToken), gatewayClassHigh, "9"); err != nil {
+				// Another removal lands first, so each write-back fails its test and the
+				// Sandbox reads moved after it: the launch writes the mark back again, until
+				// its last write-back fails too.
+				if err := g.writeTemplateMark(SandboxName(rootToken), "", ""); err != nil {
 					t.Errorf("set the template's mark: %v", err)
 				}
 				return false, nil
@@ -516,7 +561,7 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 			l := newMarkLaunch(t, spec, objects)
 			l.record(p0(1))
 			l.answerPatches(tc.pick, func(nth int, a k8stesting.Action) (bool, error) {
-				if nth != 1 {
+				if nth > max(tc.answers, 1) {
 					return false, nil
 				}
 				return tc.answer(t, l.g, a)
@@ -542,8 +587,8 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 				t.Errorf("the launch read the record %d times, want %d: none after the write it was refused", got, tc.reads)
 			}
 			refused := linesWith(markLines(t, l.logs), markRefusedLine)
-			if len(refused) != 1 || refused[0].num("code") != tc.code || refused[0].str("answer") == "" {
-				t.Errorf("the lines of refusal are %v, want one with Kubernetes' %v answer", refused, tc.code)
+			if len(refused) != max(tc.answers, 1) || refused[0].num("code") != tc.code || refused[0].str("answer") == "" {
+				t.Errorf("the lines of refusal are %v, want %d with Kubernetes' %v answer", refused, max(tc.answers, 1), tc.code)
 			}
 		})
 	}

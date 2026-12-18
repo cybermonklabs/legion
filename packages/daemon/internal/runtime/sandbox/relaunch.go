@@ -1238,11 +1238,13 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // pod template and the mark: step 1's Get of the Sandbox, its read of the record, a raise of the
 // record and its template patch (4), step 2's pass that writes, with the same four, and its pass
 // that finds nothing to write, its Get and its read (6), and step 3's Running patch and, after that
-// patch failed its test, its Get, the write-back and the Running patch again (4); awaitNewPod's
-// confirming Get, which may begin just before its deadline too (1); the stop of an earlier
-// generation (1); the address record patch (1); the Start frame (1) — 32, the cache's ensure apart.
+// patch failed its test, its Get, the write-back and the Running patch again (4), and once more
+// its Get and the write-back where that write-back failed its test because the Sandbox moved under
+// it (2, launchWriteBackTries); awaitNewPod's confirming Get, which may begin just before its
+// deadline too (1); the stop of an earlier generation (1); the address record patch (1); the Start
+// frame (1) — 34, the cache's ensure apart.
 // A try that replaces its Sandbox for another disk shape or a reset of its kept volume
-// (replaceSupersededSandbox) still spends two calls more, and so sets the count at 34: its
+// (replaceSupersededSandbox) still spends two calls more, and so sets the count at 36: its
 // deleteStoredSandbox Get; deleteSandbox's Get of the pod before its delete (meanToEndPodOf),
 // which it makes every time, since the store holds no pod once awaitPodGone has seen it go; the
 // fenced Delete, awaitSandboxDeleted's confirming Get, and the Create with its read of the record
@@ -1255,7 +1257,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // Only a try that does not replace its Sandbox sends it, because the Sandbox that a replacement
 // creates carries no record. And only a try whose Sandbox ensureSandbox found standing sends it,
 // for the same reason, so that try never spends the 4 calls of the wait for a Sandbox being
-// deleted. It thus spends 29 calls at the most, the cache's ensure apart, under the 34.
+// deleted. It thus spends 31 calls at the most, the cache's ensure apart, under the 36.
 // Per launcher role of the pod (relaunchRoleCalls, times roles, the runtime's configured issue
 // roles: Legion's six and each role the deployment defines): launcherBound's Secret Get (1);
 // writeLauncherSecrets' credential mint and its upsert's Get, Delete and Create (4);
@@ -1266,7 +1268,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
 
 const (
-	relaunchPodCalls  = 34 + cacheEnsureCalls
+	relaunchPodCalls  = 36 + cacheEnsureCalls
 	relaunchRoleCalls = 9
 	// cacheEnsureCalls is one ensure of a repository's cache (ensureRepositoryCache) at its most:
 	// ensureCacheSandbox's Get and Create, the Get after a Create that found the name taken, and
@@ -1276,6 +1278,9 @@ const (
 	// suspend's record of the daemon's end makes before it (meanToEndPodOf), awaitPodGone's
 	// confirming Get and the Running patch (4).
 	cacheEnsureCalls = 15
+	// launchWriteBackTries is how many write-backs of the mark step 3 of a launch sends in all
+	// (setLaunchRunning) where each fails its test because the Sandbox moved under it.
+	launchWriteBackTries = 2
 )
 
 // launchBound is the base of a try's bound (tryBound): the longest one launch try of a pod of its
@@ -2201,36 +2206,52 @@ func (r *Runtime) settleLaunchMark(ctx context.Context, l launch, s *sandbox) (*
 // pass's is a newer write, and the same counter and label at another resourceVersion is that
 // pass's mark, so it sets Running testing what it read; a lower counter or none, or another label,
 // is a removal that took the last pass's mark off, so it writes that mark back, fenced as every
-// write of the mark is, logging its line, and tries again. Where the write-back is refused, fails
-// its test or its answer is lost, its line says that a fresh write follows, and the try ends there,
-// before any pod starts, with the mark due (markDue). A failed test after which the Sandbox reads
-// unmoved was the patch's own refusal, and any other failure of the Running patch ends the try as
-// it always did. It answers the Sandbox the Running patch left, which the launch's wait for its pod
-// reads (awaitNewPod).
+// write of the mark is, logging its line, and tries again. Where the write-back fails its test,
+// the Sandbox may have moved between its read and the write-back, as a controller's status report
+// of the new generation moves it: its line says that a fresh write follows, and the loop reads the
+// Sandbox again at once; where that read finds it unmoved since the write-back's read, the failed
+// test was the write-back's own and the try ends there, with the mark due (markDue), and otherwise
+// the loop goes on from that read as from any other, writing the mark back again where it is
+// still off, up to launchWriteBackTries write-backs in all. Where the write-back
+// is refused otherwise, or its answer is lost, or it failed its test that many times, its line
+// says that a fresh write follows, and the try ends there, before any pod starts, with the mark
+// due. A failed test of the Running patch after which the Sandbox reads unmoved was the patch's
+// own refusal, and any other failure of the Running patch ends the try as it always did. It
+// answers the Sandbox the Running patch left, which the launch's wait for its pod reads
+// (awaitNewPod).
 func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox, want markWant) (*sandbox, error) {
 	settled, fence := markOf(last), last
 	var due error
+	backs, backFenced := 0, false
 	for {
-		running, err := resend(ctx, r, "patch sandboxes "+last.Name, func() (*sandbox, error) {
-			return r.sendMark(ctx, fence, runningOps(fence, settled))
-		})
-		if err == nil {
-			return running, nil
+		// After a write-back that failed its test (backFenced) the loop reads the Sandbox again at
+		// once and sends no Running patch first: that patch, fenced to the write-back's read, could
+		// land over a template the write-back never changed where the last pass carried no counter.
+		if !backFenced {
+			running, err := resend(ctx, r, "patch sandboxes "+last.Name, func() (*sandbox, error) {
+				return r.sendMark(ctx, fence, runningOps(fence, settled))
+			})
+			if err == nil {
+				return running, nil
+			}
+			if !testFailed(err) {
+				return nil, dueAfter(l, last.UID, due, err)
+			}
+			due = err
 		}
-		if !testFailed(err) {
-			return nil, dueAfter(l, last.UID, due, err)
-		}
-		due = err
 		read, err := r.launchRead(ctx, last)
 		if err != nil {
 			return nil, dueAfter(l, last.UID, due, err)
 		}
 		if unmoved(fence, read) {
+			if backFenced {
+				return nil, dueMark(l, last.UID, due)
+			}
 			return nil, due
 		}
 		now := markOf(read)
 		if now.seq > settled.seq || (now.seq == settled.seq && now.labelled == settled.labelled && now.label == settled.label) {
-			settled, fence, due = now, read, nil
+			settled, fence, due, backFenced = now, read, nil, false
 			continue
 		}
 		// The last pass carried no counter only where it found no label of a target with no
@@ -2242,13 +2263,19 @@ func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox,
 		fields := append(markFields(read.Name, string(read.UID), want), "value", back.value(), "counter", back.counter(), "cause", want.cause())
 		written, err := r.sendMark(ctx, read, markOps(read, now, back))
 		if err != nil {
-			if r.markAnswer(read, err, fields) == markGoneAtPatch {
+			switch r.markAnswer(read, err, fields) {
+			case markGoneAtPatch:
 				return nil, err
+			case markFenced:
+				if backs++; backs < launchWriteBackTries {
+					fence, due, backFenced = read, err, true
+					continue
+				}
 			}
 			return nil, dueMark(l, last.UID, err)
 		}
 		r.log.Info(markWrittenLine, fields...)
-		settled, fence, due = markOf(written), written, nil
+		settled, fence, due, backFenced = markOf(written), written, nil, false
 	}
 }
 

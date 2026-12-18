@@ -1577,14 +1577,18 @@ func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload
 // when the transaction commits.
 // The write ran, so the finish uses its own context after the daemon's stop ends ctx
 // (settleContext). A finish that must queue following, the pinned row of a target that named no
-// uid or the paced row of a refused write, tries again on a fresh transaction, up to
-// gatewayClassFinishTries times in all, a short pause apart, while finishing lasts: until it
-// commits, no row can write the mark, so a failed finish there would hold the mark behind the
-// row's lease, past the 30 seconds within which it follows its record. A finish that queues
-// nothing (of a write that landed, needed none or found its Sandbox gone) is tried once; where it
-// does not commit, it is logged and leaves the row leased: its lease lapses and the sweep runs it
-// again, reading the record and the Sandbox anew. So does a finish whose every try failed. A row another
-// runner leases now is that runner's to finish, and no try goes on past that answer.
+// uid or the paced row of a refused write, is bounded by gatewayClassFinishBudget in all, and each
+// of its tries by gatewayClassFinishTry, so a statement or commit that blocks costs it no more than
+// one try; a try that failed is tried again on a fresh transaction, up to gatewayClassFinishTries
+// times in all, gatewayClassFinishPause apart, while the budget lasts: until it commits, no row
+// can write the mark, so a failed finish there would hold the mark behind the row's lease, past
+// the 30 seconds within which it follows its record. A try whose commit's answer was lost may have
+// committed: the next try then finds the lease gone (ErrOutboxLeaseLost) and stops, so the
+// follow-up is queued once. A finish that queues nothing (of a write that landed, needed none or
+// found its Sandbox gone) is tried once, with no deadline of its own; where it does not commit, it
+// is logged and leaves the row leased: its lease lapses and the sweep runs it again, reading the
+// record and the Sandbox anew. So does a finish whose every try failed or whose budget ran out. A
+// row another runner leases now is that runner's to finish, and no try goes on past that answer.
 // It answers nothing: the outbox and log record the result, and settle finishes no gateway_class row.
 func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, following *record.OutboxRow) {
 	finishing, cancel := settleContext(ctx)
@@ -1592,10 +1596,18 @@ func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, f
 	tries := 1
 	if following != nil {
 		tries = gatewayClassFinishTries
+		var cancelBudget context.CancelFunc
+		finishing, cancelBudget = context.WithTimeout(finishing, gatewayClassFinishBudget)
+		defer cancelBudget()
 	}
-	var err error
-	for try := 1; ; try++ {
-		err = store.Transact(finishing, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	finish := func() error {
+		attempt := finishing
+		if following != nil {
+			var cancelTry context.CancelFunc
+			attempt, cancelTry = context.WithTimeout(finishing, gatewayClassFinishTry)
+			defer cancelTry()
+		}
+		return store.Transact(attempt, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 				return err
 			}
@@ -1604,6 +1616,11 @@ func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, f
 			}
 			return r.records.Enqueue(ctx, tx, *following)
 		})
+	}
+	var err error
+retry:
+	for try := 1; ; try++ {
+		err = finish()
 		if err == nil || errors.Is(err, record.ErrOutboxLeaseLost) || try == tries || finishing.Err() != nil {
 			break
 		}
@@ -1611,6 +1628,7 @@ func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, f
 			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "try", try, "error", err)
 		select {
 		case <-finishing.Done():
+			break retry
 		case <-time.After(gatewayClassFinishPause):
 		}
 	}
@@ -1621,11 +1639,16 @@ func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, f
 
 const (
 	// gatewayClassFinishTries is how many times in all a gateway_class row's finish that queues a
-	// follow-up is tried (finishGatewayClass), and gatewayClassFinishPause the pause between two
-	// tries: a store fault that ends one transaction, such as a backend the server ended, does not
-	// end the next, which a fresh connection of the pool runs.
-	gatewayClassFinishTries = 3
-	gatewayClassFinishPause = 200 * time.Millisecond
+	// follow-up is tried (finishGatewayClass), gatewayClassFinishPause the pause between two tries,
+	// gatewayClassFinishTry the bound of one try and gatewayClassFinishBudget the bound of them all:
+	// a store fault that ends one transaction, such as a backend the server ended, does not end the
+	// next, which a fresh connection of the pool runs, and a statement that blocks costs one try.
+	// The budget leaves the follow-up, due at once, the rest of the 30 seconds within which a mark
+	// follows its record, beside the row's write before it and the next row's after it.
+	gatewayClassFinishTries  = 3
+	gatewayClassFinishPause  = 200 * time.Millisecond
+	gatewayClassFinishTry    = 2 * time.Second
+	gatewayClassFinishBudget = 6 * time.Second
 )
 
 // gatewayClassRow is the gateway_class outbox row that writes target's mark, due at at, keyed by
