@@ -4,7 +4,6 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 
 # gazelle:build_tags basebuild
-# gazelle:build_tags race
 
 go_library(
     name = "api",

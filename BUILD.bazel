@@ -12,11 +12,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
-# A package whose Go files carry a build tag other than a platform's names that tag in its own
-# BUILD.bazel, one `# gazelle:build_tags <tag>` line per tag, so each tagged file is in the srcs of
-# its target: rules_go compiles such a file only where its tag is set, by .bazelrc's --config=<tag>
-# for each tag a bazel test runs under and --config=race for race and !race; .bazelrc names the
-# tags a go vet target or the host go sets instead.
+# A package declares the build tags its Go files need: docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md.
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.

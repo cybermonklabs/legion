@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# gazelle:build_tags race
-
 # These tests judge the host's scheduling, interrupt or tracing behavior.
 _HOST_TESTS = [
     "TestABeginThatFindsNoTracerMemoryIsUnknown",
