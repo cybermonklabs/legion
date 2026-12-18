@@ -179,13 +179,24 @@ pattern imports($module, $kind, $what) {
 }
 
 // A specifier of an import of `$module` that binds a name to the module itself, the object of the sleeps of `$kind`,
-// and each call through the name: `import local` or `import * as local`, beside other specifiers or not.
+// and each call through the name: `import local`, `import * as local` or `import { default as local }` (the export
+// name bare or as a string), beside other specifiers or not.
 pattern imports_whole($module, $kind) {
   or {
     JsDefaultImportSpecifier(local_name=$local),
-    JsNamespaceImportSpecifier(local_name=$local)
+    JsNamespaceImportSpecifier(local_name=$local),
+    JsNamedImportSpecifier(name=r"[\"']?default[\"']?", local_name=$local)
   } as $specifier where {
     $specifier <: within import_of($module),
+    $local <: follows($kind, "object")
+  }
+}
+
+// A TypeScript import-equals of `$module` (`import local = require("module")`), which binds a name to the module
+// itself, and each call through the name.
+pattern imports_equal($module, $kind) {
+  TsImportEqualsDeclaration(id=$local, module_reference=TsExternalModuleReference(source=$source)) where {
+    $source <: $module,
     $local <: follows($kind, "object")
   }
 }
@@ -202,11 +213,14 @@ pattern sleeps($kind) {
     destructures(loads(`"node:timers"`), $kind, "object") where { $kind <: "timers" },
     imports(`"bun"`, $kind, "sleep") where { $kind <: "bun" },
     imports_whole(`"bun"`, $kind) where { $kind <: "bun" },
+    imports_equal(`"bun"`, $kind) where { $kind <: "bun" },
     imports(timers_module(), $kind, "sleep") where { $kind <: "timers" },
     imports_whole(timers_module(), $kind) where { $kind <: "timers" },
+    imports_equal(timers_module(), $kind) where { $kind <: "timers" },
     imports(`"node:timers"`, $kind, "object") where { $kind <: "timers" },
     imports(fake_clock_module(), $kind, "sleep") where { $kind <: "fake-clock" },
-    imports_whole(fake_clock_module(), $kind) where { $kind <: "fake-clock" }
+    imports_whole(fake_clock_module(), $kind) where { $kind <: "fake-clock" },
+    imports_equal(fake_clock_module(), $kind) where { $kind <: "fake-clock" }
   }
 }
 
@@ -280,12 +294,21 @@ pattern only($inner) {
   }
 }
 
-// `$r` under any parentheses and TypeScript wrappers, or an arrow or function expression whose body is only a call of
-// `$r`.
-pattern gives_resolver($r, $values) {
+// An arrow or function expression whose body is only a call of `$r`.
+pattern resolver_callback($r, $values) {
   or {
     JsArrowFunctionExpression(body=only(resolver_callback_call($r, $values))),
-    JsFunctionExpression(body=only(resolver_callback_call($r, $values))),
+    JsFunctionExpression(body=only(resolver_callback_call($r, $values)))
+  }
+}
+
+// `$r` under any parentheses and TypeScript wrappers, or, under the same wrappers, an arrow or function expression
+// whose body is only a call of `$r`.
+pattern gives_resolver($r, $values) {
+  or {
+    $expression where {
+      $expression <: contains resolver_callback($r, $values) until not type_wrapper()
+    },
     wrapped_resolver($r)
   }
 }
@@ -349,7 +372,8 @@ or {
     JsShorthandNamedImportSpecifier(),
     JsNamedImportSpecifier(),
     JsDefaultImportSpecifier(),
-    JsNamespaceImportSpecifier()
+    JsNamespaceImportSpecifier(),
+    TsImportEqualsDeclaration()
   } as $node where {
     $node <: or {
       sleeps("bun"),
